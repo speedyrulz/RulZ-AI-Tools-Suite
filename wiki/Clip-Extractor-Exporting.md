@@ -163,6 +163,30 @@ Since 1.12.0. Select a clip (In/Out marks, a lone mark, or the fixed-length box)
 - **While it runs** the status bar shows progress and **Cancel**. One export runs at a time, so Quick export, Export and Export list wait. Cancelling, a failure or closing the app removes only the PNGs that clip wrote (and its folder if it is then empty); clips already finished are kept. When several clips run and one fails, the rest still run.
 - **Speed**: the video is decoded on the CPU, not the graphics card. With distortion repair it is slower, because every frame goes through the repair first.
 
+## Training dataset
+
+Since 1.18.0. Writes [listed clips](Clip-Extractor-Clip-List) as numbered MP4 files with caption files, for training a video model. Use *File > Export list as dataset...* for all clips, or right-click clips and choose *Export as dataset...* for those.
+
+- **The dialog** asks for a folder (made on export if it is missing), a **Name prefix** and a **Trigger text**. It shows the number of clips, the first and last file name, the first clip's caption, and how many clips get no caption file. All three fields are remembered.
+- **Files:** `<prefix>_0001.mp4` and `<prefix>_0001.txt`. Numbering goes on after the highest number any file or folder with that prefix already has in the folder. Nothing is overwritten.
+- **Prefix rules:** not empty, none of `< > : " / \ | ? *`, no space at the start or end, no dot at the end, and not a Windows device name such as `con`.
+- **Caption:** the trigger text, then the clip's [note](Clip-Extractor-Clip-List#notes), joined with ", " (only a space if the trigger ends in `. , ; : ! ?`). With only one of them, that one. With neither, no `.txt` is written. Line breaks in a note become spaces.
+- **Video:** always MP4 with the first video track and the first audio track, without subtitles, chapters or other tracks. Each clip keeps its own picture settings, and Quick export's encode settings apply, including a [video model](#clips-for-a-video-model)'s frame count.
+- **Copy or re-encode:** a clip is copied only when Quick export allows lossless and the clip qualifies: H.264, HEVC or AV1, sound that MP4 can take (or none), no rotation or flip, no hidden or extra frame, and not from an AVI. Otherwise it is re-encoded, also when a copy does not come out right (such as one with sound from before In).
+- **While it runs** the status bar shows progress and **Cancel**. One export runs at a time. You can open another video meanwhile.
+- **Failures:** a clip that fails leaves no files, the rest still run, and the end message shows the first failure. Cancel keeps the clips already written. The list's statuses and **Open last export** do not change.
+
+## Save the sound as WAV
+
+Since 1.18.0. *File > Save sound as WAV* saves the sound of the selection (In/Out marks, a lone mark, or the fixed-length box). In the [Clip List](Clip-Extractor-Clip-List), right-click clips and choose *Save sound as WAV*.
+
+- **Where and name:** no dialog. The file goes to the output folder, named like the clip with `.wav` (without `_crop` or `_repair`). Nothing is overwritten.
+- **Format:** the first audio track as 16-bit PCM, with the source's sample rate and channels.
+- **Length:** exactly the clip's length, starting at In, in step with the picture. Where the video has no sound, the file has silence.
+- **While it runs** the status bar shows progress and **Cancel**.
+- **Long clips:** MiniMax H3 training uses only the first 15.083 s of a sound file. A longer file is still saved, and the end message says so.
+- A video without sound can't use it; the menu item's tooltip says why.
+
 ## A note on lossless audio
 
 Audio packets do not line up exactly with video keyframes, so a lossless clip may start with a few milliseconds of audio before the first picture. Sync is preserved.

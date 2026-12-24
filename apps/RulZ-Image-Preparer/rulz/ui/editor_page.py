@@ -1,6 +1,11 @@
-"""Single-image page: full-size before/after with its own adjustment sliders."""
+"""Single-image page: full-size before/after with its own adjustment sliders, and the Shadow and Remove brushes.
+
+What is painted with the Remove brush is filled first, on a thread of its own (workers.FillLoad); all the other steps
+start from the filled picture. Until it is there they go on from the one before, and the view says so.
+"""
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 import cv2
@@ -8,27 +13,46 @@ from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSlider, QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QVBoxLayout, QWidget,
+    QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, config, imageio
+from .. import ai_jpeg, config, imageio, remove
+from ..ai_jpeg import Cancelled
 from ..batch import problem_text
 from ..filters import ADJUSTMENTS, BALANCED, BEST, is_noop, process
+from ..remove import RemoveEdit
 from ..shadows import ShadowEdit
 from . import theme
-from .ai_setup import cpu_warning
-from .compare_view import ERASE, PAINT, SIDE, SLIDER, CompareView
+from .ai_setup import cpu_warning, ensure_remove_ready
+from .compare_view import ERASE, PAINT, REMOVE, SHADOW, SIDE, SLIDER, CompareView
 from .controls import AdjustRow, ModeSwitch
-from .workers import FullLoad, ImageItem, Process, make_emitter, without_traceback
+from .workers import (
+    STOPPED, FillLoad, FullLoad, ImageItem, Process, make_emitter, make_fill_emitter, without_traceback,
+)
 
 VIEW_KEY = "compare_mode"
-BRUSH_KEY = "shadow_brush"
+BRUSH_KEYS = {SHADOW: ("shadow_brush", 40), REMOVE: ("remove_brush", 25)}  # each brush's own size, and its first one
 SHOW_AREAS_KEY = "shadow_show_areas"
 SHADOW_TIPS = {
     "strength": "How much the painted shadows are brightened. 100 matches the light around them; lower "
                 "leaves some of the shadow.",
     "blend": "How softly the painted area's edge fades into the rest of the picture.",
 }
+PAINT_TIPS = {
+    SHADOW: "Paint over a shadow to brighten it (B). Right-drag to move the picture.",
+    REMOVE: "Paint over a watermark, a date or text to take it away (B). Right-drag to move the picture.\n"
+            "It is filled when you let go. Only change pictures you have the right to change.",
+}
+CLEAR_TIPS = {
+    SHADOW: "Remove all painted shadow areas from this picture",
+    REMOVE: "Forget all you painted on this picture with the Remove brush: it shows what was there again",
+}
+REMOVE_HINT = ("Paint a bit wider than the mark. What was hidden is made up. Don't use it on eyes, faces or text you "
+               "need.")
+FILE_CHANGED = "The file has changed since you opened it here. Go back and open the picture again."
+# After a stroke it waits this long before it fills, for the next one: a run of the model can't be stopped halfway
+# (2 to 6 seconds), and the next stroke's fill would have to wait for it.
+FILL_DELAY = 350
 
 
 def _brush_fraction(v: int) -> float:
@@ -92,6 +116,7 @@ class EditorPage(QWidget):
     itemChanged = Signal(object)  # ImageItem whose settings changed
     modeRequested = Signal(str)
     looked = Signal(object)  # ImageItem that has loaded here, so the user sees it
+    filled = Signal(object)  # ImageItem whose thumbnail was made anew, with its Remove areas filled
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -99,7 +124,19 @@ class EditorPage(QWidget):
         self.item: ImageItem | None = None
         self.globals = {k: d for k, (_, d) in ADJUSTMENTS.items()}
         self.mode = BALANCED
-        self._full = None
+        self._original = None  # the picture as it is in its file
+        self._full = None  # what the preview is made from: the same, or with its Remove areas filled
+        self._base = 0  # which of these it is: 0 for the original, else a number of its own for each filled one
+        self._base_n = 0
+        self._base_edit: RemoveEdit | None = None  # the strokes that are filled in it
+        # Filling: the event that stops the fill of the strokes as they are now (None: none is wanted or running), the
+        # number it has, how far it is, and why there is none
+        self._fill_stop: threading.Event | None = None
+        self._fill_n = 0
+        self._fill_progress: tuple[int, int] | None = None
+        self._fill_problem = ""
+        self._fill_result = None  # (strokes, picture, QImage) that came before the original was loaded
+        self._stand_in: QPixmap | None = None  # the filled thumbnail, for the moment until the filled picture is there
         self._cache = None  # the JPEG/shadow stage of the last preview (filters.process_cached)
         self._shown_key = None
         self._running = False
@@ -127,6 +164,14 @@ class EditorPage(QWidget):
         self._emitter.done.connect(self._on_done)
         self._load_emitter = make_emitter(self)
         self._load_emitter.done.connect(self._on_loaded)
+        # Two at once, as one that is stopped ends late: what is kept from before needs no model and is there at once.
+        # The model itself only ever does one picture at a time.
+        self._fill_pool = QThreadPool(self)
+        self._fill_pool.setMaxThreadCount(2)
+        self._fill_emitter = make_fill_emitter(self)
+        self._fill_emitter.done.connect(self._on_filled)
+        self._fill_emitter.progress.connect(self._on_fill_progress)
+        self._fill_timer = QTimer(self, singleShot=True, timeout=self._start_fill)
         self._draft_emitter = make_emitter(self)
         self._draft_emitter.done.connect(self._on_draft)
         self._debounce = QTimer(self, singleShot=True, interval=60, timeout=self._request)
@@ -212,7 +257,7 @@ class EditorPage(QWidget):
         grid.addLayout(buttons, len(ADJUSTMENTS) - 1, 1)
         self.message = QLabel(objectName="Muted")
         grid.addWidget(self.message, 0, 1)
-        grid.addWidget(self._build_shadow_tools(), len(ADJUSTMENTS), 0, 1, 2)
+        grid.addWidget(self._build_brush_tools(), len(ADJUSTMENTS), 0, 1, 2)
         grid.setColumnStretch(0, 1)
 
         lay = QVBoxLayout(self)
@@ -232,30 +277,43 @@ class EditorPage(QWidget):
             (Qt.Key_Right, lambda: self._arrow(1)), (Qt.Key_V, self._toggle_mode),
             (Qt.Key_B, lambda: self._set_tool(None if self.view.tool == PAINT else PAINT)),
             (Qt.Key_E, lambda: self._set_tool(None if self.view.tool == ERASE else ERASE)),
+            (Qt.Key_R, lambda: self._choose_brush(SHADOW if self.kind == REMOVE else REMOVE)),
             (Qt.Key_BracketLeft, lambda: self.brush.setValue(self.brush.value() - 5)),
             (Qt.Key_BracketRight, lambda: self.brush.setValue(self.brush.value() + 5)),
         ):
             QShortcut(QKeySequence(key), self, fn, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence.Undo, self, self._undo_stroke, context=Qt.WidgetWithChildrenShortcut)
 
-    def _build_shadow_tools(self) -> QWidget:
+    def _build_brush_tools(self) -> QWidget:
         box = QWidget()
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(10)
-        title = QLabel("Shadow areas")
-        title.setFixedWidth(170)
-        title.setToolTip("Paint over shadows to brighten them to match the light around them. Texture and "
-                         "contrast are kept, the edge blends in, and a blue shadow tint is matched too.")
+        kinds = QFrame(objectName="Segment")
+        kinds.setMinimumWidth(170)  # as wide as the sliders' names
+        kl = QHBoxLayout(kinds)
+        kl.setContentsMargins(3, 3, 3, 3)
+        kl.setSpacing(2)
+        self.kind = SHADOW
+        self.kind_btns = {SHADOW: QPushButton("Shadow", checkable=True, checked=True),
+                          REMOVE: QPushButton("Remove", checkable=True)}
+        self.kind_btns[SHADOW].setToolTip(
+            "Paint over shadows to brighten them to match the light around them. Texture and contrast are kept, the "
+            "edge blends in, and a blue shadow tint is matched too. (R to switch)")
+        self.kind_btns[REMOVE].setToolTip(
+            "Paint over a watermark, a date or text: it is filled with what could have been there. Only for pictures "
+            "you have the right to change. (R to switch)")
+        for kind, b in self.kind_btns.items():
+            kl.addWidget(b)
+            b.clicked.connect(lambda _=False, k=kind: self._choose_brush(k))
         seg = QFrame(objectName="Segment")
         sl = QHBoxLayout(seg)
         sl.setContentsMargins(3, 3, 3, 3)
         sl.setSpacing(2)
         self.paint_btn = QPushButton("Paint", checkable=True)
         self.erase_btn = QPushButton("Erase", checkable=True)
-        self.paint_btn.setToolTip("Paint over a shadow to brighten it (B). Right-drag to move the picture.")
         self.erase_btn.setToolTip("Rub out part of what you painted (E)")
         for b, tool in ((self.paint_btn, PAINT), (self.erase_btn, ERASE)):
             sl.addWidget(b)
@@ -264,11 +322,9 @@ class EditorPage(QWidget):
         self.brush = QSlider(Qt.Horizontal, minimum=1, maximum=100)
         self.brush.setFixedWidth(150)
         self.brush.setToolTip("Brush size ([ and ] keys)")
-        self.brush.setValue(config.stored_int(BRUSH_KEY, 40, 1, 100))
         self.brush.valueChanged.connect(self._brush_changed)
-        self.view.set_brush(_brush_fraction(self.brush.value()))
         self.show_areas = QCheckBox("Show areas")
-        self.show_areas.setToolTip("Tint the painted areas red on the original (always shown while painting)")
+        self.show_areas.setToolTip("Show the areas painted with this brush (always shown while painting)")
         self.show_areas.setChecked(str(config.settings().value(SHOW_AREAS_KEY, "false")).lower() == "true")
         self.show_areas.toggled.connect(self._show_areas_changed)
         self.view.set_show_areas(self.show_areas.isChecked())
@@ -280,8 +336,7 @@ class EditorPage(QWidget):
         self.undo_btn = QPushButton(theme.icon("reset"), "  Undo", clicked=self._undo_stroke)
         self.undo_btn.setToolTip("Take back the last stroke (Ctrl+Z)")
         self.clear_btn = QPushButton(theme.icon("clear"), "  Clear", clicked=self._clear_strokes)
-        self.clear_btn.setToolTip("Remove all painted shadow areas from this picture")
-        row.addWidget(title)
+        row.addWidget(kinds)
         row.addWidget(seg)
         row.addSpacing(8)
         row.addWidget(brush_label)
@@ -293,7 +348,10 @@ class EditorPage(QWidget):
         row.addWidget(self.undo_btn)
         row.addWidget(self.clear_btn)
         v.addLayout(row)
-        sliders = QHBoxLayout()
+        self.brush_page = QStackedWidget()  # what belongs to one brush
+        page = QWidget()
+        sliders = QHBoxLayout(page)
+        sliders.setContentsMargins(0, 0, 0, 0)
         sliders.setSpacing(24)
         self.shadow_rows: dict[str, AdjustRow] = {}
         for key, label in (("strength", "Shadow lift"), ("blend", "Edge blend")):
@@ -301,7 +359,23 @@ class EditorPage(QWidget):
             r.changed.connect(self._on_shadow_slider)
             self.shadow_rows[key] = r
             sliders.addWidget(r, 1)
-        v.addLayout(sliders)
+        self.brush_page.addWidget(page)
+        page = QWidget()
+        fl = QHBoxLayout(page)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(12)
+        self.remove_hint = QLabel(REMOVE_HINT, objectName="Note")
+        self.fill_note = QLabel(objectName="Note")
+        self.fill_note.setWordWrap(True)  # a reason can be long: two lines fit
+        self.fill_btn = QPushButton("Cancel", clicked=self._fill_clicked)
+        fl.addWidget(self.remove_hint)
+        fl.addWidget(self.fill_note, 1)
+        fl.addWidget(self.fill_btn)
+        self.brush_page.addWidget(page)
+        # One height whatever it says and whichever brush it is, or the picture above would jump
+        self.brush_page.setFixedHeight(max(self.brush_page.widget(i).sizeHint().height() for i in (0, 1)))
+        v.addWidget(self.brush_page)
+        self._show_brush(SHADOW)
         return box
 
     def _arrow(self, step: int):
@@ -313,15 +387,56 @@ class EditorPage(QWidget):
         else:
             self.navigate.emit(step)
 
-    # ---- shadow areas ------------------------------------------------------
+    # ---- the brushes -------------------------------------------------------
+    def _choose_brush(self, kind: str):
+        """The Shadow or the Remove brush. The second needs its setup, which is offered here. Without it, the brush is
+        only shown for a picture that has its strokes, so that they can be undone."""
+        if kind == REMOVE and self.kind != REMOVE and not self._remove_ready():
+            if self.item is None or self.item.remove is None:
+                kind = SHADOW
+            else:
+                self._set_tool(None)
+        self._show_brush(kind)
+        if self.item is not None:
+            self._sync_controls()
+            self._sync_fill()
+        self.view.setFocus()
+
+    def _remove_ready(self) -> bool:
+        """Whether the Remove brush can be used; its setup is offered where it can't. What this picture still misses is
+        filled then."""
+        if remove.ready():
+            return True
+        if not ensure_remove_ready(self.window()):
+            return False
+        self._want_fill()
+        return True
+
+    def _show_brush(self, kind: str):
+        self.kind = kind
+        for k, b in self.kind_btns.items():
+            b.setChecked(k == kind)
+        self.brush_page.setCurrentIndex(int(kind == REMOVE))
+        self.spots.setVisible(kind == SHADOW)
+        self.paint_btn.setToolTip(PAINT_TIPS[kind])
+        self.clear_btn.setToolTip(CLEAR_TIPS[kind])
+        self.view.set_kind(kind)
+        key, first = BRUSH_KEYS[kind]
+        self.brush.blockSignals(True)
+        self.brush.setValue(config.stored_int(key, first, 1, 100))
+        self.brush.blockSignals(False)
+        self.view.set_brush(_brush_fraction(self.brush.value()))
+
     def _set_tool(self, tool: str | None):
+        if tool and self.kind == REMOVE and not self._remove_ready():
+            tool = None
         self.paint_btn.setChecked(tool == PAINT)
         self.erase_btn.setChecked(tool == ERASE)
         self.view.set_tool(tool)
         self.view.setFocus()
 
     def _brush_changed(self, v: int):
-        config.settings().setValue(BRUSH_KEY, v)
+        config.settings().setValue(BRUSH_KEYS[self.kind][0], v)
         self.view.set_brush(_brush_fraction(v))
 
     def _show_areas_changed(self, on: bool):
@@ -340,26 +455,187 @@ class EditorPage(QWidget):
         self.view.set_shadow(edit)
         self._changed()
 
-    def _on_stroke(self, stroke):
+    def _strokes(self) -> tuple:
+        """What is painted on this picture with the chosen brush."""
         if self.item is None:
+            return ()
+        edit = self._shadow() if self.kind == SHADOW else self.item.remove
+        return edit.strokes if edit is not None else ()
+
+    def _set_strokes(self, strokes: tuple, fill_after: int = 0):
+        if self.kind == SHADOW:
+            self._set_shadow(replace(self._shadow(), strokes=strokes))
             return
-        if stroke.erase and not self._shadow().strokes:
-            return  # nothing to rub out
-        edit = self._shadow()
-        self._set_shadow(replace(edit, strokes=edit.strokes + (stroke,)))
+        self.item.remove = RemoveEdit(strokes) if strokes else None
+        self._stand_in = None  # it was made for the strokes before
+        self.view.set_removed(self.item.remove)
+        self._want_fill(fill_after)
+        self._changed()
+
+    def _on_stroke(self, stroke):
+        if self.item is None or stroke.erase and not self._strokes():  # nothing to rub out
+            return
+        self._set_strokes(self._strokes() + (stroke,), FILL_DELAY)
 
     def _undo_stroke(self):
-        if self.item is not None and self._shadow().strokes:
-            edit = self._shadow()
-            self._set_shadow(replace(edit, strokes=edit.strokes[:-1]))
+        if self._strokes():
+            self._set_strokes(self._strokes()[:-1])
 
     def _clear_strokes(self):
-        if self.item is not None and self._shadow().strokes:
-            self._set_shadow(replace(self._shadow(), strokes=()))
+        if self._strokes():
+            self._set_strokes(())
 
     def _on_shadow_slider(self, key: str, v: int):
         if self.item is not None:
             self._set_shadow(replace(self._shadow(), **{key: v}))
+
+    # ---- filling the Remove areas -------------------------------------------
+    def _want_fill(self, after: int = 0):
+        """The Remove strokes changed or came with the picture: have them filled as they are now, `after` ms from now.
+        What is being filled for the strokes as they were is stopped."""
+        self._stop_fill()
+        self._fill_problem = ""
+        if self.item is None:
+            return
+        edit = self.item.remove_edit()
+        if edit is None:
+            if self._base:
+                self._start_from(self._original, None, None)
+        elif edit != self._base_edit:
+            if self.item.unfilled is not None and self.item.unfilled[:2] == (edit, STOPPED):  # the user starts it again
+                self._give_up(STOPPED)
+            else:
+                self._fill_stop = threading.Event()
+                if after:
+                    self._fill_timer.start(after)
+                else:
+                    self._start_fill()
+        self._sync_fill()
+
+    def _give_up(self, why: str):
+        """The strokes as they are now aren't filled. Then the preview goes back to the original: one filled for the
+        strokes before could show a mark as gone that a save now leaves in, as after Undo."""
+        self._fill_problem = why
+        if self._base:
+            self._start_from(self._original, None, None)
+
+    def _stop_fill(self):
+        self._fill_timer.stop()
+        if self._fill_stop is not None:
+            self._fill_stop.set()
+        self._fill_stop = self._fill_progress = self._fill_result = None
+        self._fill_n += 1  # what it still sends is of no use
+
+    def _start_fill(self):
+        if self.view.painting:  # the next stroke already: that one's end starts it, or this when it missed
+            self._fill_timer.start(FILL_DELAY)
+            return
+        item, edit = self.item, self.item.remove_edit()
+        self._fill_pool.start(FillLoad(item, edit, self._fill_emitter, (self._fill_n, item, edit), self._fill_stop))
+
+    def _on_fill_progress(self, key, done: int, total: int):
+        if key[0] == self._fill_n:
+            self._fill_progress = done, total
+            self._sync_fill()
+            self._request()  # it may have been waiting for this: see _filling_shortly()
+
+    def _on_filled(self, key, result):
+        n, item, edit = key
+        if not isinstance(result, Exception):
+            self.filled.emit(item)
+            if item.unfilled is not None and item.unfilled[:2] == (edit, STOPPED):
+                item.unfilled = None  # Cancel came during the last run, which can't be stopped: it is filled after all
+                if item is self.item and edit == item.remove_edit() and self._fill_stop is None:
+                    self._fill_problem = ""
+                    n = self._fill_n
+        if n != self._fill_n:
+            return  # of strokes or a picture left since
+        self._fill_stop = self._fill_progress = None
+        if isinstance(result, Exception):
+            item.not_filled(edit, result)
+            self._give_up(item.fill_problem() or problem_text(result))
+        else:
+            self._fill_result = edit, *result
+            if self._original is not None:
+                self._take_filled()
+        self._sync_fill()
+        self._request()
+
+    def _take_filled(self):
+        """The filled picture and the original are both there."""
+        (edit, img, image), self._fill_result = self._fill_result, None
+        if img.shape != self._original.shape:
+            self._give_up(FILE_CHANGED)
+        else:
+            self._start_from(img, image, edit)
+
+    def _start_from(self, img, image, edit: RemoveEdit | None):
+        """Make the preview from this picture from now on. image: its QImage, None for the original."""
+        if edit is None:
+            self._base = 0
+        else:
+            self._base = self._base_n = self._base_n + 1
+        self._full, self._base_edit = img, edit
+        self._cache = None  # what process_cached keeps doesn't say of which picture it is
+        self._screen = {}
+        self._draft_shown = self._draft_asked = self._basis = None
+        # It shows at once, instead of the old one until all the steps are done.
+        key = self._wanted()
+        plain = is_noop(dict(key[0])) and key[2] is None
+        self._shown_key = self._basis = key if plain else None
+        self._draft_note = "" if plain else _draft_text(dict(key[0]))
+        self._show_message()
+        self.view.set_processed(None if image is None else QPixmap.fromImage(image))
+        self.view.set_busy(not plain)
+
+    def _filling_shortly(self) -> bool:
+        """A fill was started and hasn't come to the model yet. What was filled before is there in a moment, so the
+        first preview waits for that rather than being made twice."""
+        nothing_yet = self._basis is None and self._draft_shown is None
+        return self._fill_stop is not None and self._fill_progress is None and nothing_yet
+
+    def _sync_fill(self):
+        """Say how far the filling is, beside the brush and in the view."""
+        progress, why = self._fill_progress, self._fill_problem
+        filling = self._fill_stop is not None
+        if filling:
+            many = progress is not None and progress[1] > 1
+            text = f"Filling… {min(progress[0] + 1, progress[1])} of {progress[1]}" if many else "Filling…"
+            short = "" if self._shows_filled_thumb() else text
+        else:
+            text = "Not filled yet" if why == STOPPED else f"Not filled. {why}" if why else ""
+            short = "Not filled yet" if why == STOPPED else "Not filled" if why else ""
+            if short and self.kind == SHADOW:
+                short += " (see Remove)"  # the reason and the button are beside that brush
+        self.view.set_note(short, bool(why))
+        warn = bool(why) and why != STOPPED
+        self.remove_hint.setVisible(not warn)
+        self.fill_note.setText(text)
+        self.fill_note.setToolTip(text if warn else "")
+        if self.fill_note.property("warn") != warn:
+            self.fill_note.setProperty("warn", warn)
+            self.fill_note.style().unpolish(self.fill_note)
+            self.fill_note.style().polish(self.fill_note)
+        # Without a chance that it is over by now, the same strokes only give the same answer again
+        again = why == STOPPED or warn and self.item.unfilled is not None and self.item.unfilled[1:] == (why, True)
+        if filling or again:
+            self.fill_btn.setText("Cancel" if filling else "Fill" if remove.ready() else "Set up…")
+        self.fill_btn.setVisible(filling or again)
+
+    def _shows_filled_thumb(self) -> bool:
+        """The picture was just opened, and its filled thumbnail stands in until the full-size one is there."""
+        return self._filling_shortly() and self._stand_in is not None
+
+    def _fill_clicked(self):
+        if self.item is None:
+            return
+        if self._fill_stop is not None:
+            self.item.not_filled(self.item.remove_edit(), Cancelled())
+            self._want_fill()  # which stops it, and leaves it so
+        elif self._remove_ready() and self.item is not None and self._fill_stop is None:  # else it has just started
+            self.item.unfilled = None
+            self._want_fill()
+        self.view.setFocus()
 
     # ---- compare mode -----------------------------------------------------
     def _set_mode(self, mode: str, save: bool = True):
@@ -379,17 +655,26 @@ class EditorPage(QWidget):
         self.mode_switch.set_mode(mode)
         self._leave()
         self._shown_key = None
+        self.message.setWordWrap(False)
         self.message.setText("")
         self.title.setText(item.path.name)
         self.title.setToolTip(str(item.path))
         self.set_position(index, total)
+        if self.kind == REMOVE and item.remove is None and not remove.ready():
+            self._set_tool(None)
+            self._show_brush(SHADOW)  # it was only shown for the strokes of the picture before
         self._sync_controls()
         thumb = _pixmap(item.thumb) if item.thumb is not None else None
+        if item.remove_edit() is not None and not item.fill_pending():
+            self._stand_in = _pixmap(item.shown_thumb())
         self.view.set_shadow(None)
-        self.view.set_images(thumb, item.preview if item.preview_key is not None else None)
+        self.view.set_removed(None)
+        self.view.set_images(thumb, self._stand_in or (item.preview if item.preview_key is not None else None))
         self.view.set_shadow(item.shadow)
+        self.view.set_removed(item.remove)
         self.view.set_busy(True)
         self._loader.start(FullLoad(item, self._load_emitter, (self._gen, item)))
+        self._want_fill()
         self.view.setFocus()
 
     def set_position(self, index: int, total: int):
@@ -409,6 +694,7 @@ class EditorPage(QWidget):
     def close_image(self):
         self.item = None
         self._leave()
+        self._sync_fill()
         self.view.set_images(None, None)
 
     def _leave(self):
@@ -416,8 +702,12 @@ class EditorPage(QWidget):
         when it ends (it can't be stopped halfway), so the next picture's work goes first."""
         self.view.cancel_stroke()  # a stroke still being painted on it would land on the next picture
         self._gen += 1
+        self._stop_fill()
+        self._fill_problem = ""
+        self._stand_in = None
         self._running = False
-        self._full = self._cache = None
+        self._original = self._full = self._cache = None
+        self._base, self._base_edit = 0, None
         self._draft_shown = self._draft_asked = self._basis = None
         self._order, self._order_n, self._order_last = {}, 0, None
         self._screen = {}  # a job still running writes into the old one
@@ -430,7 +720,7 @@ class EditorPage(QWidget):
         """Stop background work before the window goes away."""
         self.close_image()
         self._debounce.stop()
-        for pool in (self._loader, self._pool, self._draft_pool):
+        for pool in (self._loader, self._pool, self._draft_pool, self._fill_pool):
             pool.clear()
             pool.waitForDone()
 
@@ -443,8 +733,9 @@ class EditorPage(QWidget):
         for key, row in self.shadow_rows.items():
             row.set_value(getattr(edit, key))
         self.spots.setChecked(edit.spots)  # emits no `clicked`
-        self.undo_btn.setEnabled(bool(edit.strokes))
-        self.clear_btn.setEnabled(bool(edit.strokes))
+        painted = bool(self._strokes())
+        self.undo_btn.setEnabled(painted)
+        self.clear_btn.setEnabled(painted)
 
     # ---- settings --------------------------------------------------------
     def _on_slider(self, key: str, v: int):
@@ -477,10 +768,10 @@ class EditorPage(QWidget):
     def _wanted(self):
         settings = self.item.settings(self.globals)
         return (tuple(sorted(settings.items())), (self.mode if settings.get("jpeg") else BALANCED),
-                self.item.shadow_edit())
+                self.item.shadow_edit(), self._base)
 
     def _request(self):
-        if self.item is None or self._full is None:
+        if self.item is None or self._full is None or self._filling_shortly():
             return
         key = self._wanted()
         if key != self._order_last:  # asked for again after others counts as new
@@ -502,7 +793,8 @@ class EditorPage(QWidget):
         # Handed over, not shared: the old cache (hundreds of MB) can go while the job makes the new one, which
         # _on_done keeps. Only one job runs at a time.
         cache, self._cache = self._cache, None
-        self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2], cache))
+        self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2], cache,
+                                 original=not self._base))
 
     def _request_draft(self, key):
         """A quick draft of `key` from the screen-sized copy, unless the full result for it is on screen, a draft
@@ -550,11 +842,16 @@ class EditorPage(QWidget):
             return  # a picture left since
         if isinstance(result, Exception):
             self.view.set_busy(False)
+            self.message.setWordWrap(True)  # on one line, a long reason made the whole window wider
             self.message.setText(f"Couldn't open: {problem_text(result)}")
             return
-        self._full, image = result
-        self.view.set_images(QPixmap.fromImage(image), None)
+        self._original, image = result
+        self._full, self._base, self._base_edit = self._original, 0, None
+        self.view.set_images(QPixmap.fromImage(image), self._stand_in if self._filling_shortly() else None)
         self.view.set_busy(True)
+        if self._fill_result is not None:
+            self._take_filled()
+        self._sync_fill()
         self._request()
         self.looked.emit(item)
 
@@ -582,13 +879,15 @@ class EditorPage(QWidget):
             return  # for a picture left since; this one's own work is already queued or running
         self._running = False
         self._ai_note = ""
-        if self.item is not None and self._full is not None:
+        if wanted[3] != self._base:
+            self._show_message()  # made from the picture as it was before its Remove areas were filled, or filled anew
+        elif self.item is not None and self._full is not None:
             if isinstance(result, Exception):
                 if wanted == self._wanted():
                     if self._draft_shown is not None:
                         # The draft on screen may be of other settings (the user went back to these while it
                         # showed): don't leave it there as if it were these settings' result.
-                        self.view.set_processed(None)
+                        self.view.set_processed(None if not self._base else _pixmap(self._full))
                     self._draft_shown = None
                     self._draft_note = ""
                     self.message.setText(f"Couldn't process: {problem_text(result)}")

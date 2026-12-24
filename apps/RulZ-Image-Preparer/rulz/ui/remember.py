@@ -26,14 +26,21 @@ NOT_WRITTEN = "Your list could not be saved just now. It is tried again at the n
 TIPS = {
     MISSING: "The file isn't there now. Its settings are kept. It is looked for again when you come back to this "
              "window.",
-    CHANGED: "The file changed since you last had it here. Check its painted areas. Opening it removes this mark.",
+    CHANGED: "The file changed since you last had it here. Check its painted areas and its crop box. Opening it "
+             "removes this mark.",
 }
 
 
 def edited_text(n: int) -> str:
     """Said before pictures are taken off the list: how many of them have work in them."""
-    return ("1 picture has painted areas or its own values. These are lost." if n == 1 else
-            f"{n} pictures have painted areas or their own values. These are lost.")
+    return ("1 picture has painted areas, a crop box or its own values. These are lost." if n == 1 else
+            f"{n} pictures have painted areas, crop boxes or their own values. These are lost.")
+
+
+def dropped_text(n: int) -> str:
+    """Said when crop boxes set by hand no longer fit their pictures."""
+    return ("The size of 1 picture changed, so its crop box was removed." if n == 1 else
+            f"The size of {n} pictures changed, so their crop boxes were removed.")
 
 
 def loaded_message(got: session.Loaded) -> str:
@@ -80,6 +87,7 @@ class Remember(QObject):
         self._dirty = False
         self._dirty_since = 0.0
         self._told_failure = False
+        self._dropped, self._dropped_said = 0, ""  # crop boxes that went, and what was said about them last
         self._write_timer = QTimer(self, singleShot=True, timeout=self._write)
         self._wrote.connect(self._on_written)
         self._checks = FileChecks()
@@ -126,8 +134,8 @@ class Remember(QObject):
 
     def _restore(self, entries: list[session.Entry]) -> None:
         """All of them at once, in their order, and nothing asked of any disk: the checks do that."""
-        items = [ImageItem(Path(e.path), custom=dict(e.custom), shadow=e.shadow, key=e.key, stamp=e.stamp,
-                           state=CHECKING) for e in entries]
+        items = [ImageItem(Path(e.path), custom=dict(e.custom), shadow=e.shadow, remove=e.remove, box=e.box,
+                           key=e.key, stamp=e.stamp, state=CHECKING) for e in entries]
         items = [it for it in items if self.win.add_item(it)]
         if items:
             self.untouched = True
@@ -152,7 +160,7 @@ class Remember(QObject):
     def _entries(self, waiting=()) -> list[session.Entry]:
         """The list as it is now; `waiting`: paths that were still to be added to it."""
         entries = [session.Entry(session.full_path(it.path), it.key or session.plain_key(it.path),
-                                 it.stamp or it.read_stamp, tuple(it.custom.items()), it.shadow)
+                                 it.stamp or it.read_stamp, tuple(it.custom.items()), it.shadow, it.box, it.remove)
                    for it in self.win.items]
         if waiting:
             seen = {e.key for e in entries} | {session.plain_key(e.path) for e in entries}
@@ -271,6 +279,17 @@ class Remember(QObject):
             it.stamp = it.read_stamp
             self.changed()
 
+    def box_dropped(self) -> None:
+        """A picture's crop box went (ImageItem.drop_misfit). Many can in one start: they are counted while the message
+        shows, and another message that is showing (the list was damaged) stays before it."""
+        self.changed()
+        showing = self.win.statusBar().currentMessage()
+        going_on = bool(self._dropped_said) and showing.endswith(self._dropped_said)
+        before = showing[:-len(self._dropped_said)].rstrip() if going_on else showing
+        self._dropped = self._dropped + 1 if going_on else 1
+        self._dropped_said = dropped_text(self._dropped)
+        self._say(f"{before}  {self._dropped_said}" if before else self._dropped_said)
+
     def looked(self, it: ImageItem) -> None:
         """The picture has loaded in the editor: the file as it is now has been seen, and what is painted from here on
         is painted on it. One marked Changed loses its mark."""
@@ -304,7 +323,8 @@ class Remember(QObject):
         text = f"{who} sent {plural(n, 'picture')}. Your list still has {plural(old, 'picture')} from last time."
         edited = sum(1 for it in self.win.items if it.edited)
         if edited:
-            has = "has painted areas or its own values" if edited == 1 else "have painted areas or their own values"
+            has = ("has painted areas, a crop box or its own values" if edited == 1 else
+                   "have painted areas, crop boxes or their own values")
             text += f"\n\n{edited} of them {has}. Starting fresh loses these."
         box = QMessageBox(QMessageBox.Question, "Pictures from another app", text, parent=self.win)
         add = box.addButton("Add to the list", QMessageBox.AcceptRole)

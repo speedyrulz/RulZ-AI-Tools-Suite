@@ -22,7 +22,8 @@ small for training.
 
 - **Training size** (512 to 2048, 1024 until you choose): the size you train at. A picture is marked **Small** when
   training would have to enlarge it by more than a quarter in area, the same rule as in RulZ Trainer.
-- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values or painted areas) and
+- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values, painted areas or a crop box set
+  by hand) and
   **Could not open** (also pictures that are **Not found**). The count beside it says how many are shown.
 - Pictures that don't show are only **hidden**. They stay in the list, in the same order, and **Save all** saves them
   too. They are not selected, and the arrows, **Ctrl+A**, Remove, **Reset shown to global** and Auto crop leave them
@@ -44,33 +45,38 @@ number 2 of 4, where number 1 is the largest.
 
 ## The list is kept
 
-Close the app and start it again: your pictures are still in the list, with their own values and painted areas.
+Close the app and start it again: your pictures are still in the list, with their own values, painted areas and crop boxes
+([set in Auto crop](Image-Preparer-Auto-Crop#set-the-box-yourself)).
 
 <details>
 <summary>More details</summary>
 
 - The list is saved as you work, in a file that holds paths and settings, never pictures
   ([where it is](Image-Preparer-Settings-and-Data#the-list-file)). To start empty, click **Clear**. When painted
-  areas or own values would be lost, the question says how many pictures have them.
+  areas, crop boxes or own values would be lost, the question says how many pictures have them.
 - **Not found** on a card means the file isn't there now, for example because it was moved or its drive isn't
   connected. Its settings are kept, and it is looked for again when you come back to the window. You can't open it
   meanwhile, and the arrows skip it. The count at the top says how many are not found.
-- **Changed** on a card means the file changed since you last had it here. Check its painted areas. Opening the
-  picture removes the mark.
+- **Changed** on a card means the file changed since you last had it here. Check its painted areas and its crop box.
+  Opening the picture removes the mark.
+- **Crop box** on a card means you set its crop box by hand. **Auto crop** crops the picture to it; **Save all** does
+  not crop. If the file's size changes, the box is removed and the app tells you.
 - A **second window** opened while one is running starts empty and is not remembered. The first window keeps the
   list, and pictures sent by other RulZ apps go to it while it is open.
 - When **pictures arrive from another RulZ app** while the restored list is showing and you haven't done anything
   with it yet, the app asks: **Add to the list** (the default, also with Esc) or **Start fresh with these**. It says
-  when painted areas or own values would be lost by starting fresh.
+  when painted areas, crop boxes or own values would be lost by starting fresh.
 
 </details>
 
-## Thumbnails only show color noise and shadows
+## Thumbnails only show color noise and painted areas
 
-The cards on the main screen show **Color noise removal** and any [painted shadow areas](Image-Preparer-Shadow-Areas) only. JPEG squares and fine detail are far too small to
+The cards on the main screen show **Color noise removal**, any [painted shadow areas](Image-Preparer-Shadow-Areas) and
+what the [Remove brush](Image-Preparer-Remove-Brush) filled, nothing else. JPEG squares and fine detail are far too small to
 see at thumbnail size, so the app doesn't spend time on them there. Open a picture to judge those two. Each card
-lists the values it will be saved with, for example *Noise 50  JPEG 30*, *Shadows* if you painted shadow areas, or
-*No changes*.
+lists the values it will be saved with, for example *Noise 50  JPEG 30*, *Shadows* if you painted shadow areas,
+*Remove* if you used the Remove brush, or *No changes*. **Filling…** or **Not filled** on a card means its thumbnail
+still shows what you painted over.
 
 ## The before-and-after view
 
@@ -90,8 +96,9 @@ Click a picture to open it full size. The original and the cleaned version appea
 | Drag the picture | Move around when zoomed in |
 | Double-click the picture, or **Fit** / **100%** | Switch between the whole picture and actual pixels |
 | **←** / **→**, or the arrow buttons | Go to the previous or next picture (right after you drag a slider, ← / → nudge that slider instead; click the picture to switch back) |
-| **Esc**, or **All images** | Go back to the main screen (while painting shadows, Esc stops painting first) |
-| **B** / **E**, **[** / **]**, **Ctrl+Z** | Paint or erase [shadow areas](Image-Preparer-Shadow-Areas), change the brush size, undo a stroke |
+| **Esc**, or **All images** | Go back to the main screen (while painting, Esc stops painting first) |
+| **R** | Switch between the [Shadow](Image-Preparer-Shadow-Areas) and the [Remove](Image-Preparer-Remove-Brush) brush |
+| **B** / **E**, **[** / **]**, **Ctrl+Z** | Paint or erase with the chosen brush, change its size, undo its last stroke |
 
 Both sides zoom and move together. Judge noise and JPEG damage at **100%**: that's the only zoom where you see the
 real pixels. The app remembers whether you last used **Side by side** or **Slider**. While the cleaned version is
@@ -115,10 +122,14 @@ files it copied or kept and how many pictures were left out, lists the first 10 
 
 - **Save selected (N)…** saves only the selected pictures, in the same way. The files of the other pictures in the
   list are not written over either.
+- **Pictures painted with the [Remove brush](Image-Preparer-Remove-Brush)** are filled first. Without its setup
+  nothing is saved, and a picture that can't be filled is not written.
 - **A filter doesn't limit Save all.** It saves the hidden pictures too, and asks or says so first, for example
   *All 40 pictures are saved, also the 12 the filter hides.*
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
+- Before saving, the app may show **Looking at the pictures…** for a moment: it checks which HEIC and AVIF
+  pictures need to become PNG. **Cancel** there saves nothing.
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets
   `_prepared` added (`beach_prepared.jpg`). Two pictures with the same name from different folders become
   `beach.jpg` and `beach_prepared.jpg` (then `_prepared_2` and so on), and if one of them lives in the folder you
@@ -132,7 +143,7 @@ files it copied or kept and how many pictures were left out, lists the first 10 
 - **Every picture that is found is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
   the whole set. Those are copied exactly as they are, so they don't lose any quality to being saved again. (A
   photo marked as turned sideways is saved again the right way up, as is a CMYK JPG. A TIFF that's saved as PNG
-  is written anew too.)
+  is written anew too, and so are [HEIC and AVIF](#heic-and-avif) pictures.)
 - On a PC with 16 GB of memory or more, two pictures are saved at the same time, which finishes a batch sooner.
   With **Best quality (AI)**, they're done one at a time when any picture uses JPEG artifact removal.
 - If **Best quality (AI)** is on and any picture uses JPEG artifact removal, the app makes sure the AI is set up
@@ -150,7 +161,8 @@ A caption file that lies beside a picture is copied with the saved picture.
 - A caption is a `.txt` file with the picture's name, in the picture's own folder: `photo.txt` for `photo.jpg`.
 - **Save all** and **Auto crop** copy it, unchanged, beside the saved picture. It gets the same name as the
   picture, so `a_prepared.png` comes with `a_prepared.txt`. A picture that failed, was cancelled or had nothing
-  found gets no caption.
+  found gets no caption. **Auto crop** with [Each match separately](Image-Preparer-Auto-Crop#one-crop-per-match)
+  copies no captions.
 - **When the output folder already has captions with other text**, the app says how many picture and caption
   files are there and asks:
   - **Replace both**: the pictures and the captions there are replaced. Text you edited in that folder is lost.
@@ -165,17 +177,18 @@ A caption file that lies beside a picture is copied with the saved picture.
 
 ## File formats
 
-It reads JPG, PNG, WebP, BMP and TIFF. **File types** decides which type each picture is saved as.
+It reads JPG, PNG, WebP, BMP, TIFF, HEIC and AVIF. **File types** decides which type each picture is saved as;
+[HEIC and AVIF](#heic-and-avif) pictures become JPG or PNG.
 
-**Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
+**Before you publish a dataset:** cleaned, filled and cropped JPG, PNG and WebP pictures keep the camera details, artist and
 copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
-location included**.
+location included** (HEIC and AVIF pictures are never copied: they are written anew, without it).
 
 <details>
 <summary>More details</summary>
 
 **It reads:** JPG (`.jpg`, `.jpeg`, `.jpe`, `.jfif`), PNG, WebP, BMP and TIFF, in 8-bit or 16-bit, color or
-black-and-white. Photos the camera marked as turned sideways are shown and saved the right way up.
+black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sideways are shown and saved the right way up.
 
 **File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
 
@@ -186,6 +199,8 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
   and so is the hidden color under fully transparent areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
+With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency.
+
 **How each type is saved:**
 
 | Format | How it's saved |
@@ -195,6 +210,7 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | WebP | Lossless, 8-bit; transparency kept |
 | TIFF | Saved as PNG with **Training-ready**, else as TIFF. 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
+| HEIC, HEIF, AVIF | Saved as JPG (quality 97), or as PNG when the picture has transparency |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
@@ -205,14 +221,14 @@ Transparent areas are left exactly as they were; only the visible picture is cle
 - These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
   floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
 - Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
-  saved, or turned into a PNG.
+  saved, or turned into a PNG. Of a HEIC or AVIF file (a burst, a live photo), only the main picture is used.
 - A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
 
 **Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
 camera) is copied into the cleaned or cropped JPG, PNG, WebP or TIFF, so other apps show the same colors as in the
 original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos looked duller in other apps.
 
-**Camera details (EXIF)** in cleaned, shadow-lifted and cropped JPG, PNG and WebP pictures, since 0.9.0:
+**Camera details (EXIF)** in cleaned, shadow-lifted, filled and cropped JPG, PNG and WebP pictures, since 0.9.0:
 
 | Kept | Left out |
 | --- | --- |
@@ -222,5 +238,30 @@ original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos look
 
 A TIFF saved as PNG keeps the same details (a BigTIFF's camera details and color profile are not read). BMP pictures
 and pictures saved as TIFF get none.
+
+</details>
+
+## HEIC and AVIF
+
+Phone photos (`.heic`, `.heif`) and `.avif` pictures open like any other picture. They are saved as JPG at quality
+97, or as PNG when they have transparency. Your originals are never changed. Added in version **0.16.0**.
+
+<details>
+<summary>More details</summary>
+
+- **Always written anew.** Also a picture with *No changes* is saved as a new JPG or PNG, never copied. It keeps the
+  camera details, without the GPS location.
+- **Transparency** decides between JPG and PNG. A picture that can hold transparency but has no see-through parts
+  becomes a JPG.
+- **The content counts, not the name.** A HEIC file named `.jpg`, as some phones and chat apps make them, is saved
+  as a real JPG, or as `.png` when it has transparency. One without
+  transparency that is named like another type, such as `.webp`, is saved as that type.
+- **The new name** is the old one with the new ending. In the picture's own folder, `photo.heic` is saved as
+  `photo_prepared.jpg`, so the original keeps its name and caption.
+- **One picture per file:** of a burst or a live photo, only the main picture is used.
+- **Colors:** HDR photos become normal (sRGB) colors. An HDR gain map is ignored, and so is a crop stored in an
+  AVIF file. 10- and 12-bit pictures are saved as 8-bit. A color profile such as Display P3 is kept.
+- **Packages:** these pictures need `pillow` and `pillow-heif`. If a card says one is missing, see
+  [Troubleshooting](Image-Preparer-Troubleshooting#a-card-says-heic-or-avif-pictures-need-a-package).
 
 </details>

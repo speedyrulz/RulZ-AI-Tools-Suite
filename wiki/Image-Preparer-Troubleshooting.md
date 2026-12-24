@@ -66,23 +66,57 @@ memory).
 
 The app doesn't keep retrying the same settings after an error; move a slider or reopen the picture to try again.
 
+## Remove brush problems
+
+A picture that can't be filled is never saved with the mark still in it.
+
+<details>
+<summary>Show the problems and fixes</summary>
+
+| Problem | What to do |
+| --- | --- |
+| *Installing onnxruntime failed* or *Download failed: …* in **Set up the Remove brush** | Check your internet connection and free space, then click **Try again**. An interrupted download carries on where it stopped (209 MB in all). |
+| *The Remove brush isn't set up on this PC yet…* | Choose **Remove** in the editor, or click **Set up…** there, and finish the setup. |
+| *The Remove brush's model file is damaged…* | Set the brush up again; it downloads a new file. |
+| *The Remove brush's model file can't be read right now…* | A virus scanner or another program may be holding it. Try again in a moment. |
+| *onnxruntime, which the Remove brush needs, can't be started…* | Install the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), then start the app again. |
+| *There isn't enough free memory to fill the painted areas…* | It takes about 1.3 GB. Close other programs and try again. |
+| *More than 60% of the picture is painted with the Remove brush…* | **Undo** or **Erase**: the rest of the picture is needed to work out what goes there. |
+| *There is nothing visible left around the area…* | The picture around the paint is see-through or painted too. Paint less. |
+| *The file has changed since you opened it here…* | Go back to the main screen and open the picture again. |
+| The mark still shows faintly, or its outline | Paint wider than the mark. |
+| The filled area is smeared or looks wrong | What was hidden is made up, and patterns or large areas are hard. **Undo**, and try smaller strokes. |
+
+</details>
+
 ## A card says "Can't read this file", or *Couldn't open: …*
 
 The file is damaged or empty (the message then says *the file is empty*, often from a download or copy that
-didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`).
+didn't finish), or isn't really the picture type its name says (for example a video renamed to `.jpg`).
 
 A few unusual kinds of TIFF can't be read either (see the file formats below): save them again as an ordinary
 16-bit TIFF or a PNG. The same goes for a JPG with a side over 65,500 pixels: convert it to PNG.
 
-Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera files) aren't added to the list
+Files in formats the app doesn't read (for example GIF, JPEG XL or RAW camera files) aren't added to the list
 at all. Convert them to JPG, PNG or TIFF first. See
 [File formats](Image-Preparer-Comparing-and-Saving#file-formats).
+
+## A card says HEIC or AVIF pictures need a package
+
+The message is *HEIC pictures need the package pillow-heif, which is missing or too old: close the app, then start
+it with "Launch RulZ Image Preparer.bat" or press Repair in the RulZ launcher. Both install it.* For AVIF it names the
+package **Pillow**. Other pictures work as before.
+
+- **Installed with the launcher:** close the app, then click **Update** if the card shows it, or use **⋯ ▸ Repair**.
+- **Run from source:** close the app and start it with `Launch RulZ Image Preparer.bat`. You need an internet
+  connection. If the install fails, the app starts without the package.
 
 ## A card says **Not found** or **Changed**
 
 - **Not found:** the file isn't at its path now. Put it back or connect its drive, then switch to another window and
   back. Its settings are kept. To drop it from the list, select it and press **Delete**.
 - **Changed:** the file is not the one you last had here. Open it and check its painted areas; that removes the mark.
+  If it has a crop box, check that in **Auto crop** too.
 
 ## The list didn't come back
 
@@ -117,11 +151,14 @@ Everything you dropped is already in the list, or it held no supported pictures.
 - **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
   default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
   keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+- **A `.heic` or `.avif` came out as `.jpg` or `.png`.** That's how they are saved, with either **File types**
+  choice. See [HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif).
 - **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,
   has that name, maybe with another type. See [Saving](Image-Preparer-Comparing-and-Saving#saving).
 
 ## A caption is missing or has old text
 
+Crops made with [Each match separately](Image-Preparer-Auto-Crop#one-crop-per-match) get no caption.
 The caption must be a `.txt` with the picture's name, in the picture's own folder (`photo.txt` for `photo.jpg`).
 If you chose **Keep the captions there**, the text already in the output folder was left alone. See
 [Captions](Image-Preparer-Comparing-and-Saving#captions).
@@ -139,15 +176,16 @@ Fix the cause and save again; the app asks before replacing the ones that did sa
 | *The file can't be written: …* | Close the program that has the file open, or save to another folder. |
 | *Can't encode …: this file type holds at most … pixels a side* | The file is really another type than its name says (for example a very long PNG renamed to `.jpg`). Give it its right name, or convert it to PNG. |
 | *This picture is too big for the memory of this PC.* | Close other programs and save again. |
+| *This file changed, or could not be read, when its new name was chosen, so it was not saved. Save it again.* | Save it again. |
 
 *The picture was saved, but its caption could not be copied* means only the `.txt` file failed. Check the reason
 in the message, then copy that file by hand or save again.
 
 ## The thumbnails don't change when I move the JPEG or Detail slider
 
-That's on purpose: thumbnails only show color noise removal (and painted shadow areas). Open a picture to see the
+That's on purpose: thumbnails only show color noise removal (and painted areas). Open a picture to see the
 other two. See
-[Thumbnails only show color noise and shadows](Image-Preparer-Comparing-and-Saving#thumbnails-only-show-color-noise-and-shadows).
+[Thumbnails only show color noise and painted areas](Image-Preparer-Comparing-and-Saving#thumbnails-only-show-color-noise-and-painted-areas).
 
 ## Running from source: "Python 3.10 or newer is required"
 
@@ -165,10 +203,13 @@ Problems setting up or using Auto crop, and what to do.
 | --- | --- |
 | *Installing the AI packages failed* in **Set up Auto crop** | Read the last lines of the messages in the window. The causes are the same as for [the Best quality setup](#the-ai-setup-fails); click **Try again**. |
 | *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**; an interrupted download carries on where it stopped, a damaged file is fetched again. |
-| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Pictures where nothing is found are skipped when cropping. |
-| **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. |
-| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. |
-| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load each time you open Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
+| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Or [draw the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself). Pictures where nothing is found and no box is set are skipped when cropping. |
+| **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. With **Each match separately**, leave the wrong ones out. |
+| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. Or drag the box. |
+| **The settings don't change a picture's box** | You set it by hand (full line). Click **Back to found box** (or **Remove box**). Only **Divisible by** changes such a box. |
+| **A crop box is gone**, or *…now has another size than when its crop box was set* | The file's size changed. Set the box again. |
+| **Without the AI, only pictures with a box set by hand can be cropped** | You cancelled the setup with words typed. Clear the words to crop the pictures with boxes. |
+| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load on each visit to Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
 | *Couldn't check this picture: …* mentioning *CUDA out of memory* | The graphics card is full. Close games, other AI apps and loaded models, then click **Preview** again. Auto crop needs about 2 GB. |
 
 To install the Auto crop parts yourself, open a command prompt in the app's folder and run these two commands, in

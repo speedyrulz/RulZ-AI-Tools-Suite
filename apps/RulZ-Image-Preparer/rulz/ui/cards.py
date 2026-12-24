@@ -15,6 +15,9 @@ CARD_W, CARD_H, PAD = 220, 250, 10
 PIC_W, PIC_H = CARD_W - 10 - 2 * PAD, CARD_H - 10 - 2 * PAD - 44  # a card's picture area (see CardDelegate.paint)
 SHORT = {"color": "Noise", "jpeg": "JPEG", "detail": "Detail"}
 MARK_H, MARK_GAP = 18, 4
+# Its Remove strokes show on the card as they are, or are being filled
+FILLING, NOT_FILLED = "Filling…", "Not filled"
+BOX_TIP = "Crop box: set by hand in Auto crop, which crops this picture to it. Save all does not crop."
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -53,7 +56,8 @@ class CardDelegate(QStyledItemDelegate):
             p.setClipping(False)
         elif it.state != MISSING:
             p.setPen(QColor(theme.C["muted"]))
-            p.drawText(img_r, Qt.AlignCenter, it.error and "Can't read this file" or "Loading…")
+            p.drawText(img_r, Qt.AlignCenter | Qt.TextWordWrap,
+                       it.error and (it.why or "Can't read this file") or "Loading…")
 
         f = QFont(opt.font)
         f.setPixelSize(12)
@@ -77,8 +81,9 @@ class CardDelegate(QStyledItemDelegate):
         settings = it.settings(self.win.globals)
         custom = bool(it.custom)
         badge = "  ".join([f"{SHORT[k]} {v}" for k, v in settings.items() if v] +
-                          (["Shadows"] if it.shadow_edit() else [])) or "No changes"
-        custom = custom or it.shadow_edit() is not None
+                          (["Shadows"] if it.shadow_edit() else []) +
+                          (["Remove"] if it.remove_edit() else [])) or "No changes"
+        custom = custom or it.shadow_edit() is not None or it.remove_edit() is not None
         if custom:
             badge = "Custom · " + badge
         f.setBold(True)
@@ -103,8 +108,12 @@ class CardDelegate(QStyledItemDelegate):
     def _marks(self, it: ImageItem) -> list[tuple[str, bool]]:
         """(text, whether it is a warning) of the marks on the picture's corner."""
         marks = [("Changed", True)] if it.state == CHANGED else []
+        if it.fill_pending() and it.thumb is not None:
+            marks.append((NOT_FILLED, True) if it.fill_problem() else (NOT_FILLED if it.absent else FILLING, False))
         if self.win.showing.is_small(it):
             marks.append(("Small", True))
+        if it.box is not None:
+            marks.append(("Crop box", False))
         alike = self.win.showing.alike_text(it)
         return marks + [(alike, False)] if alike else marks
 
@@ -151,9 +160,18 @@ class CardDelegate(QStyledItemDelegate):
         it = index.data(ITEM_ROLE)
         if e.type() != QEvent.ToolTip or it is None:
             return super().helpEvent(e, view, option, index)
-        QToolTip.showText(e.globalPos(), "\n\n".join([index.data(Qt.ToolTipRole) or "", *self.win.showing.tips(it)]),
-                          view, option.rect)  # gone when the mouse leaves this card
+        parts = [index.data(Qt.ToolTipRole) or "", *([it.why] if it.why else []), *([BOX_TIP] if it.box else []),
+                 *([fill_tip(it)] if it.fill_pending() else []), *self.win.showing.tips(it)]
+        QToolTip.showText(e.globalPos(), "\n\n".join(parts), view, option.rect)  # gone when the mouse leaves this card
         return True
+
+
+def fill_tip(it: ImageItem) -> str:
+    """For a picture that still shows what is painted over with the Remove brush."""
+    why = it.fill_problem()
+    return (f"This still shows what you painted over with the Remove brush. {why}" if why else
+            "What you painted over with the Remove brush still shows here: it is " +
+            ("filled when its file is there again." if it.absent else "being filled."))
 
 
 def size_text(it: ImageItem) -> str:

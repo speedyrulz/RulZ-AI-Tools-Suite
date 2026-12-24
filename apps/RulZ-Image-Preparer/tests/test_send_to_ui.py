@@ -258,14 +258,14 @@ class ReceivingTests(_Base):
 
     def test_pictures_this_app_cannot_open_are_counted(self):
         good = self.pictures(2)
-        bad = self.pictures(2, ext=".heic", where=self.tmp / "other")
+        bad = self.pictures(2, ext=".gif", where=self.tmp / "other")
         self.hand_over(good + bad)
         self.win.start_receiving(interval_ms=50)
         _wait(lambda: "Added" in self.status())
         self.assertEqual(len(self.win.items), 2)
         self.assertIn("Added 2 pictures from RulZ Image Crawler", self.status())
         self.assertIn("2 could not be opened here", self.status())
-        self.assertIn(".heic", self.status())
+        self.assertIn(".gif", self.status())
 
     def test_pictures_already_in_the_list_and_gone_pictures_are_counted(self):
         pics = self.pictures(3)
@@ -728,9 +728,9 @@ class SendToCaptionerTests(_Base):
         self.assertNotIn("no explorer", self.warnings[0][1])
 
     def test_closing_during_the_save_shows_nothing_and_sends_nothing(self):
-        self.win._closing = True
         self.press = "Send to Training Captioner"
-        self.save_all(3)
+        with mock.patch.object(FakeSaver, "start", lambda _: setattr(self.win, "_closing", True)):
+            self.save_all(3)
         self.assertEqual((self.boxes, self.requests()), ([], []))
 
 

@@ -786,7 +786,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
-| `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`) |
+| `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`). With the info card on, also `"card": {"written": bool, "note": str}` (see "The info card" below); the page shows `card.note` as its own toast |
 | `GET /api/v1/runs/{id}/zip/{kind}` | `loras`, `logs`, `probes`, `samples`: the classic ZIP downloads, by run id |
 | `POST /api/v1/queue/pause` `{"paused"}` | pause or resume the queue |
 | `POST /api/v1/queue/clear` | remove every waiting run (the page asks first: "Remove every waiting run? The running one keeps going.") |
@@ -803,8 +803,20 @@ Model card are phase 4.
   No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
   vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
-  only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
+  only**: `GET /api/v1/settings/notify` (the full settings, addresses masked), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
+  - A channel is `{"id", "kind", "url_masked", "has_url", "enabled", "events", "send_pictures", "link"}`; a save sends
+    `url` in place of the two address fields. `send_pictures` and `link` are off unless sent as `true`. The former
+    `pictures` key is ignored and not carried over: its box did nothing, so a tick there must not start uploads.
+  - They add a picture (`rulztrainer/notify_media.py`) and a link to the finished, failed and stopped messages only:
+    `run_finished`, `run_failed`, `run_stopped`, `fleet_run_done`, `fleet_run_failed`. The link is
+    `<tailscale_url>/app/runs/<id>/pictures` (`local:<token>` or `fleet:<key>`); `tailscale_url` is a top-level key of
+    `.rulz_settings.json`, a list of `{"url", "pid", "created"}`: a WebUI that serves over Tailscale adds its row and
+    takes it out when it stops. A row whose process no longer runs is not used, so a killed WebUI leaves no link.
+  - The picture is from the run that ended only: files older than its start are not sent, nor what an earlier run's
+    `status.json` names.
+  - The generic webhook's JSON may then hold `picture` `{"filename", "mime", "base64"}` and `link`, beside `title`,
+    `text` and `event`. It never holds a local path. Without them every request is as before.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
   - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
@@ -850,18 +862,33 @@ Model card are phase 4.
     when the Train settings cannot be read.
   - `GET` and `PUT /api/v1/models/settings`: `{"ask_on_model_change": bool}`.
 - The ComfyUI LoRA folder, exactly as the classic Files box's gear dialog (`JobFiles.open_comfy_settings`,
-  `rulztrainer/comfycopy.py`, `.rulz_settings.json` keys `comfy_loras` and `comfy_subfolders`). Not local-only (the
+  `rulztrainer/comfycopy.py`, `.rulz_settings.json` keys `comfy_loras`, `comfy_subfolders` and `comfy_card`). Not local-only (the
   classic dialog is not); not offered on a vast.ai instance (the classic hides it there: these routes answer 409
   `state` on one).
-  - `GET /api/v1/settings/comfyui` → `{"folder": str, "subfolders": bool, "available": bool}` (`available` false on a
-    vast.ai instance).
-  - `PUT /api/v1/settings/comfyui` `{"folder", "subfolders"}` → `{"ok": true, "message": "ComfyUI LoRA folder saved"}`;
+  - `GET /api/v1/settings/comfyui` → `{"folder": str, "subfolders": bool, "card": bool, "available": bool}`
+    (`available` false on a vast.ai instance; `card`: write an info card beside each copy, true unless saved off).
+  - `PUT /api/v1/settings/comfyui` `{"folder", "subfolders", "card"?}` → `{"ok": true, "message": "ComfyUI LoRA folder
+    saved"}` (without `card` the saved choice stays; a `card` that is not true or false answers 400);
     a folder that is not empty and not a directory answers 400 `bad_request` "Not a folder: <folder>. Nothing was saved." (an
     empty folder clears the setting, as the classic Save does).
   - `POST /api/v1/settings/comfyui/detect` → `{"found": [folder, ...]}` from `comfycopy.detect` (the RulZ ComfyUI
     Launcher's config); an empty list means "No ComfyUI found through the RulZ ComfyUI Launcher; type the folder."
   - `POST /runs/{id}/comfyui` answers 409 `comfyui_folder` while no folder is set or it is not a folder; the page then
     opens the same folder form (as the classic Copy opens the dialog).
+- The info card (`rulztrainer/comfycard.py`), written by every Copy to ComfyUI (both UIs, a fetched instance file and
+  Send to RulZ Render, also when the file was already there) unless `comfy_card` is false:
+  - `<name>.rulz.json` beside the copy, `<name>` being the copy's stem (a pair of expert files: one card under the
+    shared stem): `{"version": 1, "made_by": "RulZ AI Trainer", "trainer_version", "files": [{"name", "sha256"}],
+    "family", "trigger" (or "triggers": [..] for several subjects), "strength", "strength_source": "test pick" |
+    "not tested", "steps", "cfg", "turbo_lora"?, "turbo_lora_2"?, "turbo_strength"?, "sample_lora"?, "sample_lora_strength"?, "companions":
+    [{"name", "strength"}], "notes"?: [str], "preview"?: {"name", "sha256"}}`. Fields that cannot be read are left out.
+    LoRAs and models are named by file name (a Lightning pair with its release folder); no path, prompt or score.
+    An already distilled model gets no `turbo_lora`; a Lightning pair gives its own steps and CFG.
+  - `<name>.preview.png`: the picked column's best picture, else a likeness probe of the file's step, pixels only.
+  - A `.rulz.json` without our `made_by` is left alone and no card is written; a `.preview.png` that our card does not
+    list by its hash is left alone. `card.written` false never changes the copy's answer.
+  - With the card switched off nothing is written or removed; `card` is in the answer only when a card there names an
+    earlier file.
 - Every local-only route is in `security.LOCAL_ONLY_ROUTES` and refuses a proxied request (403 `local_only`). The set
   stays exactly the classic one.
 
@@ -2531,6 +2558,11 @@ asks an instance.
     Trainer's notes), gets 409 `cannot_pick`; the file never comes from the downloaded `spec.json`.
   - A contestant the test does not have: 404 `contestant`.
   - `local` is false, and `fetched` null, while a download of that file is running.
+- `POST /api/v1/tests/{where}/{id}/pick/{contestant} {strength}` → `{"remembered": true, "strength": n}` remembers the
+  strength for the file's ComfyUI info card (`docs/lora-test-contract.md`, "Picks"). The page sends it when the tested
+  file is downloaded or copied, not when the panel opens. 400 `strength` unless it is a number above 0; the refusals of
+  the GET; 409 `cannot_pick` for strength 0, a strength the test has no pictures of, a file that is not on this PC, or
+  one that changed since the test.
 - A test of This PC: open Compare's "Pick this file" for `history:<run_id>` with `file` ticked and the strength noted.
   The run is not renamed (the classic relabel is not used).
 - An instance test with `local: false`: offer **Download from instance N**.

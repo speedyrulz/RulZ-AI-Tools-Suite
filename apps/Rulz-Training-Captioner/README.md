@@ -17,7 +17,8 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 
 - Add images or folders (or drag and drop them). A thumbnail grid shows an editable caption box under every image.
 - Captions live in `image.txt` next to `image.png`. Editing a box writes the file, and creates it if needed.
-- Save, edit and delete your own system prompts.
+- Save, edit and delete your own system prompts. A prompt can remember its settings (prefix, max new tokens, temperature
+  and more): tick **Also remember these settings** in **Save As**, and picking the prompt sets them.
 - **Multi-GPU**: **Parallel** (one model copy per GPU, images shared out) or **Split** (one model over several GPUs).
 - Works with any OpenAI-compatible server too (LM Studio, Ollama, vLLM…). List several addresses to caption in parallel.
 - A run shows its speed and the time left.
@@ -26,8 +27,11 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 | Feature | Where | In short |
 | --- | --- | --- |
 | [Caption check](#caption-check) | **Needs review** filter | Marks captions that look wrong |
+| [Review progress, sort](#review-progress-and-sorting) | **Edit** menu, toolbar | Mark captions as checked, also over days; sort and filter |
+| Check against image | **Captions** menu | The model lists caption details that don't match the image. It changes nothing |
 | [Re-caption flagged](#caption-check) | **Captions** menu | Captions only the marked images again |
 | [Placeholders](#placeholders-and-folder-settings) | Prompts, prefix, suffix | `{folder}`, `{filename}`, `{trigger}` per image |
+| Two prompts in one run | **Second prompt** box | The second prompt refines the first answer (`{previous}`), or both are joined |
 | [Folder settings](#placeholders-and-folder-settings) | **Captions** menu | A folder gets its own prompt, prefix, suffix, trigger word |
 | [Video clips](#video-clips) | Listed like images | Captioned from still frames. **Needs ffmpeg and ffprobe on PATH** |
 | [Compare prompts](#compare-prompts) | **Captions** menu | 2 or 3 prompts side by side on 1 to 4 images |
@@ -67,6 +71,24 @@ Switch each check on or off in **Settings ▸ Caption check**.
 **Captions ▸ Re-caption flagged…** captions again only the flagged images among those the grid shows (not the ones you
 marked as checked). A small dialog asks for the prompt (the current one, or a saved one) and **Max new tokens** for this
 run only; neither is saved. It runs like **Caption Selected**, replaces those captions and is one undo step.
+
+</details>
+
+### Review progress and sorting
+
+**Edit ▸ Mark as checked** (Ctrl+M) ticks off captions you have looked at. The marks survive a restart, so a big dataset
+can be reviewed over several days.
+
+<details>
+<summary>How marks, filters and sorting work</summary>
+
+- **Ctrl+Shift+Enter** in the large preview saves, marks as checked and goes to the next image.
+- The **Not checked** filter shows what is left, and the totals say "120 of 500 checked".
+- A mark goes when the caption changes. It hides only the problems that showed when you set it.
+- Marks are kept in the app's settings folder by file path. Moving or renaming a dataset folder loses them.
+- **Sort** by folder and name, caption length or problem. Cards don't jump while captions change; **Sort again** updates
+  the order. **Caption All** and the large preview follow it.
+- Under **Needs review**, pick one problem, such as "cut off".
 
 </details>
 
@@ -164,6 +186,7 @@ a **new dataset folder**. Your own images and caption files are never changed.
 - A folder whose own name starts with a number (`5_anna`) counts as that many repeats; the dialog says so. A year or a
   date is part of the name (`2024_trip`). When another folder has a repeat count it is exported as `1_2024_trip`, so a
   trainer does not repeat it 2024 times.
+- **Leave out images not checked** keeps only the captions you marked as checked.
 - **Leave the trigger word out** takes "ohwx," off the start of the exported copies, because RulZ Trainer adds the trigger
   word itself. Off at first; your own captions stay as they are.
 - **Also write metadata.jsonl** adds a Hugging Face image-folder file for other trainers.
@@ -590,7 +613,7 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 
 ## Settings folder
 
-Settings, the theme choice, saved prompts, restore points and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
+Settings, the theme choice, saved prompts, checked marks, restore points and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
 **`settings.json` also holds any API keys and tokens you saved: do not share it.** Set the environment variable
 `RULZ_CAPTIONER_DIR` to use another folder instead (for a portable setup or for testing with a fresh
 profile).

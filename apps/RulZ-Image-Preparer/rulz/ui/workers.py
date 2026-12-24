@@ -12,16 +12,17 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
-from .. import batch, checks, config, imageio
+from .. import batch, checks, config, imageio, remove
 from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, process_cached
+from ..handbox import HandBox
+from ..remove import NotReady, RemoveEdit
 from ..session import file_stamp, plain_key
 from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the tests read MASK_MAX_SIDE here
 
 # A file of these types takes its name: captions go by name alone, so a picture saved as photo.png beside
 # another picture or a video "photo" would take over its caption.
-_TAKES_NAME = imageio.IMAGE_EXTS | {".gif", ".heic", ".heif", ".avif", ".jxl",
-                                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+_TAKES_NAME = imageio.IMAGE_EXTS | {".gif", ".jxl", ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 
 
 def _total_memory() -> int | None:
@@ -47,6 +48,9 @@ def _total_memory() -> int | None:
 # What is known of a picture's file (ImageItem.state); "" when there is nothing to say
 MISSING, CHANGED, CHECKING = "missing", "changed", "checking"
 
+# Why a picture shows its Remove areas unfilled (ImageItem.unfilled) when nothing went wrong
+STOPPED = "You stopped the filling. It is done when you save or crop."
+
 # A 24 MP picture takes about 1.7 GB while it's cleaned, a 50 MP one twice that: two at once only with 16 GB.
 SAVE_WORKERS = 2 if (_total_memory() or 0) >= 15 * 2 ** 30 else 1
 
@@ -57,9 +61,17 @@ class ImageItem:
     thumb: np.ndarray | None = None  # small 8-bit copy of the original
     custom: dict[str, int] = field(default_factory=dict)  # own values; missing = follow global
     shadow: ShadowEdit | None = None  # painted shadow areas to lift (this picture only)
+    remove: RemoveEdit | None = None  # what is painted with the Remove brush, to be filled (this picture only)
+    # (the strokes, its thumbnail with them filled), set by load_filled(). Only for the strokes it was made with
+    filled: tuple[RemoveEdit, np.ndarray] | None = None
+    # (the strokes, why they are not filled, whether that can be over by now): set by not_filled()
+    unfilled: tuple[RemoveEdit, str, bool] | None = None
+    box: HandBox | None = None  # the crop box set by hand in Auto crop (this picture only)
+    box_dropped: bool = False  # it had one, for another size of the picture: Auto crop says so once
     preview: object = None  # QPixmap of the processed thumbnail
     preview_key: tuple | None = None
     error: str | None = None
+    why: str = ""  # said on the card when it can't be read and there is something to do about it
     removed: bool = False  # taken out of the list (its thumbnail isn't loaded any more)
     key: str = ""  # path_key(path) as worked out when it was added
     stamp: tuple[int, int] | None = None  # the file's size and time changed when it was added or last looked at
@@ -68,6 +80,8 @@ class ImageItem:
     size: tuple[int, int] | None = None  # (width, height) of the full picture, upright (set by ThumbLoad)
     fingerprint: checks.Print | None = None  # to find pictures that look like it (set by ThumbLoad)
     alike: tuple[int, int, int] | None = None  # (group, its place in there, how many): showing.py
+    # Whether it is saved as PNG for its transparency (batch.becomes_png), and the stamp of the file that was looked at
+    as_png: tuple[tuple[int, int], bool] | None = None
     hidden: bool = False  # the Show filter hides its card: showing.py
 
     @property
@@ -77,8 +91,21 @@ class ImageItem:
 
     @property
     def edited(self) -> bool:
-        """It has work of the user's in it: own values or painted areas."""
-        return bool(self.custom) or (self.shadow is not None and bool(self.shadow.strokes))
+        """It has work of the user's in it: own values, painted areas or a crop box set by hand."""
+        return bool(self.custom) or self.painted or self.box is not None
+
+    @property
+    def painted(self) -> bool:
+        """It has strokes of either brush."""
+        return any(edit is not None and edit.strokes for edit in (self.shadow, self.remove))
+
+    def drop_misfit(self) -> bool:
+        """Let the crop box go when the picture has another size than the box was made on: it would cut out something
+        else. Whether it went."""
+        if self.box is None or self.size is None or self.box.fits(self.size[::-1]):
+            return False
+        self.box, self.box_dropped = None, True
+        return True
 
     def value(self, key: str, globals_: dict[str, int]) -> int:
         return self.custom.get(key, globals_[key])
@@ -90,6 +117,30 @@ class ImageItem:
         """The shadow areas if they change anything, else None."""
         return self.shadow if self.shadow is not None and self.shadow.active else None
 
+    def remove_edit(self) -> RemoveEdit | None:
+        """The Remove strokes if they change anything, else None."""
+        return self.remove if self.remove is not None and self.remove.active else None
+
+    def shown_thumb(self) -> np.ndarray | None:
+        """Its thumbnail with the Remove strokes filled when that is there, else the original's: see fill_pending()."""
+        edit, filled = self.remove_edit(), self.filled
+        return filled[1] if edit is not None and filled is not None and filled[0] == edit else self.thumb
+
+    def fill_pending(self) -> bool:
+        """shown_thumb() still shows what the Remove strokes are to take away. The card must say so."""
+        edit, filled = self.remove_edit(), self.filled
+        return edit is not None and (filled is None or filled[0] != edit)
+
+    def fill_problem(self) -> str:
+        """Why the strokes it has now aren't filled; "" when they are, or will be soon."""
+        why = self.unfilled
+        return why[1] if self.fill_pending() and why is not None and why[0] == self.remove else ""
+
+    def not_filled(self, edit: RemoveEdit, why: BaseException) -> None:
+        """These strokes were not filled: `why` is the error, or remove's Cancelled when the user stopped it."""
+        self.unfilled = (edit, STOPPED, False) if isinstance(why, Cancelled) else (
+            edit, batch.problem_text(why), isinstance(why, NotReady))
+
 
 class _Emitter(QObject):
     done = Signal(object, object)  # (key, result or Exception)
@@ -100,6 +151,55 @@ def without_traceback(e: BaseException) -> BaseException:
     through, and with them their pictures and GPU tensors, for as long as the GUI keeps the error."""
     e.__traceback__ = e.__context__ = e.__cause__ = None
     return e
+
+
+def load_filled(item: ImageItem, edit: RemoveEdit, cancel=None, progress=None) -> np.ndarray:
+    """The picture at full size with these Remove strokes of it filled: for all that shows it. Everything that has to do
+    with one picture is read here, in one go, as what is filled is kept under the file's bytes. The thumbnail for the
+    grid is noted on the item on the way. Raises what imageio.decode() and remove.filled() raise. On a thread only."""
+    thumb = item.thumb
+    data = imageio.read(item.path)
+    img = remove.filled(data, imageio.decode(data, item.path.name), edit, cancel, progress)
+    del data
+    side = max(thumb.shape[:2]) if thumb is not None else config.THUMB_MAX_SIDE
+    small = imageio.to_8bit(imageio.shrink(img, side))
+    # One that took long must not take the place of what was filled for newer strokes, nor come from the file as it was
+    # before it was loaded again (a new thumbnail)
+    if item.remove == edit and (thumb is None or item.thumb is thumb):
+        item.filled = edit, small
+    return img
+
+
+class _FillEmitter(QObject):
+    progress = Signal(object, int, int)  # key, runs of the model done, runs in all
+    done = Signal(object, object)  # key, and (picture, QImage of it) or the exception (Cancelled too)
+
+
+def make_fill_emitter(parent: QObject | None = None) -> _FillEmitter:
+    return _FillEmitter(parent)
+
+
+class FillLoad(QRunnable):
+    """The picture at full size with its Remove strokes filled, for the editor. It reads the file itself (see
+    load_filled). `stop` is a threading.Event: set it when the result isn't wanted any more; the job then ends with
+    Cancelled after the run of the model it is in (2 to 6 seconds)."""
+
+    def __init__(self, item: ImageItem, edit: RemoveEdit, emitter: _FillEmitter, key, stop: threading.Event):
+        super().__init__()
+        self.item, self.edit, self.emitter, self.key, self.stop = item, edit, emitter, key, stop
+
+    def run(self):
+        item, edit, emitter, key, stop = self.item, self.edit, self.emitter, self.key, self.stop
+        self.item = self.emitter = self.key = None  # as in RenderThumb: PySide6 may never free this job
+        try:
+            if stop.is_set():
+                raise Cancelled()
+            img = load_filled(item, edit, stop.is_set, lambda n, total: emitter.progress.emit(key, n, total))
+            result = img, imageio.to_qimage(img)
+            del img
+        except Exception as e:  # noqa: BLE001
+            result = without_traceback(e)
+        emitter.done.emit(key, result)
 
 
 _ROWS = 256  # of a picture with transparency at a time: all at once took ten times its gray copy's memory
@@ -121,8 +221,8 @@ def _fingerprint(img: np.ndarray, thumb: np.ndarray, side: int, width: int, heig
 
 
 class ThumbLoad(QRunnable):
-    """A picture's thumbnail for the grid. Its full size and fingerprint are noted on the item on the way, before the
-    thumbnail is sent, so no file is read for them again."""
+    """A picture's thumbnail for the grid. Its full size and fingerprint, and whether it is a HEIC or AVIF with
+    transparency, are noted on the item on the way, before the thumbnail is sent, so no file is read for them again."""
 
     def __init__(self, item: ImageItem, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
         super().__init__()
@@ -133,16 +233,18 @@ class ThumbLoad(QRunnable):
         self.item = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         if item.removed:
             return
+        stamp = file_stamp(item.path)
         if item.stamp is None:  # one that is known stays: it is what the painted areas were made for
-            item.read_stamp = file_stamp(item.path)
+            item.read_stamp = stamp
         try:
             img, (height, width) = imageio.load_sized(item.path, self.side)
             result = imageio.to_8bit(imageio.shrink(img, self.side))
             item.size = width, height
             item.fingerprint = _fingerprint(img, result, self.side, width, height)
+            item.as_png = (stamp, batch.becomes_png(item.path, item.path.name, img)) if stamp else None
             del img  # not held while the signal is sent
         except Exception as e:  # noqa: BLE001 - reported on the card
-            item.size = item.fingerprint = None  # what an earlier file had
+            item.size = item.fingerprint = item.as_png = None  # what an earlier file had
             result = without_traceback(e)
         emitter.done.emit(item, result)
 
@@ -173,13 +275,14 @@ class Process(QRunnable):
     """The editor's full-size preview. Emits (QImage of the result, cache), with None for the QImage when the settings
     change nothing: the view shows the original's own picture then, instead of a second copy of it (96 MB for a
     24 MP photo, and every photo opened with the sliders at 0 made one). Pass the cache to the next Process
-    of the same picture, so moving only the color noise or detail slider skips the JPEG and shadow steps."""
+    of the same picture, so moving only the color noise or detail slider skips the JPEG and shadow steps.
+    original: img is the original. Not so when its Remove areas are filled: a QImage is always sent then."""
 
     def __init__(self, key, img: np.ndarray, settings: dict, mode: str, emitter: _Emitter,
-                 shadow: ShadowEdit | None = None, cache=None):
+                 shadow: ShadowEdit | None = None, cache=None, original: bool = True):
         super().__init__()
         self.key, self.img, self.settings, self.mode, self.emitter = key, img, settings, mode, emitter
-        self.shadow, self.cache = shadow, cache
+        self.shadow, self.cache, self.original = shadow, cache, original
 
     def run(self):
         img, emitter = self.img, self.emitter
@@ -187,7 +290,7 @@ class Process(QRunnable):
         self.img = self.cache = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         try:
             out, cache = process_cached(img, self.settings, self.mode, self.shadow, held.pop())
-            result = (None if out is img else imageio.to_qimage(out), cache)
+            result = (None if out is img and self.original else imageio.to_qimage(out), cache)
             del out, cache
         except Exception as e:  # noqa: BLE001 - the cache is gone then, and made again
             result = without_traceback(e)
@@ -240,8 +343,25 @@ def _media_in(folder: Path) -> dict[str, set[str]]:
     return found
 
 
-def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP) -> list[Path]:
-    """Same file names in out_dir, with the extension `file_types` asks for; never overwrite any picture in the
+def source_keys(items: list[ImageItem], others, folders: dict) -> tuple[set[str], set[str]]:
+    """(the keys of every picture in `items` and `others`, those of the ones that aren't there now without their
+    extension), for output_paths(), which says what `others` are."""
+    sources = {path_key(it.path, folders) for it in items}
+    gone = set()
+    for o in others:
+        if isinstance(o, ImageItem) and o.absent:
+            keys = {o.key or plain_key(o.path), plain_key(o.path)}
+            sources |= keys
+            gone |= {os.path.splitext(k)[0].lower() for k in keys}
+        else:
+            sources.add(path_key(o.path if isinstance(o, ImageItem) else Path(o), folders))
+    return sources, gone
+
+
+def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP,
+                 as_png=()) -> list[Path]:
+    """Same file names in out_dir, with the extension `file_types` asks for, or .png for those of `as_png` (the HEIC and
+    AVIF pictures with transparency, also ones named .jpg: see naming.py); never overwrite any picture in the
     batch or in `others` (the rest of the list: paths, or ImageItems).
 
     An ImageItem in `others` whose file isn't there now may come back, so its name is kept free as if it were. Its disk
@@ -254,20 +374,12 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: s
     must not put Y's result over X's original - also when only Y/a.jpg is being saved. Links count as the
     file they point to, both in the list and in out_dir."""
     folders: dict = {}
-    sources = {path_key(it.path, folders) for it in items}
-    gone = set()  # where the pictures that aren't there now were, without the extension
-    for o in others:
-        if isinstance(o, ImageItem) and o.absent:
-            keys = {o.key or plain_key(o.path), plain_key(o.path)}
-            sources |= keys
-            gone |= {os.path.splitext(k)[0].lower() for k in keys}
-        else:
-            sources.add(path_key(o.path if isinstance(o, ImageItem) else Path(o), folders))
+    sources, gone = source_keys(items, others, folders)
     there = _media_in(out_dir)
     used: set[str] = set()
     paths = []
     for it in items:
-        stem, ext = it.path.stem, batch.output_ext(it.path.suffix, file_types)
+        stem, ext = it.path.stem, ".png" if it in as_png else batch.output_ext(it.path.suffix, file_types)
         new, n = stem, 1
         while new.lower() in used or there.get(new.lower(), set()) - {f"{new}{ext}".lower()} \
                 or (key := path_key(dest := out_dir / f"{new}{ext}", folders)) in sources \
@@ -307,9 +419,10 @@ def plan_captions(items: list[ImageItem], dests: list[Path], out_dir: Path, othe
     return batch.Captions(copy, differ, without)
 
 
-def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, dst: Path | None = None):
+def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, dst: Path | None = None,
+               removed: RemoveEdit | None = None):
     """batch.plan_save with this module's render_mask (the tests look at what it draws)."""
-    return batch.plan_save(data, name, settings, shadow, render_mask, dst)
+    return batch.plan_save(data, name, settings, shadow, render_mask, dst, removed)
 
 
 class SaveAll(QThread):
@@ -322,6 +435,10 @@ class SaveAll(QThread):
         self.jobs = jobs  # (source, destination, settings, shadow areas)
         self.mode = mode
         self.captions = captions or batch.Captions()
+        # The destinations chosen for a picture that becomes a PNG for its transparency: one for which that isn't so any
+        # more isn't written. None: not checked.
+        self.as_png: set[Path] | None = None
+        self.removed: dict[Path, RemoveEdit] = {}  # destination -> what is painted on its picture with the Remove brush
         self._cancel = False
 
     def cancel(self):
@@ -350,7 +467,7 @@ class SaveAll(QThread):
                 # Read once for the decoding, the checks and the copy; passed straight in, so save_one can let the
                 # bytes go when it is done with them.
                 batch.save_one(imageio.read(src), src.name, dst, settings, shadow, self.mode, lambda: self._cancel,
-                               _plan_save)
+                               _plan_save, None if self.as_png is None else dst in self.as_png, self.removed.get(dst))
                 ok = True
             except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 return

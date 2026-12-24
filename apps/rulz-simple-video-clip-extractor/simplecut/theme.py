@@ -210,6 +210,11 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-background-color: {RED}; selection-color: #ffffff;
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border: 2px solid {RED}; padding: 3px 7px; }}
+QPlainTextEdit {{
+    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px 8px;
+    selection-background-color: {RED}; selection-color: #ffffff;
+}}
+QPlainTextEdit:focus {{ border: 2px solid {RED}; padding: 3px 7px; }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
     color: {DIS_TEXT}; background: {DIS_INPUT_BG}; border-color: {DIS_BORDER};
 }}

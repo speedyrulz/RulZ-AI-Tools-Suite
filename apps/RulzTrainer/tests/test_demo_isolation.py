@@ -536,6 +536,9 @@ def test_test_loras_routes_stay_inside_the_demo_folder(tmp_path, monkeypatch, no
     assert (demo / "output" / "_tests" / t["running"] / "STOP").is_file()
     call("POST", f"/tests/4242/{t['instance']}/stop", {"confirm": True}, ok=(409,))
     call("GET", f"/tests/pc/{t['done']}/file/grid")
+    # the strength of a pick, remembered for the info card in DIR/output/_tests/picks.json
+    assert call("POST", f"/tests/pc/{t['done']}/pick/c1", {"strength": 1.0}).json()["remembered"] is True
+    assert (demo / "output" / "_tests" / "picks.json").is_file()
     # Pick: the instance file copied into DIR/fleet by the demo's copy, then served and offered to ComfyUI
     job = call("POST", f"/tests/4242/{t['instance']}/pick/c1/download", {"confirm": True}).json()
     for _ in range(200):

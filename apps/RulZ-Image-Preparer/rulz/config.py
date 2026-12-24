@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.15.0"
+APP_VERSION = "0.19.0"
 
 
 def _switched_on(name: str) -> bool:

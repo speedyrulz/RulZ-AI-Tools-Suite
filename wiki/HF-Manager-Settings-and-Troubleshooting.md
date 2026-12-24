@@ -38,6 +38,9 @@ Once saved, the token itself is never shown again: the box shows `Saved: hf_...a
 | Listen on | Who can reach the app. An address set in the settings file is shown too (since 1.15.6). Click **Save**; applies the next time you start the app |
 
 - The app version and the settings file's location are below the Server settings.
+- **Upload token for vast.ai** (optional, since 1.17.0): a second token that goes to the instance when you
+  [save files from it](HF-Manager-Sending-to-vast.ai#save-files-from-the-instance), in place of your normal one. Make a
+  *fine-grained* token on huggingface.co that can write only to the place you save to.
 - The vast.ai API key, your ssh key file and the attached instance are not here but on the **vast.ai** page (see
   [Sending to vast.ai](HF-Manager-Sending-to-vast.ai)). They are saved in the same settings file.
 

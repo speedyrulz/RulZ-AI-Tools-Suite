@@ -12,6 +12,8 @@
 The AI parts are **not** installed at this point. You only need them for **Best quality (AI)** mode and
 [Auto crop](Image-Preparer-Auto-Crop), and the app offers to set them up the first time you use them (see
 [below](#setting-up-best-quality-ai-mode), and [Auto crop's setup](Image-Preparer-Auto-Crop#setting-it-up)).
+The [Remove brush](Image-Preparer-Remove-Brush) has a small setup of its own, which needs no graphics card
+([what it downloads](Image-Preparer-Remove-Brush#setting-it-up)).
 
 <details>
 <summary>What Install does, updates and where it goes</summary>
@@ -22,7 +24,8 @@ The AI parts are **not** installed at this point. You only need them for **Best 
 - downloads the app,
 - makes a private Python environment for it (a `.venv` folder inside the app's folder), so it doesn't
   interfere with anything else on your PC,
-- installs the parts the app needs (PySide6, OpenCV and NumPy: about 200 MB to download, about 500 MB on disk).
+- installs the parts the app needs (PySide6, OpenCV, NumPy, Pillow and pillow-heif: about 200 MB to download,
+  about 500 MB on disk).
 
 **Updates** show up as an **Update** button on the app's card. The AI parts you set up are kept.
 
@@ -45,7 +48,8 @@ For people comfortable with a command prompt. You need Python 3.10 or newer.
    [apps/RulZ-Image-Preparer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Preparer)
    in the main repository.)
 2. Double-click **`Launch RulZ Image Preparer.bat`**. The first time, it makes the `.venv` folder and installs the
-   parts the app needs, then starts the app. After that it starts straight away.
+   parts the app needs, then starts the app. After that it starts straight away, unless a part is missing (as after
+   an update of the files): then it installs that first.
 
 Or do the same by hand, in the app's folder:
 
@@ -76,6 +80,12 @@ For [Auto crop](Image-Preparer-Auto-Crop), these two, in this order:
 .venv\Scripts\python -m pip install -r requirements-crop.txt
 ```
 
+For the [Remove brush](Image-Preparer-Remove-Brush):
+
+```bash
+.venv\Scripts\python -m pip install -r requirements-remove.txt
+```
+
 </details>
 
 ## First run
@@ -83,13 +93,14 @@ For [Auto crop](Image-Preparer-Auto-Crop), these two, in this order:
 1. Click **Add images** and pick some pictures, or **drag pictures or whole folders** onto the window. Folders are
    searched all the way down, including subfolders.
 2. Move the three sliders at the top. The thumbnails update as you go (they only show color noise removal and
-   painted shadow areas; see
-   [why](Image-Preparer-Comparing-and-Saving#thumbnails-only-show-color-noise-and-shadows)).
+   painted areas; see
+   [why](Image-Preparer-Comparing-and-Saving#thumbnails-only-show-color-noise-and-painted-areas)).
 3. Click a picture to see it full size, before and after.
 4. Click **Save all…** and pick a folder.
 
 On the very first start, all three sliders are at 0, so nothing is changed until you choose a setting. After that
-the app remembers your slider values. It also keeps the list of pictures, with their own values and painted areas
+the app remembers your slider values. It also keeps the list of pictures, with their own values, painted areas and
+crop boxes
 (see [The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)).
 
 ## Setting up Best quality (AI) mode

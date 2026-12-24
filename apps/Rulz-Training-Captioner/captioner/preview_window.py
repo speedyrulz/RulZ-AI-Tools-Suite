@@ -6,16 +6,16 @@ import os
 import threading
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QImageReader, QPainter, QPen, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-                               QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSplitter, QTextEdit, QVBoxLayout, QWidget)
 
-from . import backend, video
+from . import backend, check, theme, video, vision_check
 from .config import DEFAULT_SETTINGS
 from .model import PathRole
 
 HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, when the caption box is not "
-        "selected.  Ctrl+Enter: save and go to the next image.  Tab: switch between the image and the caption "
+        "selected.  Ctrl+Enter: save and go to the next image.  Ctrl+Shift+Enter: mark as checked and go to the next.  Tab: switch between the image and the caption "
         "box.  Esc: close.\nMouse wheel: zoom.  Drag: move.  Double-click: fit or 100%.  Ctrl+0: fit.")
 
 
@@ -23,6 +23,7 @@ class _FrameSignals(QObject):
     done = Signal(str, object, str, int)  # clip path, [QImage] (or None), error text, request number
 
 
+NOTES_HEIGHT = 190  # of what is said about a caption, under it; more than that scrolls
 AHEAD_PIXELS = 50_000_000  # a bigger picture is not read ahead: 200 MB for one that may never be shown
 
 
@@ -331,6 +332,57 @@ class ImageView(QWidget):
         self.update()
 
 
+def _units(text):
+    """The length of `text` as Qt counts it."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def vision_list(finding):
+    """All that a vision_check.Finding calls wrong, for the preview."""
+    return ("the model thinks this doesn't match the image (it can be wrong):\n"
+            + "\n".join(f"    – {check.detail(*entry)}" for entry in finding.wrong))
+
+
+class NotesArea(QScrollArea):
+    """What is said about the caption, under it: as high as its text, up to NOTES_HEIGHT; a longer one scrolls, so it
+    never pushes the caption box or the buttons out of the window."""
+
+    def __init__(self, *labels):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)  # the keys go to the image and the caption box
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setObjectName("notes")
+        self.body = QWidget()
+        self.body.setObjectName("notesBody")
+        self.setStyleSheet("QScrollArea#notes, QWidget#notesBody { background: transparent; }")
+        self.labels = labels
+        lay = QVBoxLayout(self.body)
+        lay.setContentsMargins(0, 0, 4, 0)
+        for label in labels:
+            lay.addWidget(label)
+        self.setWidget(self.body)
+
+    def fit(self):
+        """After the text changed (or the width, or the font)."""
+        self.setVisible(any(not label.isHidden() for label in self.labels))
+        self.body.layout().invalidate()
+        # at the full width, scroll bar or not: when it fits in there is no bar, and when it doesn't the height is fixed
+        self.setFixedHeight(min(NOTES_HEIGHT, max(1, self.body.layout().totalHeightForWidth(max(60, self.width())))))
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            QTimer.singleShot(0, self, self.fit)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if e.size().width() != e.oldSize().width():
+            QTimer.singleShot(0, self, self.fit)
+
+
 class PreviewWindow(QDialog):
     """Steps through `proxy` (the grid's filtered, sorted view of `model`) in the order the grid shows."""
 
@@ -382,10 +434,23 @@ class PreviewWindow(QDialog):
         self.tokens.setVisible(False)
         if token_hint is not None:
             self.edit.textChanged.connect(self._typed)
+        self.marked = QLabel()  # "Marked as checked", or why it could not be
+        self.marked.setObjectName("hint")
+        self.marked.setTextFormat(Qt.PlainText)
+        self.marked.setWordWrap(True)
+        self.marked.setVisible(False)
         self.issues = QLabel()
         self.issues.setTextFormat(Qt.PlainText)
         self.issues.setWordWrap(True)
         self.issues.setVisible(False)
+        self.found = QLabel()  # what the image check says besides that: what is left out, or that nothing was found
+        self.found.setObjectName("hint")
+        self.found.setTextFormat(Qt.PlainText)
+        self.found.setWordWrap(True)
+        self.found.setVisible(False)
+        self.notes = NotesArea(self.issues, self.found)
+        self.notes.setVisible(False)
+        self.edit.textChanged.connect(self._mark_words)
         self.error = QLabel()
         self.error.setTextFormat(Qt.PlainText)
         self.error.setWordWrap(True)
@@ -396,8 +461,11 @@ class PreviewWindow(QDialog):
 
         self.prev_btn = QPushButton("Previous")
         self.next_btn = QPushButton("Next")
+        self.check_btn = QPushButton("Checked, next")
+        self.check_btn.setToolTip("Mark as checked and go to the next image (Ctrl+Shift+Enter)")
+        self.check_btn.clicked.connect(self.check_and_next)
         close = QPushButton("Close")
-        for b in (self.prev_btn, self.next_btn, close):
+        for b in (self.prev_btn, self.next_btn, self.check_btn, close):
             b.setAutoDefault(False)
             b.setDefault(False)
             b.setFocusPolicy(Qt.NoFocus)  # arrow keys must reach the dialog, not move focus between buttons
@@ -416,13 +484,15 @@ class PreviewWindow(QDialog):
         sl.addWidget(section)
         sl.addWidget(self.edit, 1)
         sl.addWidget(self.tokens)
-        sl.addWidget(self.issues)
+        sl.addWidget(self.marked)
+        sl.addWidget(self.notes)
         sl.addWidget(self.error)
         sl.addWidget(hint)
         row = QHBoxLayout()
         row.addWidget(self.prev_btn)
         row.addWidget(self.next_btn)
         row.addStretch(1)
+        row.addWidget(self.check_btn)
         row.addWidget(close)
         sl.addLayout(row)
 
@@ -452,17 +522,20 @@ class PreviewWindow(QDialog):
         head.addStretch(1)
         self.head_prev = QPushButton("Previous")
         self.head_next = QPushButton("Next")
+        self.head_check = QPushButton("Checked, next")
+        self.head_check.setToolTip(self.check_btn.toolTip())
         self.head_save_next = QPushButton("Save and next")
         self.head_save_next.setObjectName("primary")
         self.head_save_next.setToolTip("Ctrl+Enter")
         self.head_prev.setToolTip("Page Up")
         self.head_next.setToolTip("Page Down")
-        for b in (self.head_prev, self.head_next, self.head_save_next):
+        for b in (self.head_prev, self.head_next, self.head_check, self.head_save_next):
             b.setAutoDefault(False)
             b.setFocusPolicy(Qt.NoFocus)  # the keys keep working on the image and the caption box
             head.addWidget(b)
         self.head_prev.clicked.connect(lambda: self.step(-1))
         self.head_next.clicked.connect(lambda: self.step(1))
+        self.head_check.clicked.connect(self.check_and_next)
         self.head_save_next.clicked.connect(self.save_and_next)
         self.head.setVisible(False)
         self.head.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -521,6 +594,8 @@ class PreviewWindow(QDialog):
         self.head_prev.setEnabled(row > 0)
         self.head_next.setEnabled(0 <= row < n - 1)
         self.head_save_next.setEnabled(row >= 0)
+        self.head_check.setEnabled(row >= 0)
+        self.check_btn.setEnabled(row >= 0)
         src = self._model_row()
         issues = self.model.items[src].get("issues") if src is not None else None
         self.head_badge.setVisible(bool(issues) and not self.head.isHidden())
@@ -532,6 +607,7 @@ class PreviewWindow(QDialog):
         self.name.setVisible(not new)  # the header shows the file name
         self.prev_btn.setVisible(not new)
         self.next_btn.setVisible(not new)
+        self.check_btn.setVisible(not new)
         if self.path is not None:
             self._title()
 
@@ -548,6 +624,7 @@ class PreviewWindow(QDialog):
         self.name.setText(f"<b>{html.escape(os.path.basename(path))}</b>")
         self.folder.setText(os.path.dirname(path))
         self.error.setVisible(False)
+        self.marked.setVisible(False)  # a message about the image before
         self._load_image(path)
         self._load_text()
         self.refresh_token_hint()  # at once: the line of the image before must not stay
@@ -673,16 +750,46 @@ class PreviewWindow(QDialog):
         if row is None:
             return
         it = self.model.items[row]
-        notes = [m for _, m in it.get("issues", ())]
+        # every detail the model doubts, one a line: the short message names a few
+        notes = [vision_list(it["vision"]) if code == "vision" and it.get("vision") else m
+                 for code, m in it.get("issues", ())]
         self.issues.setText("\n".join(f"• {m}" for m in notes))
         self.issues.setStyleSheet(f"color: {self._warn_colour()};")
         self.issues.setVisible(bool(notes))
+        found = self.model.vision_notes(row)
+        self.found.setText("\n".join(found))
+        self.found.setVisible(bool(found))
+        self.notes.fit()
+        self._mark_words()
+        self.marked.setText("Marked as checked")
+        self.marked.setVisible(self.model.checked(row))
         if keep_typed and self.edit.document().isModified():
             return
         if self.edit.toPlainText() != it["caption"] or self.edit.document().isModified():
             self.edit.setPlainText(it["caption"])
             self.edit.moveCursor(QTextCursor.End)
         self.edit.document().setModified(False)
+
+    def _mark_words(self):
+        """Underline the words of the caption the model doubts, while they are a problem that is shown. Those still there
+        stay underlined while the caption is being corrected."""
+        row, marks = self._model_row(), []
+        it = self.model.items[row] if row is not None else {}
+        if it.get("vision") and any(code == "vision" for code, _ in it.get("issues", ())):
+            form = QTextCharFormat()
+            form.setUnderlineStyle(QTextCharFormat.WaveUnderline)
+            form.setUnderlineColor(QColor(theme.colors()["ACCENT_TEXT"]))
+            text = self.edit.toPlainText()
+            for words, _why in it["vision"].wrong:
+                for start, end in vision_check.places(words, text):
+                    sel = QTextEdit.ExtraSelection()
+                    sel.format = form
+                    sel.cursor = QTextCursor(self.edit.document())
+                    sel.cursor.setPosition(_units(text[:start]))  # Qt counts an emoji as two
+                    sel.cursor.setPosition(_units(text[:end]), QTextCursor.KeepAnchor)
+                    marks.append(sel)
+        if marks or self.edit.extraSelections():
+            self.edit.setExtraSelections(marks)
 
     def _data_changed(self, top, bottom, roles=()):
         if self.path is None:
@@ -770,6 +877,38 @@ class PreviewWindow(QDialog):
         if self.save_typed():
             self.step(1)
 
+    def _enter(self, e):
+        """Ctrl+Enter, or with Shift: a key held down must not mark image after image nobody looked at."""
+        if not e.modifiers() & Qt.ShiftModifier:
+            self.save_and_next()
+        elif not e.isAutoRepeat():
+            self.check_and_next()
+
+    def check_and_next(self):
+        """Save what was typed, mark the caption as checked and show the next image. Nothing is marked when the
+        save fails."""
+        here = self._proxy_row()
+        # found before the save and the mark: either can take this image out of what the grid shows
+        target = self._path_at(here + 1) if 0 <= here < self.proxy.rowCount() - 1 else None
+        if not self.save_typed():
+            return
+        row = self._model_row()
+        if row is None:
+            return
+        if not self.model.mark_checked([row]):
+            self.marked.setText("Not marked: there is no caption yet." if not self.model.items[row]["caption"].strip()
+                                else "Not marked: text typed for this image is not saved.")
+            self.marked.setVisible(True)
+            return
+        src = self.model.index_of.get(target)
+        there = self.proxy.mapFromSource(self.model.index(src)) if src is not None else None
+        if there is not None and there.isValid():
+            self.last_row = there.row()
+            self._direction = 1
+            self._show(target)
+        else:
+            self._sync()  # the last one: stays, or moves to what is left
+
     def _sync(self):
         """The list changed: keep showing the image if it is still there, else move to the nearest one."""
         if self.path is None:
@@ -795,7 +934,7 @@ class PreviewWindow(QDialog):
                 self.step(1 if k == Qt.Key_PageDown else -1)
                 return True
             if k in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ControlModifier:
-                self.save_and_next()
+                self._enter(ev)
                 return True
         return super().eventFilter(obj, ev)
 
@@ -803,7 +942,7 @@ class PreviewWindow(QDialog):
         k = e.key()
         ctrl = bool(e.modifiers() & Qt.ControlModifier)
         if k in (Qt.Key_Return, Qt.Key_Enter) and ctrl:
-            self.save_and_next()
+            self._enter(e)
         elif k in (Qt.Key_PageDown, Qt.Key_Right):
             self.step(1)
         elif k in (Qt.Key_PageUp, Qt.Key_Left):

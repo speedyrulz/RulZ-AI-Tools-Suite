@@ -18,8 +18,9 @@ from typing import Any
 
 from nicegui import run, ui
 
+from .. import keep
 from ..runlock import is_held
-from . import presets, queue_view, state
+from . import presets, queue_view, start_view, state
 from .export_page import (EFFECT_TOO_SMALL, best_export_error, best_note, check_lines, checkpoint_marks,
                           checkpoint_rows, export_tags, export_title, pin_and_say, pins_state)
 from .frame import STATUS, StatusBadge, choose, confirm, frame, notify_error, notify_ok, open_folder
@@ -287,8 +288,9 @@ def probe_steps_on_disk(job_dir: str | Path | None) -> list[int]:
     return sorted(steps)
 
 
-def _format_step_list(steps: list[int]) -> str:
-    return ", ".join("base (step 0)" if s == 0 else f"step {s}" for s in steps)
+def _format_step_list(steps: list[int], start: dict | None = None) -> str:
+    """`start`: status.json `start` of a continued run, whose step 0 is the earlier run's adapter."""
+    return ", ".join(start_view.zero_label(start) if s == 0 else f"step {s}" for s in steps)
 
 
 def _num(v: Any) -> float | None:
@@ -364,14 +366,17 @@ def preference_extra(status: dict | None) -> list[str]:
         left_out = info.get("trained_left_out")
         if isinstance(left_out, int) and left_out:
             text += f"; {left_out} trained-on pairs left out"
+            if st.get("start"):
+                text += " (trained by this run or an earlier one)"
         lines.append(text)
     if (st.get("gpus") or {}).get("mode") == "train_helper" and (rows or isinstance(info, dict)):
         lines.append("The helper scores the pairs at checkpoints only.")
     return lines
 
 
-def preference_chart_options(points: list, base_pct: float | None, palette: dict[str, str]) -> dict:
-    """Preference accuracy chart (% over step) with the base model's accuracy as a dashed reference line."""
+def preference_chart_options(points: list, base_pct: float | None, palette: dict[str, str],
+                             zero: str = "Base") -> dict:
+    """Preference accuracy chart (% over step) with step 0's accuracy as a dashed reference line, named `zero`."""
     series_item: dict[str, Any] = {
         "type": "line", "showSymbol": True, "data": points,
         "lineStyle": {"width": 1.5, "color": palette["accent"]},
@@ -381,7 +386,7 @@ def preference_chart_options(points: list, base_pct: float | None, palette: dict
         series_item["markLine"] = {
             "silent": True, "symbol": "none",
             "lineStyle": {"type": "dashed", "color": palette["muted"], "width": 1.5},
-            "label": {"formatter": f"Base {base_pct:.1f}%", "color": palette["muted"]},
+            "label": {"formatter": f"{zero} {base_pct:.1f}%", "color": palette["muted"]},
             "data": [{"yAxis": round(base_pct, 2)}],
         }
     y_axis = {"type": "value", "min": 0, "max": 100, **_axis(palette)}
@@ -397,9 +402,10 @@ def preference_chart_options(points: list, base_pct: float | None, palette: dict
     }
 
 
-def helper_view(helper: dict | None) -> dict[str, Any]:
+def helper_view(helper: dict | None, start: dict | None = None) -> dict[str, Any]:
     """The helper's account in words: `{line, tone, icon, error, errors, skipped, result, seconds}` (any may be None).
-    A process that has gone while helper.json still says it works is shown as ended, not as busy."""
+    A process that has gone while helper.json still says it works is shown as ended, not as busy. `start` as in
+    _format_step_list."""
     h = helper if isinstance(helper, dict) else {}
     out: dict[str, Any] = {"line": None, "tone": "info", "icon": "info", "error": None, "errors": [], "skipped": None,
                            "result": None, "seconds": None}
@@ -413,7 +419,7 @@ def helper_view(helper: dict | None) -> dict[str, Any]:
     bits = []
     cur = h.get("current") if isinstance(h.get("current"), dict) else None
     if cur and state == "evaluating" and isinstance(cur.get("step"), int):
-        bits.append("base (step 0)" if cur["step"] == 0 else f"step {cur['step']}")
+        bits.append(_format_step_list([cur["step"]], start))
         if cur.get("what"):
             bits.append(str(cur["what"]))
     dev = h.get("device")
@@ -424,7 +430,7 @@ def helper_view(helper: dict | None) -> dict[str, Any]:
     skipped = [r for r in (h.get("skipped") or []) if isinstance(r, dict) and isinstance(r.get("step"), int)]
     if skipped:
         why = sorted({str(r["why"]) for r in skipped if r.get("why")})
-        out["skipped"] = "Skipped checkpoints: " + _format_step_list(sorted(r["step"] for r in skipped)) + (
+        out["skipped"] = "Skipped checkpoints: " + _format_step_list(sorted(r["step"] for r in skipped), start) + (
             f" ({'; '.join(why)})" if len(why) == 1 else "")
     out["result"] = HELPER_RESULT.get(str(h.get("result") or ""))
     secs = _num(h.get("evaluating_seconds"))
@@ -461,7 +467,8 @@ def probe_progress_summary(status: dict | None, helper: dict | None,
     if seconds is not None and seconds >= 0:
         time_text = f"{seconds:.1f} s" if seconds < 60 else fmt_eta(seconds)
     refused = probes.get("refused") if isinstance(probes.get("refused"), int) else hprobes.get("refused")
-    hv = helper_view(helper)
+    start = (status or {}).get("start")
+    hv = helper_view(helper, start)
     info = (status or {}).get("probe_info")
     info = info if isinstance(info, dict) else {}
     notes_out: list[str] = []
@@ -473,7 +480,7 @@ def probe_progress_summary(status: dict | None, helper: dict | None,
         notes_out.append("Probes refused: " + ", ".join(f"{n} {why}" for why, n in info["refused"].items()))
     return {
         "done_steps": done_steps,
-        "done_text": _format_step_list(done_steps) if done_steps else "None yet",
+        "done_text": _format_step_list(done_steps, start) if done_steps else "None yet",
         "count": count if isinstance(count, int) else None,
         "seconds": seconds,
         "time_text": time_text,
@@ -503,7 +510,7 @@ def error_messages(status: dict | None, last_exit: dict | None, log_text: str = 
     out: list[str] = []
     st = status or {}
     if st.get("error"):
-        out.append(("The run failed: " if st.get("state") == "failed" else "Error: ") + str(st["error"]))
+        out.append(("The run failed: " if st.get("state") == "failed" else "Error: ") + start_view.plain(st["error"]))
     if st.get("export_error"):
         out.append(f"The export did not finish: {st['export_error']}. The PEFT folder is still valid; use the Export "
                    "page to try again.")
@@ -521,7 +528,8 @@ def error_messages(status: dict | None, last_exit: dict | None, log_text: str = 
         marks = [i for i, ln in enumerate(lines) if ln.startswith("--- ")]  # a resume starts a new section
         tail = [ln for ln in lines[(marks[-1] + 1 if marks else 0):] if ln.strip()][-4:]
         what = "The resume" if last_exit.get("mode") == "resume" else "The trainer"
-        out.append(f"{what} ended with exit code {last_exit['exit_code']}." + ("\n" + "\n".join(tail) if tail else ""))
+        said = "\n" + start_view.plain("\n".join(tail)) if tail else ""  # (a refused start: only the log says why)
+        out.append(f"{what} ended with exit code {last_exit['exit_code']}." + said)
     return out
 
 
@@ -612,6 +620,8 @@ def build() -> None:
                     resume_btn = button("Resume", icon="play_arrow", kind="primary")
                     folder_btn = button("Open run folder", icon="folder_open")
                     reuse_btn = button("Use these settings", icon="content_copy").mark("use-shown-run")
+                    continue_btn = button("Continue from this run", icon="forward").mark("continue-shown-run")
+                start_box = ui.column().classes("w-full gap-0").mark("run-start")
                 stop_hint = ui.label("Stop asks the trainer to finish the step, save a checkpoint, export and end. "
                                      "It can be resumed.").classes("rz-hint")
 
@@ -664,8 +674,8 @@ def build() -> None:
                 chart.update()
                 ho_chart.options.update(chart_options(ho_chart.options["series"][0]["data"], look.palette, symbols=True))
                 ho_chart.update()
-                pref_chart.options.update(
-                    preference_chart_options(view["pref_points"], view["pref_base"], look.palette))
+                pref_chart.options.update(preference_chart_options(view["pref_points"], view["pref_base"],
+                                                                   look.palette, view.get("pref_zero", "Base")))
                 pref_chart.update()
 
             look.on_change(repaint)
@@ -689,11 +699,13 @@ def build() -> None:
             st.monitor_job = path
             tick()
 
-        def use_settings(path: str | Path) -> None:
+        def use_settings(path: str | Path, *, continue_from: bool = False) -> None:
+            """The Train page with that run's settings; `continue_from`: a new run that starts from its adapter."""
             try:
                 st.loaded_notes = presets.use_run(st.form, path, st.output_root(), cwd=st.jobs.cwd,
                                                   llama_cpp_dir=st.settings.effective_llama_cpp_dir(),
-                                                  reserved=st.queue.reserved_names(st.output_root()))
+                                                  reserved=st.queue.reserved_names(st.output_root()),
+                                                  continue_from=continue_from)
             except presets.LoadError as e:
                 notify_error(f"The settings were not loaded. {e}")
                 return
@@ -782,6 +794,8 @@ def build() -> None:
         resume_btn.on_click(do_resume)
         folder_btn.on_click(do_folder)
         reuse_btn.on_click(lambda: use_settings(view["dir"]) if view["dir"] is not None else None)
+        continue_btn.on_click(lambda: use_settings(view["dir"], continue_from=True) if view["dir"] is not None
+                              else None)
 
         def path_row(box, label: str, job_dir: Path, rel: str | Path, *, absolute: bool = False) -> None:
             """A line "label: path" with an Open folder button, when the path is safe and inside the run folder."""
@@ -866,19 +880,26 @@ def build() -> None:
                     if not runs:
                         ui.label("No runs in the output folder yet.").classes("rz-hint")
                     for r in runs:
-                        with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                            ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
-                            cells = run_rows[r["path"]] = {"state": None, "tone": ""}
-                            with ui.row().classes("rz-status items-center gap-1 no-wrap w-40") as cells["box"]:
-                                pass
-                            cells["step"] = ui.label("").classes("text-sm rz-num w-32")
-                            cells["when"] = ui.label("").classes("text-sm rulz-muted w-40")
-                            ui.space()
-                            button("Use these settings", icon="content_copy",
-                                   on_click=lambda _e=None, p=r["path"]: use_settings(p)) \
-                                .props("no-wrap").classes("shrink-0").mark(f"use-{r['name']}")
-                            button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p)) \
-                                .props("no-wrap").classes("shrink-0")
+                        with ui.row().classes("w-full items-center gap-3"):
+                            # in a narrow window the buttons take their own line instead of squeezing the name away
+                            with ui.row().classes("items-center gap-3 no-wrap min-w-0").style("flex: 1 1 260px"):
+                                ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
+                                cells = run_rows[r["path"]] = {"state": None, "tone": ""}
+                                with ui.row().classes("rz-status items-center gap-1 no-wrap w-40") as cells["box"]:
+                                    pass
+                                cells["step"] = ui.label("").classes("text-sm rz-num w-32")
+                                cells["when"] = ui.label("").classes("text-sm rulz-muted w-40")
+                            with ui.row().classes("items-center gap-3 ml-auto"):
+                                button("Use these settings", icon="content_copy",
+                                       on_click=lambda _e=None, p=r["path"]: use_settings(p)) \
+                                    .props("no-wrap").classes("shrink-0").mark(f"use-{r['name']}")
+                                cells["continue"] = button(
+                                    "Continue from this run", icon="forward",
+                                    on_click=lambda _e=None, p=r["path"]: use_settings(p, continue_from=True)) \
+                                    .props("no-wrap").classes("shrink-0").mark(f"continue-{r['name']}")
+                                button("Open", icon="open_in_new",
+                                       on_click=lambda _e=None, p=r["path"]: open_run(p)) \
+                                    .props("no-wrap").classes("shrink-0")
             for r in runs:
                 path = Path(r["path"])
                 is_active = running_dir == path
@@ -896,6 +917,9 @@ def build() -> None:
                     cells.update(state=value, tone=tone)
                 cells["step"].set_text(f"step {r['step']} of {r['steps']}")
                 cells["when"].set_text(fmt_when(r["updated"]))
+                if cells.get("at") != (r["step"], r["updated"]):  # a checkpoint comes with a new status
+                    cells["at"] = (r["step"], r["updated"])
+                    cells["continue"].set_enabled(start_view.can_continue(path))
 
         def tick() -> None:
             refresh_queue()
@@ -927,6 +951,14 @@ def build() -> None:
             resume_btn.set_visibility(can_resume(shown, running_job, job_dir))
             resume_btn.set_enabled(not running_job)
             folder_btn.set_visibility(Path(job_dir).is_dir())
+            continue_btn.set_enabled(start_view.can_continue(job_dir))
+            about = tuple(start_view.about(status))
+            if view.get("about_key") != about:
+                view["about_key"] = about
+                start_box.clear()
+                with start_box:
+                    for line in about:
+                        ui.label(line).classes("text-sm")
             st_ = status or {}
             step_label.set_text(progress_text(status))
             bar.set_value(progress_fraction(status))
@@ -994,7 +1026,8 @@ def build() -> None:
             paused = _num(st_.get("eval_seconds"))
             has_eval = bool(pref_pts or probe_info or problems or pref_lines)
             eval_card.set_visibility(has_eval)
-            pref_key = (repr(pref_pts), pref_base, tuple(pref_lines))
+            zero = "Start" if st_.get("start") else "Base"  # the adapter the run started from, or the base model
+            pref_key = (repr(pref_pts), pref_base, tuple(pref_lines), zero)
             if view["pref_key"] != pref_key:
                 view["pref_key"] = pref_key
                 view["pref_points"] = pref_pts
@@ -1007,13 +1040,15 @@ def build() -> None:
                 if pref_pts and pref_latest is not None:
                     bits = [f"Preference accuracy: {pref_latest['accuracy_pct']:.1f}% (step {pref_latest['step']})"]
                     if pref_base is not None and pref_latest["step"] != 0:
-                        bits.append(f"base {pref_base:.1f}%")
+                        bits.append(f"at step 0 {pref_base:.1f}% ({keep.zero_name(st_)})" if st_.get("start") else
+                                    f"base {pref_base:.1f}%")
                     if pref_latest.get("margin") is not None:
                         bits.append(f"margin {pref_latest['margin']:.3f}")
                     if pref_latest.get("n") is not None:
                         bits.append(f"{pref_latest['n']} pairs")
                     pref_summary_label.set_text(", ".join(bits))
-                    pref_chart.options.update(preference_chart_options(pref_pts, pref_base, look.palette))
+                    view["pref_zero"] = zero
+                    pref_chart.options.update(preference_chart_options(pref_pts, pref_base, look.palette, zero))
                     pref_chart.update()
                 pref_summary_label.set_visibility(bool(pref_pts))
                 pref_chart.set_visibility(bool(pref_pts))

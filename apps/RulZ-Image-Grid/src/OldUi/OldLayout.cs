@@ -48,7 +48,7 @@ namespace RulZImageGrid
             left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
             arrangeButton = Ui.Button("Arrange ▾", (s, e) => W.ShowArrangeMenu(arrangeButton));
             arrangeButton.MinWidth = 0;
-            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, or sort by file name";
+            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, line up by the names, write the generation settings under the images, or sort";
             AutomationProperties.SetName(arrangeButton, "Arrange");
             left.Children.Add(arrangeButton);
             gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
@@ -164,6 +164,19 @@ namespace RulZImageGrid
             p.Children.Add(Ui.Row("Background", W.bgCombo));
             p.Children.Add(Ui.Row("Text color", W.textColorCombo));
             p.Children.Add(W.upscaleCheck);
+            p.Children.Add(Ui.Row("Row height", W.rowHeightCombo));
+            AutomationProperties.SetName(W.rowHeightCombo, "Row height");
+            W.rowHeightCombo.ToolTip = "Fit each row removes the empty space above wide images.";
+            p.Children.Add(Ui.Row("Crop to shape", W.cropCombo));
+            AutomationProperties.SetName(W.cropCombo, "Crop to shape");
+            W.cropCombo.ToolTip = "Shows the middle of each image in this shape. The files are not changed.";
+            p.Children.Add(Ui.Row("Detail", W.detailCombo));
+            AutomationProperties.SetName(W.detailCombo, "Detail");
+            p.Children.Add(W.detailOutlineCheck);
+            W.clearDetailButton.HorizontalAlignment = HorizontalAlignment.Left;
+            W.clearDetailButton.Margin = new Thickness(0, 4, 0, 0);
+            p.Children.Add(W.clearDetailButton);
+            p.Children.Add(Ui.Dim(new TextBlock { Text = MainWindow.DetailHint, FontSize = 12, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap }));
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
@@ -212,7 +225,7 @@ namespace RulZImageGrid
             }
             infoText.Text =
                 $"{info.Count} image{(info.Count == 1 ? "" : "s")}{(info.Gaps == 0 ? "" : $", {info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")}")} · {info.Cols} × {info.Rows} grid\n" +
-                $"Tile: {info.CellW:0} × {info.CellH:0} px\n" +
+                $"Tile: {info.Tiles("0")}\n" +
                 $"Full-size output: {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px";
         }
 

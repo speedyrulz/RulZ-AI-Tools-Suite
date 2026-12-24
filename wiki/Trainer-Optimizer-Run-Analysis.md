@@ -124,6 +124,16 @@ RulZ AI Trainer older than 4.14.0 the app says it cannot.
 
 Only images inside a run folder the app has found are ever shown.
 
+### Best usable step
+
+The best score is not always the step to use. This section (0.43.0) shows the highest combined score with no copied photo,
+no lost body and a passed prompt check. If that is not the best scoring step, it says why, and what went wrong later.
+**Copy usable step to ComfyUI** copies that step's checkpoint. A check the trainer did not make is named, never counted as
+passed. Overfit scores and sharpness are shown as notes only.
+
+If you held photos out of the training, it also shows where learning on them peaked. Without them it says that memorizing by
+region cannot be judged.
+
 ### Race verdict
 
 A race run gets a **Race verdict** card that says for each row whether it is **ahead**, **behind** or **too close to
@@ -138,6 +148,10 @@ call**. It is one seed, and the card names the seed to race next.
   last step they all reached, and when the row they are measured against left the race there is no verdict.
 
 </details>
+
+Since 0.42.0 a **Both seeds** card follows when the other seed's run is found. A row is **ahead** or **behind** only when
+both seeds say so; else it is too close to call, or the seeds disagree. It is preliminary until both runs trained to the
+end. The final result is shown on the Recommend tab.
 
 ### Samples
 
@@ -167,7 +181,7 @@ trainer's normalised likeness scale.
 | `peaked_early` | Best likeness came before 70% of the run and the last probe is at least 8 points lower |
 | `likeness_unstable` | A spread of more than 35 points between probe seeds, or a median jump of more than 15 points between neighbouring probes |
 | `lost_framing` | Body probes were missing in at least two probe rounds, or prompt checks kept less than 60% of the framing, or drifted in at least 30% of checks, at the best point |
-| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted |
+| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted. Also when the gap to your held-out photos grew 15 points or more, to at least 15: the region is named (0.43.0) |
 | `lr_collapsed` | With an Automagic or Keel optimizer, the learning rate was below 1e-5 for more than half of the logged steps |
 | `out_of_memory` | The log or the run status reports an out-of-memory error (shown as a bad problem) |
 | `alpha_lr_off` | A LoRA run's alpha differs from its rank, and its learning rate, converted to alpha = rank, is more than 3 times above or below the recommendation for that model |
@@ -183,6 +197,11 @@ It is left out for full fine-tunes, LoKr and OFT, and for optimizers that set th
 except under isolation: there Automagic and Keel runs train with AdamW, so the line appears and says so. When there is a
 recommended rate for the model, a converted rate more than 3 times from it becomes the warning `alpha_lr_off` above, and
 one within 3 times is noted on the line; without a recommendation the line makes no comparison.
+
+**Photos behind this** (0.44.0) sits under `memorized`. It names the training photos the copying probes came closest to, with
+the steps, and shows them when it can find them. It only looks in folders you scanned, saved or gave, and never matches a
+folder by a name that says nothing, such as `images`. If a picture is missing it says why, and you can give the folder.
+Folders on a network share are not read. Nothing is changed or sent.
 
 For a race (several racers in one run), the app analyses the winner, or each racer when there is no winner.
 

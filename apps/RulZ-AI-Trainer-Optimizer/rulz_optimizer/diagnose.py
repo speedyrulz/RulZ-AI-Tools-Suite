@@ -5,10 +5,11 @@ from dataclasses import replace
 import json
 import math
 import re
-from .knowledge import Fix, Knowledge
+from . import heldout
+from .knowledge import Fix, Knowledge, Setting
 from .recommend import Goals, apply_operation, recommend
 from .trainer_keys import DEFAULTS
-from .runs import OOM_LINE, ProbePoint, Run, _number, recorded_best_point
+from .runs import OOM_LINE, ProbePoint, Run, _number, main_probes, recorded_best_point, sweep_rows
 
 # Normalized scores below 20 indicate little likeness.
 NO_LIKENESS = 20.0
@@ -67,6 +68,7 @@ class Proposal:
     fix: Fix
     alternative_of: int | None = None
     step_round_to: int | float | None = None
+    unticked: bool = False  # offered, never ticked for the user
 
 
 def _racer_tag(line: str, racers: set[str]) -> str:
@@ -89,6 +91,7 @@ def _racer_run(run: Run, racer: str, racers: set[str]) -> Run:
     return replace(run, probes=[replace(p, racer='') for p in run.probes if p.racer in mine], race=None,
                    loss_series=series(run.loss_by_racer, run.loss_series), lr_series=series(run.lr_by_racer, run.lr_series),
                    errors=[e for e in run.errors if _racer_tag(e, racers) == racer],
+                   sweeps={'': run.sweeps.get(racer, [])},
                    status={k: v for k, v in run.status.items() if k == 'likeness'},
                    config={**run.config, **{k: v for k, v in row.items() if k != 'name'}})
 
@@ -100,7 +103,7 @@ def _shared_run(run: Run, racers: set[str]) -> Run:
         if not set(by_racer) - {''}:
             return [] if '' in owned else everything
         return [row for name, rows in by_racer.items() if name not in owned for row in rows]
-    return replace(run, probes=[], race=None, loss_series=series(run.loss_by_racer, run.loss_series),
+    return replace(run, probes=[], race=None, sweeps={}, loss_series=series(run.loss_by_racer, run.loss_series),
                    lr_series=series(run.lr_by_racer, run.lr_series),
                    errors=[e for e in run.errors if not _racer_tag(e, racers)])
 
@@ -137,7 +140,7 @@ def is_copying(run: Run, point: ProbePoint) -> bool:
     return point.copy >= limit if limit == COPY_LIMIT else point.copy > limit
 
 
-def _memorized(run: Run) -> Finding | None:
+def _copied(run: Run) -> Finding | None:
     """The finding's evidence 'signals' names every score that is past its limit."""
     signals = ['copy'] if any(is_copying(run, p) for p in run.probes) else []
     signals += [name for name in ('face_over', 'body_over') if any(
@@ -156,6 +159,108 @@ def _memorized(run: Run) -> Finding | None:
         return Finding('memorized', f'Overfit score {value:.2f} at step {step} is above the limit {MEMORIZED_LIMIT:.2f}.',
                        {'step': step, 'over': value, 'limit': MEMORIZED_LIMIT, 'signals': signals}, 'warn')
     return None
+
+
+def _memorized(run: Run) -> Finding | None:
+    """A copied photo or an overfit score, and/or a growing gap to the held-out photos (the region is then named)."""
+    finding = _copied(run)
+    gap = heldout.growing_gap(sweep_rows(run))
+    if gap is None:
+        return finding
+    region = gap['region']
+    name = 'subject (face, hair and skin)' if region == 'subject' else region
+    text = (f'Memorized region: {name}. The gap between training and held-out photos grew {gap["rise"]:.0f} points, '
+            f'to {gap["gap"]:.0f} points at step {gap["step"]}.')
+    if finding is None:
+        return Finding('memorized', text, {**gap, 'signals': ['gap']}, 'warn')
+    finding.detail += ' ' + text
+    finding.evidence.update(region=region, rise=gap['rise'], gap=gap['gap'], signals=[*finding.evidence['signals'], 'gap'])
+    return finding
+
+
+# Usable steps ------------------------------------------------------------------------------------------------------
+
+def _drifted(p: ProbePoint) -> bool:
+    """The prompt check failed: the same limits as the lost_framing finding."""
+    return (p.kept_share is not None and p.kept_share < KEPT_SHARE) or (p.drift_share is not None and p.drift_share >= DRIFT_SHARE)
+
+
+def step_problems(run: Run, p: ProbePoint) -> dict[str, str]:
+    """What rules a probe's step out, by check ('copy', 'body', 'prompt'), in words."""
+    out = {}
+    if is_copying(run, p):
+        out['copy'] = f'it copies a training photo (copy score {p.copy:.2f}, limit {copy_limit(run, p):.2f})'
+    if (p.body_missing or 0) > 0:
+        out['body'] = f'{p.body_missing} body render{"s" if p.body_missing != 1 else ""} showed no body'
+    if _drifted(p):
+        out['prompt'] = 'it failed the prompt check'
+    return out
+
+
+def checks_made(p: ProbePoint) -> list[str]:
+    """The checks the trainer made at this probe."""
+    made = []
+    if p.copy is not None:
+        made.append('copy')
+    if p.body_missing is not None and p.body_probes != 0:
+        made.append('body')
+    if p.kept_share is not None or p.drift_share is not None:
+        made.append('prompt')
+    return made
+
+
+@dataclass
+class Usable:
+    best: ProbePoint | None  # the best scoring step
+    point: ProbePoint | None  # the best scoring step that nothing rules out
+    after: dict[str, int]  # check -> the first step after `point` that fails it
+    probes: list  # the probes looked at (step 0, the base model, is not one)
+
+
+def usable_step(run: Run) -> Usable:
+    probes = [p for p in main_probes(run) if p.step > 0 and p.combined is not None]
+    best = max(probes, key=lambda p: p.combined, default=None)
+    point = max((p for p in probes if not step_problems(run, p)), key=lambda p: p.combined, default=None)
+    after: dict[str, int] = {}
+    if point is not None:
+        for p in sorted(probes, key=lambda p: p.step):
+            if p.step > point.step:
+                for check in step_problems(run, p):
+                    after.setdefault(check, p.step)
+    return Usable(best, point, after, probes)
+
+
+# A fix that sets one of these changes the learning rate or its schedule, so this run's steps say nothing about the next.
+SCHEDULE_KEYS = ('learning_rate', 'optimizer', 'lora_alpha', 'lora_rank', 'automagic_min_lr', 'timestep_sampling',
+                 'timestep_shift', 'timestep_buckets',
+                 'automagic_max_lr', 'network_type', 'isolation', 'dop_weight')  # (these change the rate it trains at)
+
+
+def changes_schedule(fix: Fix) -> bool:
+    return any(key in SCHEDULE_KEYS or key.startswith('lr_') or 'warmup' in key for key in fix.set or {})
+
+
+def shorter_run(run: Run, proposals: list[Proposal], round_to=None) -> Proposal | None:
+    """Offer to train only to the best usable step, when a finished run went wrong after it. Never ticked."""
+    total = _float(run.config.get('steps'))
+    found = usable_step(run)
+    if not run.finished or total is None or found.point is None:
+        return None
+    step = found.point.step
+    rows = sweep_rows(run)
+    gap = heldout.growing_gap(rows)
+    if not found.after and not (gap and heldout.grew_after(rows, gap['region'], step)):
+        return None
+    quantum = round_to if isinstance(round_to, (int, float)) and round_to > 0 else 1
+    steps = int(math.ceil(step / quantum) * quantum)
+    if not 0 < steps < total:
+        return None
+    wrong = 'later probes failed a check' if found.after else 'the gap to the held-out photos grew later'
+    why = (f'Step {step} was the best usable step of this run, and {wrong}. A run of {steps} steps has not been tried: '
+           'it may not end where this one stood at that step.')
+    fix = Fix({'steps': Setting('steps', steps, why, 'REP', [])}, None, why, 'REP', [])
+    same = next((i for i, pr in enumerate(proposals) if 'steps' in (pr.fix.set or {})), None)
+    return Proposal('shorter run', fix, same, unticked=True)
 
 
 def detect(run: Run) -> list[Finding]:

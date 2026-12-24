@@ -29,11 +29,14 @@ def load_tokenizer(cfg_model):
     return tokenizer_of(src.path)
 
 
-def build_data(cfg, tokenizer):
-    """rulzllm.data.build_dataset for a RunConfig, at `data.max_tokens`."""
+def build_data(cfg, tokenizer, *, start=None):
+    """rulzllm.data.build_dataset for a RunConfig, at `data.max_tokens`. With start.run the split follows the earlier
+    runs (`start`: rulzllm.starting.of, read here when it is not given)."""
+    from rulzllm import starting
     from rulzllm.data import build_dataset
 
-    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens))
+    start = start or starting.of(cfg, cfg.output_dir)
+    return build_dataset(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), **starting.data_args(cfg, start))
 
 
 def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int = 0) -> dict:
@@ -78,9 +81,13 @@ def build_shape(build, cfg) -> dict:
     return out
 
 
-def full_report(build, cfg) -> dict:
-    """The data report as this command prints it: the build's own, its fingerprint and the samples per step."""
-    return {**build.report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg)}
+def full_report(build, cfg, start=None) -> dict:
+    """The data report as this command prints it: the build's own, its fingerprint, the samples per step and, with a
+    `start` (rulzllm.starting.Start), status.json's `start`."""
+    from rulzllm import starting
+
+    return {**build.report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg),
+            **({"start": starting.status(start, cfg, build)} if start is not None else {})}
 
 
 def unmatched_ids(report: dict) -> str | None:
@@ -94,8 +101,9 @@ def unmatched_ids(report: dict) -> str | None:
 
 def summary(build, cfg=None) -> dict:
     """The data report in short (no histograms): totals, per-source counts and refusals, the held-out split, the
-    fingerprint and held_out_key (rulzllm.data; None when nothing is held out). What status.json's `data` and
-    `--check` carry; the whole report is `python -m rulzllm.prepare`."""
+    repeated samples (rulzllm.data.report's `duplicates` without its examples), the fingerprint and held_out_key
+    (rulzllm.data; None when nothing is held out). What status.json's `data` and `--check` carry; the
+    whole report is `python -m rulzllm.prepare`."""
     from rulzllm.data import held_out_key
 
     rep = build.report
@@ -116,7 +124,10 @@ def summary(build, cfg=None) -> dict:
                      **({"first_task_row": s["first_task_row"]} if "first_task_row" in s else {})}
                     for s in rep.get("sources", [])],
         "held_out_split": {k: held.get(k) for k in ("every", "groups", "groups_held_out", "ids_unmatched",
-                                                       *(["copies_held_out"] if "copies_held_out" in held else []))},
+                                                    *(k for k in ("copies_held_out", "by_chat", "start") if k in held))
+                           },
+        **({"duplicates": {k: v for k, v in rep["duplicates"].items() if k != "examples"}} if "duplicates" in rep
+           else {}),
         "settings": rep.get("settings", {}),
         "fingerprint": build.fingerprint,
         "held_out_key": held_out_key(build.held_out),
@@ -132,22 +143,23 @@ def main(argv: list[str] | None = None) -> int:
                     help="also write every sample as text into this folder, for the Data page")
     a = ap.parse_args(argv)
     from rulzllm import config as rcfg
-    from rulzllm import datainspect
+    from rulzllm import datainspect, starting
     from rulzllm.data import DataError
     from rulzllm.source import LoadError
 
     try:
         cfg = rcfg.load(a.config)
-        tokenizer = load_tokenizer(cfg.model)
+        start = starting.of(cfg, cfg.output_dir)
+        tokenizer = load_tokenizer(starting.model_of(cfg.model, start))
         seen = None
         if a.inspect is None:
-            build = build_data(cfg, tokenizer)
+            build = build_data(cfg, tokenizer, start=start)
         else:
-            build, seen = datainspect.collect(cfg, tokenizer)
+            build, seen = datainspect.collect(cfg, tokenizer, start=start)
     except (rcfg.ConfigError, DataError, LoadError, OSError, ValueError) as e:
         print(f"prepare failed: {e}", file=sys.stderr)
         return 1
-    report = full_report(build, cfg)
+    report = full_report(build, cfg, start)
     print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
     code = 0
     if a.out is not None:  # after the print: a path that cannot be written must not cost the answer

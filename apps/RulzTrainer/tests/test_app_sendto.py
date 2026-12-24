@@ -474,7 +474,8 @@ def test_the_name_comes_from_the_folder_the_copy_really_used_not_from_settings_r
     assert r.status_code == 200, r.text
     assert r.json()["lora"] == f"krea2/{NAME}" and (used / NAME).is_file()
     assert requests(world)[-1]["lora"] == f"krea2/{NAME}"
-    assert set(r.json()) == {"ok", "result", "targets", "copied", "note", "sent", "lora", "message"}  # (no folder field)
+    assert set(r.json()) == {"ok", "result", "targets", "copied", "note", "card", "sent", "lora",
+                             "message"}  # (no folder field)
     monkeypatch.setattr(comfycopy, "copy_lora", real)
     plain = post(world, f"/runs/{world.info['runs']['finished']['id']}/comfyui", {"name": NAME}).json()
-    assert set(plain) == {"ok", "result", "targets", "copied", "note"}
+    assert set(plain) == {"ok", "result", "targets", "copied", "note", "card"}

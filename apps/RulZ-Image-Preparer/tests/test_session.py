@@ -15,6 +15,8 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from rulz import config, imageio, session
+from rulz.handbox import HandBox
+from rulz.remove import RemoveEdit
 from rulz.session import Entry
 from rulz.shadows import ShadowEdit, Stroke
 
@@ -32,6 +34,7 @@ def _entry(name="a.jpg", **more):
 
 PAINTED = ShadowEdit((Stroke(((0.1, 0.2), (0.30000000000000004, 1.0)), 0.05),
                       Stroke(((0.0, 0.0),), 0.2, True)), 55, 5, True)
+REMOVED = RemoveEdit((Stroke(((0.1, 0.9), (0.4, 0.95)), 0.02), Stroke(((0.2, 0.9),), 0.01, True)))
 
 
 class _Folder(unittest.TestCase):
@@ -48,7 +51,7 @@ class _Folder(unittest.TestCase):
         self.assertFalse(writer.unsaved)
 
     def doc(self, *pictures, **more):
-        return {"format": 1, "app": "0.14.0", "pictures": list(pictures), **more}
+        return {"format": session.FORMAT, "app": "0.14.0", "pictures": list(pictures), **more}
 
     def load(self, doc):
         """Load what `doc` says (bytes, text or something for JSON)."""
@@ -64,8 +67,9 @@ class _Folder(unittest.TestCase):
 class RoundTripTests(_Folder):
     def test_everything_comes_back_in_order(self):
         entries = [_entry("b.jpg", stamp=(123, 1700000000123456789), custom=(("color", 0), ("detail", 100)),
-                          shadow=PAINTED),
-                   _entry("a.png"), _entry("c.tif", stamp=(0, -5), custom=(("jpeg", 7),))]
+                          shadow=PAINTED, box=HandBox((1, 2, 30, 40), (50, 60)), remove=REMOVED),
+                   _entry("a.png", box=HandBox((0, 2, 60, 40), (50, 60), "x")),
+                   _entry("c.tif", stamp=(0, -5), custom=(("jpeg", 7),)), _entry("d.jpg", remove=REMOVED)]
         self.write(entries)
         got = session.load(self.file)
         self.assertEqual((got.status, got.entries, got.left_out, got.parts_lost, got.writable),
@@ -74,13 +78,32 @@ class RoundTripTests(_Folder):
 
     def test_the_file_is_as_agreed_with_empty_fields_left_out(self):
         self.write([_entry("a.jpg", stamp=(5, 6), custom=(("color", 40),), shadow=PAINTED),
-                    _entry("b.jpg", shadow=ShadowEdit())])
+                    _entry("b.jpg", shadow=ShadowEdit(), remove=RemoveEdit()), _entry("c.jpg", remove=REMOVED)])
         doc = json.loads(self.file.read_bytes())
-        self.assertEqual((doc["format"], doc["app"]), (1, config.APP_VERSION))
-        a, b = doc["pictures"]
+        self.assertEqual((doc["format"], doc["app"]), (3, config.APP_VERSION))
+        a, b, c = doc["pictures"]
         self.assertEqual(a, {"path": _path("a.jpg"), "key": session.plain_key(_path("a.jpg")), "stamp": [5, 6],
                              "custom": {"color": 40}, "shadow": PAINTED.to_dict()})
         self.assertEqual(set(b), {"path", "key"})
+        self.assertEqual(c, {"path": _path("c.jpg"), "key": session.plain_key(_path("c.jpg")),
+                             "remove": {"strokes": [{"p": [[0.1, 0.9], [0.4, 0.95]], "r": 0.02, "e": False},
+                                                    {"p": [[0.2, 0.9]], "r": 0.01, "e": True}]}})
+
+    def test_a_file_from_before_there_was_a_remove_brush(self):
+        box = HandBox((1, 2, 30, 40), (50, 60))
+        got = self.load({"format": 2, "app": "0.18.0", "pictures": [
+            {"path": _path("a.jpg"), "key": "a", "shadow": PAINTED.to_dict(), "crop": box.to_dict()}]})
+        self.assertEqual((got.status, got.parts_lost, got.writable), (session.LOADED, 0, True))
+        self.assertEqual(got.entries, [Entry(_path("a.jpg"), "a", None, (), PAINTED, box)])
+
+    def test_a_file_from_before_there_were_crop_boxes(self):
+        got = self.load({"format": 1, "app": "0.16.0", "pictures": [
+            {"path": _path("a.jpg"), "key": "a", "stamp": [5, 6], "custom": {"color": 40},
+             "shadow": PAINTED.to_dict()}]})
+        self.assertEqual((got.status, got.parts_lost, got.writable), (session.LOADED, 0, True))
+        self.assertEqual(got.entries, [Entry(_path("a.jpg"), "a", (5, 6), (("color", 40),), PAINTED)])
+        self.write(got.entries)
+        self.assertEqual(json.loads(self.file.read_bytes())["format"], 3)  # an older app leaves it alone from now on
 
     def test_odd_paths_survive(self):
         names = ["ä ö 写真.jpg", "\U0001f600.png", "half \ud83d.jpg", "raw \udcff\udc80.jpg",
@@ -153,12 +176,34 @@ class DamagedTests(_Folder):
         self.assertEqual(self.file.read_bytes(), b"broken")
 
     def test_a_newer_file_is_left_alone(self):
-        for doc in (b'{"format": 2}', b'{"format": 99, "pictures": "elsewhere"}',
+        for doc in (b'{"format": 4}', b'{"format": 99, "pictures": "elsewhere"}',
                     b'{"format": 1000000000000000000000}'):
             got = self.load(doc)
             self.assertEqual((got.status, got.entries, got.writable), (session.NEWER, [], False))
             self.assertEqual(self.file.read_bytes(), doc)
         self.assertEqual(self.damaged_files(), [])
+
+
+class DamagedRemoveStrokes(_Folder):
+    def test_they_are_left_out_and_counted(self):
+        nan = float("nan")
+        good = {"p": [[0.1, 0.2]], "r": 0.05, "e": False}
+        for bad in (7, [], {"strokes": 5}, {"strokes": [5]}, {"strokes": [good, {"p": [], "r": 0.1}]},
+                    {"strokes": [{"r": 0.1}]}, {"strokes": [{**good, "r": 0}]}, {"strokes": [{**good, "r": nan}]},
+                    {"strokes": [{**good, "r": 0.6}]},  # as a shadow stroke it would do
+                    {"strokes": [{**good, "r": "0.1"}]}, {"strokes": [{**good, "e": 1}]},
+                    {"strokes": [{**good, "p": [[0.1]]}]}, {"strokes": [{**good, "p": [[0.1, 5]]}]},
+                    {"strokes": [{**good, "p": [[nan, 0.1]]}]}):
+            with self.subTest(bad=bad):
+                got = self.load(self.doc({"path": _path("a.jpg"), "key": "a", "custom": {"color": 5},
+                                          "shadow": PAINTED.to_dict(), "remove": bad}))
+                self.assertEqual((got.status, got.parts_lost, got.left_out, got.writable),
+                                 (session.LOADED, 1, 0, True))
+                self.assertEqual(got.entries, [Entry(_path("a.jpg"), "a", None, (("color", 5),), PAINTED)])
+                self.assertTrue(got.kept_as)
+        got = self.load(self.doc({"path": _path("a.jpg"), "key": "a", "shadow": 7, "remove": {"strokes": [good]}}))
+        self.assertEqual(got.parts_lost, 1)
+        self.assertEqual(got.entries[0].remove, RemoveEdit.from_dict({"strokes": [good]}))
 
 
 class PartlyDamagedTests(_Folder):
@@ -171,6 +216,15 @@ class PartlyDamagedTests(_Folder):
         self.assertEqual((got.status, got.writable), (session.LOADED, True))
         self.assertEqual(got.entries[-1].key, "other")
         return got
+
+    def test_a_damaged_crop_box_goes_alone(self):
+        good = {"box": [1, 2, 30, 40], "size": [50, 60]}
+        got = self.one(crop=good)
+        self.assertEqual((got.entries[0].box, got.parts_lost), (HandBox((1, 2, 30, 40), (50, 60)), 0))
+        for bad in ({**good, "box": [1, 2, 99, 40]}, {"box": good["box"]}, [1, 2, 30, 40], 7, {**good, "whole": "y"}):
+            got = self.one(crop=bad)
+            self.assertEqual((got.entries[0].box, got.parts_lost, got.left_out), (None, 1, 0), bad)
+            self.assertEqual((dict(got.entries[0].custom), got.entries[0].shadow), ({"color": 5}, PAINTED))
 
     def test_a_picture_that_cannot_be_told_is_left_out_and_the_file_copied_first(self):
         for bad in (None, 5, "x", [], {}, {"path": 5}, {"path": ""}, {"path": "a.jpg"}, {"path": _path("a\0.jpg")}):
@@ -351,9 +405,21 @@ class WriterTests(_Folder):
         with mock.patch.object(ShadowEdit, "to_dict", side_effect=AssertionError):
             text = writer.text([_entry("a", shadow=PAINTED, custom=(("color", 3),))])
         self.assertEqual(json.loads(text)["pictures"][0]["custom"], {"color": 3})
-        self.assertEqual(len(writer._shadows), 1)  # b isn't held any more
+        self.assertEqual(len(writer._painted), 1)  # b isn't held any more
         writer.text([])
-        self.assertEqual(writer._shadows, {})
+        self.assertEqual(writer._painted, {})
+
+    def test_the_two_brushes_are_kept_apart(self):
+        writer = session.Writer(self.file)
+        both = _entry("a", shadow=PAINTED, remove=REMOVED)
+        first = writer.text([both])
+        self.assertEqual(len(writer._painted), 2)
+        with mock.patch.object(ShadowEdit, "to_dict", side_effect=AssertionError), \
+                mock.patch.object(RemoveEdit, "to_dict", side_effect=AssertionError):
+            self.assertEqual(writer.text([both]), first)
+        doc = json.loads(writer.text([_entry("a", shadow=PAINTED, remove=RemoveEdit(REMOVED.strokes[:1]))]))
+        self.assertEqual(doc["pictures"][0]["remove"], RemoveEdit(REMOVED.strokes[:1]).to_dict())
+        self.assertEqual(doc["pictures"][0]["shadow"], PAINTED.to_dict())
 
     def test_what_a_killed_run_left_is_swept(self):
         left = self.dir / f".session.{'0' * 32}.part"

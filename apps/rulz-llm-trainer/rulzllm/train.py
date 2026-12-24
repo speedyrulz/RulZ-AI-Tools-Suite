@@ -31,7 +31,8 @@ cards (cuda_ordinal); status, checkpoints and fit.json record the nvidia-smi num
 
 Evaluation (M4, the `eval` section, rulzllm.evals): besides the held-out loss a run can answer fixed prompts (probes:
 greedy decoding through the quantized model with the KV cache, the base model once before step 1 with the LoRA switched
-off, then the checkpoint's LoRA at every eval.probe_every-th checkpoint: `probes/step-N.jsonl`, step 0 = the base) and
+off, then the checkpoint's LoRA at every eval.probe_every-th checkpoint: `probes/step-N.jsonl`, step 0 = the base, with
+start.run the adapter the run started from) and
 score held-out preference pairs (accuracy of chosen over rejected by log-probability with the training loss head: base
 once, then every eval.pairs_every steps, 0 = with the held-out loss: `preference/step-N.json`). status.json carries
 `probes` {done_steps, last_step, count, seconds, refused}, `preference` [[step, accuracy, margin, n]],
@@ -59,9 +60,10 @@ gone. With neither eval.probes nor eval.pairs no helper is started (a warning sa
 the Fit planner treat the training card as one card (the planner adds the helper card's inference estimate).
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, with export.best `exports/`,
-and with eval: `probes/`, `preference/` and, with a helper, `helper.json` and `helper.log`. `pins.json` there is the
-WebUI's (rulzllm.keep): the trainer reads it before it deletes a checkpoint; a fresh run removes an old one.
+`data_cache/` (the built dataset, rulzllm.data.cache), `data_rows.json` (which rows are trained and which held out, by
+hashes and ids: rulzllm.data.rows), `checkpoints/step-N/`, `export/`, with export.best `exports/`, with start.run
+`start/`, and with eval: `probes/`, `preference/` and, with a helper, `helper.json` and `helper.log`. `pins.json` there
+is the WebUI's (rulzllm.keep): the trainer reads it before it deletes a checkpoint; a fresh run removes an old one.
 `.run.lock` there is locked while a run or a resume is under way (rulzllm.runlock): a second trainer in the same folder
 is refused. `--check` and `--fit-check` do not take it. A `STOP` file there ends the run after the step under way:
 checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
@@ -163,6 +165,16 @@ other way round). It restores the LoRA (two copies: into the primary, then copie
 every random generator, the kept-layer counts (see 3.) and, on the same cards, the balancer's speeds, and continues at
 the next step of the same epoch's plan: on the CPU in fp32 a resumed one-card run is bit-identical to an uninterrupted
 one. A fresh run in a job dir that already has checkpoints is refused (the two runs' checkpoints would mix).
+
+Starting from an earlier run (`start.run`, rulzllm.starting): a fresh run whose LoRA begins as that of a checkpoint of
+another run, bit for bit; the optimizer, the schedule, the steps and the random generators start anew. The base model
+has to be the one the earlier run trained on (for a hub repo its commit is used) and the LoRA settings the same, and the
+split of the data follows what all earlier runs trained and held out (rulzllm.data.history). All this is checked
+before anything in the job dir changes; then `start/` gets a copy of what the run needs, and a resume reads that and
+never the earlier run's folder. The fit check splits the data in the same way and trains no LoRA of the earlier run.
+Step 0 (held-out loss, probes, pairs) is the earlier run's adapter then, not the base model. status.json `start` says
+where the run began (rulzllm.starting.status); the held-out loss it had there is compared with step 0's when both were
+measured on the same texts, and more than START_LOSS_TOLERANCE apart is a warning.
 """
 from __future__ import annotations
 
@@ -198,7 +210,7 @@ import yaml
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
-from . import evals, keepawake, prepare
+from . import evals, keepawake, prepare, starting
 from . import keep as keepio
 from .multi import twocopies as tcopies
 from .runlock import RunLock
@@ -211,6 +223,7 @@ GiB = 1024 ** 3
 # measurement (about 0.35 GiB for an 8B at rank 16)
 CALIBRATION_RESERVE = int(1.25 * GiB)
 CALIBRATION_SLACK = int(0.75 * GiB)  # of the reserve, what is not the LoRA's own (Trainer.calibration_reserve)
+START_LOSS_TOLERANCE = 0.02  # step 0 against the loss the earlier run measured there (another card or kernel is less)
 LOG_FILE = "train.log"
 CONFIG_COPY = "config.yaml"
 DATA_CACHE = "data_cache"  # <job>/data_cache: rulzllm.data.cache
@@ -520,7 +533,9 @@ def config_changes(saved: dict, cfg) -> list[str]:
         if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
             out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
                                    for s in out["data.sources"]]
-        out.setdefault("data.detect", rcfg.DataConfig.detect)  # (left out of a config at its default)
+        for key, value in (("data.detect", rcfg.DataConfig.detect), ("data.duplicates", rcfg.DataConfig.duplicates),
+                           ("data.held_out.stable", rcfg.HeldOutConfig.stable)):
+            out.setdefault(key, value)  # (left out of a config at its default)
         return out
 
     now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
@@ -569,14 +584,30 @@ def load_tokenizer(cfg_model, src=None):
     return tokenizer_of(src.path)
 
 
-def build_data(cfg, job: Path | None, *, write: bool = True, src=None):
+def build_data(cfg, job: Path | None, *, write: bool = True, src=None, start=None):
     """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer (of `src` when the run resolved the
     model already, resolve_model), through the data cache in `<job>/data_cache` (`write` False only reads it; no job:
-    no cache). The report says `cache`: hit | miss | off."""
+    no cache). The report says `cache`: hit | miss | off. With start.run the split follows the earlier runs (`start`:
+    rulzllm.starting.of, read here when it is not given)."""
     from rulzllm.data import build_dataset
 
-    return build_dataset(cfg.data, load_tokenizer(cfg.model, src), max_tokens=int(cfg.data.max_tokens),
-                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None, cache_write=write)
+    start = start or starting.of(cfg, job)
+    return build_dataset(cfg.data, load_tokenizer(starting.model_of(cfg.model, start), src),
+                         max_tokens=int(cfg.data.max_tokens), cache_write=write,
+                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None,
+                         **starting.data_args(cfg, start))
+
+
+def nothing_to_train(build, start=None) -> str:
+    """Why a build has no training samples."""
+    if start is None:
+        return "no training samples: every sample was refused or held out"
+    n, run = build.report["held_out"]["start"], start.info["run"]
+    if n["data"] == "new":
+        return (f"There is nothing new to train: of {build.report['total']['read']} rows, {n['trained_before']} were "
+                f"trained by {run} or a run before it, and the others are held out or refused.")
+    return (f"There is nothing to train: every row is held out, refused, or left out because {run} or a run before it "
+            f"had its group both in training and held out.")
 
 
 def store_data_cache(build, job: Path) -> None:
@@ -939,11 +970,12 @@ class Trainer:
 
     def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device | None = None,
                  dtype: torch.dtype, min_dim: int | None = None, on_step: Callable | None = None,
-                 base: dict | None = None, model_cfg=None, source=None, devices: list | None = None):
+                 base: dict | None = None, model_cfg=None, source=None, devices: list | None = None, start=None):
         self.cfg, self.job, self.status = cfg, Path(job), status
         # model.path resolved once for the whole run (resolve_model): the config pinned to the commit, and its Source;
         # None until resolve() (a resume and the fit check pass them in)
         self.model_cfg, self.source = (model_cfg or cfg.model), source
+        self.start = start  # starting.Start of a run that continues from an earlier one (start.run)
         if devices is None:
             if device is None:
                 raise TrainError("Trainer needs its device (or devices)")
@@ -1046,7 +1078,7 @@ class Trainer:
             self.resolve()
             log.info("Preparing the data (%d source%s, max %d tokens)", len(self.cfg.data.sources),
                      "" if len(self.cfg.data.sources) == 1 else "s", self.cfg.data.max_tokens)
-            build = build_data(self.cfg, self.job, src=self.source)
+            build = build_data(self.cfg, self.job, src=self.source, start=self.start)
         self.build = build
         summ = prepare.summary(build)
         if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
@@ -1065,6 +1097,18 @@ class Trainer:
         if parts.get("samples"):
             log.info("  %d of the train samples are later parts of %d long sessions", parts["samples"],
                      parts["sessions"])
+        twice = build.report.get("duplicates") or {}
+        if twice.get("samples"):
+            log.info("  %d of the samples repeat an earlier one word for word (%d rows are exact copies of another "
+                     "row): %s", twice["samples"], twice["copies"], "left out" if twice["rule"] == "drop" else
+                     "they are used as well (data.duplicates: drop leaves them out)")
+        if self.start is not None:
+            came = starting.status(self.start, self.cfg, build)
+            st.update(force=True, start=came)
+            for line in starting.lines(came, summ["held_out_split"]):
+                log.info("%s", line)
+            if came["unknown"]:
+                log.warning("What the earlier runs trained is not fully known. %s", starting.UNKNOWN)
         if not build.train:
             raise TrainError("no training samples: every sample was refused or held out (data.held_out.ids), nothing "
                              "to train")
@@ -1072,9 +1116,14 @@ class Trainer:
         if unmatched:
             log.warning(unmatched)
         if not build.held_out:
-            why = "no ids" if not self.cfg.data.held_out.ids else "no ids that match a sample"
-            note = f"no held-out samples (data.held_out.every {self.cfg.data.held_out.every} and {why}): no held-out " \
-                   f"loss is measured"
+            held = self.cfg.data.held_out
+            why = "no ids" if not held.ids else "no ids that match a sample"
+            why = f"data.held_out.every {held.every} and {why}"
+            if held.stable and int(held.every) and not held.ids:
+                why = "data.held_out.stable: all rows belong to one chat or share text, so none can be kept apart"
+            note = f"no held-out samples ({why}): no held-out loss is measured"
+            if self.start is not None:
+                note = starting.nothing_held_out(summ["held_out_split"]) or note
             log.info(note)
             st.update(held_out_note=note)
         for warning in (rcfg.held_out_warning(self.cfg, len(build.held_out)),
@@ -1097,7 +1146,8 @@ class Trainer:
 
     def load_model(self) -> None:
         """The cards' facts and vram_limit_gb, then the model(s), LoRA and memory settings by gpus.mode (one card and
-        two copies: _load_copies; split: _load_split), AdamW on the primary's factors and the schedule."""
+        two copies: _load_copies; split: _load_split), the LoRA a continued run starts from (a resume loads its own
+        checkpoint's), AdamW on the primary's factors and the schedule."""
         cfg, st = self.cfg, self.status
         st.set_state("loading")
         for card in self.cards:
@@ -1110,6 +1160,10 @@ class Trainer:
             self._load_split()
         else:
             self._load_copies()
+        if self.start is not None and self.resume_state is None and self.start.info.get("lora_sha256"):
+            starting.apply(self.start, self.lora)
+            self._sync_replicas()
+            log.info("The LoRA starts from %s", self.start.label())
         params = self.lora.parameters()
         self.optimizer = torch.optim.AdamW(params, lr=float(cfg.train.lr), betas=(0.9, 0.999), eps=1e-8,
                                            weight_decay=float(cfg.train.weight_decay))
@@ -2290,6 +2344,21 @@ class Trainer:
         st.set_state("training", held_out=list(self.held_out))
         return loss
 
+    def check_start_loss(self) -> None:
+        """A continued run, after the held-out loss at step 0: a warning when it is not the one the earlier run measured
+        at that checkpoint, on the same texts. Then the adapter was not loaded as it was, or the model runs in another
+        way. It never stops the run."""
+        came = self.status.data.get("start") or {}
+        then, now = came.get("held_out"), dict(self.held_out).get(0)
+        if not came.get("same_held_out") or then is None or now is None:
+            return
+        if abs(now - then) <= START_LOSS_TOLERANCE * abs(then):
+            log.info("The held-out loss at step 0 (%.4f) is the one %s had (%.4f)", now, self.start.label(), then)
+        else:
+            log.warning("The held-out loss at step 0 is %.4f, but %s had %.4f on the same data. The adapter may not "
+                        "have been loaded as it was: compare the settings of the two runs", now, self.start.label(),
+                        then)
+
     def _held_out_pass(self, pos: int, samples) -> tuple[float, int]:
         """Card `pos`'s held-out sums (in its worker thread, no grad): (sum of loss_sum, trained tokens)."""
         from rulzllm.model import hidden_states, loss_sum
@@ -2439,14 +2508,39 @@ class Trainer:
         self.sync_eval_status(force=True)
 
     def eval_base(self) -> None:
-        """Before step 1: the base model's answers and pair scores (the LoRA switched off), unless the files are
-        there already (a resume). Not in Train + helper: the helper does it on its own card."""
+        """Before step 1: the answers and pair scores of what the run starts from (the base model, the LoRA switched
+        off, or an earlier run's adapter), unless the files are there already (a resume). Not in Train + helper: the
+        helper does it on its own card."""
         ev = self.evaluator
         if ev is None:
             return
         if (ev.has_probes and not ev.probes_done(0)) or (ev.has_pairs and not ev.preference_done(0)):
-            self.phase = "evaluating the base model"
-            self.run_eval("base model", lambda: (ev.run_probes(0), ev.run_preference(0)))
+            what = keepio.zero_name(self.status.data)
+            self.phase = f"evaluating {what}"
+            with self._start_lora() as there:
+                if there:
+                    self.run_eval(what.removeprefix("the "), lambda: (ev.run_probes(0), ev.run_preference(0)))
+
+    @contextlib.contextmanager
+    def _start_lora(self):
+        """The primary's LoRA as it is before step 1 while the block runs. That is how it stands, except on a resume of
+        a run that continues from an earlier one: then the adapter in `start/` takes its place, and the trained factors
+        come back after, bit for bit. False when that adapter cannot be read any more: step 0 is then left out."""
+        if self.start is None or self.resumed_from is None:
+            yield True
+            return
+        trained, there = self.lora.raw_state(), True
+        try:
+            try:
+                starting.apply(self.start, self.lora)
+            except starting.StartRefused as e:
+                there = False
+                self.eval_errors.append(f"step 0 is not evaluated: {e}"[:300])
+                log.warning("%s", self.eval_errors[-1])
+                self.sync_eval_status(force=True)
+            yield there
+        finally:
+            self.lora.load_raw(trained)
 
     def step_events(self) -> tuple[bool, bool, bool]:
         """What the step just done is due: (it is the last one, a held-out loss, a checkpoint)."""
@@ -2888,6 +2982,18 @@ class Trainer:
             return "the export finishes first, then the run stops"
         return f"stopping once {self.phase} is done, before training: nothing will be saved"
 
+    def write_rows(self) -> None:
+        """<job>/data_rows.json: every row of the data and its side (rulzllm.data.rows). A record only: a run goes on
+        without it."""
+        from rulzllm.data import rows
+
+        if getattr(self.build, "rows", None) is None:  # (a build passed in)
+            return
+        try:
+            rows.write(self.job, self.build)
+        except Exception as e:  # noqa: BLE001  (a full disk, a locked file)
+            log.warning("Could not write %s (%s: %s): the run goes on", rows.FILE, type(e).__name__, e)
+
     def _stopped_before_training(self) -> dict | None:
         """At a safe point before the first step: a Ctrl+C or a STOP file since the run began ends it here, state
         stopped, nothing saved (a resumed run's checkpoint stands). None to go on."""
@@ -2915,6 +3021,7 @@ class Trainer:
         with _CtrlC(self._ctrl_c_says) as self.ctrl_c:
             self.phase = "preparing the data"
             self.prepare_data(build)
+            self.write_rows()
             del build  # (self.build alone holds it: the export lets it go)
             if (early := self._stopped_before_training()) is not None:
                 return early
@@ -2938,8 +3045,9 @@ class Trainer:
                     return early
                 if int(self.cfg.train.eval_every or 0) > 0:
                     self.phase = "measuring the step-0 held-out loss"
-                    self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
-            self.eval_base()  # the base model's probe answers and pair scores (not in Train + helper)
+                    self.evaluate()  # step 0 (keep.zero_name), the line the training must come down from
+                    self.check_start_loss()
+            self.eval_base()  # step 0's probe answers and pair scores (not in Train + helper)
             if resume_ckpt is not None:
                 self.eval_resumed()
             if (early := self._stopped_before_training()) is not None:
@@ -2953,6 +3061,11 @@ class Trainer:
                 if state == "stopped":
                     self.status.update(stop_reason=f"{self.stop_reason} after step {self.step}")
             loss_head, kept = getattr(self.mem, "loss_head", None), self.card_kept(0)
+            best = keepio.best_of(self.held_out)
+            if best is not None and keepio.beats_base(self.held_out, best[0]) is False:
+                log.info("No checkpoint beat the starting point: the held-out loss of %s, %.4f, is still the lowest "
+                         "(the best after it is %.4f at step %d)", keepio.zero_name(self.status.data),
+                         keepio.base_loss(self.held_out), best[1], best[0])
             self.phase = "exporting"
             asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
             self.drain_helper()  # (the helper works on the last checkpoint while the export runs)
@@ -3001,7 +3114,7 @@ def _known_errors() -> tuple[type[BaseException], ...]:
     from rulzllm.model import LoadError, PreparedBaseError
 
     return (TrainError, rcfg.ConfigError, DataError, LoadError, PreparedBaseError, ckptio.CheckpointError,
-            tcopies.CardStartError, evals.ProbeFileError, evals.PairsError)
+            tcopies.CardStartError, evals.ProbeFileError, evals.PairsError, starting.StartRefused)
 
 
 def _resume_point(job: Path, cfg) -> tuple[Path, dict, list[Path]]:
@@ -3076,7 +3189,7 @@ def check_resume_runtime(ckpt: Path, state: dict, device: torch.device, dtype: t
                             f"device, or start a new run in another job dir.")
 
 
-def check_resume_base(ckpt: Path, state: dict, cfg):
+def check_resume_base(ckpt: Path, state: dict, cfg, *, start=None):
     """The base a resume trains on, resolved once: (the model config pinned to it, its Source, its base_identity).
     Refused (ResumeRefused) when it differs from the one the checkpoint recorded: the LoRA was trained against those
     weights.
@@ -3086,49 +3199,82 @@ def check_resume_base(ckpt: Path, state: dict, cfg):
     log says so). Refused: another repo, a model.revision that names another commit (a hash), or that commit not on
     disk and not fetchable. A local folder is compared file by file. A checkpoint without a record (none is written
     without one since the base identity was added) is let through with a warning, resolved as configured; so are the
-    weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once)."""
+    weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once).
+
+    `start` (starting.Start): the same check for a new run that starts from that checkpoint of an earlier run
+    (StartRefused, in words that fit it)."""
     from rulzllm.source import resolve_source
 
+    no, other, error = f"cannot resume from {ckpt.name}", "start a new run in another job dir", ResumeRefused
+    this, name = "this run", ckpt.name
+    if start is not None:
+        no, other = f"cannot continue from {start.label()}", "choose another run or start from the base model"
+        this, name, error = start.info["run"], start.label(), starting.StartRefused
     saved = state.get("base") or {}
     path, pin = str(cfg.model.path), getattr(cfg.model, "revision", None)
     if saved.get("kind") == "hub" and saved.get("revision") and not Path(path).is_dir():
         commit = str(saved["revision"])
         if saved.get("repo") != path:
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: it trained on {saved.get('repo')}, model.path is "
-                                f"now {path}. Put it back, or start a new run in another job dir.")
+            raise error(f"{no}: it trained on {saved.get('repo')}, model.path is now {path}. Put it back, or {other}.")
         if pin and COMMIT_RE.fullmatch(pin) and not commit.startswith(pin):
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: model.revision {pin} is another commit than the "
-                                f"{commit[:12]} this run trained on. Set model.revision to {commit} (or remove it), "
-                                f"or start a new run in another job dir.")
+            raise error(f"{no}: model.revision {pin} is another commit than the {commit[:12]} {this} trained on. Set "
+                        f"model.revision to {commit} (or remove it), or {other}.")
         try:
             src = resolve_source(path, weights=False, revision=commit)
         except Exception as e:  # noqa: BLE001  (offline without the snapshot, the commit gone from the repo ...)
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: commit {commit} of {path}, the one this run trained "
-                                f"on, is not on disk and cannot be fetched ({type(e).__name__}: {e}). Connect to the "
-                                f"internet or copy that snapshot into the Hugging Face cache, or start a new run in "
-                                f"another job dir.") from None
+            raise error(f"{no}: commit {commit} of {path}, the one {this} trained on, is not on disk and cannot be "
+                        f"fetched ({type(e).__name__}: {e}). Connect to the internet or copy that snapshot into the "
+                        f"Hugging Face cache, or {other}.") from None
         if src.revision != commit:
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: asking {path} for commit {commit} gave "
-                                f"{src.revision}. Start a new run in another job dir.")
+            raise error(f"{no}: asking {path} for commit {commit} gave {src.revision}. {other.capitalize()}.")
     else:
         src = resolve_source(path, weights=False, revision=pin)
     model_cfg = dataclasses.replace(cfg.model, revision=src.revision) if src.is_hub else cfg.model
     now = base_identity(model_cfg, src, pinned=pin)
     if not saved:
-        log.warning("%s records no base model identity: the model's weights cannot be checked", ckpt.name)
+        log.warning("%s records no base model identity: the model's weights cannot be checked", name)
         return model_cfg, src, now
     shards = now.get("shards") or {}
     if (saved.get("kind") == now["kind"] == "local" and shards and not saved.get("shards")
             and not any(name.endswith(".safetensors") for name in shards)):
-        log.warning("%s records no weight files of %s: whether %s changed since cannot be checked", ckpt.name,
+        log.warning("%s records no weight files of %s: whether %s changed since cannot be checked", name,
                     cfg.model.path, ", ".join(sorted(shards)))
         saved = {**saved, "shards": shards}
     changes = base_changes(saved, now)
     if changes:
-        raise ResumeRefused(f"cannot resume from {ckpt.name}: the model weights changed: {'; '.join(changes)} "
-                            f"({cfg.model.path}). Put the original files back, or start a new run in another job "
-                            f"dir.")
+        what = "the model weights changed" if start is None else f"{this} was trained on other model weights"
+        raise error(f"{no}: {what}: {'; '.join(changes)} ({cfg.model.path}). Put the original files back, or {other}.")
     return model_cfg, src, now
+
+
+def check_start_modules(cfg, src, start) -> None:
+    """Refuse (StartRefused) lora.targets / lora.exclude that pick other modules than the earlier run's LoRA has. The
+    model is built without weights for it (the meta device: no memory). When that is not possible, starting.apply
+    compares them once the model is loaded."""
+    if starting.same_targets(cfg, start):
+        return
+    from transformers import AutoConfig
+
+    from rulzllm.model.load import text_model_class
+    from rulzllm.model.lora import select_targets
+
+    try:
+        config = AutoConfig.from_pretrained(src.path)
+        cls, _ = text_model_class(config)
+        with torch.device("meta"):
+            if hasattr(cls, "from_config"):  # an Auto class
+                model = cls.from_config(config)
+            else:
+                model = cls._from_config(config if isinstance(config, cls.config_class) else
+                                         cls.config_class.from_pretrained(src.path))
+    except Exception as e:  # noqa: BLE001
+        log.info("Which modules the LoRA covers is compared once the model is loaded (%s: %s)", type(e).__name__, e)
+        return
+    try:
+        modules = select_targets(model, cfg.lora.targets, cfg.lora.exclude)
+    except ValueError as e:
+        raise starting.StartRefused(f"cannot continue from {start.label()}: {e}") from None
+    starting.same_modules(start, {"modules": modules})
 
 
 def check_resume_data(ckpt: Path, state: dict, build) -> None:
@@ -3184,6 +3330,8 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
                          f"pass --resume to continue that run, or use another job dir")
     if resume and not ckptio.candidates(job):
         raise ResumeRefused(f"--resume: no complete checkpoint in {ckptio.checkpoints_dir(job)}")
+    if not resume and (why := starting.problem(cfg, job)):
+        raise starting.StartRefused(why)
     job.mkdir(parents=True, exist_ok=True)
     lock = RunLock(job)
     if not lock.acquire():
@@ -3198,16 +3346,33 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
 
 def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype, min_dim: int | None,
                 on_step: Callable | None, started: float) -> dict:
-    """run() once the job dir is this process's: the resume's checks, then the run."""
-    dev = devs[0]
+    """run() once the job dir is this process's: the checks of a resume or of a start from an earlier run, then the
+    run."""
+    dev, start = devs[0], None
     ckpt, state, build, base, model_cfg, src, damaged = None, None, None, None, None, None, []
     if resume:
         ckpt, state, damaged = _resume_point(job, cfg)
         check_resume_runtime(ckpt, state, dev, dtype)
         log.info("Checking the base model and the data against %s", ckpt)
         model_cfg, src, base = check_resume_base(ckpt, state, cfg)  # the recorded commit, resolved once
-        build = build_data(cfg, job, write=False, src=src)  # the cache is only read until the checks passed
+        start = starting.read(job) if cfg.start.run else None  # (its own copy: the earlier run may be gone)
+        build = build_data(cfg, job, write=False, src=src, start=start)  # only reads the cache until the checks passed
         check_resume_data(ckpt, state, build)
+    elif cfg.start.run:
+        start = starting.of(cfg, job, with_lora=True)  # in memory from here on: the earlier run may be pruned
+        cfg = dataclasses.replace(cfg, start=dataclasses.replace(cfg.start, step=start.info["step"]))
+        log.info("Checking the base model against %s", start.label())
+        model_cfg, src, base = check_resume_base(Path(start.label()), {"base": start.info["base"]}, cfg, start=start)
+        check_start_modules(cfg, src, start)
+        build = build_data(cfg, job, write=False, src=src, start=start)
+        if not build.train:
+            raise starting.StartRefused(nothing_to_train(build, start))
+        starting.store(job, start)  # all this run and its resumes need of the earlier run
+    else:
+        try:
+            starting.clear(job)
+        except starting.StartRefused as e:  # (only in the way of a run that has its own)
+            log.warning("%s", e)
     handler = _attach_log(job)
     try:
         for bad in damaged:
@@ -3230,7 +3395,8 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
         if not resume:
             evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
             keepio.clear_pins(job)  # (nor are its pins: a fresh run needs a folder without checkpoints)
-        write_config_copy(cfg, job)
+        write_config_copy(cfg if start is None or not resume else dataclasses.replace(cfg, start=dataclasses.replace(
+            cfg.start, run=start.info["path"], step=start.info["step"])), job)  # (where it did start)
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         exports = _last_exports(job) if resume else {}
         status = StatusWriter(job, cfg.name, 0)
@@ -3242,12 +3408,19 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
         warning = rcfg.two_copies_warning(cfg)
         if warning:
             log.warning("%s", warning)
+        if start is not None:
+            log.info("This run continues from %s (%s)", start.label(), start.info["path"])
+            if resume and (cfg.start.step not in (None, start.info["step"])
+                           or Path(cfg.start.run).name != start.info["run"]):
+                log.warning("start.run and start.step now name another checkpoint: a resume does not change where a "
+                            "run started")
         pin = getattr(cfg.model, "revision", None)
         if resume and src is not None and src.is_hub and pin != src.revision:
             log.info("Resuming on commit %s of %s, the one this run trained on (%s is not looked up again)",
                      src.revision, src.repo_id, f"model.revision {pin}" if pin else "the main branch")
         trainer = Trainer(cfg, job, status=status, devices=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
-                          base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
+                          base=base, model_cfg=model_cfg, source=src, start=start)
+        # (a fresh run without start.run resolves its model in prepare_data)
         trainer.resume_state = state
         given, build = [build], None  # (handed over: not kept here through the export)
         try:
@@ -3285,6 +3458,8 @@ def check(config_path, job_dir=None) -> dict:
     without held-out samples; config.task_ids_warning: task ids that data.detect "head" missed). With data.long_sessions
     "parts" the summary's totals.parts counts the later parts (rulzllm.data.report); `steps` always takes in every
     sample.
+    With start.run: `start`, as in status.json (starting.status; starting.lines puts it in words).
+    `start_unknown`: True beside an error that start.unchecked would let pass (starting.StartUnknown).
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
@@ -3293,7 +3468,9 @@ def check(config_path, job_dir=None) -> dict:
     try:
         cfg = rcfg.load(config_path)
         evals.check_files(cfg)  # as run() does first
-        build = build_data(cfg, Path(job_dir or cfg.output_dir), write=False)
+        job = Path(job_dir or cfg.output_dir)
+        start = starting.of(cfg, job)
+        build = build_data(cfg, job, write=False, start=start)
         summ = prepare.summary(build)
         if build.report.get("cache"):
             summ["cache"] = build.report["cache"]
@@ -3304,9 +3481,10 @@ def check(config_path, job_dir=None) -> dict:
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
                "warnings": warnings}
+        if start is not None:
+            out["start"] = starting.status(start, cfg, build)
         if not build.train:
-            return {**out, "ok": False, "error": "no training samples: every sample was refused or held out",
-                    "steps": 0, "data": summ}
+            return {**out, "ok": False, "error": nothing_to_train(build, start), "steps": 0, "data": summ}
         plans: dict[int, int] = {}
 
         def plan_len(e: int) -> int:
@@ -3319,7 +3497,8 @@ def check(config_path, job_dir=None) -> dict:
         return {**out, "steps": steps, "steps_per_epoch": plan_len(0), "data": summ}
     except (rcfg.ConfigError, DataError, LoadError, evals.ProbeFileError, evals.PairsError, OSError, ValueError,
             yaml.YAMLError) as e:
-        return {"ok": False, "error": str(e) or type(e).__name__}
+        unchecked = {"start_unknown": True} if isinstance(e, starting.StartUnknown) else {}
+        return {"ok": False, "error": str(e) or type(e).__name__, **unchecked}
     except Exception as e:  # noqa: BLE001  (--check always answers with one JSON line)
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -3432,10 +3611,14 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     res, stuck, kept_cards, layers = None, None, [None] * len(devs), [None] * len(devs)
     phase = "preparing the data"
     try:
-        model_cfg, src = resolve_model(cfg.model)  # once: the tokenizer and the weights are of one commit
+        start = starting.of(cfg, job)  # (for the data: another LoRA of the same shape needs the same memory)
+        # once: the tokenizer and the weights are of one commit
+        model_cfg, src = resolve_model(starting.model_of(cfg.model, start))
         if src.is_hub:
             out["commit"] = src.revision
-        build = build_data(cfg, job, write=False, src=src)
+        build = build_data(cfg, job, write=False, src=src, start=start)
+        if start is not None and not build.train:
+            raise starting.StartRefused(nothing_to_train(build, start))
         out["data_cache"] = build.report.get("cache")
         trainer = Trainer(cfg, job, status=_QuietStatus(), devices=devs, dtype=dtype, min_dim=min_dim,
                           base={"skipped": "fit check"},  # (no sha256 of the weights: nothing is saved)

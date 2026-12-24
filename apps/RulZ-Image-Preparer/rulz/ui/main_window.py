@@ -15,14 +15,16 @@ from PySide6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, config, imageio, rulz_sendto
+from .. import ai_jpeg, ai_mask, config, heif, imageio, remove, rulz_sendto
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import receive, theme
-from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
+from .ai_setup import cpu_warning, ensure_ready, ensure_remove_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .cards import CARD_H, CARD_W, ITEM_ROLE, PIC_H, PIC_W, SHORT, CardDelegate, CardGrid
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
+from .filling import ThumbFills
+from .naming import saved_as_png
 from .remember import Remember, edited_text
 from .saving import (FileTypesBox, confirm_replace, hidden_too_text, left_out_text, say_none_there,
                      stored_file_types)
@@ -102,8 +104,10 @@ def _images_in(folder: Path, stop=None) -> list[Path]:
 
 
 def _thumb_key(it: ImageItem, globals_: dict) -> tuple:
-    # Thumbnails are too small to show JPEG blocks or fine detail, so only color noise and shadows affect them.
-    return ("color", it.value("color", globals_), it.shadow_edit())
+    # Thumbnails are too small to show JPEG blocks or fine detail, so only color noise and painted areas affect them.
+    key = "color", it.value("color", globals_), it.shadow_edit()
+    edit = it.remove_edit()
+    return key if edit is None else (*key, edit, it.fill_pending())
 
 
 class RenderThumb(QRunnable):
@@ -114,7 +118,7 @@ class RenderThumb(QRunnable):
     def __init__(self, it: ImageItem, key: tuple, settings: dict, emitter):
         super().__init__()
         self.it, self.key, self.settings, self.emitter = it, key, settings, emitter
-        self.thumb, self.shadow = it.thumb, it.shadow_edit()
+        self.thumb, self.shadow = it.shown_thumb(), it.shadow_edit()
 
     def run(self):
         try:
@@ -156,6 +160,7 @@ class MainWindow(QMainWindow):
         self._in_flight: dict[int, tuple] = {}  # id(item) -> the key its running job makes
         self._render_emitter = make_emitter(self)
         self._render_emitter.done.connect(self._on_rendered)
+        self.fills = ThumbFills(self)
         self._pool = QThreadPool(self)
         # Decoding is memory-bound: more threads than this mostly fight over memory and the disk.
         self._pool.setMaxThreadCount(max(1, min(4, QThread.idealThreadCount())))
@@ -163,6 +168,7 @@ class MainWindow(QMainWindow):
         self._emitter.done.connect(self._on_thumb)
         self._thumb_side = _thumb_side()
         self._saver: SaveAll | None = None
+        self._crop_screen: AutoCropDialog | None = None  # while Auto crop is open
         self._copied: dict[str, int] | None = None  # the values Copy settings took, for Paste settings
         self._closing = False
         # Send to (see start_receiving): what other apps hand over is taken on a thread of its own, held here until
@@ -191,6 +197,7 @@ class MainWindow(QMainWindow):
         self.editor.itemChanged.connect(self._on_item_changed)
         self.editor.modeRequested.connect(self._request_mode)
         self.editor.looked.connect(self.remember.looked)
+        self.editor.filled.connect(lambda it: self._queue_render([it]))  # also when it was left meanwhile
         self.stack.addWidget(self.editor)
         self.filter_changed()  # the buttons and the counts as they start
         for b in self.findChildren(QPushButton):  # a click doesn't ring a button; Tab still reaches it
@@ -225,9 +232,9 @@ class MainWindow(QMainWindow):
         self.save_btn = QPushButton(theme.icon("save", "#ffffff"), "  Save all…", clicked=self._save_all)
         self.save_btn.setProperty("primary", True)
         self.crop_btn = QPushButton(theme.icon("crop"), "  Auto crop…", clicked=self._auto_crop)
-        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, "
-                                 "and crop them to it.\nCtrl+click or Shift+click to select; with none "
-                                 "selected, every picture shown is used.")
+        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, and crop "
+                                 "them to it, or set the crop box yourself.\nCtrl+click or Shift+click to select; with "
+                                 "none selected, every picture shown is used.")
         tl.addWidget(add)
         tl.addWidget(self.clear_btn)
         self.file_types = FileTypesBox()
@@ -558,9 +565,18 @@ class MainWindow(QMainWindow):
     def _on_thumb(self, it: ImageItem, result):
         if isinstance(result, Exception):
             it.error = str(result)
+            it.why = result.why if isinstance(result, heif.Missing) else ""
         else:
-            it.thumb, it.error = result, None
+            it.thumb, it.error, it.why = result, None, ""
+            it.filled = it.unfilled = None  # that was of the file as it was
+            if it.remove is not None:
+                it.preview_key = None
             self._queue_render([it])
+            if it.drop_misfit():
+                self.remember.box_dropped()
+                self._update_counts()
+                if self._crop_screen is not None:
+                    self._crop_screen.box_gone(it)
         self.remember.stamp_learnt(it)
         self.showing.learnt(it)
         self._refresh_card(it)
@@ -642,6 +658,8 @@ class MainWindow(QMainWindow):
             if id(it) in near:
                 if it.thumb is not None and it.preview_key != _thumb_key(it, self.globals):
                     due.append(it)
+                if it.remove is not None:
+                    self.fills.want(it)
             elif it.preview is not None:
                 it.preview = it.preview_key = None
         if due:
@@ -713,8 +731,10 @@ class MainWindow(QMainWindow):
                 waiting.append(it)
                 continue
             key = _thumb_key(it, self.globals)
-            if it.removed or id(it) not in self._cards or it.preview_key == key \
-                    or (near is not None and id(it) not in near):
+            gone = it.removed or id(it) not in self._cards or near is not None and id(it) not in near
+            if it.remove is not None and not gone:
+                self.fills.want(it)
+            if gone or it.preview_key == key:
                 self._queued.discard(id(it))  # gone, showing the right picture already, or far from the view
                 continue
             self._in_flight[id(it)] = key
@@ -885,8 +905,8 @@ class MainWindow(QMainWindow):
         return m
 
     def _copy_settings(self):
-        """Take the values one picture has now, its own or the global ones. Painted areas belong to their picture. The
-        copy is kept in the window: the clipboard stays as it is."""
+        """Take the values one picture has now, its own or the global ones. Painted areas and the crop box belong to
+        their picture. The copy is kept in the window: the clipboard stays as it is."""
         items = self._selected()
         if len(items) != 1:
             self.statusBar().showMessage("Select one picture to copy its settings.", 6000)
@@ -894,8 +914,13 @@ class MainWindow(QMainWindow):
         it, = items
         self._copied = it.settings(self.globals)
         text = f"Copied the settings of {it.path.name}: {self._copied_text()}."
-        if it.shadow is not None and it.shadow.strokes:
+        painted = it.painted
+        if painted and it.box:
+            text += " Its painted areas and its crop box are not copied: they stay with their picture."
+        elif painted:
             text += " Its painted areas are not copied: they stay with their picture."
+        elif it.box:
+            text += " Its crop box is not copied: it stays with its picture."
         self.statusBar().showMessage(text, 10000)
 
     def _copied_text(self) -> str:
@@ -983,6 +1008,7 @@ class MainWindow(QMainWindow):
         self._known.clear()
         self._render_queue.clear()
         self._queued.clear()
+        self.fills.clear()
         self.remember.forget_checks()
         self.showing.cleared()  # updates the counts
         self._edited()
@@ -1000,6 +1026,7 @@ class MainWindow(QMainWindow):
             self.remember.look([it])
             return
         self.grid.setCurrentRow(row)
+        self.fills.rest()
         self.editor.open(it, self.showing.place(row), self.showing.total(), self.globals, self.mode)
         self.stack.setCurrentWidget(self.editor)
         self._update_position()
@@ -1028,6 +1055,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(0)
         self.showing.editor_left()
         self.grid.setFocus()
+        self.fills.try_again()  # the brush may have been set up there
+        self.fills.go()
         self._near_changed()  # the window may have been resized while the grid was hidden
 
     # ---- auto crop -------------------------------------------------------
@@ -1037,16 +1066,33 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("No picture shows with this filter. Set Show to All first.", 6000)
             return
         items = self._there(asked, "Auto crop")
-        if not items or not ensure_crop_ready(self):
+        if not items:
             return
-        QThreadPool.globalInstance().start(ai_mask.warm_up_task())  # load the model while the screen opens
+        # Load the model while the screen opens, when it is there and there is something to look for in a picture
+        if any(it.box is None for it in items) and ai_mask.status() == ai_mask.READY:
+            QThreadPool.globalInstance().start(ai_mask.warm_up_task())
         dlg = AutoCropDialog(items, self.globals, self.mode, self, library=self.items,
                              left_out=len(asked) - len(items))
-        dlg.exec()
+        dlg.boxChanged.connect(self._on_box)
+        self._crop_screen = dlg
+        self.fills.rest()
+        try:
+            dlg.exec()
+        finally:
+            self._crop_screen = None
+        self.fills.try_again(all_=dlg.cropped)
+        self.fills.go()
+        self._near_changed()
         if dlg.cropped:
             self.remember.acted()
         self.file_types.refresh()  # it may have been changed on that screen
         dlg.deleteLater()  # it's the window's child: kept, with every picture's mask, until the app closed
+
+    def _on_box(self, it: ImageItem):
+        """A picture's crop box was set, changed or removed in Auto crop."""
+        self._refresh_card(it)
+        self._update_counts()
+        self._edited()
 
     # ---- saving ----------------------------------------------------------
     def _still_saving(self) -> bool:
@@ -1069,6 +1115,17 @@ class MainWindow(QMainWindow):
     def _needs_ai(self, items) -> bool:
         return self.mode == BEST and any(it.value("jpeg", self.globals) for it in items)
 
+    def _set_up_for(self, items, asked=()) -> bool:
+        """Before a save: whether the AI that these pictures need is there. If not, its setup is offered, unless it was
+        for the pictures `asked`. Declined: nothing is saved, as a picture with its watermark must not pass for done."""
+        if self._needs_ai(items) and not self._needs_ai(asked) and not ensure_ready(self):
+            return False
+        if any(it.remove_edit() for it in items) and not any(it.remove_edit() for it in asked):
+            if not ensure_remove_ready(self):
+                return False
+            self.fills.try_again()  # it may be there only now
+        return True
+
     def _save_all(self):
         """Every picture of the list, also those a filter hides (which is said first)."""
         self._save("Save all", "Save all processed images to…", lambda: self.items)
@@ -1087,7 +1144,7 @@ class MainWindow(QMainWindow):
         items = self._there(wanted(), title)
         if not items:
             return
-        if self._needs_ai(items) and not ensure_ready(self):
+        if not self._set_up_for(items):
             return
         start = str(config.settings().value(SAVE_DIR_KEY, "") or items[0].path.parent)
         self._dialogs += 1
@@ -1100,12 +1157,19 @@ class MainWindow(QMainWindow):
         config.settings().setValue(SAVE_DIR_KEY, out)
         out_dir = Path(out)
         asked, items = items, self._there(wanted(), title)  # one can have come back while the folder was picked
-        if not items or self._needs_ai(items) and not self._needs_ai(asked) and not ensure_ready(self):
+        if not items or not self._set_up_for(items, asked):
+            return
+        self._dialogs += 1  # what another app sends meanwhile waits
+        try:
+            as_png = saved_as_png(self, title, items)
+        finally:
+            self._dialogs -= 1
+        if as_png is None or self._closing:  # nothing would wait for the save, or could cancel it
             return
         saving = set(map(id, items))
         left_out = len(wanted()) - len(items)
         others = [it for it in self.items if id(it) not in saving]  # also those not there now: they may come back
-        dests = output_paths(items, out_dir, others, stored_file_types())
+        dests = output_paths(items, out_dir, others, stored_file_types(), as_png)
         # The folder of one that isn't there now isn't listed (its drive may be dead); output_paths keeps its name free
         captions = plan_captions(items, dests, out_dir, [it.path for it in others if not it.absent])
         if not confirm_replace(self, dests, captions, hidden_too_text(len(items), self.showing.hidden_among(items))):
@@ -1121,6 +1185,8 @@ class MainWindow(QMainWindow):
         dlg.setMinimumWidth(420)
         saver = SaveAll(jobs, self.mode)
         saver.captions = captions
+        saver.as_png = {d for it, d in zip(items, dests) if it in as_png}
+        saver.removed = {d: edit for it, d in zip(items, dests) if (edit := it.remove_edit())}
 
         current = {"name": ""}
 
@@ -1147,7 +1213,8 @@ class MainWindow(QMainWindow):
             saver.wait()  # its last signal came from inside run(): the thread must have ended before it is let go
             relabel.stop()
             dlg.reset()
-            ai_jpeg.release()  # Best quality's model, if it was used; the editor loads it again when needed
+            for part in (ai_jpeg, remove):  # their models, if they were used; the editor loads them again when needed
+                part.release()
             if saved:
                 self.remember.acted()
             if self._closing:  # queued before the application's quit: no message after the window has gone
@@ -1184,10 +1251,13 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
             if self._saver is saver:
                 self._saver = None
+            self.fills.try_again(all_=True)
+            self.fills.go()
             saver.deleteLater()  # its signals hold this function, which holds it: never freed, one more per save
 
         saver.finished_all.connect(finished)
         self._saver = saver
+        self.fills.rest()  # a save uses the memory and the model; it fills the same pictures anyway
         saver.start()
 
     def _send_to_captioner(self, folder: Path):
@@ -1218,6 +1288,8 @@ class MainWindow(QMainWindow):
         self._intake.stop()
         self.remember.close(waiting, self._intake.unheard())
         self.showing.stop()
+        self.editor.close_image()  # what is filled there stops too, while the others are waited for
+        self.fills.stop()
         finish_searches()  # Auto crop searches still ending after their screen closed
         finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
@@ -1229,7 +1301,7 @@ class MainWindow(QMainWindow):
         # A warm-up still waiting on the global thread pool then does nothing, and one that is running drops its
         # model as soon as it is done, instead of keeping it for the rest of the exit. (A running warm-up can't
         # be cut short: PyTorch's import, most of the wait, isn't interruptible.)
-        for release in (ai_jpeg.release, ai_mask.release):
+        for release in (ai_jpeg.release, ai_mask.release, remove.release):
             try:
                 release()
             except Exception:  # noqa: BLE001 - while PyTorch is half imported (a warm-up under way) its

@@ -261,6 +261,11 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
   keep the repo's folders, files only (for ComfyUI's `loras`, `checkpoints`...), a folder named after the repo, or
   the Hugging Face cache (`HF_HOME`) for `from_pretrained()`. Optional filters (`*.safetensors`, skip `*.bin`...;
   letter case does not matter). The dialog shows the total size against the free space there.
+- **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
+  kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
+  card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
+  except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
+  the rest. A kit is kept in the settings file on your computer, without any token.
 
 </details>
 
@@ -297,6 +302,24 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
   instance's disk).
 - The first transfer installs `huggingface_hub` into `~/.rulz-hf` on the instance (about 30 MB); the instance's own
   Python environments are not touched.
+
+</details>
+
+### Save files from the instance
+
+Before you end a rental, tick files and folders on the instance and save them to a model, dataset or bucket of yours.
+The instance uploads them itself, also when you close the app. The app never ends an instance.
+
+<details>
+<summary>How saving works</summary>
+
+- The card says **saved** only when every file was compared with its copy on the Hub.
+- It lists what was **NOT saved**: links to folders, unfinished files, keys and logins, files with a Hugging Face token
+  in them, and files that were made in the ticked folders meanwhile.
+- A different file of the same name is replaced only when you tick **Replace**, and a public place asks for an extra tick
+  each time.
+- Your token goes to the instance for this (in memory only): set an **upload token** in Settings that can write to
+  little, and that one goes instead.
 
 </details>
 
@@ -426,6 +449,7 @@ rulz_hf_manager/
   vast.py            vast.ai: instances, ssh, planning a transfer, following it, command prompt
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   depcheck.py        checks the installed libraries against requirements.txt at the start
+  kits.py            setup kits: saved Send dialogs
   jobs.py            background jobs with progress
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon

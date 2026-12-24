@@ -173,6 +173,26 @@ order, remove runs, pause the queue or press **Start anyway** when only the free
   name. They never change the data sources or the held-out settings.
 - What you filled in on both pages is still there after the app restarts. **Reset to defaults** clears it.
 
+### Continuing from an earlier run
+
+**Continue from this run** on the Monitor page fills the form with that run's settings and starts the new run with its LoRA
+instead of from the base model. Use it when you have new data and do not want to train everything from the start.
+
+- **Starting point** on the Train page shows the run and its checkpoint. The one with the lowest held-out loss is chosen; you
+  can take another. **Start from the base model instead** undoes it.
+- **All rows** (the default) trains every row in your data files except the held-out ones. Keep the old files on the Data page:
+  training the old rows again protects against forgetting. **Only new rows** leaves out what the earlier run already trained.
+- Rows the earlier run held out stay held out, and rows it trained are never held out, so the held-out loss keeps measuring
+  text the LoRA has not seen. Only new rows are split.
+- Rank, alpha, rsLoRA, layers and base weights stay as in the earlier run, as it is the same LoRA. Learning rate, epochs and
+  the rest are free.
+- Step 0 of the new run is the earlier run's adapter, not the base model. Its export is a whole adapter by itself.
+- The earlier run is only read. The new run keeps a copy of what it needs in its `start` folder, so you can delete the earlier
+  run once the new one has started. A queued run pins the checkpoint it starts from; unpin it when you no longer need it.
+
+A run made before 0.14.0 has no list of its rows. The trainer then finds them again in that run's data files. If some are gone,
+it refuses to continue, because the held-out loss could look better than it is. **Continue without this check** goes on anyway.
+
 ### Keeping the PC awake
 
 The trainer, the fit check, the export and Task scores ask Windows not to go to sleep while they run. The screen may still
@@ -197,8 +217,19 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Longest sample (tokens) | `data.max_tokens` | 16384 | The token limit of a sample, at least 256 |
 | Longer sessions | `data.long_sessions` | `cut` | `cut`, `parts` (also trains the turns after the cut), `drop` or `middle` (drops middle turns) |
 | Hold out one in | `data.held_out.every` | 8 | Holds out about 1 in this many tasks, documents or rows. 0 turns it off |
+| Keep chats together | `data.held_out.stable` | off | Holds out whole chats, sessions and documents, with the ones that share text |
+| Leave out exact copies | `data.duplicates` | `keep` | `drop` uses only the first of the samples that are the same |
 | Held-out ids | `data.held_out.ids` | empty | Sample ids, task ids or document names to hold out as well. An id that matches nothing gives a warning |
 | Window, Overlap (tokens) | `data.text_window`, `data.text_overlap` | 4096, 256 | How plain text is cut |
+
+**Train page: Starting point**
+
+| Setting | YAML key | Default | Meaning |
+| --- | --- | --- | --- |
+| Starting point | `start.run` | empty | The folder of an earlier run to continue from. Empty starts from the base model |
+| Checkpoint | `start.step` | empty | Which checkpoint of it. Empty takes the best one |
+| Rows to train | `start.data` | `all` | `new` leaves out rows the earlier runs already trained |
+| Continue without this check | `start.unchecked` | off | Goes on although it is not known what the earlier run trained |
 
 **Train page: LoRA**
 
@@ -323,6 +354,21 @@ keeps its tasks together when samples are held out. Runs made before 0.12.0 look
 doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 </details>
+
+### The same rows in several exports
+
+A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice. **Check data** says how
+many rows are exact copies of another one, how many samples come out the same, and which chats went on after an earlier
+export. A copy has the same messages and tools, or the same document text. Its title, rating, file and line do not count.
+Two switches on the Data page act on this. Both are off, so nothing changes unless you turn them on:
+
+- **Leave out exact copies** uses only the first of them. A row that brings a new task ID stays, and so does a row that only has
+  the same ID as another one but other content. Rows left out are counted under **Refused**.
+- **Keep chats together** holds out whole chats and sessions instead of single rows. A chat export has a row for each rated
+  reply, so without it one chat can be trained and held out at once, and the held-out loss looks better than it is. Chats that
+  share text stay together too. With a few dozen chats or more, nearly all stay on their side when you export again.
+  - The held-out loss does not compare with runs made with the switch off, as other rows are held out.
+  - Nothing is held out when all rows belong to one chat or share text. **Check data** says so.
 
 ### Training a long session in parts
 
@@ -720,6 +766,8 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | File | What it holds |
 | --- | --- |
 | `config.yaml` | The settings the run started with |
+| `start/` | For a run that continues from an earlier one: the LoRA it started with, and what the earlier runs trained |
+| `data_rows.json` | Which rows the run trained and which it held out, by ids and hashes. No text |
 | `status.json`, `train.log`, `console.log` | What the Monitor reads, the trainer's log and the process's own output |
 | `checkpoints/step-N/` | The raw LoRA factors, the optimizer and schedule state, the random states and the position in the data: enough to resume exactly |
 | `export/` | The trainer's own export: `peft/` (a PEFT adapter folder), `<name>-stepN-lora-f32.gguf` (a GGUF adapter) and the logits check results |

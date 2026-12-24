@@ -1,5 +1,6 @@
-"""The list the app remembers: session.json in the app's data folder, with each picture's path, own values and painted
-shadow areas. Paths and settings only, never pixels. No window code here (rulz/ui/remember.py has that).
+"""The list the app remembers: session.json in the app's data folder, with each picture's path, own values, painted
+areas (shadows, and what the Remove brush takes away) and crop box set by hand. Paths and settings only, never pixels.
+No window code here (rulz/ui/remember.py has that).
 
 What matters most, in this order: the user's work is never lost or overwritten, a bad file never keeps the app from
 starting, and no picture file is ever touched. So a file that can't be used is kept: a damaged one under another name,
@@ -19,9 +20,13 @@ from typing import Callable, Iterable
 
 from . import config, imageio
 from .filters import ADJUSTMENTS
+from .handbox import HandBox
+from .remove import RemoveEdit
 from .shadows import DEFAULT_BLEND, DEFAULT_STRENGTH, ShadowEdit
 
-FORMAT = 1  # goes up whenever a later release adds to the file: an older app then leaves it alone
+# Goes up whenever a later release adds to the file: an older app then leaves it alone. 2 (0.17.0) added "crop",
+# 3 (0.19.0) "remove".
+FORMAT = 3
 FILE_NAME, LOCK_NAME = "session.json", "session.lock"
 MAX_BYTES = 512 * 2 ** 20  # far more than any real list; a bigger file isn't read into memory
 READ_TRIES, READ_WAIT = 5, 0.1  # a virus scanner or a backup can hold the file for a moment
@@ -42,6 +47,8 @@ class Entry:
     stamp: tuple[int, int] | None = None  # the file's (size, time changed in ns) when it was last looked at
     custom: tuple[tuple[str, int], ...] = ()  # own values
     shadow: ShadowEdit | None = None
+    box: HandBox | None = None  # crop box set by hand
+    remove: RemoveEdit | None = None  # what is painted with the Remove brush
 
 
 @dataclass
@@ -92,7 +99,7 @@ def _number(v, lo: float, hi: float) -> float:
     return float(v)
 
 
-def _shadow(d) -> ShadowEdit:
+def _check_strokes(d) -> None:
     if not isinstance(d, dict) or not isinstance(d.get("strokes", []), list):
         raise _Bad
     lo, hi = POINT_RANGE
@@ -108,11 +115,20 @@ def _shadow(d) -> ShadowEdit:
             # written out: this runs for every point of every stroke
             if type(x) not in (int, float) or type(y) not in (int, float) or not (lo <= x <= hi and lo <= y <= hi):
                 raise _Bad
+
+
+def _shadow(d) -> ShadowEdit:
+    _check_strokes(d)
     _whole(d.get("strength", DEFAULT_STRENGTH), 0, 100)
     _whole(d.get("blend", DEFAULT_BLEND), 0, 100)
     if type(d.get("spots", False)) is not bool:
         raise _Bad
     return ShadowEdit.from_dict(d)
+
+
+def _remove(d) -> RemoveEdit:
+    _check_strokes(d)
+    return RemoveEdit.from_dict(d)  # it has limits of its own: ValueError
 
 
 def _entry(d) -> tuple[Entry, bool]:
@@ -145,13 +161,21 @@ def _entry(d) -> tuple[Entry, bool]:
             values.append((k, _whole(v, 0, 100)))
         except _Bad:
             damaged = True
-    shadow = d.get("shadow")
-    if shadow is not None:
-        try:
-            shadow = _shadow(shadow)
-        except (_Bad, TypeError, ValueError, OverflowError):
-            shadow, damaged = None, True
-    return Entry(path, key, stamp, tuple(values), shadow), damaged
+    painted = []
+    for name, read in (("shadow", _shadow), ("remove", _remove)):
+        edit = d.get(name)
+        if edit is not None:
+            try:
+                edit = read(edit)
+            except (_Bad, TypeError, ValueError, OverflowError):
+                edit, damaged = None, True
+        painted.append(edit)
+    shadow, removed = painted
+    box = d.get("crop")
+    if box is not None:
+        box = HandBox.from_dict(box)
+        damaged = damaged or box is None
+    return Entry(path, key, stamp, tuple(values), shadow, box, removed), damaged
 
 
 def parse(data: bytes) -> Loaded:
@@ -161,7 +185,7 @@ def parse(data: bytes) -> Loaded:
         version = doc["format"] if isinstance(doc, dict) else None
         if type(version) is int and version > FORMAT:
             return Loaded(NEWER, writable=False)
-        if type(version) is not int or version != FORMAT or not isinstance(doc.get("pictures"), list):
+        if type(version) is not int or version < 1 or not isinstance(doc.get("pictures"), list):
             return Loaded(DAMAGED)
         out = Loaded(LOADED)
         seen = set()
@@ -259,7 +283,7 @@ class Writer:
         self._next: list[Entry] | None = None
         self._busy = False
         self._failed = False
-        self._shadows: dict[str, tuple[ShadowEdit, str]] = {}  # key -> painted areas, and their text
+        self._painted: dict[tuple[str, str], tuple] = {}  # (key, field) -> painted areas, and their text
         self._swept = False
 
     def put(self, entries: list[Entry]) -> None:
@@ -314,26 +338,30 @@ class Writer:
     def text(self, entries: Iterable[Entry]) -> str:
         """The file's text. Every character outside ASCII is escaped, so odd ones in a path survive, also half a
         surrogate pair, which UTF-8 can't hold."""
-        shadows, lines = {}, []
+        kept, lines = {}, []
         for e in entries:
             d: dict = {"path": e.path, "key": e.key}
             if e.stamp is not None:
                 d["stamp"] = list(e.stamp)
             if e.custom:
                 d["custom"] = dict(e.custom)
+            if e.box is not None:
+                d["crop"] = e.box.to_dict()
             line = json.dumps(d)
-            if e.shadow is not None and e.shadow != _UNPAINTED:
-                old = self._shadows.get(e.key)
-                painted = old[1] if old is not None and old[0] is e.shadow else json.dumps(e.shadow.to_dict())
-                shadows[e.key] = (e.shadow, painted)
-                line = f'{line[:-1]}, "shadow": {painted}}}'
+            for name, edit in (("shadow", e.shadow), ("remove", e.remove)):
+                if edit is None or edit in _UNPAINTED:
+                    continue
+                old = self._painted.get((e.key, name))
+                painted = old[1] if old is not None and old[0] is edit else json.dumps(edit.to_dict())
+                kept[e.key, name] = edit, painted
+                line = f'{line[:-1]}, "{name}": {painted}}}'
             lines.append(line)
-        self._shadows = shadows  # only the pictures that are still there
+        self._painted = kept  # only the pictures that are still there
         head = f'{{"format": {FORMAT}, "app": {json.dumps(config.APP_VERSION)}, "pictures": ['
         return head + ("\n" + ",\n".join(lines) + "\n" if lines else "") + "]}\n"
 
 
-_UNPAINTED = ShadowEdit()  # what a picture without painted areas has anyway: left out
+_UNPAINTED = ShadowEdit(), RemoveEdit()  # what a picture without painted areas has anyway: left out
 
 
 # ---- one window at a time ------------------------------------------------------------------------------------

@@ -22,6 +22,8 @@ keyframes) or **re-encoded with NVIDIA NVENC** to MP4.
 
 - **Start**: [Download](#download) · [Requirements](#requirements) ·
   [Run](#run) · [Controls](#controls)
+- **Watch**: [Loop](#loop) ·
+  [Next and previous video](#next-and-previous-video)
 - **Save pictures**: [Saving a frame](#saving-a-frame) ·
   [Saving every frame of a clip](#saving-every-frame-of-a-clip)
 - **Change the picture**: [Rotation and flip](#rotation-and-flip) ·
@@ -31,7 +33,9 @@ keyframes) or **re-encoded with NVIDIA NVENC** to MP4.
 - **Choose and export clips**: [Fixed-length clips](#fixed-length-clips) ·
   [Clip list](#clip-list) · [Scene cuts](#scene-cuts) ·
   [Sound waveform](#sound-waveform) · [Marks and export](#marks-and-export) ·
-  [Quick export](#quick-export)
+  [Quick export](#quick-export) ·
+  [Export as a training dataset](#export-as-a-training-dataset) ·
+  [Save the sound as WAV](#save-the-sound-as-wav)
 - **Files and settings**: [Open last export](#open-last-export) ·
   [Close video](#close-video) · [Joined recordings](#joined-recordings) ·
   [Settings](#settings)
@@ -113,6 +117,7 @@ the menu item.
 | Previous keyframe | ◀K | Shift+Left |
 | Previous frame | ◀ | Left |
 | Play / pause | ▶ | Space |
+| [Loop](#loop) on / off | Loop | P |
 | Next frame | ▶ | Right |
 | Next keyframe | K▶ | Shift+Right |
 | Go to end | ⏭ | End |
@@ -131,6 +136,8 @@ the menu item.
 | Save frame as PNG | Save frame PNG | S |
 | Every frame of the selection as PNG | Frames as PNG… | Ctrl+P |
 | Open last export | Open last export | Ctrl+Shift+O |
+| [Listed clips as a training dataset](#export-as-a-training-dataset) | File → Export list as dataset…, or right-click clips → Export as dataset… | none |
+| [Sound of the selection as WAV](#save-the-sound-as-wav) | File → Save sound as WAV, or right-click clips → Save sound as WAV | none |
 
 **Scene cuts**
 
@@ -168,6 +175,8 @@ the menu item.
 | Action | Menu | Key |
 | --- | --- | --- |
 | Open a video (or drop it on the window) | File → Open… | Ctrl+O |
+| [Next video](#next-and-previous-video) | File → Next video | Ctrl+Page Down |
+| [Previous video](#next-and-previous-video) | File → Previous video | Ctrl+Page Up |
 | Close video | File → Close video | Ctrl+W |
 | Preferences | Settings → Preferences… | Ctrl+, |
 | Quit | File → Quit | Ctrl+Q |
@@ -203,6 +212,40 @@ lossless export become available when the scan is done.
 
 A DASH manifest (a small text file that lists where the video is) renamed to a
 video file is refused. Open the video itself.
+
+## Loop
+
+The **Loop** button beside the speaker button (P) plays a range over and over,
+and is remembered between runs. With Fixed length on it loops the clip box;
+otherwise from In to Out (In alone runs to the end, Out alone from the start);
+with nothing marked, the whole video. The last frame shown is the last frame of
+the clip, as Out is exclusive. Play starts at the start of the range if the
+playhead is outside it or on its last frame. Moving the box or the marks while
+it plays counts at once. A range of one frame does not loop.
+
+## Next and previous video
+
+**File → Next video** (Ctrl+Page Down) and **File → Previous video**
+(Ctrl+Page Up) step through videos without the Open dialog.
+
+- The list is the videos in the folder of the open one (not subfolders), in
+  the order Explorer shows them (`clip2` before `clip10`). It is read again at
+  every step.
+- Drop two or more files, or a folder, on the window to step through just
+  those. Files that are not videos are left out; nothing else is, also not the
+  app's own exports.
+- The list of an opened file's folder leaves out the app's unfinished files
+  and its own exports (such as `holiday_clip_full.mp4` next to `holiday.mp4`).
+  If you open an export yourself, exports are in the list too.
+- A fixed copy of joined recordings takes the place of its original.
+- The title shows the place in the list, such as `(12 of 40)`. The list does
+  not wrap around; at either end the status bar says so.
+- A file that can't be opened is passed over, and the status bar says which.
+- A video reached this way does not bring up the question about joined
+  recordings. The status bar says that it looks like joined recordings and
+  where the menu command is (File → Make a fixed copy…).
+- **Keep crop and length for the next video** works here too, and a running
+  export goes on.
 
 ## Saving a frame
 
@@ -319,8 +362,8 @@ rotated losslessly; use NVENC.
 
 **Open last export** (button beside Quick export, or File → Open last export,
 Ctrl+Shift+O) closes the current video and opens the clip most recently written
-by Export, Quick export or Export list (not frame PNGs). It is remembered
-between runs.
+by Export, Quick export or Export list (not frame PNGs, dataset clips or WAV
+files). It is remembered between runs.
 
 If that file has been moved or deleted, the button greys out (checked at start,
 after each export and when you use it).
@@ -701,6 +744,15 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
   [Saving every frame of a clip](#saving-every-frame-of-a-clip)). This does not
   change the clips' status: that is about the clip file, and nothing is exported
   to it.
+- **Note…** (right-click one or more clips) gives them a text, such as what is
+  seen or heard, for the captions of a
+  [training dataset](#export-as-a-training-dataset). Ctrl+Enter or OK accepts,
+  Esc cancels. With several clips selected, the note goes to all of them. A clip
+  with a note shows "note" under what is applied; hover the row to read it. You
+  can edit notes while the list exports.
+- **Export as dataset…** and **Save sound as WAV** (right-click one or more
+  clips): see [Export as a training dataset](#export-as-a-training-dataset) and
+  [Save the sound as WAV](#save-the-sound-as-wav).
 
 ### Where the list is kept
 
@@ -1007,6 +1059,61 @@ nothing is selected, straight to the output folder.
 - **Name**: like a normal export (`_clip_full` for the whole video). An existing
   name gets a numeric suffix rather than being overwritten.
 
+## Export as a training dataset
+
+Write listed clips as numbered MP4 files, each with a caption file beside it,
+ready for training a video model.
+
+- **File → Export list as dataset…** takes all clips of the list. Right-click →
+  **Export as dataset…** takes the selected clips, in list order.
+- The dialog asks for a **folder** (made on export if it is missing), a **Name
+  prefix** and a **Trigger text**. It shows how many clips there are, the first
+  and last file name, the first clip's caption, and how many clips get no
+  caption file. All three fields are remembered.
+- **Files**: `<prefix>_0001.mp4` and `<prefix>_0001.txt`. Numbers go on after
+  the highest one any file or folder with that prefix already has in the folder.
+  Nothing is overwritten.
+- **Caption**: the trigger text, then the clip's **Note…**, joined with ", "
+  (only a space if the trigger ends in punctuation). With only one of them, that
+  one. With neither, no `.txt` is written.
+- **Video**: always MP4 with the first video track and the first sound track,
+  with each clip's own picture settings and Quick export's encode settings,
+  including a [video model](#frames-for-a-video-model)'s frame count. A clip is
+  copied without re-encoding only when Quick export allows lossless and every
+  frame in the file is a frame of the clip, with the sound in step. Otherwise it
+  is re-encoded.
+- It runs in the background with progress and **Cancel**, one export at a time.
+  A clip that fails leaves no files and the rest still run. Cancel keeps the
+  clips already written. The clips' status in the list does not change.
+
+<details>
+<summary>When a clip is copied, and name rules</summary>
+
+- A copy needs H.264, HEVC or AV1 video, sound that MP4 can take (or no sound),
+  no rotation or flip, and no hidden or extra frame. Clips from AVI are always
+  re-encoded. If a copy does not come out right, the clip is re-encoded instead.
+- The prefix must not be empty, contain `< > : " / \ | ? *`, start or end with
+  a space, end with a dot, or be a Windows device name such as `con`.
+- Caption files are UTF-8. Line breaks in a note become spaces.
+
+</details>
+
+## Save the sound as WAV
+
+- **File → Save sound as WAV** saves the sound of the selection (In/Out marks, a
+  lone mark, or the fixed-length box). In the clip list, right-click clips and
+  choose **Save sound as WAV**.
+- No dialog. The file goes to the output folder, named like the clip with
+  `.wav` (without `_crop` or `_repair`). Nothing is overwritten.
+- **Format**: the first sound track as 16-bit PCM, with the source's sample rate
+  and channels.
+- **Length**: exactly the clip's length, starting at In, in step with the
+  picture. Where the video has no sound, the file has silence.
+- It runs in the background with progress and **Cancel**.
+- MiniMax H3 training uses only the first 15.083 s of a sound file. A longer one
+  is still saved, and the message at the end says so.
+- A video without sound can't use it; the menu item's tooltip says why.
+
 ## Layout
 
 | Path | What it holds |
@@ -1015,6 +1122,7 @@ nothing is selected, straight to the output folder.
 | `simplecut/app.py` | Main window and Export dialog |
 | `simplecut/probe.py` | ffprobe wrapper, keyframe list |
 | `simplecut/decoder.py` | PyAV frame-accurate decode/seek/step |
+| `simplecut/playlist.py` | The videos that Next video and Previous video step through |
 | `simplecut/timeline.py` | Timeline widget (marks, fixed-length box) |
 | `simplecut/cropview.py` | Video preview with interactive crop box |
 | `simplecut/export.py` | ffmpeg command builder and async job |
@@ -1027,6 +1135,10 @@ nothing is selected, straight to the output folder.
 | `simplecut/waveform.py` | The sound waveform: reading the envelope, its storage and the strip under the timeline |
 | `simplecut/npzcache.py` | Per-video result files shared by scene cuts and the waveform (tied to the file's size and date) |
 | `simplecut/cliplist.py` | The clip list: entries, their per-video storage, the background batch export and the list panel |
+| `simplecut/dataset.py` | Training dataset export: file names, captions, copy or re-encode, and the background run |
+| `simplecut/datasetdialog.py` | The windows for a clip's note and for the dataset export |
+| `simplecut/filesrun.py` | The background run that dataset and WAV export share; it never replaces a file |
+| `simplecut/sound.py` | Save sound as WAV: the exact length and position of the sound, and the background run |
 | `simplecut/colormatch.py` | Skin-tone matching maths and dialog |
 | `simplecut/repair/` | Distortion repair. `core/` and `ui/` are copies of RulZ Image Distortion Repair's modules (same file names), `window.py` is the adjustments window, `pipeline.py` applies saved adjustments to frames, `export.py` is the decode → correct → encode export |
 | `simplecut/defaults.py` | Stored preferences and the Preferences window |

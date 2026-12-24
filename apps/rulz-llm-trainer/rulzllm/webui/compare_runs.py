@@ -9,6 +9,7 @@ calls the readers outside the event loop.
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 from collections.abc import Callable
@@ -49,6 +50,7 @@ LABELS = {
     "data.long_sessions": "Longer sessions", "data.held_out.every": "Hold out one in",
     "data.held_out.ids": "Held-out ids", "data.text_window": "Text window (tokens)",
     "data.text_overlap": "Text overlap (tokens)", "data.detect": "Search for task ids",
+    "data.duplicates": "Exact copies", "data.held_out.stable": "Keep chats together in the split",
     "lora.rank": "LoRA rank", "lora.alpha": "LoRA alpha", "lora.rslora": "rsLoRA", "lora.targets": "LoRA layers",
     "lora.exclude": "Modules left out",
     "train.epochs": "Epochs", "train.max_steps": "Maximum steps", "train.tokens_per_step": "Tokens per step",
@@ -67,13 +69,17 @@ LABELS = {
     "eval.probes": "Probes file", "eval.probe_every": "Probe every (checkpoints)",
     "eval.max_new_tokens": "Max answer tokens", "eval.pairs": "Preference pairs files",
     "eval.pairs_every": "Preference pairs every (steps)",
+    "start.run": "Starts from", "start.step": "At step", "start.data": "Rows to train",
+    "start.unchecked": "Started without the data check",
 }
 CHOICES = {
     "model.base_format": runconfig.BASE_FORMAT_CHOICES, "data.long_sessions": runconfig.LONG_SESSION_CHOICES,
     "data.detect": {"head": "First rows of each file", "all": "Whole file"},
+    "data.duplicates": {"keep": "Kept", "drop": "Left out"},
     "lora.targets": runconfig.TARGET_CHOICES, "train.schedule": runconfig.SCHEDULE_CHOICES,
     "memory.loss": runconfig.LOSS_CHOICES, "memory.keep_blocks": {"auto": "Auto"},
     "gpus.mode": runconfig.GPU_MODE_CHOICES, "gpus.balance": runconfig.BALANCE_CHOICES,
+    "start.run": {"": "Base model"}, "start.data": {"all": "All rows", "new": "Only new rows"},
 }
 # Where things are, not what is done: never a difference. (model.path counts, and so do data files: see _paths_apart.)
 NOT_COMPARED = ("name", "output_dir", "model.prepared_dir", "export.llama_cpp_dir")
@@ -150,8 +156,11 @@ def read_config(job_dir: str | Path) -> dict | None:
         cfg = rcfg.normalised(raw)
     except Exception:  # noqa: BLE001  (missing, half-written, not YAML)
         return None
-    if cfg is not None:
-        cfg["data"].setdefault("detect", rcfg.DataConfig.detect)  # left out of a config at its default
+    if cfg is not None:  # settings that are left out of a config at their default
+        cfg["data"].setdefault("detect", rcfg.DataConfig.detect)
+        cfg["data"].setdefault("duplicates", rcfg.DataConfig.duplicates)
+        cfg["data"]["held_out"].setdefault("stable", rcfg.HeldOutConfig.stable)
+        cfg.setdefault("start", dataclasses.asdict(rcfg.StartConfig()))
     return cfg
 
 
@@ -255,6 +264,8 @@ def setting_text(key: str, value: Any) -> str:
     if key == "data.sources":
         return ", ".join(str(s.get("path") or "") + ("" if s.get("kind") in (None, "auto") else f" ({s['kind']})")
                          for s in value or []) or "none"
+    if key == "start.run" and not value:
+        return CHOICES[key][""]
     if key == "model.path":
         value = str(value or "").replace("\\", "/").rstrip("/")
     if value is None or value == "":
@@ -302,7 +313,7 @@ def setting_differences(configs: list[dict], data_differs: bool = False) -> list
         if key in NOT_COMPARED:
             continue
         values = [f.get(key) for f in flat]
-        if key in ("data.sources", "eval.probes", "eval.pairs"):
+        if key in ("data.sources", "eval.probes", "eval.pairs", "start.run"):
             values = _paths_apart(key, values, apart=data_differs or key != "data.sources")
         texts = [setting_text(key, v) for v in values]
         if len(set(texts)) > 1:

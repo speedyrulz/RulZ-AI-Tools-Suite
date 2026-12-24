@@ -23,19 +23,23 @@ CHECKS = [
     ("word", "Contains one of your flagged words"),
     ("required", "Missing a required word"),
     ("banned", "Contains a banned word"),
+    ("vision", "The model thinks a detail doesn't match (from Check against image)"),
     ("toolong", "Too long for the model you train: an estimate, see Training for"),
 ]
 CODES = [c for c, _ in CHECKS]
+SET_CODES = frozenset(("length", "duplicate"))  # found by comparing captions (review()), not by inspect()
 # a word or two per check, for the card itself (the tooltip has the whole sentence)
 TAGS = {"cut": "cut off", "refusal": "refusal", "preamble": "chat text", "image": "about the image",
         "markup": "markup", "repeat": "repeats", "length": "length", "duplicate": "duplicate",
-        "word": "flagged word", "required": "missing word", "banned": "banned word", "toolong": "too long"}
+        "word": "flagged word", "required": "missing word", "banned": "banned word", "vision": "doesn't match",
+        "toolong": "too long"}
 
 MIN_SET = 8          # length outliers need this many captions to compare with
 SHORT, LONG = 3, 3   # a third of the median length or less, three times it or more
 DUP_WORDS = 5        # shorter captions ("a woman", a trigger word) repeat for good reasons
 SDXL_LIMIT = 77      # CLIP's window; the start and end tokens take 2 of it
 MGIT_LIMIT = 256
+VISION_SHOWN = 3     # details named in the message of a caption the image check flags; the preview lists them all
 
 _AP = "['’]"  # straight or curly apostrophe
 # The three "starts with" patterns are only tried on captions whose first word could begin one (_STARTS),
@@ -62,6 +66,7 @@ _LIST_LINE = re.compile(r"^\s*([-*•]|\d{1,2}[.)])\s+\S", re.M)
 # (a tag list with a stray period) don't count.
 _SENTENCE_END = re.compile(r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bSt)(?<!\bvs)(?<!\b[A-Z])"
                            r"[.!?][\"'”’)\]]?\s+[\"'“‘(]?[A-Z]")
+_AFTER_STOP = re.compile(r"[.!?][\"'”’)\]]?\s+(?=\S)")
 _ENDS_WELL = re.compile(r"[.!?…][\"'”’)\]*]*$")
 _WORD = re.compile(r"\w+(?:['’]\w+)*")
 _SENTENCES = re.compile(r"[.!?]+\s+")
@@ -118,6 +123,25 @@ def missing_words(text, required):
     return [w for w in required if w and w.strip() and not has_word(text, w.strip())]
 
 
+def unusable(reply):
+    """Why one of two replies can't be joined into a caption ("" when it can). Once joined, inspect() can't see
+    it any more: it looks at how a caption starts."""
+    low = reply.strip().lower()
+    if _REFUSAL.match(low):
+        return "the answer looks like a refusal, not a caption"
+    if _PREAMBLE.match(low) and ":" in low[:60]:
+        return "the answer starts with chat text. Tell the prompt to output only the caption"
+    return ""
+
+
+def _tags_last(core):
+    """True when what follows the last sentence is a tag list ("A dog runs. The sun is low. dog, grass"), as two
+    joined answers have it: a sentence that was cut off starts with a capital letter."""
+    ends = [m.end() for m in _AFTER_STOP.finditer(core)]
+    tail = core[ends[-1]:] if ends else ""
+    return "," in tail and not tail[0].isupper() and tail[0] not in "\"'“‘("
+
+
 def token_count(text, limit, trigger=""):
     """About how many tokens `text` takes of a `limit`: a trigger word it lacks is counted too, with the comma
     the trainer puts after it, and at SDXL's limit the start and end tokens."""
@@ -131,6 +155,26 @@ def token_count(text, limit, trigger=""):
 def only_too_long(issues):
     """True when being too long is all that is wrong: a long caption is not a broken one."""
     return bool(issues) and all(code == "toolong" for code, _ in issues)
+
+
+def sure(issues):
+    """True when something is found that says the caption is broken: not only that it is too long, or that the model
+    thinks a detail doesn't match the image (it can be wrong)."""
+    return any(code not in ("toolong", "vision") for code, _ in issues)
+
+
+def detail(text, why):
+    """One entry of a vision_check.Finding's `wrong`, in words."""
+    return f'"{text}" ({why})' if why else f'"{text}"'
+
+
+def vision_issue(wrong):
+    """The issue for details the image check called wrong ([(words of the caption, why)]), or None."""
+    if not wrong:
+        return None
+    more = len(wrong) - VISION_SHOWN
+    return "vision", ("the model thinks this doesn't match the image: " + ", ".join(
+        detail(*entry) for entry in wrong[:VISION_SHOWN]) + (f" and {more} more" if more > 0 else ""))
 
 
 def _repeats(words):
@@ -197,7 +241,7 @@ def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned
     if suffix and core.endswith(suffix):
         core = core[:-len(suffix)].rstrip()
     # prose that stops without closing its last sentence; tag lists have no sentences to stop in
-    if not _ENDS_WELL.search(core[-6:]) and _SENTENCE_END.search(core):
+    if not _ENDS_WELL.search(core[-6:]) and _SENTENCE_END.search(core) and not _tags_last(core):
         issues.append(("cut", "ends in the middle of a sentence (cut off?)"))
     preamble = False
     if start_words and start_words[0] in _STARTS:

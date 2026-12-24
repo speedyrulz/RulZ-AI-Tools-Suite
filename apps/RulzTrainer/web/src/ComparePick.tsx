@@ -11,8 +11,10 @@ import { useComfyCopy } from './useComfyCopy'
 import { useRunRoute } from './useRuns'
 import { useModal } from './ui'
 
-/** `exact`: a Test LoRAs pick names the file it tested (`file`) and the strength it is picked at (`note`): that file is ticked, no step is looked for, and the run is not renamed. `answer` is not read then (the run's saved files tell if they are gone). */
-export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id: string; name: string; look: SlotLook; answer: StatusAnswer | null; step: number; exact?: { file: string; note: string }; onClose: () => void }) {
+export const PICK_REMEMBERS = 'Download or Copy to ComfyUI also remembers this strength for the file\'s ComfyUI info card.'
+
+/** `exact`: a Test LoRAs pick names the file it tested (`file`) and the strength it is picked at (`note`): that file is ticked, no step is looked for, and the run is not renamed. `answer` is not read then (the run's saved files tell if they are gone). `exact.onUse` runs when that very file is downloaded or copied (before the copy), never for another one. */
+export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id: string; name: string; look: SlotLook; answer: StatusAnswer | null; step: number; exact?: { file: string; note: string; onUse?: () => Promise<void> }; onClose: () => void }) {
   const box = useRef<HTMLElement>(null)
   useModal(box, onClose)
   const gone = !exact && !answer?.files
@@ -27,6 +29,17 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
   const [chosen, setChosen] = useState<string | null>(null)
   const current = list.find((c) => c.key === (chosen ?? pre.pick?.key)) ?? null
   const comfy = useComfyCopy(id)
+  const [saving, setSaving] = useState(false)
+  const use = current && current.files.some((f) => f.name === exact?.file) ? exact?.onUse : undefined
+  const copy = async (names: string[]) => {
+    setSaving(true)
+    try {
+      await use?.() // the card written by the copy reads what this remembers
+      await comfy.copy(names)
+    } finally {
+      setSaving(false)
+    }
+  }
   const stepText = groupInt(step)
 
   return (
@@ -75,16 +88,17 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
               </div>
               <div className="cp-actions">
                 {current && current.files.map((f) => (
-                  <a key={f.name} className="rz-btn rz-btn--primary" href={f.url} download>
+                  <a key={f.name} className="rz-btn rz-btn--primary" href={f.url} download onClick={() => { void use?.() }}>
                     <I.Download className="rz-icon" aria-hidden />{current.files.length > 1 ? `Download ${f.name}` : 'Download'}
                   </a>
                 ))}
                 {saved.data?.comfyui && current && (
-                  <button type="button" className="rz-btn rz-btn--secondary" disabled={comfy.busy} onClick={() => { void comfy.copy(current.files.map((f) => f.name)) }}>
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={comfy.busy || saving} onClick={() => { void copy(current.files.map((f) => f.name)) }}>
                     <I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI
                   </button>
                 )}
               </div>
+              {use && <p className="cp-hint">{PICK_REMEMBERS}</p>}
               {current && <CardSection id={id} file={current.files[0].name} />}
             </>
           )}

@@ -221,14 +221,41 @@ def save_frame_model(key: str, frames: int, custom_fps: str):
     st.setValue("frame_model/custom_fps", custom_fps)
 
 
+def _load_switch(key: str) -> bool:
+    """A switch that is off until it is turned on."""
+    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
+    return settings().value(key, "", type=str).lower() == "true"
+
+
 def load_keep_setup() -> bool:
     """Settings > Keep crop and length for the next video."""
-    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
-    return settings().value("keep_setup", "", type=str).lower() == "true"
+    return _load_switch("keep_setup")
 
 
 def save_keep_setup(on: bool):
     settings().setValue("keep_setup", bool(on))
+
+
+def load_loop() -> bool:
+    """The Loop button beside the play controls."""
+    return _load_switch("loop")
+
+
+def save_loop(on: bool):
+    settings().setValue("loop", bool(on))
+
+
+def load_dataset() -> tuple[str, str, str]:
+    """What Export as dataset was last used with: (folder, name prefix, trigger text), "" for what isn't set."""
+    st = settings()
+    return tuple(st.value(f"dataset/{key}", "", type=str) for key in ("folder", "prefix", "trigger"))
+
+
+def save_dataset(folder: str, prefix: str, trigger: str):
+    st = settings()
+    st.setValue("dataset/folder", folder)
+    st.setValue("dataset/prefix", prefix)
+    st.setValue("dataset/trigger", trigger)
 
 
 # ------------------------------------------------------------------ widgets

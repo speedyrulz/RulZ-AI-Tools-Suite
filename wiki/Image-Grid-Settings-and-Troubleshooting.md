@@ -10,7 +10,8 @@ The app also saves these by itself, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 
 - your **Dark or Light** choice, which look you use (old or new) and the new look's page size;
 - columns (not those of a grid with **Keep rows and columns** on), background, text color, **Lines of text** and
-  **Enlarge smaller images to fill tiles**;
+  **Enlarge smaller images to fill tiles**, **Row height** and **Crop to shape**;
+- where a [detail](Image-Grid-Building-a-Grid#details) goes and **Red outline on the whole image**, but not the marked area;
 - **Show file name under each image**, **Show column labels** and **Show row labels**;
 - padding, file name size and label size, but only if you set one of them by hand. **Auto-size text & padding** forgets
   them.
@@ -62,6 +63,8 @@ The keys below work the same in both looks.
 | Ctrl + mouse wheel | Zoom |
 | Double-click a header | Edit that row or column label |
 | Double-click the text under a picture | Change that text |
+| Arrow keys in the *Mark a detail* window | Move the box (Shift resizes it, Ctrl takes bigger steps) |
+| Enter / Esc in the *Mark a detail* window | Show detail / Cancel |
 | Enter / Esc in the Export window | Save… / Cancel (Stop while saving) |
 | ← / → in the *Choose your look* window | Pick Dark / Light |
 
@@ -101,6 +104,15 @@ after you added it. Remove it from the grid and add it again.
 
 **Export won't save a .bmp or .webp file.** It saves PNG and JPG only. End the file name with `.png` or `.jpg`.
 
+**There's empty space above wide pictures.** Set **Row height** to **Fit each row**, or use **Crop to shape** (see
+[Pictures of different shapes](Image-Grid-Building-a-Grid#pictures-of-different-shapes)).
+
+**Mark a detail… is greyed out.** That picture can't be found or opened, or it is on the network and you chose not to
+look for it there. Hold the mouse over the item to see which.
+
+**The detail shows different spots.** The area is taken in proportion to each picture, so pictures of different shapes, or
+differently framed ones, don't line up. See [Details](Image-Grid-Building-a-Grid#details).
+
 **The text looks tiny on screen.** Sizes are in pixels of the full-size export, and the grid is shown scaled down
 to fit. Click **100%** next to the Zoom slider to see the real size, or try **Auto-size text & padding**.
 
@@ -114,7 +126,7 @@ too, untick **Show column labels** or **Show row labels**.
 **The background turned white.** JPG can't be transparent. Export as PNG to keep a transparent background.
 
 **Export says the image is too large, or saving fails.** Lower the **Scale** in the Export window, use fewer
-pictures, or take out the largest ones: every tile is as big as the widest and tallest picture.
+pictures, or take out the largest ones: tiles are sized for the widest and tallest picture.
 
 **The app doesn't start.** It needs .NET Framework 4.8, which Windows 10 (version 1903 and later) and Windows 11
 already have. On an older Windows 10, install it from Microsoft or let the launcher's prerequisite check guide you.

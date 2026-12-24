@@ -27,6 +27,7 @@ from PIL import Image
 from . import atomic
 from . import attention
 from . import capabilities
+from . import cep
 from . import checkpointing as ckpt
 from . import clarity as clarity_mod
 from . import compiling
@@ -63,7 +64,7 @@ from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .readings import reader_of
-from .losses import apply_loss_mask, elementwise_loss
+from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .slowwatch import SlowWatch, counts_step, message as slow_message
@@ -2876,6 +2877,9 @@ class Trainer(RaceParallelMixin):
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
             latents = latents.to(rdev, torch.float32)
             embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
+            if cfg.signal_correction_noise > 0:  # here, not at the draw: a retry's job keeps the plain noise
+                refuse_without_velocity(self.arch, "signal_correction_noise")
+                noise = signal_correction(noise, latents, sigma, cfg.signal_correction_noise)
             # what the model is given and the target, by family (Arch.corrupt): the noised latents and the velocity;
             # Ostris MGIT: the codes with a share of them hidden, and no target (its loss_map reads the codes)
             noisy_in, target = self.arch.corrupt(latents, noise, sigma)
@@ -3185,6 +3189,9 @@ class Trainer(RaceParallelMixin):
                     step_images += len(batch)
                     loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
                     latents, embeds, mask, regions = loaded
+                    if cfg.cep_gamma > 0:  # noise on the text features, from its own generator (`gen` is untouched)
+                        embeds = cep.perturb(embeds, cfg.cep_gamma, torch.Generator().manual_seed(
+                            cep.draw_seed(cfg.seed, step + 1, bk)), self.arch.text_parts)
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
                     refs = loaded.ref_latents
