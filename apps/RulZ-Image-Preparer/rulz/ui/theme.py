@@ -215,6 +215,7 @@ QPushButton {
 QPushButton:hover { background: %(hover)s; border-color: %(border_strong)s; }
 QPushButton:pressed { background: %(select)s; }
 QPushButton:focus { border: 2px solid %(accent)s; padding: 6px 13px; }
+QPushButton:checked { background: %(select)s; border-color: %(accent)s; }
 QPushButton:disabled { color: %(muted)s; }
 QPushButton[primary="true"] { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; }
 QPushButton[primary="true"]:hover { background: %(accent_hover)s; border-color: %(accent_hover)s; }
@@ -284,4 +285,7 @@ QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s;
 QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 14px; height: 14px; }
 #Section { color: %(muted)s; font-weight: 600; padding-top: 10px; }
 #PreviewPanel { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; }
+#PreviewPanel[active="true"] { border-color: %(accent)s; }
+#Note { color: %(muted)s; }
+#Note[warn="true"] { color: %(warn_text)s; }
 """ % dict(C, display=display_family(), check_img=_check_image())

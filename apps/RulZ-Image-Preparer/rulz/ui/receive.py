@@ -65,7 +65,7 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
     for text in request.paths:
         if imageio.is_image(text):
             paths.append(Path(text))
-        else:  # heic, avif, gif, jxl: in the contract's list, but not something this app decodes
+        else:  # gif, jxl: in the contract's list, but not something this app decodes
             ext = Path(text).suffix.lower()
             unopenable[ext] = unopenable.get(ext, 0) + 1
     return Incoming(who, paths, unopenable, arrival.missing, background=request.background)

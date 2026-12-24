@@ -38,6 +38,7 @@ from rulz.ui.main_window import MainWindow  # noqa: E402
 from rulz.ui.workers import CHANGED, CHECKING, MISSING, ImageItem, output_paths  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 
 PAINTED = ShadowEdit((Stroke(((0.1, 0.2), (0.3, 0.4)), 0.05),), 60, 30)
@@ -557,7 +558,7 @@ class WritingTests(_Base):
         w._adding.append([receive.Incoming("X", more[:2]), [more[1]], 1])
         w._arrived += [receive.Incoming("X", [more[2], have, more[2]]), receive.Incoming("X", problem="no")]
         w._intake._said.append(receive.Incoming("X", [more[3]]))  # listed, but the window has not heard it yet
-        request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[4]), "/a/b.heic"), 1)
+        request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[4]), "/a/b.gif"), 1)
         w._intake._now = rulz_sendto.Arrival("x", request)
         folder = rulz_sendto.Request("x", "image-preparer", "folder", (str(self.tmp),), 1)
         request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[5]),), 1)
@@ -632,7 +633,7 @@ class BadFileTests(_Base):
         self.assertEqual(self.file.read_bytes(), b"{broken")
 
     def test_newer_and_unreadable(self):
-        for data, cap, words in ((b'{"format": 2, "more": 1}', 1000, "newer version"),
+        for data, cap, words in ((b'{"format": 3, "more": 1}', 1000, "newer version"),
                                  (b" " * 100, 50, "can't be read")):
             with mock.patch.object(session, "MAX_BYTES", cap):
                 w = self.open_with(data)
@@ -752,7 +753,7 @@ class SentPicturesTests(_Base):
         w._open(0)
         self.press = "Start fresh with these"
         self.arrive(w, receive.Incoming("RulZ Image Crawler", self.new))
-        self.assertIn("2 of them have painted areas or their own values. Starting fresh loses these.", self.boxes[0][1])
+        self.assertIn("2 of them have painted areas, crop boxes or their own values. Starting fresh loses these.", self.boxes[0][1])
         self.assertEqual(self.names(w), ["new1.jpg", "new2.jpg", "new3.jpg"])
         self.assertEqual(w.stack.currentIndex(), 0)
         w.close()
@@ -867,7 +868,7 @@ class SaveTests(_Base):
         w = self.window()
         for do in (w._save_all, w._auto_crop):
             self.boxes.clear()
-            with mock.patch.object(main_window, "ensure_crop_ready", side_effect=AssertionError):
+            with mock.patch.object(main_window, "AutoCropDialog", side_effect=AssertionError):
                 do()
             self.assertEqual(len(self.boxes), 1)
             self.assertIn("nothing to save", self.boxes[0][1])
@@ -914,10 +915,7 @@ class SaveTests(_Base):
             got.update(items=[it.path for it in items], library=library, left_out=left_out)
             return mock.Mock(cropped=True)
 
-        with mock.patch.object(main_window, "AutoCropDialog", dialog), \
-                mock.patch.object(main_window, "ensure_crop_ready", return_value=True), \
-                mock.patch.object(main_window.ai_mask, "warm_up_task"), \
-                mock.patch.object(main_window.QThreadPool, "globalInstance"):
+        with mock.patch.object(main_window, "AutoCropDialog", dialog):
             w._auto_crop()
         self.assertEqual((got["items"], got["library"], got["left_out"]), ([a, c], w.items, 1))
         self.assertFalse(w.remember.untouched)
@@ -935,7 +933,7 @@ class SaveTests(_Base):
             def __init__(self, todo, *rest):
                 super().__init__()
                 jobs.extend(todo)
-                self.masks = {}
+                self.masks, self.misfits = {}, []
 
             def start(self):
                 self.finished_all.emit(1, [], [])
@@ -962,11 +960,11 @@ class SaveTests(_Base):
         w = self.window()
         self.answer = QMessageBox.No
         w._clear()
-        self.assertIn("3 pictures have painted areas or their own values. These are lost.", self.boxes[-1][1])
+        self.assertIn("3 pictures have painted areas, crop boxes or their own values. These are lost.", self.boxes[-1][1])
         for it in w.items[:2]:
             it.shadow = None
         w._clear()
-        self.assertIn("1 picture has painted areas or its own values. These are lost.", self.boxes[-1][1])
+        self.assertIn("1 picture has painted areas, a crop box or its own values. These are lost.", self.boxes[-1][1])
         w.items[2].shadow = None
         w._clear()
         self.assertNotIn("lost", self.boxes[-1][1])
@@ -980,6 +978,8 @@ class CardTests(_Base):
         os.utime(c, (1, 1))
         w = self.window()
         self.loaded(w)
+        for it in w.items:
+            it.size = (2000, 1500)  # these tiny pictures would all be marked Small as well
         w.resize(1000, 700)
         w.show()
         self.addCleanup(theme.apply, app, theme.is_dark())

@@ -17,14 +17,22 @@ uploaded.
 - **Detail recovery:** sharpens fine detail back up after the clean-up, without making leftover noise worse.
 - **One setting for all, or per picture:** the sliders on the main screen apply to every picture. Open any picture
   to give it its own values.
+- **Copy and paste settings:** give several pictures the same values as another one.
+- **Sizes and look-alikes:** each card shows its size, pictures too small for your training size are marked, and a
+  filter shows only those, the look-alikes, the ones with own settings or the ones that could not be opened.
 - **Before and after:** compare the original and the cleaned picture side by side, or with a divider you drag
   across.
 - **Shadow areas:** paint over a shadow and it's brightened to match the light around it, keeping texture,
   contrast and color, with the edge blended in.
 - **Auto crop:** type what to crop (a face, a dog, a car) and an AI model (SAM 3.1) finds it in each picture.
   Preview the crop, then crop and save them all, optionally cleaning them up in the same press.
-- **Save all:** writes every picture, with its own settings, to a folder you choose. Your originals are never
+- **One crop per match:** in Auto crop, **Each match separately** saves every match (every face, say) as its own
+  numbered file. Click a box to leave it out or adjust it. No captions are copied to these crops.
+- **Crop box by hand:** drag the crop box's edges and corners, move it, or draw one. This needs no AI.
+- **Save all** (or **Save selected**): writes the pictures, each with its own settings, to a folder you choose. Your originals are never
   changed. Caption files (`.txt`) are copied with their pictures.
+- **Phone photos:** HEIC, HEIF and AVIF pictures open too, and are saved as JPG, or as PNG when they have
+  transparency.
 - **File types:** by default TIFF is saved as PNG, and `.jpe` and `.jfif` become `.jpg`, so RulZ Trainer doesn't
   skip them. You can keep each picture's type instead.
 - **Camera details:** re-saved JPG, PNG and WebP pictures keep the camera details (make, model, dates, exposure, lens)
@@ -47,7 +55,7 @@ uploaded.
 - Windows 10 or 11
 - Python 3.10 or newer: the launcher installs it for you if it's missing
 - About 600 MB of disk space for the app (about 200 MB to download)
-- **Only for Best quality (AI) mode and Auto crop:** an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
+- **Only for Best quality (AI) mode and Auto crop's search** (cropping to boxes you draw needs none of this): an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
   with an up-to-date driver, and a few GB more for the AI parts (about 3 GB to download, plus 1.7 GB for Auto
   crop's model). Without a supported card the AI features still run, but very slowly.
 
@@ -64,6 +72,10 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.18.0** | **One crop per match.** In **Auto crop**, **Matches** has a third choice, **Each match separately**: every match gets a numbered box and its own file (`photo_1`, `photo_2`). Click to leave one out, drag to adjust it. **At most** and **Smallest match** limit how many count, and near-duplicates count as one unless you tick **Keep near-duplicates**. Captions are not copied to these crops. Files of an earlier run with higher numbers are pointed out, never deleted ([One crop per match](Image-Preparer-Auto-Crop#one-crop-per-match)). |
+| **0.17.0** | **Fix the crop box by hand.** In **Auto crop**, drag the box's edges and corners, move it, or draw one, also where nothing was found. **Back to found box** and **Ctrl+Z** undo it. A box set by hand stays when you change words or padding, snaps to **Divisible by**, and is remembered when you close the app. You can crop by hand without setting up the AI: pictures without a box are then skipped and counted ([Set the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself)). |
+| **0.16.0** | **HEIC and AVIF.** Phone photos (`.heic`, `.heif`) and `.avif` pictures can now be added, cleaned and cropped. They are saved as JPG at quality 97, or as PNG when they have transparency, with either **File types** choice; your originals are never changed. HDR photos become normal colors, and only the main picture of a burst or live photo is used. A HEIC file named `.jpg` opens too. **Update** in the launcher installs the two new packages; run from source, the start file does it ([HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif)). |
+| **0.15.0** | **Selections, sizes and look-alikes.** Right-click a card to **Copy settings**, **Paste settings** onto the selected pictures (**Ctrl+C** / **Ctrl+V**) or **Save selected**. Cards show each picture's size, and **Small** marks the ones too small for the **Training size** you choose. A **Show** filter lists only the too small, look-alike, own-settings or unopenable pictures; hidden ones stay in the list, and **Save all** still saves them. **Select all but the largest** picks the others of each look-alike group, so you can look and then remove them from the list; no file is deleted ([Sizes, filters and look-alikes](Image-Preparer-Comparing-and-Saving#sizes-filters-and-look-alikes)). |
 | **0.14.0** | **Your work is remembered.** The list of pictures, their own values and painted shadow areas are still there when you start the app again. A card says **Not found** when its file isn't there (the settings are kept) and **Changed** when the file is different from before. **Save all** and **Auto crop** leave out pictures that are not found and say how many. A second window starts empty and is not remembered. When another RulZ app sends pictures to a restored list you haven't touched, the app asks whether to add them or start fresh ([The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)). |
 | **0.13.0** | **Ready for training, captions included.** A new **File types** setting, on the main screen and in Auto crop: **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`, types RulZ Trainer skips; **Keep each picture's type** works as before. Only the first page of a multi-page TIFF is kept when it becomes PNG, and a converted picture keeps the camera details without the GPS location. **Save all** and **Auto crop** now copy each picture's `.txt` caption, and ask before replacing captions that have other text. Saved pictures no longer share a name with different types (`a.jpg` and `a.png` become `a.jpg` and `a_prepared.png`), nor take the name of another picture or video already in the folder. The workflow step also turns TIFF into PNG. |
 | **0.12.6** | **Fixes from an audit.** The app starts, and says what is wrong in the AI setup, when the folder for the AI models can't be made (for example a link to a drive that isn't connected); before, it didn't open at all with **Best quality (AI)** on. When pictures fail, **Save all** and Auto crop give the reason in plain words and say how many more failed than the 10 they list. A floating-point TIFF with values such as 0 to 255 is refused with a message instead of being saved as solid white. A PNG with a harmful color profile can no longer fill the memory. With an older PySide6, the light/dark switch changes the logo and its own button too. Tick boxes show their check mark also when the Windows user name has an apostrophe. All files of the SAM 3.1 download are now checked, not only the largest, and updating replaces an old version of OpenCV with a known security hole. |

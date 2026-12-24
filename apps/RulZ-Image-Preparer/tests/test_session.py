@@ -15,6 +15,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from rulz import config, imageio, session
+from rulz.handbox import HandBox
 from rulz.session import Entry
 from rulz.shadows import ShadowEdit, Stroke
 
@@ -48,7 +49,7 @@ class _Folder(unittest.TestCase):
         self.assertFalse(writer.unsaved)
 
     def doc(self, *pictures, **more):
-        return {"format": 1, "app": "0.14.0", "pictures": list(pictures), **more}
+        return {"format": session.FORMAT, "app": "0.14.0", "pictures": list(pictures), **more}
 
     def load(self, doc):
         """Load what `doc` says (bytes, text or something for JSON)."""
@@ -64,8 +65,9 @@ class _Folder(unittest.TestCase):
 class RoundTripTests(_Folder):
     def test_everything_comes_back_in_order(self):
         entries = [_entry("b.jpg", stamp=(123, 1700000000123456789), custom=(("color", 0), ("detail", 100)),
-                          shadow=PAINTED),
-                   _entry("a.png"), _entry("c.tif", stamp=(0, -5), custom=(("jpeg", 7),))]
+                          shadow=PAINTED, box=HandBox((1, 2, 30, 40), (50, 60))),
+                   _entry("a.png", box=HandBox((0, 2, 60, 40), (50, 60), "x")),
+                   _entry("c.tif", stamp=(0, -5), custom=(("jpeg", 7),))]
         self.write(entries)
         got = session.load(self.file)
         self.assertEqual((got.status, got.entries, got.left_out, got.parts_lost, got.writable),
@@ -76,11 +78,20 @@ class RoundTripTests(_Folder):
         self.write([_entry("a.jpg", stamp=(5, 6), custom=(("color", 40),), shadow=PAINTED),
                     _entry("b.jpg", shadow=ShadowEdit())])
         doc = json.loads(self.file.read_bytes())
-        self.assertEqual((doc["format"], doc["app"]), (1, config.APP_VERSION))
+        self.assertEqual((doc["format"], doc["app"]), (2, config.APP_VERSION))
         a, b = doc["pictures"]
         self.assertEqual(a, {"path": _path("a.jpg"), "key": session.plain_key(_path("a.jpg")), "stamp": [5, 6],
                              "custom": {"color": 40}, "shadow": PAINTED.to_dict()})
         self.assertEqual(set(b), {"path", "key"})
+
+    def test_a_file_from_before_there_were_crop_boxes(self):
+        got = self.load({"format": 1, "app": "0.16.0", "pictures": [
+            {"path": _path("a.jpg"), "key": "a", "stamp": [5, 6], "custom": {"color": 40},
+             "shadow": PAINTED.to_dict()}]})
+        self.assertEqual((got.status, got.parts_lost, got.writable), (session.LOADED, 0, True))
+        self.assertEqual(got.entries, [Entry(_path("a.jpg"), "a", (5, 6), (("color", 40),), PAINTED)])
+        self.write(got.entries)
+        self.assertEqual(json.loads(self.file.read_bytes())["format"], 2)  # an older app leaves it alone from now on
 
     def test_odd_paths_survive(self):
         names = ["ä ö 写真.jpg", "\U0001f600.png", "half \ud83d.jpg", "raw \udcff\udc80.jpg",
@@ -153,7 +164,7 @@ class DamagedTests(_Folder):
         self.assertEqual(self.file.read_bytes(), b"broken")
 
     def test_a_newer_file_is_left_alone(self):
-        for doc in (b'{"format": 2}', b'{"format": 99, "pictures": "elsewhere"}',
+        for doc in (b'{"format": 3}', b'{"format": 99, "pictures": "elsewhere"}',
                     b'{"format": 1000000000000000000000}'):
             got = self.load(doc)
             self.assertEqual((got.status, got.entries, got.writable), (session.NEWER, [], False))
@@ -171,6 +182,15 @@ class PartlyDamagedTests(_Folder):
         self.assertEqual((got.status, got.writable), (session.LOADED, True))
         self.assertEqual(got.entries[-1].key, "other")
         return got
+
+    def test_a_damaged_crop_box_goes_alone(self):
+        good = {"box": [1, 2, 30, 40], "size": [50, 60]}
+        got = self.one(crop=good)
+        self.assertEqual((got.entries[0].box, got.parts_lost), (HandBox((1, 2, 30, 40), (50, 60)), 0))
+        for bad in ({**good, "box": [1, 2, 99, 40]}, {"box": good["box"]}, [1, 2, 30, 40], 7, {**good, "whole": "y"}):
+            got = self.one(crop=bad)
+            self.assertEqual((got.entries[0].box, got.parts_lost, got.left_out), (None, 1, 0), bad)
+            self.assertEqual((dict(got.entries[0].custom), got.entries[0].shadow), ({"color": 5}, PAINTED))
 
     def test_a_picture_that_cannot_be_told_is_left_out_and_the_file_copied_first(self):
         for bad in (None, 5, "x", [], {}, {"path": 5}, {"path": ""}, {"path": "a.jpg"}, {"path": _path("a\0.jpg")}):
