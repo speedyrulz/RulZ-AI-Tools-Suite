@@ -136,13 +136,10 @@ def _without_bundle(path_value: str, bundle: str) -> str:
     return ";".join(kept)
 
 
-def child_environment(base: Mapping[str, str], pairs: Iterable[Iterable[str]] = (),
-                      bundle_dir: str | None = None) -> dict[str, str]:
-    """ComfyUI's environment: the launcher's own, without the variables of a frozen launcher and of Qt (and
-    without the launcher's own folders on ``PATH``), with UTF-8 unbuffered output, then the configuration's
-    variables from top to bottom. Values are used as typed (``%NAME%`` and ``$NAME`` are not replaced). Windows
-    names do not depend on case, so a configuration's ``Path`` replaces the inherited ``PATH``.
-    ``bundle_dir``: the frozen launcher's folder; None finds it."""
+def scrubbed_environment(base: Mapping[str, str], bundle_dir: str | None = None) -> dict[str, str]:
+    """``base`` without the variables of a frozen launcher and of Qt, and without the launcher's own folders
+    on ``PATH``: what a program the launcher starts should get. ``bundle_dir``: the frozen launcher's folder;
+    None finds it."""
     bundle = _bundle_dir() if bundle_dir is None else bundle_dir
     env: dict[str, str] = {}
     for name, value in base.items():
@@ -152,6 +149,17 @@ def child_environment(base: Mapping[str, str], pairs: Iterable[Iterable[str]] = 
         if upper == "PATH" and bundle:
             value = _without_bundle(value, bundle)
         env[name] = value
+    return env
+
+
+def child_environment(base: Mapping[str, str], pairs: Iterable[Iterable[str]] = (),
+                      bundle_dir: str | None = None) -> dict[str, str]:
+    """ComfyUI's environment: the launcher's own, without the variables of a frozen launcher and of Qt (and
+    without the launcher's own folders on ``PATH``), with UTF-8 unbuffered output, then the configuration's
+    variables from top to bottom. Values are used as typed (``%NAME%`` and ``$NAME`` are not replaced). Windows
+    names do not depend on case, so a configuration's ``Path`` replaces the inherited ``PATH``.
+    ``bundle_dir``: the frozen launcher's folder; None finds it."""
+    env = scrubbed_environment(base, bundle_dir)
     _set(env, "PYTHONIOENCODING", "utf-8")
     _set(env, "PYTHONUNBUFFERED", "1")
     for pair in pairs:
