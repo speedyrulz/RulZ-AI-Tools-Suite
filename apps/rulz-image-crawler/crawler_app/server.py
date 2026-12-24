@@ -31,12 +31,15 @@ from .config import AppSettings
 from .folder import pick_folder
 from .review import (
     CAPPED_MESSAGE, NEAR_MISSES_FILE, REVIEW_DIR, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path,
-    public_near_miss, read_near_misses, scan_root_of, wrong_examples,
+    measure_marks, public_near_miss, read_near_misses, scan_root_of, wrong_examples,
 )
 from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
 from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
-from .storage import RUN_FOLDER_RE, RunStorage, is_visible, joined, json_bytes, run_tags, sweep_zips
+from .storage import (
+    RUN_FOLDER_RE, RemovedError, RunStorage, is_visible, joined, json_bytes, read_removed, removed_stamp, run_tags,
+    set_removed, sweep_zips,
+)
 from .urls import normalize_page_url
 from . import rulz_sendto, thumbs
 from .dataset_export import register_export_routes, select_items
@@ -217,6 +220,11 @@ class LabelIn(BaseModel):
     value: StrictBool | None  # true = it really matches the description, false = it does not, null = clear the mark
 
 
+class RemovedIn(BaseModel):
+    file: str = Field(min_length=1, max_length=300)  # a match's file name
+    removed: StrictBool  # true = take it out of the search's results, false = put it back
+
+
 class SuggestIn(BaseModel):
     tag_id: str = Field(max_length=64)
     rubric: str | None = Field(default=None, max_length=2000)  # the checklist to improve; default: the run's own
@@ -325,7 +333,7 @@ def resolve_folder(folder: str) -> str:
 _FOLDER_RE = RUN_FOLDER_RE
 
 
-def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
+def _summary(name: str, doc: dict[str, Any], removed: frozenset[str] = frozenset()) -> dict[str, Any]:
     tag = doc.get("tag") or {}
     tags = run_tags(doc)
     return {
@@ -340,8 +348,9 @@ def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
         "mode": doc.get("mode", "any"),
         "threshold": doc.get("threshold"),
         "status": doc.get("status", "done"),
-        # matches hidden behind a larger copy (near-duplicates) are not counted
-        "matches": sum(1 for m in doc.get("matches") or [] if isinstance(m, dict) and is_visible(m)),
+        # matches hidden behind a larger copy (near-duplicates), and those the user removed, are not counted
+        "matches": sum(1 for m in doc.get("matches") or [] if isinstance(m, dict) and is_visible(m)
+                       and not (isinstance(m.get("file"), str) and m["file"] in removed)),
         "stats": doc.get("stats"),
     }
 
@@ -357,7 +366,7 @@ KEEP_NEAR = 4  # past searches whose near-misses are kept in memory (at most 1,0
 
 
 class HistoryIndex:
-    """The run folders under output_dir, read from disk and cached until their matches.json changes:
+    """The run folders under output_dir, read from disk and cached until their matches.json (or removed.json) changes:
     a past search with thousands of matches is parsed once, not once per thumbnail, and the history
     list only re-reads the runs that changed."""
 
@@ -367,11 +376,12 @@ class HistoryIndex:
         self._lock = threading.Lock()
         self._loading: dict[str, threading.Lock] = {}  # one per run folder that was asked for
         self._runs: OrderedDict[str, tuple[tuple[int, int], RunStorage]] = OrderedDict()
-        self._summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._summaries: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
         self._near: OrderedDict[str, tuple[tuple[int, int], NearMisses]] = OrderedDict()
 
     def storage(self, name: str) -> RunStorage:
-        """Raises FileNotFoundError if the folder has no matches.json, ValueError if it is unreadable."""
+        """Raises FileNotFoundError if the folder has no matches.json, ValueError if it is unreadable. The removed
+        pictures are as they were when it was last looked at: see fresh()."""
         folder = self.output_dir / name
         st = self._cached(name, _stamp(folder / "matches.json"))
         if st is not None:
@@ -391,6 +401,12 @@ class HistoryIndex:
                 total = sum(len(s.entries) for _, s in self._runs.values())
                 while len(self._runs) > self.keep_runs or (len(self._runs) > 1 and total > KEEP_ENTRIES):
                     total -= len(self._runs.popitem(last=False)[1][1].entries)
+        return st
+
+    def fresh(self, name: str) -> RunStorage:
+        """storage(), with the removed pictures as they are on disk now (a hand edit of removed.json is noticed)."""
+        st = self.storage(name)
+        st.refresh_removed()
         return st
 
     def _cached(self, name: str, stamp: tuple[int, int]) -> RunStorage | None:
@@ -435,9 +451,13 @@ class HistoryIndex:
             for folder in self.output_dir.iterdir():
                 manifest = folder / "matches.json"
                 try:
-                    stamp = _stamp(manifest)
+                    stamp: tuple[Any, ...] = _stamp(manifest)
                 except OSError:
                     continue
+                try:
+                    stamp += (removed_stamp(folder),)
+                except OSError:
+                    stamp += ("locked",)
                 if not _FOLDER_RE.fullmatch(folder.name):  # no history route would open it (a very long name, say)
                     log.warning("history: skipping %r: rename the folder to open it here", folder.name)
                     continue
@@ -449,7 +469,9 @@ class HistoryIndex:
                         doc = json.loads(manifest.read_text(encoding="utf-8"))
                         if not isinstance(doc, dict):
                             continue
-                        summary = _summary(folder.name, doc)
+                        # a list that cannot be used takes nothing out: the search itself shows every picture then too
+                        gone = read_removed(folder)
+                        summary = _summary(folder.name, doc, gone.names)
                         json.dumps(summary, allow_nan=False)  # ValueError: a number no answer can hold (1e400, NaN)
                     except (OSError, ValueError, TypeError, AttributeError) as e:
                         # unreadable, or not shaped like a matches.json ("tag": "x"): that folder is left out
@@ -457,8 +479,9 @@ class HistoryIndex:
                             log.warning("history: skipping %s: %s: %s", folder.name, type(e).__name__, e)
                         continue
                     hit = (stamp, summary)
-                    with self._lock:
-                        self._summaries[folder.name] = hit
+                    if gone.state != "locked":  # that one is read again the next time
+                        with self._lock:
+                            self._summaries[folder.name] = hit
                 # a copy: callers add the live run's state to it. has_seen is not cached with the summary: a run's
                 # seen.json.gz is written before its matches.json ends, but a stat is cheap and always right.
                 items.append({**hit[1], "has_seen": (folder / SEEN_FILE).is_file()})
@@ -625,6 +648,11 @@ def create_app(
         log.warning("model server down: %s", exc)
         return SafeJSONResponse(status_code=503, content={"error": "model server down"})
 
+    @app.exception_handler(RemovedError)
+    async def _removed_unknown(_: Request, exc: RemovedError):
+        """Any route that gives a search's pictures out, or changes what is removed, when removed.json cannot be used."""
+        return SafeJSONResponse(status_code=exc.status, content={"detail": exc.message})
+
     @app.exception_handler(RequestValidationError)
     async def _invalid(_: Request, exc: RequestValidationError):
         """FastAPI's own answer repeats the refused value, which cannot be sent when it is NaN or half an emoji: that
@@ -773,21 +801,34 @@ def create_app(
         except Exception as e:  # noqa: BLE001 - no desktop session, Tk missing, ...
             raise HTTPException(501, f"folder picker unavailable: {e}")
 
+    async def _refresh_removed(*runs: Run) -> None:
+        """What the user removed from these runs, read again where removed.json changed (in a worker thread; the answers
+        are then made from memory). Only finished ones: nothing can be removed from a search that is still going."""
+        done = [r.storage for r in runs if r.finished and r.storage is not None]
+        if done:
+            await asyncio.to_thread(lambda: [st.refresh_removed() for st in done])
+
     @app.get("/api/runs")
     async def list_runs(request: Request):
+        runs = list(_manager(request).runs.values())
+        await _refresh_removed(*runs)
         return [
             {"id": r.id, "status": r.status, "url": r.opts.folder or r.opts.url, "tag": r.opts.tag_id,
-             "tags": [t["id"] for t in r.opts.tags], "matches": r.stats["matches"]}
-            for r in _manager(request).runs.values()
+             "tags": [t["id"] for t in r.opts.tags],
+             "matches": r.storage.visible_count() if r.storage is not None else r.stats["matches"]}
+            for r in runs
         ]
 
     @app.get("/api/runs/{run_id}")
     async def get_run(run_id: str, request: Request):
-        return SafeJSONResponse(_run(request, run_id).snapshot())  # see history_run
+        run = _run(request, run_id)
+        await _refresh_removed(run)
+        return SafeJSONResponse(run.snapshot())  # see history_run
 
     @app.get("/api/runs/{run_id}/events")
     async def events(run_id: str, request: Request):
         run = _run(request, run_id)
+        await _refresh_removed(run)
 
         async def stream():
             q = run.subscribe()  # subscribe before the snapshot so no event is missed
@@ -864,6 +905,7 @@ def create_app(
         run = _run(request, run_id)
         if run.storage is None:
             raise HTTPException(409, "run has no output yet")
+        await _refresh_removed(run)
         return _send_zip(run.storage, min_confidence, tag)
 
     @app.get("/api/runs/{run_id}/files/{name}")
@@ -877,11 +919,13 @@ def create_app(
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
-    def _history_storage(name: str) -> RunStorage:
+    def _history_storage(name: str, fresh: bool = True) -> RunStorage:
+        """`fresh` False: for serving one picture, which does not depend on what is removed (a page of cards asks for many
+        at once, and each would wait for a removed.json that another program holds)."""
         if not _FOLDER_RE.fullmatch(name) or name.strip(".") == "":
             raise HTTPException(404, "no such run folder")
         try:
-            return history.storage(name)
+            return history.fresh(name) if fresh else history.storage(name)
         except FileNotFoundError:
             raise HTTPException(404, "no such run folder")
         except (OSError, ValueError) as e:
@@ -891,10 +935,11 @@ def create_app(
     async def history_list(request: Request):
         live = {r.storage.folder.name: r for r in _manager(request).runs.values() if r.storage}
         items = await asyncio.to_thread(history.summaries)
+        await _refresh_removed(*live.values())
         for item in items:
             run = live.get(item["id"])
             if run is not None:
-                item.update(status=run.status, run_id=run.id, matches=run.stats["matches"])
+                item.update(status=run.status, run_id=run.id, matches=run.storage.visible_count())
             elif item["status"] in ("running", "paused", "starting"):
                 item["status"] = "interrupted"  # the app stopped while it ran; its matches are kept
         return items
@@ -912,7 +957,7 @@ def create_app(
 
     @app.get("/api/history/{name}/files/{file}")
     async def history_file(name: str, file: str, thumb: str = ""):
-        st = await asyncio.to_thread(_history_storage, name)
+        st = await asyncio.to_thread(_history_storage, name, False)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
         path = st.file_path(file)
@@ -925,13 +970,43 @@ def create_app(
         st = await asyncio.to_thread(_history_storage, name)
         return _send_zip(st, min_confidence, tag)
 
+    def _run_on(request: Request, name: str) -> Run | None:
+        """The search in memory that writes to the run folder `name`, going or finished; 404 for an unusable name. Found
+        by its folder, not by the spelling of its name: on Windows "run1." and "RUN1" are the folder run1, and a search
+        still going must not be sent half done, or changed, because of that."""
+        try:
+            target = os.path.normcase(os.path.abspath(settings.output_dir / name))
+        except (OSError, ValueError):  # a name with a NUL in it, say
+            raise HTTPException(404, "no such run folder")
+        return next((r for r in _manager(request).runs.values()
+                     if r.storage and os.path.normcase(os.path.abspath(r.storage.folder)) == target), None)
+
+    @app.post("/api/history/{name}/removed")
+    async def history_remove(name: str, body: RemovedIn, request: Request):
+        """Takes a wrong match out of a finished search (all its descriptions), or puts it back. Only removed.json is
+        written: the picture and matches.json stay as they are, and "new images only" still knows the picture."""
+        run = _run_on(request, name)
+        if run is not None and not run.finished:
+            raise HTTPException(409, "This search is still running. Remove pictures when it has finished.")
+
+        def work():
+            st = _history_storage(name)
+            if not any(e["file"] == body.file and is_visible(e) for e in st.entries_copy()):
+                raise HTTPException(422, "that picture is not one of this search's matches")
+            # the copy in memory of a search finished in this session gets the new list in the same step
+            set_removed(st.folder, body.file, body.removed, [st] if run is None else [st, run.storage])
+            _, kept, removed = st.state()
+            return {"removed": sorted(removed.names), "kept": kept}
+
+        return await asyncio.to_thread(work)
+
     # ---- Send to (docs/send-to-contract.md): a search's kept pictures to RulZ Image Preparer ----------------------
 
     def _kept_paths(name: str) -> tuple[list[str], int, str]:
         """(the paths to send, how many kept pictures were left out, the search's status). The server picks the
         pictures, never the page: those the training export keeps with nothing filtered out (every visible match, so
-        none hidden behind a larger copy; the confidence slider and the Review marks play no part), each one still a
-        file inside this search's own folder and fit for the contract's path rule."""
+        none hidden behind a larger copy and none removed; the confidence slider and the Review marks play no part), each
+        one still a file inside this search's own folder and fit for the contract's path rule."""
         st = _history_storage(name)
         items = select_items(st, 0.0, None)
         if not items:
@@ -963,14 +1038,7 @@ def create_app(
         search's folder name (in the address): this PC only, and not while the search is still running."""
         if not request_is_local(request):
             raise HTTPException(403, "Sending to another app works from this computer only.")
-        # The search is found by its folder, not by the spelling of its name: on Windows "run1." and "RUN1" are the
-        # folder run1, and a search still going must not be sent half done because of that.
-        try:
-            target = os.path.normcase(os.path.abspath(settings.output_dir / name))
-        except (OSError, ValueError):  # a name with a NUL in it, say
-            raise HTTPException(404, "no such run folder")
-        run = next((r for r in _manager(request).runs.values()
-                    if r.storage and os.path.normcase(os.path.abspath(r.storage.folder)) == target), None)
+        run = _run_on(request, name)
         if run is not None and not run.finished:
             raise HTTPException(409, "This search is still running. Send its pictures when it has finished.")
         paths, skipped, status = await asyncio.to_thread(_kept_paths, name)
@@ -1003,11 +1071,15 @@ def create_app(
         def work():
             st = _history_storage(name)
             near, capped, _ = history.near_misses(name)
+            labels, matches = labels_store.read(st.folder), st.entries_copy()
             return SafeJSONResponse({  # see history_run
                 "near_misses": [public_near_miss(n) for n in near],
                 "near_misses_capped": capped,
                 "capped_message": CAPPED_MESSAGE,
-                "labels": labels_store.read(st.folder),
+                "labels": labels,
+                # how well a confidence separates the marked pictures, per description
+                "stats": {t["id"]: measure_marks(t["id"], labels, st.meta, matches, near, st.removed.names)
+                          for t in run_tags(st.meta)},
             })
 
         return await _in_thread(work)
@@ -1015,7 +1087,7 @@ def create_app(
     @app.get("/api/history/{name}/near-miss/{sha256}")
     async def near_miss_file(name: str, sha256: str, thumb: str = ""):
         def work():
-            st = _history_storage(name)
+            st = _history_storage(name, fresh=False)
             entry = history.near_misses(name)[2].get(sha256)  # only hashes listed in near_misses.json
             path = near_miss_path(st.folder, entry, scan_root_of(st.meta)) if entry is not None else None
             if path is None or not path.is_file():
@@ -1030,15 +1102,18 @@ def create_app(
             st = _history_storage(name)
             _tag_of(st, body.tag_id)
             near = history.near_misses(name)[0]
-            keys = {e["file"] for e in st.entries_copy()} | {n["key"] for n in near}
+            matches = st.entries_copy()
+            keys = {e["file"] for e in matches} | {n["key"] for n in near}
             if body.key not in keys:  # also keeps any made-up key (a path, say) out of labels.json
                 raise HTTPException(422, "that picture is not part of this search")
             try:
-                return labels_store.set(st.folder, body.tag_id, body.key, body.value)
+                marks = labels_store.set(st.folder, body.tag_id, body.key, body.value)
             except LabelError as e:
                 raise HTTPException(e.status, e.message)
+            stats = measure_marks(body.tag_id, {body.tag_id: marks}, st.meta, matches, near, st.removed.names)
+            return {"tag_id": body.tag_id, "marks": marks, "stats": stats}
 
-        return {"tag_id": body.tag_id, "marks": await _in_thread(work)}
+        return await _in_thread(work)
 
     @app.post("/api/history/{name}/suggest")
     async def review_suggest(name: str, body: SuggestIn, request: Request):
@@ -1078,6 +1153,7 @@ def create_app(
 
         def prepare():
             st = _history_storage(name)
+            st.removed.usable()  # 409 now, not a search that starts and fails: it would judge the removed ones again
             return dict(st.meta), run_tags(st.meta)
 
         meta, old = await _in_thread(prepare)

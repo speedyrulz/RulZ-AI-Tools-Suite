@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { McpManager } from '../src/main/mcp/manager'
+import { truncateResult } from '../src/main/mcp/config'
+import { matchesOnPage, renderPages } from '../src/main/pdf/text'
 import { chunkText } from '../src/main/rag/chunk'
+import { htmlToText } from '../src/main/web/html'
 import { fetchUrlTool } from '../src/main/web/tools'
 import { withinBudget } from '../src/shared/rag'
 import { compactToolResult } from '../src/shared/tools'
@@ -71,5 +74,33 @@ describe('text cut inside an emoji', () => {
       await mgr.dispose()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('stays valid in the snippets of a PDF search', () => {
+    // Letters of a formula are two units each: one of the two texts has a cut inside one, wherever the snippet ends.
+    for (const pad of ['', 'x']) {
+      const m = matchesOnPage(1, `${'𝑥'.repeat(300)}${pad}energy${pad}${'𝑥'.repeat(300)}`, 'energy')!
+      expect(m.snippets[0]).toContain('energy')
+      expect(whole(m.snippets[0])).toBe(true)
+    }
+  })
+
+  it('stays valid when a long PDF page is read in parts, and no character is lost between them', () => {
+    for (const pad of ['', 'x']) {
+      const text = pad + '😀'.repeat(3000)
+      let read = ''
+      for (let offset: number | undefined = 0; offset !== undefined; ) {
+        const r = renderPages({ name: 'a.pdf', pageCount: 1 }, [1], [{ page: 1, text }], { offset, budget: 2001 })
+        expect(whole(r.text)).toBe(true)
+        read += r.text.match(/[x😀]+$|[x😀]+(?=\n\n\()/u)![0]
+        offset = r.next?.offset
+      }
+      expect(read).toBe(text)
+    }
+  })
+
+  it('stays valid when a web page or a tool gives half a character itself', () => {
+    expect(htmlToText('<p>a &#55357; b &#xD83D;&#xDE00;</p>')).toBe('a \uFFFD b 😀')
+    expect(truncateResult('a \ud83d b 😀')).toBe('a \uFFFD b 😀')
   })
 })

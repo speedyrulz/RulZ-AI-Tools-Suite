@@ -564,6 +564,16 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   **Use this value** sets the Merge page to that column's value, keeping your output name; it is not offered for Model
   file sweeps. With two settings it is **Use this mix**, under each image, and sets both.
 - An app older than 0.22.0 cannot show a sweep of two settings correctly, and stars you set there can be lost.
+- **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
+  or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
+  server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
+  name. This knows ComfyUI's own loaders and those of VideoHelperSuite. On a server by URL nothing is copied.
+- **The LoRAs are checked first (0.34.0),** with the rules of the Merge page. A LoRA that does not fit model A stops the
+  start, because every column would look the same. One that fits partly, or that could not be checked, gives a warning
+  on the sweep and on Results. The app also counts the LoRA weights ComfyUI's log says it did not load; no such warning
+  does not prove that every weight was applied. This needs the own server; Model file sweeps skip the check.
+- **Overnight (0.34.0):** Windows does not go to sleep by itself while a sweep, the queue or scoring runs (the screen may
+  turn off). The launcher gets a note when a sweep is done or failed.
 - The images run one at a time, column by column. **Cancel** removes only this sweep's job (on a server you share, a job
   that is already running finishes and its image is dropped).
 - Speed on an RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps: about 60 s for the first image with model loading,
@@ -572,6 +582,8 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   models, 4 images at 512x512 in about 45 s, and about 12 s before it to start the second server. A second sweep was cancelled
   while both cards rendered. Not tried on real cards: **Model A alone** on two cards, sweeps of two settings, Model file
   sweeps, queued sweeps, and a second server that is lost during a sweep.
+- Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
+  skipped weights, and staying awake during a sweep.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -702,6 +714,15 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.34.0:** Safer sweeps, and sweeps that can run overnight.
+  - **Input files:** a sweep on the own server brings over the images, videos and audio the workflow loads from your ComfyUI
+    folder, so image-edit workflows work. **Model A alone** does the same.
+  - **LoRA check:** a sweep refuses a LoRA that does not fit model A, and warns about one that fits partly or that ComfyUI
+    did not load completely.
+  - **Overnight:** Windows stays awake while a sweep, the queue or scoring runs, and the launcher gets a note when a sweep ends.
+  - **Fixes:** a merge of fine-tunes no longer keeps the recipe of an earlier merge from its base model in the file, and
+    **Try again** works for a queued job the app could not read after an earlier start. GLoRA files are no longer refused as
+    having no layers.
 - **0.33.1:** Fixes from an audit.
   - **Rentals:** a rented machine that dies during a measurement is given up and destroyed (within minutes when vast.ai says it
     stopped, after about 30 minutes when it only does not answer), not at the time or spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.

@@ -157,7 +157,7 @@ describe('B3 and B5: the LoRA catalog', () => {
     createLoraCatalog({
       appDataDir: appData,
       readHeader: async (p) => ({ keys: keysOf(p), metadata: {}, headerHash: `hash-${p.length}-${p.slice(-12)}` }),
-      fileSizeOf: async () => 10,
+      fileInfoOf: async () => ({ size: 10 }),
       readModelLibrary: () => []
     })
 

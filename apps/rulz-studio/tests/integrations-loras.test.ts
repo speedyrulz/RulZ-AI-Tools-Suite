@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ServerConfig } from '@shared/types'
 import { createComfyClient } from '../src/main/comfy/client'
 import type { ServerHandle } from '../src/main/contracts'
-import { fileSize, readSafetensorsHeader } from '../src/main/integrations/wslFiles'
+import { fileInfo, readSafetensorsHeader } from '../src/main/integrations/wslFiles'
 import {
   adapterFromKeys,
   createLoraCatalog,
@@ -120,7 +120,7 @@ describe('catalog', () => {
     createLoraCatalog({
       appDataDir: appData,
       readHeader: (p) => readSafetensorsHeader(local(p)),
-      fileSizeOf: (p) => fileSize(local(p)),
+      fileInfoOf: (p) => fileInfo(local(p)),
       ...extra
     })
 
