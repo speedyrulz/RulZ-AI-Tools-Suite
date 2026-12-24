@@ -35,6 +35,8 @@ The preview converts colours the way video players do (using the video's own col
 
 Playback has sound. The speaker button mutes (**M**) and the slider sets the volume; both are remembered. During playback the audio is the master clock and the picture follows it, so they stay in sync. Videos with no audio track play against a normal clock. Stepping and scrubbing are silent.
 
+To save the sound of a selection as a WAV file, use **File > Save sound as WAV**. See [Exporting](Clip-Extractor-Exporting#save-the-sound-as-wav).
+
 ## Loop
 
 The **Loop** button beside the speaker button (**P**) plays a range over and over. It is remembered.
