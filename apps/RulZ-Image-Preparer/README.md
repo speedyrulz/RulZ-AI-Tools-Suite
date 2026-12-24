@@ -17,7 +17,7 @@ slider per image (click a photo) to override it for just that one. Overridden im
 | **Use global for all** | The same, for all three sliders |
 | **Set all to 0** | Moves the global sliders to 0 (main screen), or gives the open image its own 0 on all three (single-image view) |
 | **Reset all to global** (main screen) | Clears every image's own values. While a filter is on it reads **Reset shown to global** and leaves hidden pictures alone |
-| Right-click a card: **Copy settings** (`Ctrl+C`), **Paste settings** (`Ctrl+V`) | Copies one picture's three values (its own or the global ones) and gives them to the selected pictures as their own. Painted areas and crop boxes are not copied |
+| Right-click a card: **Copy settings** (`Ctrl+C`), **Paste settings** (`Ctrl+V`) | Copies one picture's three values (its own or the global ones) and gives them to the selected pictures as their own. Painted areas (both brushes) and crop boxes are not copied |
 
 | Adjustment | What it does |
 |---|---|
@@ -43,7 +43,7 @@ until the next full-size result instead of showing a draft without them.
 
 ## Shadow areas
 
-Open a photo and paint over a shadow to brighten it to the light level around it:
+Open a photo, leave the brush on **Shadow** and paint over a shadow to brighten it to the light level around it:
 
 - **Paint** (`B`) and **Erase** (`E`) — left-drag on the picture; right-drag still moves it.
   **Brush** sets the size (`[` / `]`), **Undo** (`Ctrl+Z`) takes back the last stroke, **Clear**
@@ -85,6 +85,35 @@ in it).
 
 </details>
 
+## Remove brush
+
+Takes away a watermark, a date or text. Open a photo, choose **Remove** (instead of **Shadow**) below the sliders, or
+press `R`, click **Paint** and drag over the mark. When you let go, the area is filled with what could have been there.
+
+- **Paint a bit wider than the mark.** A soft edge left outside the paint stays in the picture.
+- **What was hidden is made up,** from the surroundings. Don't use it on eyes, faces or text you need. It does best on
+  small marks over even ground, and can leave a visible smear on patterns or large areas.
+- **Only change pictures you have the right to change.**
+- Each brush has its own strokes, **Undo** (`Ctrl+Z`, the chosen brush), **Clear** and size. **Erase** (`E`) rubs out part
+  of what you painted.
+- While it fills, the area is tinted and it says **Filling…**. **Cancel** keeps your strokes (**Not filled yet**, with a
+  **Fill** button); saving or cropping fills them anyway.
+- When filled, the mark is gone on the **Processed** side. The area is outlined there while the mouse is over the picture
+  with the brush, or with **Show areas** on. The **Original** side keeps the mark.
+- The fill comes before everything else: clean-up, shadows, thumbnails, **Save all**, **Save selected** and Auto crop
+  (also with its clean-up box off). Only painted pixels are changed by it. A painted picture is written anew, never
+  copied, so a JPG is saved again at quality 97.
+- **The mark is never saved unfilled.** Without the setup nothing is saved or cropped. A picture that can't be filled
+  (for example more than 60% painted) is not written and is listed with the reason.
+- Strokes are remembered with the list and are never copied to another picture. The workflow command does not use them.
+- **One-time setup,** offered when you choose the brush, or before saving painted pictures: `onnxruntime` (MIT) and the
+  [big-LaMa](https://github.com/advimman/lama) model as an ONNX file (209 MB,
+  [huggingface.co/smile-forge/big-lama-onnx](https://huggingface.co/smile-forge/big-lama-onnx), labelled Apache-2.0 by
+  its publisher, checksum verified). It runs on the processor: no graphics card is needed. It takes about 1.3 GB of
+  memory while it works, and a few seconds for each mark.
+- Filled areas are kept in `%LOCALAPPDATA%\RulZ\Image Preparer\removed` (up to 500 MB, oldest used go first), so
+  they aren't worked out again. You can delete the folder at any time.
+
 ## Auto crop
 
 Crops pictures to something you describe, such as `face` or `dog`, found by AI, or to a box you set yourself
@@ -117,7 +146,7 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI, 
 | **Measured against** | What the % is of: **The final crop** (default; what was found sits inside a border of that share), **The found area**, or **The whole picture**. |
 | **Shape limit** | Never crop narrower or wider than this shape (default 2:3 / 3:2). A too-tall crop is widened, too wide made taller; it only grows. |
 | **Divisible by** | Grow the crop so width and height are multiples of this (e.g. 64 for training). 1 = off. A side where no multiple fits both the picture and what was found keeps the picture's full size. A box set by hand snaps to the nearest multiples instead. |
-| **Also remove noise and JPEG damage first** | Applies each picture's clean-up settings before cropping, so one press cleans and crops. |
+| **Also remove noise and JPEG damage first** | Applies each picture's clean-up settings before cropping, so one press cleans and crops. Areas painted with the [Remove brush](#remove-brush) are filled whether it is ticked or not. |
 
 The crop follows the [RulZ Mask Intelligent Crop](https://github.com/speedyrulz/ComfyUI-RulZnodes#rulz-mask-intelligent-crop)
 ComfyUI node exactly. A box set by hand does not.
@@ -172,7 +201,8 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   box snaps to the nearest multiples.
 - **No AI needed:** draw the boxes, leave the words empty and click **Crop…**. Pictures without a box are skipped,
   after a question, and counted. The AI setup is only offered when you press **Preview**, or **Crop…** with words
-  typed and a picture still to be searched.
+  typed and a picture still to be searched. Pictures painted with the [Remove brush](#remove-brush) need that brush's
+  setup.
 - Boxes are remembered between starts (see [The list is kept](#the-list-is-kept)) and are never copied to another
   picture. A box goes when its picture leaves the list or changes its size (you are told). **Save all** does not
   crop to them.
@@ -195,8 +225,9 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   - Scroll to zoom, drag to pan, double-click for 100% / fit. Both sides stay in sync.
   - `←` / `→` move between photos (right after you drag a slider, they nudge that slider instead; click the
     picture to go back to moving between photos), `Esc` goes back.
-- Thumbnails only show color noise removal and painted shadow areas — JPEG blocks and fine detail are too small to see at
-  that size. Open a photo to judge those.
+- Thumbnails only show color noise removal, painted shadow areas and filled Remove areas — JPEG blocks and fine detail are
+  too small to see at that size. Open a photo to judge those. A card says **Filling…** or **Not filled** while its
+  thumbnail still shows what you painted over with the Remove brush.
 - **Save all…** writes every image with its own settings to a folder you pick. Pictures keep their names, and
   their types as **File types** says. A file is never written over any picture in the list (`_prepared` is added
   instead). Pictures with nothing to change are copied as they are, so they lose nothing to re-compression
@@ -220,7 +251,7 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   saved picture and renamed with it. **Save all** and Auto crop both do this (except with
   [Each match separately](#one-crop-per-match)). If captions already in the output
   folder have other text, the app asks: **Replace both**, **Keep the captions there** (the default) or **Cancel**.
-- Camera details: cleaned-up, shadow-lifted and cropped JPEG, PNG and WebP pictures keep the camera's make
+- Camera details: cleaned-up, shadow-lifted, filled and cropped JPEG, PNG and WebP pictures keep the camera's make
   and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
   aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
   purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
@@ -268,11 +299,12 @@ takes them off the list. No file is deleted.
 
 ## The list is kept
 
-Close the app and start it again: the list comes back, with each picture's own values, painted areas and crop box.
+Close the app and start it again: the list comes back, with each picture's own values, painted areas (both brushes) and
+crop box.
 
 - It is saved as you work in `%LOCALAPPDATA%\RulZ\Image Preparer\session.json`, which holds file paths and settings,
   never pictures. Your picture files are not touched. To start empty, use **Clear** (the list is cleared, after a
-  question). An older version of the app leaves a list saved by 0.17.0 or later alone.
+  question). An older version of the app leaves a list saved by a newer one alone, for example one saved by 0.19.0.
 - **Not found** on a card: the file isn't there now. Its settings are kept, and it is looked for again when you come
   back to the window. **Save all** and Auto crop leave these out and say how many.
 - **Changed** on a card: the file changed since you last had it here. Check its painted areas and its crop box (a box
@@ -316,12 +348,14 @@ Or manually:
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m pip install -r requirements-ai.txt
+.venv\Scripts\python -m pip install -r requirements-remove.txt
 .venv\Scripts\python run.py
 ```
 
 (`requirements-ai.txt` is optional — only for Best quality mode and Auto crop's search. Auto crop also needs
 `torchvision` from the same CUDA index, then `requirements-crop.txt` from PyPI, in two separate installs:
-with both indexes in one install, pip takes PyPI's CPU-only PyTorch.)
+with both indexes in one install, pip takes PyPI's CPU-only PyTorch. `requirements-remove.txt` is optional too, only
+for the Remove brush; the model file downloads from inside the app.)
 
 Tests: `.venv\Scripts\python -m unittest discover tests`
 
@@ -330,5 +364,8 @@ Tests: `.venv\Scripts\python -m unittest discover tests`
 MIT for the code — see `LICENSE`. The RulZ name and logo are not covered; see `LOGO-NOTICE.md`.
 FBCNN's network design and weights are by their authors under Apache-2.0. SAM 3.1 is by Meta under the
 SAM License, which comes with the model download.
+The Remove brush runs [big-LaMa](https://github.com/advimman/lama) (Suvorov et al., code under Apache-2.0) with
+[onnxruntime](https://github.com/microsoft/onnxruntime) (MIT). The ONNX model file is downloaded from
+[smile-forge/big-lama-onnx](https://huggingface.co/smile-forge/big-lama-onnx), whose publisher labels it Apache-2.0.
 HEIC is read by [pillow-heif](https://github.com/bigcat88/pillow_heif), installed from PyPI. Its ready-made packages
 include x265 (GPL), which matters only if the app is ever shipped as an `.exe` with them inside.

@@ -69,12 +69,14 @@ Close the app and start it again: your pictures are still in the list, with thei
 
 </details>
 
-## Thumbnails only show color noise and shadows
+## Thumbnails only show color noise and painted areas
 
-The cards on the main screen show **Color noise removal** and any [painted shadow areas](Image-Preparer-Shadow-Areas) only. JPEG squares and fine detail are far too small to
+The cards on the main screen show **Color noise removal**, any [painted shadow areas](Image-Preparer-Shadow-Areas) and
+what the [Remove brush](Image-Preparer-Remove-Brush) filled, nothing else. JPEG squares and fine detail are far too small to
 see at thumbnail size, so the app doesn't spend time on them there. Open a picture to judge those two. Each card
-lists the values it will be saved with, for example *Noise 50  JPEG 30*, *Shadows* if you painted shadow areas, or
-*No changes*.
+lists the values it will be saved with, for example *Noise 50  JPEG 30*, *Shadows* if you painted shadow areas,
+*Remove* if you used the Remove brush, or *No changes*. **Filling…** or **Not filled** on a card means its thumbnail
+still shows what you painted over.
 
 ## The before-and-after view
 
@@ -94,8 +96,9 @@ Click a picture to open it full size. The original and the cleaned version appea
 | Drag the picture | Move around when zoomed in |
 | Double-click the picture, or **Fit** / **100%** | Switch between the whole picture and actual pixels |
 | **←** / **→**, or the arrow buttons | Go to the previous or next picture (right after you drag a slider, ← / → nudge that slider instead; click the picture to switch back) |
-| **Esc**, or **All images** | Go back to the main screen (while painting shadows, Esc stops painting first) |
-| **B** / **E**, **[** / **]**, **Ctrl+Z** | Paint or erase [shadow areas](Image-Preparer-Shadow-Areas), change the brush size, undo a stroke |
+| **Esc**, or **All images** | Go back to the main screen (while painting, Esc stops painting first) |
+| **R** | Switch between the [Shadow](Image-Preparer-Shadow-Areas) and the [Remove](Image-Preparer-Remove-Brush) brush |
+| **B** / **E**, **[** / **]**, **Ctrl+Z** | Paint or erase with the chosen brush, change its size, undo its last stroke |
 
 Both sides zoom and move together. Judge noise and JPEG damage at **100%**: that's the only zoom where you see the
 real pixels. The app remembers whether you last used **Side by side** or **Slider**. While the cleaned version is
@@ -119,6 +122,8 @@ files it copied or kept and how many pictures were left out, lists the first 10 
 
 - **Save selected (N)…** saves only the selected pictures, in the same way. The files of the other pictures in the
   list are not written over either.
+- **Pictures painted with the [Remove brush](Image-Preparer-Remove-Brush)** are filled first. Without its setup
+  nothing is saved, and a picture that can't be filled is not written.
 - **A filter doesn't limit Save all.** It saves the hidden pictures too, and asks or says so first, for example
   *All 40 pictures are saved, also the 12 the filter hides.*
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
@@ -175,7 +180,7 @@ A caption file that lies beside a picture is copied with the saved picture.
 It reads JPG, PNG, WebP, BMP, TIFF, HEIC and AVIF. **File types** decides which type each picture is saved as;
 [HEIC and AVIF](#heic-and-avif) pictures become JPG or PNG.
 
-**Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
+**Before you publish a dataset:** cleaned, filled and cropped JPG, PNG and WebP pictures keep the camera details, artist and
 copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
 location included** (HEIC and AVIF pictures are never copied: they are written anew, without it).
 
@@ -223,7 +228,7 @@ Transparent areas are left exactly as they were; only the visible picture is cle
 camera) is copied into the cleaned or cropped JPG, PNG, WebP or TIFF, so other apps show the same colors as in the
 original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos looked duller in other apps.
 
-**Camera details (EXIF)** in cleaned, shadow-lifted and cropped JPG, PNG and WebP pictures, since 0.9.0:
+**Camera details (EXIF)** in cleaned, shadow-lifted, filled and cropped JPG, PNG and WebP pictures, since 0.9.0:
 
 | Kept | Left out |
 | --- | --- |

@@ -758,7 +758,7 @@ class WindowTests(_Screen):
         box = w.items[0].box
         w.close()
         doc = json.loads((config.data_path() / session.FILE_NAME).read_bytes())
-        self.assertEqual((doc["format"], doc["pictures"][0]["crop"]), (2, box.to_dict()))
+        self.assertEqual((doc["format"], doc["pictures"][0]["crop"]), (3, box.to_dict()))
         self.assertNotIn("crop", doc["pictures"][1])
         w = self.window()
         self.assertEqual([it.box for it in w.items], [box, None])

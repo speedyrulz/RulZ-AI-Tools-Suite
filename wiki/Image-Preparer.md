@@ -24,6 +24,8 @@ uploaded.
   across.
 - **Shadow areas:** paint over a shadow and it's brightened to match the light around it, keeping texture,
   contrast and color, with the edge blended in.
+- **Remove brush:** paint over a watermark, a date or text and an AI model fills the area, on your processor. What was
+  hidden is made up, so don't use it on eyes, faces or text you need, and only on pictures you have the right to change.
 - **Auto crop:** type what to crop (a face, a dog, a car) and an AI model (SAM 3.1) finds it in each picture.
   Preview the crop, then crop and save them all, optionally cleaning them up in the same press.
 - **One crop per match:** in Auto crop, **Each match separately** saves every match (every face, say) as its own
@@ -46,6 +48,7 @@ uploaded.
 | Know what each slider does and when to use it | [Clean-up Options](Image-Preparer-Clean-up-Options) |
 | Compare, fine-tune and save your pictures | [Comparing and Saving](Image-Preparer-Comparing-and-Saving) |
 | Brighten shadows in a picture | [Shadow Areas](Image-Preparer-Shadow-Areas) |
+| Take away a watermark, a date or text | [Remove Brush](Image-Preparer-Remove-Brush) |
 | Crop pictures to something you describe | [Auto Crop](Image-Preparer-Auto-Crop) |
 | Find where settings and files are kept | [Settings and Data](Image-Preparer-Settings-and-Data) |
 | Fix a problem | [Troubleshooting](Image-Preparer-Troubleshooting) |
@@ -58,6 +61,8 @@ uploaded.
 - **Only for Best quality (AI) mode and Auto crop's search** (cropping to boxes you draw needs none of this): an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
   with an up-to-date driver, and a few GB more for the AI parts (about 3 GB to download, plus 1.7 GB for Auto
   crop's model). Without a supported card the AI features still run, but very slowly.
+- **Only for the Remove brush:** a 209 MB model download (and onnxruntime, about 20 MB) and about 1.3 GB of free
+  memory while it fills. It runs on the processor: no graphics card is needed.
 
 ## Links
 
@@ -66,12 +71,15 @@ uploaded.
 - Report a bug or request a feature: [Issues](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
 - License: MIT. The RulZ name and logo are excluded from it (see [LOGO-NOTICE](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Preparer/LOGO-NOTICE.md)).
   The AI models are by their authors: [FBCNN](https://github.com/jiaxi-jiang/FBCNN) under Apache-2.0, and
-  SAM 3.1 by Meta under the SAM License.
+  SAM 3.1 by Meta under the SAM License. The Remove brush runs
+  [big-LaMa](https://github.com/advimman/lama) (the model file is labelled Apache-2.0 by
+  [its publisher](https://huggingface.co/smile-forge/big-lama-onnx)) with onnxruntime (MIT).
 
 ## What's new
 
 | Version | Highlights |
 | --- | --- |
+| **0.19.0** | **Remove brush.** Open a picture, choose **Remove** beside **Shadow** (or press **R**) and paint over a watermark, a date or text: it is filled when you let go. The fill is also in the thumbnails, **Save all**, **Save selected** and **Auto crop**, and the mark is never saved unfilled. A one-time setup downloads a 209 MB model that runs on the processor, without a graphics card. What was hidden is made up: don't use it on eyes, faces or text you need, and only on pictures you have the right to change. The background workflow step does not use it ([Remove Brush](Image-Preparer-Remove-Brush)). |
 | **0.18.0** | **One crop per match.** In **Auto crop**, **Matches** has a third choice, **Each match separately**: every match gets a numbered box and its own file (`photo_1`, `photo_2`). Click to leave one out, drag to adjust it. **At most** and **Smallest match** limit how many count, and near-duplicates count as one unless you tick **Keep near-duplicates**. Captions are not copied to these crops. Files of an earlier run with higher numbers are pointed out, never deleted ([One crop per match](Image-Preparer-Auto-Crop#one-crop-per-match)). |
 | **0.17.0** | **Fix the crop box by hand.** In **Auto crop**, drag the box's edges and corners, move it, or draw one, also where nothing was found. **Back to found box** and **Ctrl+Z** undo it. A box set by hand stays when you change words or padding, snaps to **Divisible by**, and is remembered when you close the app. You can crop by hand without setting up the AI: pictures without a box are then skipped and counted ([Set the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself)). |
 | **0.16.0** | **HEIC and AVIF.** Phone photos (`.heic`, `.heif`) and `.avif` pictures can now be added, cleaned and cropped. They are saved as JPG at quality 97, or as PNG when they have transparency, with either **File types** choice; your originals are never changed. HDR photos become normal colors, and only the main picture of a burst or live photo is used. A HEIC file named `.jpg` opens too. **Update** in the launcher installs the two new packages; run from source, the start file does it ([HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif)). |

@@ -162,7 +162,8 @@ After **Draw new box**, an arrow key puts a box in the middle of the picture.
 
 **Without the AI**
 
-You need no setup to crop by hand. Draw the boxes, leave **What to crop** empty and click **Crop…**. Pictures
+You need no AI setup to crop by hand (pictures painted with the [Remove brush](Image-Preparer-Remove-Brush) need
+that brush's setup). Draw the boxes, leave **What to crop** empty and click **Crop…**. Pictures
 without a box are skipped: the app asks first and counts them at the end.
 
 The setup is only offered when you press **Preview**, or **Crop…** with words typed and a picture still to be
@@ -177,6 +178,10 @@ artifact removal, detail recovery and any [painted shadow areas](Image-Preparer-
 Each picture uses its own settings, the same as **Save all…**, including **Best quality (AI)** if that's
 selected. The note under the tick box shows the global values and how many pictures have their own. See
 [Clean-up Options](Image-Preparer-Clean-up-Options) for what each one does.
+
+What you painted with the [Remove brush](Image-Preparer-Remove-Brush) is filled **whether the box is ticked or not**,
+before the AI searches the picture, so a watermark is not what gets found. If that brush isn't set up, the app offers
+its setup; if you decline, nothing is cropped.
 
 ## Settings
 

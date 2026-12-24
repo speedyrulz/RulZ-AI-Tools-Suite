@@ -1,6 +1,7 @@
 """One-time setup for the AI features: installs Python packages, then downloads model files.
 
-Best quality mode needs PyTorch and the FBCNN model; Auto crop needs PyTorch, Transformers and SAM 3.1.
+Best quality mode needs PyTorch and the FBCNN model; Auto crop needs PyTorch, Transformers and SAM 3.1; the Remove brush
+needs onnxruntime and the big-LaMa model.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QProgressBar, QVBoxLayout,
 )
 
-from .. import ai_jpeg, ai_mask, config
+from .. import ai_jpeg, ai_mask, config, remove
 
 
 class _Download(QThread):
@@ -434,11 +435,40 @@ class CropSetupDialog(_SetupDialog):
                 for name, size, sha in ai_mask.files_left()]
 
 
+class RemoveSetupDialog(_SetupDialog):
+    title = "Set up the Remove brush"
+    intro = ("The Remove brush fills what you paint over, such as a watermark or a date, with an AI model (big-LaMa, "
+             "Apache-2.0) that runs on your processor: no graphics card is needed. It needs a one-time setup:")
+    packages_label = "onnxruntime"
+    model_label = "the big-LaMa model"
+
+    def steps(self):
+        out = []
+        if self.packages_needed():
+            out.append("onnxruntime, which runs the model (about 20 MB)")
+        out += [f"The big-LaMa model ({size / 1e6:.0f} MB) from huggingface.co/{remove.REPO}"
+                for _, _, size, _ in self.downloads()]
+        return out
+
+    def packages_needed(self):
+        return not remove.runtime_installed()
+
+    def requirements(self):
+        return [["-r", str(config.resource_path("requirements-remove.txt"))]]
+
+    def downloads(self):
+        return remove.downloads()
+
+
+def _ensure(part, dialog: type[_SetupDialog], parent) -> bool:
+    """True when this part (a module with status() and READY) can run; otherwise offers its setup and returns the
+    outcome."""
+    return part.status() == part.READY or _set_up(dialog, parent) and part.status() == part.READY
+
+
 def ensure_ready(parent) -> bool:
-    """True when Best quality can run; otherwise offers the setup and returns its outcome."""
-    if ai_jpeg.status() == ai_jpeg.READY:
-        return True
-    return _set_up(AISetupDialog, parent) and ai_jpeg.status() == ai_jpeg.READY
+    """Whether Best quality can run, after its setup was offered where it can't."""
+    return _ensure(ai_jpeg, AISetupDialog, parent)
 
 
 def cpu_warning() -> str:
@@ -451,7 +481,11 @@ def cpu_warning() -> str:
 
 
 def ensure_crop_ready(parent) -> bool:
-    """True when Auto crop can run; otherwise offers the setup and returns its outcome."""
-    if ai_mask.status() == ai_mask.READY:
-        return True
-    return _set_up(CropSetupDialog, parent) and ai_mask.status() == ai_mask.READY
+    """Whether Auto crop can search, after its setup was offered where it can't."""
+    return _ensure(ai_mask, CropSetupDialog, parent)
+
+
+def ensure_remove_ready(parent) -> bool:
+    """Whether the Remove brush can fill, after its setup was offered where it can't. Called when the brush is chosen,
+    and before a save or a crop of pictures with its strokes."""
+    return _ensure(remove, RemoveSetupDialog, parent)

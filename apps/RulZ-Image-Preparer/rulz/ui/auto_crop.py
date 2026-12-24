@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, batch, config, imageio
+from .. import ai_jpeg, ai_mask, batch, config, imageio, remove
 from ..batch import FindSettings, Found  # noqa: F401 - also imported from here
 from ..crop import ASPECT_LIMITS, CropSettings, crop_box
 from ..filters import ADJUSTMENTS, BEST, is_noop
@@ -32,7 +33,8 @@ from ..handbox import HandBox, outside_shape, whole_axes
 from ..matches import LIMIT
 from ..matchset import SMALLEST, Limits, MatchSet, Tile, changed_key, left_out_text as not_counted_text, step
 from . import theme
-from .ai_setup import ensure_crop_ready, ensure_ready
+from .ai_setup import ensure_crop_ready, ensure_ready, ensure_remove_ready
+from .cards import fill_tip
 from .crop_view import OVERLAY_MAX_SIDE, MaskPreview  # noqa: F401 - the first is read here by the tests
 from .each_crop import CropEach, EachJob, closing_text, confirm_names, nothing_text, plan_names
 from .naming import saved_as_png
@@ -40,7 +42,8 @@ from .receive import plural
 from .remember import dropped_text
 from .saving import FileTypesBox, confirm_replace, left_out_text
 from .theme import C
-from .workers import CHANGED, ImageItem, make_emitter, output_paths, plan_captions, problem_list, without_traceback
+from .workers import (CHANGED, ImageItem, load_filled, make_emitter, output_paths, plan_captions, problem_list,
+                      without_traceback)
 
 SETTINGS_KEY = "autocrop/settings"
 DIR_KEY = "autocrop/last_dir"
@@ -51,6 +54,7 @@ UNDO_STEPS = 100  # changes of a picture's box that can be gone back on
 ICON_TICK_SECONDS = 0.02  # most one pass of the timer spends on strip icons
 ALL, BEST_ONLY, EACH = range(3)  # the entries of Matches
 AT_MOST_MAX, SMALLEST_MAX = 200, 4096  # SAM never gives more than 200 matches
+NOT_FILLED_TIP = "This icon still shows what you painted over with the Remove brush. The crop won't."
 REFERENCES = {"crop": "The final crop", "mask": "The found area", "image": "The whole picture"}
 
 
@@ -93,9 +97,14 @@ class FindAll(QThread):
                 continue
             self.at = i, it.path.name
             try:
-                # SAM works at 1008 px and the screen shows 1600, so a big JPEG is decoded at 1/2-1/8 size:
-                # about half the time of a full decode for a 24 MP photo
-                img, size = imageio.load_sized(it.path, DISPLAY_MAX_SIDE)
+                edit = it.remove_edit()
+                if edit is None:
+                    # SAM works at 1008 px and the screen shows 1600, so a big JPEG is decoded at 1/2-1/8 size:
+                    # about half the time of a full decode for a 24 MP photo
+                    img, size = imageio.load_sized(it.path, DISPLAY_MAX_SIDE)
+                else:  # what is cropped has these filled, so that is searched. When it can't be, nothing is
+                    img = load_filled(it, edit, lambda: self._cancel)
+                    img, size = imageio.shrink(img, DISPLAY_MAX_SIDE), img.shape[:2]
                 if self._cancel:  # don't load SAM again for a screen that has closed meanwhile
                     break
                 if self.each:
@@ -109,6 +118,8 @@ class FindAll(QThread):
                     mask, scores = ai_mask.find(img, self.find.prompt, self.find.confidence,
                                                 self.find.mask_threshold, self.find.best_only)
                     self.found.emit(it, Found.of(mask, scores, size), _display(img))
+            except ai_jpeg.Cancelled:
+                break
             except Exception as e:  # noqa: BLE001 - shown for that picture
                 self.found.emit(it, without_traceback(e), None)
             img = mask = None  # not held while the next picture is decoded
@@ -142,19 +153,31 @@ def finish_searches() -> None:
 
 class _DisplayLoad(QRunnable):
     """Loads a picture's preview, also again after it was let go to save memory. Emits (item, (QImage, the full
-    picture's (height, width))), or None in place of these two."""
+    picture's (height, width), whether its Remove strokes are filled)), or None in place of these. Filling them can take
+    long: `stop`, an Event, ends it with Cancelled instead. When it can't be done, the item has the reason."""
 
-    def __init__(self, item: ImageItem, emitter):
+    def __init__(self, item: ImageItem, emitter, stop: threading.Event):
         super().__init__()
-        self.item, self.emitter = item, emitter
+        self.item, self.emitter, self.stop = item, emitter, stop
 
     def run(self):
-        item, emitter = self.item, self.emitter
+        item, emitter, stop = self.item, self.emitter, self.stop
         self.item = self.emitter = None  # PySide6 may never free this job (see workers.RenderThumb)
+        edit, img = item.remove_edit(), None
         try:
-            img, size = imageio.load_sized(item.path, DISPLAY_MAX_SIDE)
-            result = _display(img), size
+            if edit is not None:
+                try:
+                    img = load_filled(item, edit, stop.is_set)
+                except ai_jpeg.Cancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001 - the original is shown then, and the note says why
+                    item.not_filled(edit, e)
+            filled = img is not None
+            img, size = (img, img.shape[:2]) if filled else imageio.load_sized(item.path, DISPLAY_MAX_SIDE)
+            result = _display(img), size, filled
             del img
+        except ai_jpeg.Cancelled as e:
+            result = without_traceback(e)
         except Exception:  # noqa: BLE001 - the thumbnail stays up
             result = None
         emitter.done.emit(item, result)
@@ -193,7 +216,8 @@ class CropAll(QThread):
                 if batch.crop_one(imageio.read(it.path), it.path.name, dst, self.find, self.crop, self.mode, cleanup,
                                   it.shadow_edit(), found, lambda: self._cancel,
                                   lambda f, key=id(it): self.masks.__setitem__(key, f),
-                                  None if self.as_png is None else dst in self.as_png, self.boxes[id(it)]):
+                                  None if self.as_png is None else dst in self.as_png, self.boxes[id(it)],
+                                  it.remove_edit()):
                     saved += 1
                     if problem := self.captions.carry(dst):
                         errors.append((it.path.name, problem))
@@ -207,6 +231,7 @@ class CropAll(QThread):
                     self.misfits.append(it)
         if self.release_after:
             ai_jpeg.release()
+            remove.release()
             if _open_screens == 0:
                 ai_mask.release()
         self.progress.emit(len(self.jobs), "")
@@ -256,6 +281,8 @@ class AutoCropDialog(QDialog):
         self.left_out = left_out  # pictures asked for that aren't among `items`: their files aren't there now
         self.cropped = False  # a crop has saved something
         self._open = False  # counted in _open_screens only once nothing below can fail (see the end of __init__)
+        # Remove strokes are changed in the editor only, which can't be open beside this screen: whatever was found here
+        # was found in the picture with the strokes it has now, filled as they are for the crop.
         self._found: dict[int, Found | Exception] = {}  # id(item) -> result for self._found_for
         self._found_for: FindSettings | None = None
         # The same for "Each match separately", with what the user made of the matches. It stays while another choice of
@@ -265,6 +292,10 @@ class AutoCropDialog(QDialog):
         self._selected: int | None = None  # the key of the match that is selected on the picture shown
         self._pix: OrderedDict[int, QPixmap] = OrderedDict()  # id(item) -> preview, last shown last
         self._loading: set[int] = set()
+        # The one whose Remove strokes are being filled for its preview, and what stops that. Apart from the others,
+        # which don't wait for it
+        self._filling: tuple[ImageItem, threading.Event] | None = None
+        self._unfilled: set[int] = set()  # id(item) of those whose preview in _pix shows the strokes unfilled
         self._unreadable: set[int] = set()  # id(item) of those whose preview could not be loaded
         # id(item) -> the boxes it had before, None for the found one, or (MatchSet, the Choices it had before)
         self._history: dict[int, deque] = {}
@@ -341,7 +372,7 @@ class AutoCropDialog(QDialog):
                 waiting.extend(order[n:])
                 break
             it = self.items[row]
-            thumb = it.thumb
+            thumb = it.shown_thumb()
             if thumb is None:
                 if it.error is None and not it.removed:  # one that couldn't be read never gets a thumbnail
                     waiting.append(row)
@@ -560,10 +591,14 @@ class AutoCropDialog(QDialog):
         if self.mode == BEST:
             note += " JPEG uses Best quality (AI)."
         shadows = sum(1 for it in self.items if it.shadow_edit())
+        removes = sum(1 for it in self.items if it.remove_edit())
         if shadows:
             note += f" Shadow areas painted on {shadows} picture{'s' * (shadows != 1)} are lifted too."
         if all(is_noop(it.settings(self.globals)) and not it.shadow_edit() for it in self.items):
             note = "Every clean-up setting is 0 for these pictures, so this changes nothing."
+        if removes:
+            note += (f" What is painted with the Remove brush on {removes} picture{'s' * (removes != 1)} is filled "
+                     "either way.")
         self.cleanup_note.setText(note)
 
     def _load_settings(self):
@@ -709,15 +744,22 @@ class AutoCropDialog(QDialog):
             return pix, "full"
         # One load at a time: moving quickly along the strip queued every picture passed, and the one on screen
         # came last (_on_display goes on with it). One that can't be read is tried again when it is come back to.
-        if not self._loading and id(it) not in self._unreadable and self._open:
-            self._loading.add(id(it))
-            QThreadPool.globalInstance().start(_DisplayLoad(it, self._emitter))
-        if it.thumb is None:
+        to_fill = it.remove_edit() is not None
+        if not (self._filling if to_fill else self._loading) and id(it) not in self._unreadable and self._open:
+            stop = threading.Event()
+            if to_fill:
+                self._filling = it, stop
+                it.unfilled = None
+            else:
+                self._loading.add(id(it))
+            QThreadPool.globalInstance().start(_DisplayLoad(it, self._emitter, stop))
+        thumb = it.shown_thumb()
+        if thumb is None:
             return None, "thumb"
         if self._shown is not None and self._shown[0] is it and self._shown[2] == "thumb" \
                 and self.preview._pix is not None:
             return self.preview._pix, "thumb"  # the preview still holds this very thumbnail
-        return QPixmap.fromImage(imageio.to_qimage(it.thumb)), "thumb"
+        return QPixmap.fromImage(imageio.to_qimage(thumb)), "thumb"
 
     def _box_and_text(self, it: ImageItem, result, fresh: bool) -> tuple[tuple | None, str, str]:
         """(crop box, its axes that stay whole, the line under the picture)."""
@@ -811,6 +853,7 @@ class AutoCropDialog(QDialog):
         self._update_match_buttons(it, tiles, chosen)
         by_hand = it.box is not None or view.dragging or chosen is not None and chosen.by_hand
         warn = True
+        still = fill_tip(it) if it.fill_pending() or id(it) in self._unfilled else ""
         if it.box_dropped:
             text = "The picture's size changed, so its crop box was removed."
         elif by_hand and box is not None and outside_shape(box, ASPECT_LIMITS[self.aspect.currentData()]):
@@ -831,6 +874,8 @@ class AutoCropDialog(QDialog):
                 text = "Arrow keys move the box (Ctrl: by 10), Shift+arrow keys resize it, Ctrl+Z undoes."
             else:
                 text = "Drag the box or its edges. Drag outside it to draw a new one."
+        if still:  # before what is said about the box; the hints can wait
+            text, warn = f"{still} {text}" if warn else still, True
         self.note.setText(text)
         self._fit_note()
         if self.note.property("warn") != warn:
@@ -1017,7 +1062,12 @@ class AutoCropDialog(QDialog):
 
     @staticmethod
     def _strip_tip(it: ImageItem) -> str:
-        return f"{it.path}\n\nIts crop box is set by hand." if it.box is not None else str(it.path)
+        parts = [str(it.path)]
+        if it.box is not None:
+            parts.append("Its crop box is set by hand.")
+        if it.fill_pending():
+            parts.append(NOT_FILLED_TIP)
+        return "\n\n".join(parts)
 
     def _row_changed(self, _row: int):
         self.preview.cancel()  # a drag or the draw mode was for the picture before
@@ -1025,6 +1075,11 @@ class AutoCropDialog(QDialog):
         it = self._current()
         if it is not None:
             self._unreadable.discard(id(it))
+            if id(it) in self._unfilled and it.unfilled is not None and it.unfilled[2] and remove.ready():
+                del self._pix[id(it)]  # there may be enough memory now
+                self._unfilled.discard(id(it))
+        if self._filling is not None and self._filling[0] is not it:
+            self._filling[1].set()  # nobody waits for it any more
         self._show_current()
 
     # ---- preview -------------------------------------------------------------------
@@ -1051,6 +1106,10 @@ class AutoCropDialog(QDialog):
                 self.info.setText("Nothing to look for: the box is set by hand." if len(self.items) == 1 else
                                   "Nothing to look for: every picture has a box set by hand.")
             return
+        if any(it.remove_edit() for it in todo):
+            self._remove_ready()  # declined: the others are searched, and these say why they aren't
+            if not self._open:
+                return
         # shown by _update_info until the first result is in
         self._starting = "" if ai_mask.loaded() else "Starting SAM 3.1… the first time takes up to half a minute."
         self._finder = FindAll(todo, f, self.separately)
@@ -1071,8 +1130,28 @@ class AutoCropDialog(QDialog):
         self._found = {k: r for k, r in self._found.items() if not isinstance(r, Exception)}
         self._each = {k: r for k, r in self._each.items() if not isinstance(r, Exception)}
 
-    def _keep_pix(self, it: ImageItem, pix: QPixmap):
+    def _remove_ready(self) -> bool:
+        """Whether the Remove brush can fill, after its setup was offered where it can't."""
+        if remove.ready():
+            return True
+        ready = ensure_remove_ready(self)
+        if ready and self._open:
+            self._fill_again()
+        return ready
+
+    def _fill_again(self):
+        """What couldn't be filled may be possible now: previews that show the strokes unfilled are made again."""
+        for it in self.items:
+            if id(it) in self._unfilled:
+                self._pix.pop(id(it), None)
+        self._unfilled.clear()
+        self._show_current()
+
+    def _keep_pix(self, it: ImageItem, pix: QPixmap, filled: bool = True):
         self._pix[id(it)] = pix
+        if it.remove_edit() is not None:
+            (self._unfilled.discard if filled else self._unfilled.add)(id(it))
+            self._box_marks(it)  # its icon is filled now as well
         self._pix.move_to_end(id(it))
         cur = self._current()
         while len(self._pix) > DISPLAY_KEPT:  # oldest first, but never the one on screen
@@ -1081,14 +1160,20 @@ class AutoCropDialog(QDialog):
                 self._pix.move_to_end(oldest)
                 oldest = next(iter(self._pix))
             del self._pix[oldest]
+            self._unfilled.discard(oldest)
 
     def _on_display(self, it: ImageItem, result):
         self._loading.discard(id(it))
+        if self._filling is not None and self._filling[0] is it:
+            self._filling = None
         if not self._open:
             return
-        if result is not None:
-            image, size = result
-            self._keep_pix(it, QPixmap.fromImage(image))
+        if isinstance(result, ai_jpeg.Cancelled):
+            pass  # another picture is on screen
+        elif result is not None:
+            image, size, filled = result
+            if filled or id(it) not in self._pix:  # else the search has filled it meanwhile
+                self._keep_pix(it, QPixmap.fromImage(image), filled or it.remove_edit() is None)
             self._learn_size(it, size)
         else:
             self._unreadable.add(id(it))
@@ -1157,6 +1242,11 @@ class AutoCropDialog(QDialog):
         if cleanup and self.mode == BEST and any(it.value("jpeg", self.globals) for it in items) \
                 and not ensure_ready(self):
             return None
+        if any(it.remove_edit() for it in items) and not self._remove_ready():
+            if self._open:
+                self.info.setText("Nothing was cropped: the areas painted with the Remove brush can't be filled before "
+                                  "it is set up.")
+            return None
         if not self._open:
             return None
         self._save_settings()
@@ -1202,9 +1292,10 @@ class AutoCropDialog(QDialog):
                 self._found.update(worker.masks)
             for it in worker.misfits:  # said below, picture by picture
                 self._drop_box(it, worker.boxes[id(it)])
-            self._show_current()
+            self._fill_again()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
+            remove.release()
             msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}" + captions.summary()
             msg += left_out_text(self.left_out) + self._skipped_text(skipped)
             if empty:
@@ -1390,8 +1481,9 @@ class AutoCropDialog(QDialog):
                 else:  # searched again by the next crop
                     self._each.pop(id(job.item), None)
                     self._found.pop(id(job.item), None)
-            self._show_current()
+            self._fill_again()
             ai_jpeg.release()  # as in _crop_to_one
+            remove.release()
             say(files, pictures, problems, worker.stopped)
 
         worker.finished_all.connect(finished)
@@ -1444,13 +1536,17 @@ class AutoCropDialog(QDialog):
             self.cropped = True  # these files stay
         if cropper is not None:
             ai_jpeg.release()  # what its finished() does otherwise
+        if self._filling is not None:
+            self._filling[1].set()
         self._emitter.done.disconnect()
-        if self._loading:  # not waited for: on a drive that has just gone, the window would hang
+        if self._loading or self._filling is not None:
+            # not waited for: on a drive that has just gone, the window would hang
             _still_loading.append(self._emitter)
         self._pix.clear()
         self._found.clear()
         self._each.clear()
         self._history.clear()  # it holds matches too
         ai_mask.release()  # SAM holds ~2 GB of GPU memory; it's loaded again next time
+        remove.release()
         self._save_settings()
         super().done(r)
