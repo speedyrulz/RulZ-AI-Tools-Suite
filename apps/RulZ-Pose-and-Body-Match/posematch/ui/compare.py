@@ -7,9 +7,11 @@ drawing and arithmetic (``score_pair`` is pure and fast, so a re-pick is scored 
 the two images are decoded in daemon threads (the same ``_PreviewJobs`` the input panel uses) and
 a decode that finishes after a newer entry was opened is dropped by its token.
 
-The re-pick of a reference person is for this view only: it is not saved and the grid is not
-changed. Hand-over actions (task 3.3) plug in through ``context_menu_requested`` and
-``drag_mime_provider``; nothing here copies, saves or opens a file.
+The view opens on the person the list matched. While the user has not clicked a person in the
+reference, it follows the person the list has for that file when the ranking changes. A click is for
+this view only: it is not saved and the grid is not changed. Hand-over actions (task 3.3) plug in
+through ``context_menu_requested`` and ``drag_mime_provider``; nothing here copies, saves or opens a
+file.
 """
 
 from __future__ import annotations
@@ -40,7 +42,9 @@ from PySide6.QtWidgets import (
 from posematch.contract import LIMB_NAMES, PairScore, Person, ScoreWeights, mirror_joints3d, mirror_person
 from posematch.library.rank import RankedEntry
 from posematch.library.store import LibraryError, connect_readonly, load_people
+from posematch.query_options import FACINGS
 from posematch.scoring import facing_of, score_pair
+from posematch.scoring.facing import facing_label
 
 from . import theme
 from .input_panel import ImageView, _PreviewJobs
@@ -61,6 +65,13 @@ STATUS_WORDS = {
     "not_enough_body": "Not enough of the body is visible in both to compare.",
 }
 REPICK_CAPTION = "Picked here only; the list still uses the most prominent person."
+REPICK_CAPTION_EVERYONE = "Picked here only; the list still uses the best matching person."
+LEFT_OUT = "left out"
+# The limbs that do not count when a part is left out (head turn, and the limbs of arms and legs).
+PART_LIMBS = {
+    part: tuple(n for n in LIMB_NAMES if any(word in n for word in words))
+    for part, words in (("arms", ("arm",)), ("legs", ("thigh", "shin")), ("head", ("head",)))
+}
 
 
 @dataclass(frozen=True)
@@ -80,6 +91,13 @@ class CompareContext:
     # The input panel's decoded preview of the input, when it has one: used as it is instead of
     # decoding the file again. None: the compare view decodes the file itself.
     input_image: QImage | None = None
+    # The search options: the person scored in place of input_people[query_index] (None: that
+    # one), the wanted facing (a key of query_options.FACINGS) and the body parts left out. The
+    # pictures and skeletons always show the input as it is.
+    query_person: Person | None = None
+    wanted_facing: str | None = None
+    left_out: frozenset[str] = frozenset()
+    everyone: bool = False  # the list ranks a picture by the best matching person in it
 
 
 # -- words ----------------------------------------------------------------------------------
@@ -214,9 +232,12 @@ class CompareWindow(QDialog):
 
     # (the result, whether the flipped view is shown, an empty QMenu): a slot adds actions (task 3.3)
     context_menu_requested = Signal(object, bool, object)
+    # (the input's path, the matched input person, the picture's (width, height), an empty QMenu)
+    input_menu_requested = Signal(str, object, object, object)
     # Whether the flipped reference is shown, each time it is (re)applied: the window starts the
     # flipped copy a drag needs as soon as the flipped view is on.
     flipped_shown = Signal(bool)
+    dragged_out = Signal(object)  # the result whose picture was dragged out and dropped
     _input_decoded = Signal(int, object, int, int)  # token, QImage or None, original width, height
     _reference_decoded = Signal(int, object, int, int)
 
@@ -231,6 +252,7 @@ class CompareWindow(QDialog):
         self._ctx: CompareContext | None = None
         self._ref_people: list[Person] = []
         self._pick = 0
+        self._picked = False  # the user clicked a person in the reference of the result shown
         self._score: PairScore | None = None
         self._tokens = itertools.count(1)
         self._token = 0  # the entry whose images may still arrive
@@ -238,6 +260,7 @@ class CompareWindow(QDialog):
         self._pending_input_key: tuple | None = None
         self._ref_cache: tuple | None = None  # (key, image, width, height) of the last reference decoded
         self._reference_loading = False  # the shown reference is being decoded in the background
+        self._reference_unreadable = False  # its picture could not be read: the note under it says so
         self._pending_ref_key: tuple | None = None
         self._placed = False
         self._input_jobs = _PreviewJobs(self._input_decoded.emit)
@@ -262,6 +285,8 @@ class CompareWindow(QDialog):
         # Input pane
         self.input_view = ImageView()
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
+        self.input_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.input_view.customContextMenuRequested.connect(self._on_input_menu)
         self.input_header = SectionHeader("Input", "image")
         self.input_note = Label("", "caption", "faint")
         row.addWidget(self._pane(self.input_header, self.input_view, self.input_note), 1)
@@ -443,7 +468,9 @@ class CompareWindow(QDialog):
         self.input_facing = Label("", "ui", "body")
         self.reference_facing = Label("", "ui", "body")
         self.facing_diff = Label("", "ui", "muted")
-        for label in (self.input_facing, self.reference_facing, self.facing_diff):
+        self.wanted_facing = Label("", "ui", "body")
+        self.wanted_facing.setVisible(False)
+        for label in (self.input_facing, self.wanted_facing, self.reference_facing, self.facing_diff):
             label.setWordWrap(True)
             fb.addWidget(label)
         col.addWidget(self.facing_block)
@@ -493,7 +520,7 @@ class CompareWindow(QDialog):
         return self._score
 
     def reference_pick(self) -> int:
-        """Which saved person of the reference is scored (0 is the one the list uses)."""
+        """Which saved person of the reference is scored (0 is the most prominent)."""
         return self._pick
 
     def show_note(self, tone: str, text: str) -> None:
@@ -502,10 +529,12 @@ class CompareWindow(QDialog):
         self.status_note.setToken("danger-text" if tone == "error" else "muted")
 
     def show_entry(self, ctx: CompareContext) -> None:
-        """(Re)fill the view for a result; the reference pick goes back to the first person."""
+        """(Re)fill the view for a result, on the person it matched (0, the most prominent, when
+        that one is not saved any more). A click made before is forgotten."""
         self._token = next(self._tokens)
         self._ctx = ctx
-        self._pick = 0
+        self._pick, self._picked = 0, False
+        self._reference_unreadable = False
         self._score = None
         entry = ctx.entry
         self.setWindowTitle(os.path.basename(entry.path) or "Compare")
@@ -521,32 +550,49 @@ class CompareWindow(QDialog):
         if problem is not None:
             self._show_empty(problem)
             return
-        self.reference_view.show_people(self._ref_people, 0)
+        self._pick = self._saved_person(entry)
+        self.reference_view.show_people(self._ref_people, self._pick)
         self._update_reference_caption()
         self._rescore(reset_flip=True)
 
     def update_scoring(
-        self, input_people: list[Person], query_index: int, weights: ScoreWeights, allow_mirror: bool
+        self, input_people: list[Person], query_index: int, weights: ScoreWeights, allow_mirror: bool,
+        query_person: Person | None = None, wanted_facing: str | None = None,
+        left_out: frozenset[str] = frozenset(), everyone: bool = False,
     ) -> None:
-        """The sliders, the mirror switch or the matched input person changed: score the current
-        reference pick again. The flipped switch is reset only if the mirrored state changes."""
+        """The sliders, the mirror switch, the matched input person or the search options changed:
+        score the current reference pick again. The flipped switch is reset only if the mirrored state changes."""
         if self._ctx is None:
             return
         self._ctx = dataclasses.replace(
             self._ctx, input_people=list(input_people), query_index=query_index,
-            weights=weights, allow_mirror=allow_mirror,
+            weights=weights, allow_mirror=allow_mirror, query_person=query_person,
+            wanted_facing=wanted_facing, left_out=left_out, everyone=everyone,
         )
         self.input_view.setPeople(self._ctx.input_people, query_index)
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
         if self._ref_people:
+            self._update_reference_caption()
             self._rescore(reset_flip=False)
+
+    def follow_ranking(self, entry: RankedEntry | None) -> None:
+        """The list changed: score the person it now has for the file shown (``entry``; None when
+        the file is not in it, then the most prominent one). A person the user clicked stays."""
+        if self._ctx is None or self._picked or not self._ref_people:
+            return
+        person = 0
+        if entry is not None:
+            self._ctx = dataclasses.replace(self._ctx, entry=entry)  # its mirrored state, for the menus
+            person = self._saved_person(entry)
+        if person != self._pick:
+            self._show_person(person)
 
     def clear(self, message: str | None = None) -> None:
         """Input, library or engine changed: show nothing of the old result."""
         self._token = next(self._tokens)  # a decode still running is dropped
         self._ctx = None
         self._reference_loading = False
-        self._ref_people, self._pick, self._score = [], 0, None
+        self._ref_people, self._pick, self._picked, self._score = [], 0, False, None
         self._input_key = None
         self.setWindowTitle("Compare")
         self.input_view.setImage(None)
@@ -559,6 +605,10 @@ class CompareWindow(QDialog):
         self._show_empty(message or "Open a result to compare it with the input.")
 
     # -- loading ----------------------------------------------------------------------------
+    def _saved_person(self, entry: RankedEntry) -> int:
+        """The entry's person, or 0 when the saved results no longer have that number."""
+        return entry.person if 0 <= entry.person < len(self._ref_people) else 0
+
     @staticmethod
     def _read_reference_people(ctx: CompareContext) -> tuple[list[Person], str | None]:
         """Every saved person of the reference file, or (nothing, a plain message)."""
@@ -634,6 +684,7 @@ class CompareWindow(QDialog):
         if self.is_flipped() and self.isVisible():  # (opened again, show_entry tells it)
             self.flipped_shown.emit(True)  # held back by _apply_flip
         if image is None:
+            self._reference_unreadable = True
             self.reference_note.setText("The reference image could not be read.")
             return
         if self._pending_ref_key is not None:
@@ -645,7 +696,7 @@ class CompareWindow(QDialog):
         ctx = self._ctx
         if ctx is None or not 0 <= ctx.query_index < len(ctx.input_people):
             return None
-        return ctx.input_people[ctx.query_index]
+        return ctx.query_person or ctx.input_people[ctx.query_index]
 
     def _rescore(self, reset_flip: bool) -> None:
         ctx = self._ctx
@@ -698,6 +749,9 @@ class CompareWindow(QDialog):
         for limb in score.limbs:
             angle, value, badge = self.limb_rows[limb.name]
             word, tone = limb_verdict(limb.score if limb.compared else None)
+            left_out = self._ctx.left_out if self._ctx is not None else ()
+            if not limb.compared and any(limb.name in PART_LIMBS[part] for part in left_out):
+                word = LEFT_OUT
             angle.setText(DASH if limb.angle_deg is None else f"{limb.angle_deg:.0f}{DEGREE}")
             value.setText(DASH if limb.score is None else f"{round(limb.score)}")
             badge.setText(word)
@@ -731,12 +785,20 @@ class CompareWindow(QDialog):
         ctx, score = self._ctx, self._score
         if ctx is None or score is None or score.status != "ok":
             return
-        query = self._query_person()
+        query = ctx.input_people[ctx.query_index]  # the input's own facing, whatever is wanted
+        own = facing_of(query, has_joint_conf=ctx.has_joint_conf)
         ref = self._ref_people[self._pick]
         if self.is_flipped():
             j3, cf = mirror_joints3d(ref.joints3d, ref.conf)
             ref = dataclasses.replace(ref, joints3d=j3, conf=cf)
-        self.input_facing.setText(f"Input: {facing_text(facing_of(query, has_joint_conf=ctx.has_joint_conf))}")
+        self.input_facing.setText(f"Input: {facing_text(own)}")
+        wanted = ctx.wanted_facing
+        self.wanted_facing.setVisible(wanted is not None)
+        if wanted is not None:
+            text = f"Wanted: {facing_label(FACINGS[wanted])}"
+            if own is None:
+                text += " (the input shows no facing to turn)"
+            self.wanted_facing.setText(text)
         suffix = " (flipped)" if self.is_flipped() else ""
         self.reference_facing.setText(
             f"Reference{suffix}: {facing_text(facing_of(ref, has_joint_conf=ctx.has_joint_conf))}"
@@ -745,25 +807,40 @@ class CompareWindow(QDialog):
             self.facing_diff.setText("")
         else:
             # The angle is the match's own: for a mirrored match, that of the flipped reference.
-            who = "Flipped, the two" if score.mirrored and not self.is_flipped() else "The two"
-            text = f"{who} differ by {round(score.facing_angle_deg)}{DEGREE}."
+            flipped = score.mirrored and not self.is_flipped()
+            angle = f"{round(score.facing_angle_deg)}{DEGREE}"
+            if wanted is not None and own is not None:  # scored against the wanted facing
+                who = "Flipped, the reference differs" if flipped else "The reference differs"
+                text = f"{who} from the wanted facing by {angle}."
+            else:
+                who = "Flipped, the two" if flipped else "The two"
+                text = f"{who} differ by {angle}."
             if score.facing_uncertain:
                 text += " Front or back is uncertain for at least one of them."
             self.facing_diff.setText(text)
 
     def _update_reference_caption(self) -> None:
+        if self._reference_unreadable:
+            return  # the note says that; a slider must not take it away
         n = len(self._ref_people)
         if n < 2:
             self.reference_note.setText("One person was found in this reference.")
         else:
+            everyone = self._ctx is not None and self._ctx.everyone
+            caption = REPICK_CAPTION_EVERYONE if everyone else REPICK_CAPTION
             self.reference_note.setText(
-                f"{n} people found. Click one to score that person (person {self._pick + 1} of {n}). {REPICK_CAPTION}"
+                f"{n} people found. Click one to score that person (person {self._pick + 1} of {n}). {caption}"
             )
 
     # -- events -----------------------------------------------------------------------------
     def _on_reference_clicked(self, index: int) -> None:
-        if self._ctx is None or not 0 <= index < len(self._ref_people) or index == self._pick:
+        if self._ctx is None or not 0 <= index < len(self._ref_people):
             return
+        self._picked = True  # also a click on the one shown: the user wants that one
+        if index != self._pick:
+            self._show_person(index)
+
+    def _show_person(self, index: int) -> None:
         self._pick = index
         self.reference_view.select(index)
         self._update_reference_caption()
@@ -784,6 +861,19 @@ class CompareWindow(QDialog):
         else:
             menu.deleteLater()
 
+    def _on_input_menu(self, pos: QPoint) -> None:
+        ctx = self._ctx
+        if ctx is None or not 0 <= ctx.query_index < len(ctx.input_people):
+            return
+        menu = QMenu(self)
+        # the person as found, never the one changed by the search options
+        self.input_menu_requested.emit(ctx.input_path, ctx.input_people[ctx.query_index], ctx.input_size, menu)
+        if menu.actions():
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self.input_view.mapToGlobal(pos))
+        else:
+            menu.deleteLater()
+
     def _start_drag(self) -> None:
         entry, provider = self.current_entry(), self.drag_mime_provider
         if entry is None or provider is None:
@@ -797,7 +887,8 @@ class CompareWindow(QDialog):
         if image is not None and not image.isNull():
             side = DRAG_PIXMAP_SIDE
             drag.setPixmap(QPixmap.fromImage(image.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
-        drag.exec(Qt.DropAction.CopyAction)
+        if drag.exec(Qt.DropAction.CopyAction) != Qt.DropAction.IgnoreAction:
+            self.dragged_out.emit(entry)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

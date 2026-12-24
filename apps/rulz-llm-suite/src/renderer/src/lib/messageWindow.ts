@@ -15,3 +15,6 @@ export const nextStep = (step: number, ms: number): number => (ms > 50 ? Math.ma
 
 /** The start to render now: messages may have been deleted since `from` was set, and the newest are always shown. */
 export const shownFrom = (from: number, count: number): number => Math.min(from, openFrom(count))
+
+/** Whether a jump can go to message `target`: it is rendered, with a few above it, so it can be scrolled to the middle. */
+export const canJumpTo = (target: number, start: number): boolean => target >= 0 && (start === 0 || target - start >= 2)

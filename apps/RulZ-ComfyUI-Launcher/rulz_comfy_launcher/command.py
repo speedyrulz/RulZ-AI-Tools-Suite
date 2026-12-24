@@ -61,6 +61,23 @@ def quote_path(path: str) -> str:
     return shlex.quote(path)
 
 
+def quote_arg(word: str) -> str:
+    """Quote one argument for bash. A leading ~/ becomes the home folder, as in a terminal and in the folder
+    fields; everything else (also ``--name=~/x``) is literal."""
+    if word == "~" or word.startswith("~/"):
+        rest = word[2:]
+        return '"$HOME"' + ("/" if word != "~" else "") + (shlex.quote(rest) if rest else "")
+    return shlex.quote(word)
+
+
+def _show_arg(word: str) -> str:
+    """``word`` for the Command box: quoted for a terminal, with a leading ~/ left to work there too."""
+    if word == "~" or word.startswith("~/"):
+        rest = word[2:]
+        return word[:2] + (shlex.quote(rest) if rest else "")
+    return shlex.quote(word)
+
+
 def quote_env_value(value: str) -> str:
     """Quote an environment value for ``export NAME="..."``.
 
@@ -176,6 +193,15 @@ def _pair(name: str, value: str) -> list[str]:
     return [name, value]
 
 
+def _single_value(state: OptionState, windows: bool) -> str:
+    """The value of an option that takes one value. On Windows without the quotes around it that Explorer's
+    "Copy as path" adds, as in the folder fields."""
+    value = state.value.strip()
+    if windows and len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
+        return value[1:-1].strip()
+    return value
+
+
 def option_args(spec: OptionSpec, state: OptionState, windows: bool = False) -> list[str]:
     """The command line words for one enabled option. ``windows``: values are split by Windows rules."""
     name = spec.name
@@ -188,8 +214,9 @@ def option_args(spec: OptionSpec, state: OptionState, windows: bool = False) -> 
             for token in _safe_split(value, windows):
                 words += _pair(name, token)
             return words
-        return _pair(name, value)
+        return _pair(name, _single_value(state, windows))
     if spec.kind == "optional":
+        value = _single_value(state, windows)
         return [name] if not value else _pair(name, value)
     return [name, *_safe_split(value, windows)]
 
@@ -254,7 +281,7 @@ def preview_command(profile: Profile, catalog: Catalog,
         words += ["--cuda-device", "(picked at start)"]
         prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
     words += tail_args(profile, catalog)
-    return prefix + shlex.join(words)
+    return prefix + " ".join(_show_arg(word) for word in words)
 
 
 def resolve_least_gpu(profile: Profile, gpus: list,
@@ -343,6 +370,7 @@ def _check_option(spec: OptionSpec, state: OptionState, windows: bool = False) -
     if spec.kind == "flag":
         return None
     if spec.kind in ("value", "optional") and not spec.repeat:
+        value = _single_value(state, windows)
         if not value:
             return f"{spec.name} needs a value." if spec.kind == "value" else None
         tokens = [value]
@@ -558,7 +586,7 @@ def build_launch_script(profile: Profile, catalog: Catalog) -> str:
     add("  esac")
 
     head = " ".join(q(a) for a in head_args(profile))
-    tail = " ".join(q(a) for a in tail_args(profile, catalog))
+    tail = " ".join(quote_arg(a) for a in tail_args(profile, catalog))
     add(f"  RCL_ARGS=({head} \"${{RCL_GPU_ARGS[@]}}\" {tail})")
     add("  rcl_say \"command: $RCL_PY main.py ${RCL_ARGS[*]}\"")
     add("  rcl_say \"pid=$$ start=$(" + _START_TIME.format(pid="$$") + ")\"")

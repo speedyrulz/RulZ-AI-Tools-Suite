@@ -31,9 +31,11 @@ AND facebook/dinov2-base in the Hugging Face cache (honours HF_HOME / HF_HUB_CAC
 
 `score` NEVER downloads anything. HF_HUB_OFFLINE=1 is not enough: ensure_insightface_pack, adaface.ensure_weights and
 ensure_mediapipe_pose fetch by plain URL. So it checks the same files itself BEFORE building any scorer: face or body
-missing is `missing-models`; second face missing means gold="off", secondFace false and a note, not an error. A file that vanishes after that check is
-`missing-models` too. A reference photo that cannot be opened is left out, with a note.
-`download` fetches whatever `check` reports missing, with the Trainer's own ensure_* functions and their hashes.
+missing is `missing-models`; second face missing means gold="off", secondFace false and a note, not an error. A file
+that vanishes after that check is `missing-models` too.
+
+A reference photo that cannot be opened is left out, with a note. `download` fetches whatever `check` reports missing,
+with the Trainer's own ensure_* functions and their hashes.
 
 **Request**
 
@@ -56,11 +58,14 @@ last included). images 1..400. `group` = any string.
 
 Scores are 0..100 on the normalized scale, null when not measurable. Everything that decides a score is
 comfyui/rulztrainer_likeness/core.py (build_references, score_rows, build_scale, apply_scale, summarize) with the
-appearance body score on "cpu", gold "adaface", default weights. Baseline images are the scale's baseline_rows.
-zeroPoint is "baseline" only when baseline images gave the face floor (or the body floor when there are no usable face
-references). `groups` = core.summarize over the group's images that are not baseline, or over all of them when the
-whole group is baseline. `signature` = sha1 over contract, trainer scorer identity (face pack, gold name or none, body
-model id), the scale numbers, and the (resolved path, size, mtime_ns) of the references used.
+appearance body score on "cpu", gold "adaface", default weights.
+
+Baseline images are the scale's baseline_rows. zeroPoint is "baseline" only when baseline images gave the face floor
+(or the body floor when there are no usable face references). `groups` = core.summarize over the group's images that
+are not baseline, or over all of them when the whole group is baseline.
+
+`signature` = sha1 over contract, trainer scorer identity (face pack, gold name or none, body model id), the scale
+numbers, and the (resolved path, size, mtime_ns) of the references used.
 
 **Combined score: made here, nowhere else.** overall / overallSecond are core's combined scores (core.FACE_WEIGHT /
 BODY_WEIGHT; overallSecond with the gold face in charge), with ONE deliberate difference from core.combine: when the

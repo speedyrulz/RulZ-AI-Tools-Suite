@@ -3,7 +3,7 @@
 **Server ▸ Caption on vast.ai…** rents a GPU on [vast.ai](https://vast.ai), has it download an uncensored vision
 model from Hugging Face, uploads your images, captions them there and brings the captions back. They are written next
 to the images exactly as in a local run: the same prefix, suffix, [placeholders](Training-Captioner-Prompts#placeholders-1110), caption check and "kept your edit"
-rules, and the whole run is one undo step. At the end the instance is destroyed or stopped, as you chose before renting.
+rules, and the whole run is one undo step and has a [restore point](Training-Captioner-Using-the-Grid#restore-points-and-run-review-290). At the end the instance is destroyed or stopped, as you chose before renting.
 
 > **This costs money.** You pay vast.ai while the instance runs, and for its disk while it is stopped. Destroy a stopped
 > instance when you no longer need it.
