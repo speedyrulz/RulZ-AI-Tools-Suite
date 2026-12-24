@@ -53,6 +53,7 @@ Problems checking or queueing a config, and what to do.
 | **Queue on vast.ai** says queued, but the run doesn't start | Something has to watch the queue: the trainer WebUI's **Fleet** tab, or `python scripts/vast/rulz_fleet.py daemon`. |
 | It asks to upload files | The config names files or folders outside your dataset folders, such as a model file or reference photos. The instance needs them, so the app lists them and copies them only after you agree. |
 | "Scan the dataset folders first" | The vast.ai queue copies your dataset folders to the instance, so they have to be filled in. |
+| There is a `_queue.json.broken-…` file in the trainer's `output` folder | The trainer's queue file was damaged. The next change to the queue kept the damaged file under that name and started a new queue. Queue the runs that were waiting again. |
 | "dataset folders are not on this PC" (Runs tab) | The run's config points at folders that don't exist here, for example a run pulled from an instance. Nothing can be copied. |
 
 </details>
