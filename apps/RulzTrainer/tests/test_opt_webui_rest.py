@@ -156,13 +156,15 @@ def test_the_saved_report_is_checked_for_staleness_once(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- P5: the queue tick looks at tests and Score runs once
 
 class _Queue:
+    moved_aside = None
+
     def __init__(self):
         self.running = []
 
     def advance(self, running, start):
         self.running.append(running)
 
-    def snapshot(self):
+    def snapshot(self, strict=False):
         return {"waiting": [], "paused": False, "recent": []}
 
 

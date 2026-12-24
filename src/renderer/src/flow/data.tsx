@@ -20,6 +20,8 @@ interface Data {
   subscribe: (l: (c: Change) => void) => () => void
   /** Says that an action failed, in a toast that stays until it is dismissed. */
   fail: (text: string) => void
+  /** Says that an action worked, the same way. */
+  say: (text: string) => void
 }
 
 const Ctx = createContext<Data | null>(null)
@@ -36,7 +38,7 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
   const [overview, setOverview] = useState<Load<Overview>>({ state: 'loading' })
   const [facts, setFacts] = useState<Facts | null>(null)
   const [settings, setSettingsState] = useState<FlowSettings | null>(null)
-  const [toasts, setToasts] = useState<{ id: number; text: string }[]>([])
+  const [toasts, setToasts] = useState<{ id: number; text: string; ok?: boolean }[]>([])
   const listeners = useRef(new Set<(c: Change) => void>())
   const next = useRef(1)
 
@@ -99,7 +101,9 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
   }, [])
   const fail = useCallback((text: string) => setToasts((t) => [...t, { id: next.current++, text }]), [])
 
-  const value = useMemo<Data>(() => ({ flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail }), [flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail])
+  const say = useCallback((text: string) => setToasts((t) => [...t, { id: next.current++, text, ok: true }]), [])
+
+  const value = useMemo<Data>(() => ({ flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail, say }), [flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail, say])
   return (
     <Ctx.Provider value={value}>
       {children}

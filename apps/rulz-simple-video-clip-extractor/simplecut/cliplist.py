@@ -15,6 +15,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from operator import is_
 
 import numpy as np
@@ -26,8 +27,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
 from . import theme
 from .colormatch import write_cube_1d
 from .defaults import SETTINGS_ENV
-from .export import (ExportSettings, default_output_path, lossless_can_rotate, lossless_end_ok,
-                     lossless_start_ok, make_export_job, unique_path)
+from .export import (FRAMES_OFF_PREFIX, ExportSettings, default_output_path, exact_lossless_ok, lossless_can_rotate,
+                     lossless_end_ok, lossless_start_ok, make_export_job, parse_fps, unique_path)
+from .framegrid import rate_text
 from .probe import VideoInfo
 
 try:
@@ -71,6 +73,10 @@ class ClipEntry:
     out_path: str = ""           # the file written (status DONE)
     error: str = ""              # what went wrong (status FAILED)
     progress: float = 0.0        # 0..1 while RUNNING
+    # A clip made for a video model: exactly out_frames frames at out_fps (an ffmpeg rate). Both or neither;
+    # `end` is then start + out_frames / out_fps.
+    out_fps: str | None = None
+    out_frames: int | None = None
 
     @property
     def needs_reencode(self) -> bool:
@@ -84,9 +90,16 @@ class ClipEntry:
                     "base_flip": s.base_flip}
         return self.repair_data
 
-    def same_clip(self, other: "ClipEntry") -> bool:
+    def same_frames(self, other: "ClipEntry", near: float = 1e-4) -> bool:
+        """The same range, to `near` seconds, and the same exact frame count and rate, if any."""
+        if abs(self.start - other.start) > near or abs(self.end - other.end) > near:
+            return False
+        a, b = (Fraction(e.out_fps) if e.out_fps else None for e in (self, other))   # ("24/1" is "24")
+        return a == b and self.out_frames == other.out_frames
+
+    def same_clip(self, other: "ClipEntry", near: float = 1e-4) -> bool:
         """The same frames with the same picture settings (whatever the status)."""
-        if abs(self.start - other.start) > 1e-4 or abs(self.end - other.end) > 1e-4:
+        if not self.same_frames(other, near):
             return False
         if (self.rotation, self.hflip, self.crop, self.out_size) != (
                 other.rotation, other.hflip, other.crop, other.out_size):
@@ -107,6 +120,7 @@ class ClipEntry:
             # a clip that was waiting or being written when the app closed is simply not exported yet
             "status": self.status if self.status in (DONE, FAILED) else PENDING,
             "out_path": self.out_path, "error": self.error,
+            "out_fps": self.out_fps, "out_frames": self.out_frames,
         }
 
     @classmethod
@@ -160,6 +174,13 @@ class ClipEntry:
                 # (checked the way a preset file is: nothing unusable reaches an export)
                 c = corrections_from_json(json.dumps({"kind": PRESET_KIND, "corrections": rep["corrections"]}))
                 e.repair = RepairSettings(c, base_rotation, e.repair_data["base_flip"])
+        out_fps, out_frames = d.get("out_fps"), d.get("out_frames")   # (not in lists from before 1.15)
+        if out_fps is not None or out_frames is not None:
+            if not isinstance(out_fps, str) or not isinstance(out_frames, int) or isinstance(out_frames, bool):
+                raise ValueError("bad frame count")
+            e.out_fps, e.out_frames = parse_fps(out_fps), out_frames
+            if e.out_fps is None or out_frames < 1:   # (None: "" and "Same as source")
+                raise ValueError("bad frame count")
         status = d.get("status", PENDING)
         e.status = status if status in (DONE, FAILED) else PENDING
         e.out_path = str(d.get("out_path", "") or "")
@@ -167,8 +188,11 @@ class ClipEntry:
         return e
 
     def describe(self) -> str:
-        """What is applied to the clip's picture, one item per line ('' for a plain cut)."""
+        """What is applied to the clip, one item per line ('' for a plain cut)."""
         parts = []
+        if self.out_frames and self.out_fps:
+            n = self.out_frames
+            parts.append(f"{n} frame{'s' if n != 1 else ''} at {rate_text(self.out_fps)} fps")
         if self.rotation:
             parts.append(f"Rotated {self.rotation}°")
         if self.hflip:
@@ -189,6 +213,8 @@ class ClipEntry:
     def tags(self) -> str:
         """The same, as a few short words for the list's column."""
         t = []
+        if self.out_frames:
+            t.append(f"{self.out_frames}f")
         if self.rotation or self.hflip:
             t.append("turned")
         if self.crop:
@@ -341,9 +367,9 @@ class ClipList:
     def busy(self) -> bool:
         return any(e.status in (QUEUED, RUNNING) for e in self.entries)
 
-    def find(self, entry: ClipEntry) -> ClipEntry | None:
+    def find(self, entry: ClipEntry, near: float = 1e-4) -> ClipEntry | None:
         for e in self.entries:
-            if e.same_clip(entry):
+            if e.same_clip(entry, near):
                 return e
         return None
 
@@ -399,15 +425,17 @@ def clean_store(now: float | None = None):
 # ------------------------------------------------------------------ one entry's export
 def entry_settings(info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lossless: bool) -> ExportSettings:
     """The export settings of one entry: the encode options of `base` (Quick export's) with the
-    entry's own picture settings. Lossless when allowed and the clip can be cut that way.
+    entry's own picture settings and frame count. Lossless when allowed and the clip can be cut that way.
     Raises ValueError when the entry can't be exported."""
     if e.repair_data is not None and (e.repair is None or RepairExport is None):
         raise ValueError(NO_REPAIR)
     lossless = (allow_lossless and not e.needs_reencode
                 and lossless_start_ok(info, e.start) and lossless_end_ok(info, e.end)
-                and (not e.rotation or lossless_can_rotate(info)))
+                and (not e.rotation or lossless_can_rotate(info))
+                and (not e.out_frames or exact_lossless_ok(info, e.start, e.end, e.out_fps)))
     s = replace(base, mode="lossless" if lossless else "nvenc", rotation=e.rotation, hflip=e.hflip,
-                crop=e.crop, out_size=e.out_size, lut_path=None, repair=None)
+                crop=e.crop, out_size=e.out_size, lut_path=None, repair=None,
+                fps=e.out_fps if e.out_frames else base.fps, frames=e.out_frames)
     if lossless:
         return s
     if e.color_tables is not None:
@@ -477,6 +505,8 @@ class BatchExport(QObject):
         self._saved = self._failed = self._count = 0
         self._cancelling = False
         self.first_failure = ""    # of the last run: the first failed clip's message
+        self.warned = 0            # of the last run: how many clips were saved without their exact frame count
+        self.first_warning = ""    # of the last run: what the first of those was told
         self.save_error = ""       # of the last run: why the clip list first could not be saved
         # (key, RepairExport) of the last clip with a distortion repair: the next clip with the
         # same repair on the same frames takes its remap tables instead of building them again
@@ -529,7 +559,8 @@ class BatchExport(QObject):
     # ---- internals
     def _start_run(self):
         self._saved = self._failed = self._count = 0
-        self.first_failure = self.save_error = ""
+        self.first_failure = self.save_error = self.first_warning = ""
+        self.warned = 0
         self._next()
 
     def _save(self, it: _Item):
@@ -604,6 +635,9 @@ class BatchExport(QObject):
             # is kept rather than deleted and written again later)
             e.status, e.out_path, e.error = DONE, self._out, getattr(job, "warning", "") or ""
             self._saved += 1
+            if FRAMES_OFF_PREFIX in e.error:
+                self.warned += 1
+                self.first_warning = self.first_warning or e.error
             self._save(it)
             self.exported.emit(self._out)
         elif cancelled:
@@ -624,6 +658,8 @@ class ClipListPanel(QFrame):
     """The list beside the video. It never takes keyboard focus, so the single-key shortcuts
     keep working; everything is done with the mouse and the buttons."""
     goRequested = Signal(object)        # entry: show this clip
+    loadRequested = Signal(object)      # entry: bring its settings back into the window
+    replaceRequested = Signal(object)   # entry: put the window's selection in its place
     removeRequested = Signal(object)    # list of entries
     resetRequested = Signal(object)     # list of entries: export them again
     exportRequested = Signal()
@@ -685,6 +721,15 @@ class ClipListPanel(QFrame):
     def selected(self) -> list[ClipEntry]:
         return [self._entries[self.tree.indexOfTopLevelItem(i)] for i in self.tree.selectedItems()]
 
+    def select(self, entry: ClipEntry):
+        """Select this clip alone (one that took another's place is a row of its own)."""
+        self.tree.clearSelection()
+        for i, e in enumerate(self._entries):
+            if e is entry:
+                item = self.tree.topLevelItem(i)
+                item.setSelected(True)
+                self.tree.scrollToItem(item)
+
     def set_clips(self, entries: list[ClipEntry], t0: float = 0.0):
         """Show these entries; times are listed from t0, the video's first frame."""
         if t0 == self._t0 and len(entries) == len(self._entries) and all(map(is_, entries, self._entries)):
@@ -733,8 +778,10 @@ class ClipListPanel(QFrame):
         text = STATUS_TEXT.get(e.status, e.status)
         if e.status == RUNNING:
             text = f"{int(e.progress * 100)} %"
-        item.setText(5, text)
         colour = {DONE: theme.Q_MUTED, FAILED: theme.Q_ACCENT_TEXT, RUNNING: theme.Q_ACCENT_TEXT}.get(e.status)
+        if e.status == DONE and FRAMES_OFF_PREFIX in e.error:
+            text, colour = "saved, check", theme.Q_ACCENT_TEXT
+        item.setText(5, text)
         item.setForeground(5, QBrush(colour) if colour is not None else QBrush())
         tip = e.describe() or "Plain cut"
         if e.status == DONE and e.out_path:
@@ -768,7 +815,18 @@ class ClipListPanel(QFrame):
         # `item` is then a deleted object)
         clicked = self._entries[i] if 0 <= i < len(self._entries) else None
         m = QMenu(self)
+        theme.show_own_tooltips(m)
         a_go = m.addAction("Go to clip")
+        # (these two are about one clip: with several selected it would not be clear which)
+        one = clicked is not None and len(sel) == 1
+        a_load = m.addAction("Load this clip's settings")
+        a_load.setToolTip("Bring this clip back into the window to change it: its range, and its rotation, flip, "
+                          "crop, colour match, distortion repair and length in place of the window's")
+        a_load.setEnabled(one)
+        a_replace = m.addAction("Replace with current selection")
+        a_replace.setToolTip("Put the window's selection, with the picture settings as they are now, in this "
+                             "clip's place in the list. A file exported earlier is kept")
+        a_replace.setEnabled(one and clicked.status not in (QUEUED, RUNNING))
         a_again = m.addAction("Export again")
         a_again.setEnabled(any(e.status in (DONE, FAILED) for e in sel))
         a_frames = m.addAction("Export frames as PNG")
@@ -781,6 +839,10 @@ class ClipListPanel(QFrame):
         if chosen is a_go:
             if clicked is not None:
                 self.goRequested.emit(clicked)
+        elif chosen is a_load:
+            self.loadRequested.emit(clicked)
+        elif chosen is a_replace:
+            self.replaceRequested.emit(clicked)
         elif chosen is a_again:
             self.resetRequested.emit(sel)
         elif chosen is a_frames:

@@ -1,6 +1,9 @@
 // Pure helpers for the LoRA merge page (no React, no IPC).
 import {
+  LORA_BLOCK_LIMIT,
   MAX_LORA_MERGE_INPUTS,
+  loraBlocksField,
+  type LoraMergeBlock,
   type LoraMergeCheck,
   type LoraMergeDtype,
   type LoraMergeInspectRequest,
@@ -18,6 +21,8 @@ export const NAME_MAX = 80
 export interface LoraRow {
   name: string
   weight: number
+  /** Strength per block, only the ones that are not 1; missing when all are. */
+  blocks?: Record<string, number>
 }
 
 export const MODE_TEXT: Record<LoraMergeMode, { label: string; text: string }> = {
@@ -61,7 +66,73 @@ export function setRow(rows: LoraRow[], i: number, patch: Partial<LoraRow>): Lor
   if (i < 0 || i >= rows.length) return rows
   const next = rows.slice()
   next[i] = { ...next[i], ...patch }
+  // Block strengths belong to the file they were set for: another one may have other blocks.
+  if (patch.name !== undefined && patch.name !== rows[i].name && patch.blocks === undefined) delete next[i].blocks
   return next
+}
+
+/** Sets the strength of some blocks of one row; 1 is the same as not set. */
+export function setRowBlocks(rows: LoraRow[], i: number, keys: string[], value: number): LoraRow[] {
+  if (i < 0 || i >= rows.length || !Number.isFinite(value)) return rows
+  const v = Math.min(LORA_BLOCK_LIMIT, Math.max(-LORA_BLOCK_LIMIT, value))
+  const { blocks, ...row } = rows[i]
+  const next = rows.slice()
+  next[i] = { ...row, ...loraBlocksField(Object.fromEntries([...Object.entries(blocks ?? {}), ...keys.map((k) => [k, v] as const)])) }
+  return next
+}
+
+/** All blocks of one row back to 1. */
+export function resetRowBlocks(rows: LoraRow[], i: number): LoraRow[] {
+  if (!rows[i]?.blocks) return rows
+  const { blocks: _, ...row } = rows[i]
+  const next = rows.slice()
+  next[i] = row
+  return next
+}
+
+/** How many blocks of a row or a saved input have a strength other than 1. */
+export function changedBlockCount(r: { blocks?: Record<string, number> }): number {
+  return Object.keys(loraBlocksField(r.blocks).blocks ?? {}).length
+}
+
+/** The strength of a block of a row, for its number field. */
+export function rowBlockValue(row: LoraRow, key: string): number {
+  const v = row.blocks && Object.hasOwn(row.blocks, key) ? row.blocks[key] : 1
+  return typeof v === 'number' && Number.isFinite(v) ? v : 1
+}
+
+/** "1 block changed", "5 blocks changed". */
+export function changedBlocksText(n: number): string {
+  return `${n} block${n === 1 ? '' : 's'} changed`
+}
+
+export interface BlockFamily {
+  /** "double_blocks"; the same for all its blocks. */
+  id: string
+  /** "Double blocks", "Text encoder". */
+  label: string
+  /** `short` is the number inside the family ("7"); the whole label when the family is a single block without one. */
+  blocks: Array<{ key: string; label: string; short: string; layers: number }>
+}
+
+/** The blocks of one input (by its position among the named rows) in the check, by family, in the order of the check. */
+export function blockFamilies(blocks: LoraMergeBlock[] | undefined, input: number): BlockFamily[] {
+  const out = new Map<string, BlockFamily>()
+  for (const b of blocks ?? []) {
+    if (!b.inputs.includes(input)) continue
+    const dot = b.key.indexOf('.')
+    const id = dot < 0 ? b.key : b.key.slice(0, dot)
+    const short = dot < 0 ? b.label : b.key.slice(dot + 1)
+    const family = out.get(id) ?? { id, label: dot < 0 ? b.label : b.label.slice(0, -short.length).trim(), blocks: [] }
+    family.blocks.push({ key: b.key, label: b.label, short, layers: b.layers })
+    out.set(id, family)
+  }
+  return [...out.values()]
+}
+
+/** One LoRA with a block strength: it may be kept at every rank, as the result is no copy of it. */
+export function isReweight(rows: Array<{ blocks?: Record<string, number> }>): boolean {
+  return rows.length === 1 && changedBlockCount(rows[0]) > 0
 }
 
 /** Rows that have a LoRA picked, in order. */
@@ -83,13 +154,15 @@ function stem(name: string): string {
 }
 
 /** Stems of the named inputs joined with "_", cleaned to the allowed characters, at most NAME_MAX long. One LoRA shrunk
- *  to a rank is named "<stem>_r<rank>" (given `shrink`), so it does not look like the file it came from. */
+ *  to a rank is named "<stem>_r<rank>" and one with other block strengths "<stem>_blocks" (given `shrink`), so it does not
+ *  look like the file it came from. */
 export function suggestLoraOutputName(rows: LoraRow[], shrink?: { mode: LoraMergeMode; rank: number }): string {
   const parts = namedRows(rows)
     .map((r) => stem(r.name))
     .filter(Boolean)
   if (parts.length === 0) return 'merged-lora'
   if (parts.length === 1 && shrink?.mode === 'shrink') parts[0] = `${parts[0]}_r${shrink.rank}`
+  else if (parts.length === 1 && shrink && isReweight(namedRows(rows))) parts[0] = `${parts[0]}_blocks`
   const out = parts
     .join('_')
     .replace(/[^A-Za-z0-9 _.-]+/g, '_')
@@ -118,7 +191,7 @@ export function loraMergeBlockReason(s: BlockState): string | null {
   const named = namedRows(s.rows).length
   if (s.mode === 'shrink') {
     if (named < 1) return 'Pick a LoRA to shrink.'
-  } else if (named < 2) return 'Pick at least two LoRAs.'
+  } else if (named < 2 && !isReweight(namedRows(s.rows))) return 'Pick at least two LoRAs.'
   if (named < s.rows.length) return 'Pick a LoRA in every row or remove the empty ones.'
   if (!validLoraOutputName(s.outputName)) return 'Give the output a valid name.'
   if (s.checking) return 'The LoRAs are still being checked.'
@@ -130,7 +203,7 @@ export function loraMergeBlockReason(s: BlockState): string | null {
 
 export function buildRecipe(rows: LoraRow[], opts: { mode: LoraMergeMode; rank: number; dtype: LoraMergeDtype; outputName: string }): LoraMergeRecipe {
   return {
-    inputs: namedRows(rows).map((r) => ({ name: r.name, weight: r.weight })),
+    inputs: namedRows(rows).map((r) => ({ name: r.name, weight: r.weight, ...loraBlocksField(r.blocks) })),
     mode: opts.mode,
     rank: opts.rank,
     dtype: opts.dtype,
@@ -139,7 +212,13 @@ export function buildRecipe(rows: LoraRow[], opts: { mode: LoraMergeMode; rank: 
 }
 
 export function buildInspectRequest(rows: LoraRow[], opts: { mode: LoraMergeMode; rank: number; dtype: LoraMergeDtype }): LoraMergeInspectRequest {
-  return { names: namedList(rows), weights: namedRows(rows).map((r) => r.weight), mode: opts.mode, rank: opts.rank, dtype: opts.dtype }
+  return { names: namedList(rows), weights: namedRows(rows).map((r) => r.weight), ...blocksOfRows(rows), mode: opts.mode, rank: opts.rank, dtype: opts.dtype }
+}
+
+/** The block strengths of the named rows for a request; no field when no row has any. */
+export function blocksOfRows(rows: LoraRow[]): { blocks?: Array<Record<string, number> | null> } {
+  const blocks = namedRows(rows).map((r) => loraBlocksField(r.blocks).blocks ?? null)
+  return blocks.some((b) => b !== null) ? { blocks } : {}
 }
 
 export function formatRankRange(r: { min: number; max: number } | null): string {
@@ -174,12 +253,20 @@ export function verifyLine(v: { ok: boolean; message: string }): { tone: 'ok' | 
 }
 
 export function recipeSummary(r: LoraMergeRecipe): string {
+  const changed = (i: { blocks?: Record<string, number> }): string => (changedBlockCount(i) > 0 ? changedBlocksText(changedBlockCount(i)) : '')
+  // One LoRA kept at every rank: "Re-weight name (weight 0.8, 3 blocks changed)".
+  if (r.inputs.length === 1 && r.mode === 'concat') {
+    const [i] = r.inputs
+    const how = [i.weight === 1 ? '' : `weight ${Number(i.weight.toFixed(2))}`, changed(i)].filter(Boolean).join(', ')
+    return `Re-weight ${stem(i.name)}${how ? ` (${how})` : ''}`
+  }
   // One LoRA shrunk to a smaller rank: "Shrink name to rank 32" (and its weight when it is not 1).
   if (r.inputs.length === 1 && r.mode === 'shrink') {
     const w = r.inputs[0].weight
-    return `Shrink ${stem(r.inputs[0].name)} to rank ${r.rank}${w === 1 ? '' : ` (weight ${Number(w.toFixed(2))})`}`
+    const how = [w === 1 ? '' : `weight ${Number(w.toFixed(2))}`, changed(r.inputs[0])].filter(Boolean).join(', ')
+    return `Shrink ${stem(r.inputs[0].name)} to rank ${r.rank}${how ? ` (${how})` : ''}`
   }
-  const inputs = r.inputs.map((i) => `${stem(i.name)} × ${Number(i.weight.toFixed(2))}`).join(', ')
+  const inputs = r.inputs.map((i) => `${stem(i.name)} × ${Number(i.weight.toFixed(2))}${changed(i) ? ` with ${changed(i)}` : ''}`).join(', ')
   const mode = r.mode === 'shrink' ? `shrunk to rank ${r.rank}` : 'every rank kept'
   return `${inputs} (${mode})`
 }
@@ -209,11 +296,14 @@ export function upsertLoraJob(jobs: LoraMergeJob[], job: LoraMergeJob): LoraMerg
   return [job, ...jobs].sort((a, b) => b.createdAt - a.createdAt)
 }
 
-/** What a rank table is valid for: the named LoRAs in order with their weights (the chosen rank is not part of it:
+/** What a rank table is valid for: the named LoRAs in order with their weights and block strengths (the chosen rank is not part of it:
  *  the table lists several ranks). A different key means the table is for other inputs. */
 export function rankTableKey(rows: LoraRow[]): string {
   return namedRows(rows)
-    .map((r) => `${r.name}\u0000${r.weight}`)
+    .map((r) => {
+      const { blocks } = loraBlocksField(r.blocks)
+      return `${r.name}\u0000${r.weight}${blocks ? `\u0000${JSON.stringify(blocks)}` : ''}`
+    })
     .join('\u0001')
 }
 
@@ -225,8 +315,11 @@ export function rankTableBlockReason(s: {
   checkError: string | null
   jobs: Array<Pick<LoraMergeJob, 'status'>>
   running: boolean
+  /** The block table is being computed: the two share one slot. */
+  blockTableRunning?: boolean
 }): string | null {
   if (s.running) return 'The table is being computed.'
+  if (s.blockTableRunning) return 'The block table is being computed. Wait for it to finish or cancel it.'
   if (s.jobs.some((j) => loraJobIsActive(j.status))) return 'A LoRA merge is running.'
   const named = namedRows(s.rows).length
   if (named < 1) return 'Pick a LoRA first.'

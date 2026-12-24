@@ -1,18 +1,23 @@
 import { App } from '@capacitor/app'
 import { registerPlugin } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
+import { toast } from 'sonner'
 import { create } from 'zustand'
-import { alertForJob, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
-import { isRunning, jobLine, newlyFinished } from '../lib/jobs'
+import { findScene } from '@shared/novelOutline'
+import { alertForWatched, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, watchedLine, type Alert, type AlertPrefs } from '../lib/alerts'
+import { isRunning, jobLine } from '../lib/jobs'
+import { keepsAwake, type Watched } from '../lib/jobWatch'
 import { errorMessage } from '../lib/format'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
-import { isChapterCheckJob, setChapterSummarySink } from './chapterCheck'
-import { anyJobRunning, useJobs } from './jobs'
-import { currentComputer, useLink } from './link'
+import { useAdventure } from './adventure'
+import { setChapterSummarySink } from './chapterCheck'
+import { useJobs } from './jobs'
+import { onJobEnd, useJobWatch, watchBusy } from './jobWatch'
+import { currentComputer, linkedComputerId, useLink } from './link'
 import { useProject } from './project'
 
-// Phone notifications when a writing job finishes, and the background connection (ConnectionService in
+// Phone notifications when a job finishes (writing, an adventure passage, Guided), and the background connection (ConnectionService in
 // android/) that keeps them coming while the app is closed. Its ongoing notification shows what is going on.
 //
 // On the phone, notifications are posted by KeepAlivePlugin (android/): the local-notifications plugin treats
@@ -24,7 +29,8 @@ interface KeepAlive {
   start(o: { title: string; text: string }): Promise<void>
   update(o: { title: string; text: string }): Promise<{ running: boolean }>
   stop(): Promise<void>
-  setBusy(o: { busy: boolean }): Promise<void>
+  /** `connected` false: the phone stays awake ten minutes from the first drop at most (ConnectionService). */
+  setBusy(o: { busy: boolean; connected: boolean }): Promise<void>
   notify(o: { id: number; channel: string; title: string; body: string }): Promise<void>
   notificationStatus(): Promise<{ allowed: boolean; problem?: string | null }>
   batteryStatus(): Promise<{ unrestricted: boolean }>
@@ -60,7 +66,30 @@ interface AlertsState {
 let active = true
 let finishedCount = 0
 let started = false
-const anyRunning = (): boolean => anyJobRunning(useJobs.getState().jobs)
+/** Stay awake: a job runs, and the connection is up or being made again. */
+const busyNow = (): { busy: boolean; connected: boolean } => {
+  const { kind } = useLink.getState().state
+  return { busy: (kind === 'connected' || kind === 'connecting') && watchBusy(), connected: kind === 'connected' }
+}
+
+/** The project or adventure a job belongs to. */
+function whereOf(w: Watched): string {
+  if (w.kind === 'adventure') {
+    const { adventure, list } = useAdventure.getState()
+    const id = w.job.adventureId
+    return (adventure?.id === id ? adventure.setup.title : list.find((a) => a.id === id)?.title) || 'your adventure'
+  }
+  const open = useProject.getState().state
+  return projectTitleFor(w.job.folder, open ? { folder: open.folder, title: open.project.title } : undefined, useProject.getState().projects)
+}
+
+/** The scene of a scene job, when its project is open. */
+function sceneOf(w: Watched): string | undefined {
+  const open = useProject.getState().state
+  if (w.kind !== 'scene' || !open || open.folder !== w.job.folder) return undefined
+  const found = findScene(open.outline, w.job.sceneId)
+  return found ? `${found.chapter.title} · ${found.scene.title}` : undefined
+}
 
 export const useAlerts = create<AlertsState>((set, get) => {
   /** Resolves true when the notification was posted. */
@@ -81,12 +110,27 @@ export const useAlerts = create<AlertsState>((set, get) => {
     const state = useLink.getState().state
     const project = useProject.getState().state
     const running = project ? Object.values(useJobs.getState().jobs).find((j) => j.folder === project.folder && isRunning(j)) : undefined
+    // Else whatever else the phone stays awake for.
+    const { jobs, openFolder } = useJobWatch.getState()
+    const other = running ? undefined : Object.values(jobs).find((w) => w.status === 'running' && keepsAwake(w, linkedComputerId(), openFolder))
     return statusLine({
       computer: currentComputer()?.name ?? 'your computer',
       link: state.kind === 'connected' ? 'connected' : state.kind === 'connecting' ? 'connecting' : 'stopped',
-      project: project?.project.title,
-      job: running ? jobLine(running) : undefined
+      project: other ? whereOf(other) : project?.project.title,
+      job: running ? jobLine(running) : other ? watchedLine(other) : undefined,
+      other: !!other && other.kind !== 'writing'
     })
+  }
+
+  let lastBusy = ''
+  /** Tells the phone when to stay awake, and whether the connection is up. */
+  const syncBusy = (): void => {
+    if (!isNative) return
+    const b = busyNow()
+    const key = JSON.stringify(b)
+    if (key === lastBusy) return
+    lastBusy = key
+    void KeepAlive.setBusy(b).catch(() => (lastBusy = ''))
   }
 
   let lastStatus = ''
@@ -99,7 +143,10 @@ export const useAlerts = create<AlertsState>((set, get) => {
         const s = currentStatus()
         await KeepAlive.start(s)
         lastStatus = JSON.stringify(s)
-        await KeepAlive.setBusy({ busy: link.connected && anyRunning() })
+        // Sent even when unchanged: a service that was stopped has forgotten it.
+        const b = busyNow()
+        lastBusy = JSON.stringify(b)
+        await KeepAlive.setBusy(b)
       } else {
         await KeepAlive.stop()
       }
@@ -134,6 +181,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
     init: async () => {
       if (started) return
       started = true
+      // Before the wait below: nothing that happens to a job may be missed.
+      useJobWatch.getState().init()
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
 
       if (isNative) {
@@ -162,25 +211,31 @@ export const useAlerts = create<AlertsState>((set, get) => {
         return active ? 'foreground' : 'failed'
       })
 
-      useJobs.subscribe((s, prev) => {
-        // While the app is open the job card shows it already; only notify when it is in the background.
-        if (!active && get().prefs.finished) {
-          for (const job of newlyFinished(prev.jobs, s.jobs)) {
-            // A chapter check sends one summary for the whole run instead (below).
-            if (isChapterCheckJob(job.id)) continue
-            const open = useProject.getState().state
-            const alert = alertForJob(job, projectTitleFor(job.folder, open ? { folder: open.folder, title: open.project.title } : undefined, useProject.getState().projects), finishedCount)
-            if (alert) void show(alert)
-          }
+      onJobEnd(({ watched, how, away }) => {
+        const alert = alertForWatched(watched, whereOf(watched), finishedCount, sceneOf(watched))
+        if (!alert) return true
+        // A job of a project that was left: said in the app once it is open again.
+        if (how === 'reopened') {
+          const say = watched.status === 'error' ? toast.error : toast.message
+          say(alert.title, { description: alert.body })
+          return true
         }
-        const was = Object.values(prev.jobs).some(isRunning)
-        if (isNative && anyRunning() !== was) void KeepAlive.setBusy({ busy: anyRunning() && link.connected }).catch(() => undefined)
+        // While the app is open the screen shows it already; only notify when it is in the background.
+        if (!active && get().prefs.finished) {
+          void show(alert)
+          return true
+        }
+        return !away
+      })
+      useJobs.subscribe(() => refreshOngoing())
+      useJobWatch.subscribe(() => {
+        syncBusy()
         refreshOngoing()
       })
       useLink.subscribe((s, prev) => {
         if (s.currentId !== prev.currentId) void syncBackground()
         else if (s.state !== prev.state) {
-          if (isNative && s.state.kind !== prev.state.kind) void KeepAlive.setBusy({ busy: s.state.kind === 'connected' && anyRunning() }).catch(() => undefined)
+          syncBusy()
           refreshOngoing()
         }
       })
@@ -242,7 +297,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
         set({ last: { title: 'Test notification', at: Date.now(), error: 'Android didn’t give permission to show notifications.' } })
         return
       }
-      await show({ id: 99, channel: 'finished', title: 'Notifications work', body: 'This is how RulZ Writer will tell you a writing job is done.' })
+      await show({ id: 99, channel: 'finished', title: 'Notifications work', body: 'This is how RulZ Writer will tell you a job is done.' })
     },
 
     openNotificationSettings: () => void KeepAlive.openNotificationSettings().catch(() => undefined),

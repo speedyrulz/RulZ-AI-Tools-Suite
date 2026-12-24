@@ -2,8 +2,9 @@
 // dataset:changed and dataset:item events, and the streaming text from dataset:delta.
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { DatasetCreate, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
+import type { DatasetCreate, DatasetJudgeRequest, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
 import { summarize } from '@shared/dataset'
+import { DEFAULT_GRADE_CRITERIA } from '@shared/judge'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
 
@@ -19,6 +20,12 @@ interface DatasetStore {
   start: () => Promise<void>
   stop: (now: boolean) => Promise<void>
   mark: (itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }) => Promise<void>
+  /** Rejects those of the outputs that are still undecided, with an Undo. */
+  rejectMany: (itemIds: string[]) => Promise<void>
+  /** Starts the judge on the open run; false when it was refused. */
+  judge: (req: DatasetJudgeRequest) => Promise<boolean>
+  /** Accepts the judge's suggestions for those of the outputs that are still undecided, with an Undo. */
+  acceptMany: (itemIds: string[], pick: 'keep' | 'reject') => Promise<void>
   retry: (itemIds: string[]) => Promise<void>
   remove: (id: string) => Promise<void>
 }
@@ -27,6 +34,34 @@ interface DatasetStore {
 let openSeq = 0
 
 const fail = (what: string) => (e: unknown) => toast.error(`${what}: ${errorMessage(e)}`)
+
+const JUDGE_KEY = 'rulz.datasetJudge'
+
+/** The judge used last, for a run that was not judged yet. */
+export function loadJudgeSetup(): { modelId: string; criteria: string } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(JUDGE_KEY) ?? 'null') as { modelId?: unknown; criteria?: unknown } | null
+    return { modelId: typeof raw?.modelId === 'string' ? raw.modelId : '', criteria: typeof raw?.criteria === 'string' && raw.criteria.trim() ? raw.criteria : DEFAULT_GRADE_CRITERIA }
+  } catch {
+    // a damaged entry reads as none
+    return { modelId: '', criteria: DEFAULT_GRADE_CRITERIA }
+  }
+}
+
+/** One verdict for those of the outputs that are still undecided. The Undo takes back exactly what this changed. */
+async function decideMany(id: string | undefined, itemIds: string[], to: 'keep' | 'reject'): Promise<void> {
+  if (!id) return
+  try {
+    const changed = await invoke('dataset:markMany', id, itemIds, null, to)
+    if (!changed.length) return
+    toast.success(`${to === 'keep' ? 'Kept' : 'Rejected'} ${changed.length.toLocaleString()} output${changed.length === 1 ? '' : 's'}.`, {
+      // The run it was done in, also when another one is open by now.
+      action: { label: 'Undo', onClick: () => void invoke('dataset:markMany', id, changed, to, null).catch(fail('Could not undo')) }
+    })
+  } catch (e) {
+    fail('Could not save')(e)
+  }
+}
 
 export const useDataset = create<DatasetStore>((set, get) => ({
   list: [],
@@ -40,11 +75,11 @@ export const useDataset = create<DatasetStore>((set, get) => ({
         run: s.run?.id === run.id ? run : s.run
       }))
     })
-    on('dataset:item', ({ item, summary }) => {
+    on('dataset:item', ({ item, summary, judging }) => {
       set((s) => {
         const next: Partial<DatasetStore> = {
           list: s.list.map((x) => (x.id === summary.id ? summary : x)),
-          run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
+          run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, ...(judging ? { judging } : {}), items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
         }
         // A finished item holds its own text; the streamed copy is only shown while it runs.
         if (item.state !== 'running' && item.id in s.live) {
@@ -100,6 +135,24 @@ export const useDataset = create<DatasetStore>((set, get) => ({
     const id = get().run?.id
     if (id) await invoke('dataset:mark', id, itemId, patch).catch(fail('Could not save'))
   },
+  rejectMany: (itemIds) => decideMany(get().run?.id, itemIds, 'reject'),
+  judge: async (req) => {
+    const id = get().run?.id
+    if (!id) return false
+    try {
+      await invoke('dataset:judge', id, req)
+    } catch (e) {
+      fail('Could not start the judge')(e)
+      return false
+    }
+    try {
+      localStorage.setItem(JUDGE_KEY, JSON.stringify({ modelId: req.modelId, criteria: req.criteria }))
+    } catch {
+      // not kept: fine
+    }
+    return true
+  },
+  acceptMany: (itemIds, pick) => decideMany(get().run?.id, itemIds, pick),
   retry: async (itemIds) => {
     const id = get().run?.id
     if (id) await invoke('dataset:retry', id, itemIds).catch(fail('Could not write it again'))

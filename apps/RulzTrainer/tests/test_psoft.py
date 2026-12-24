@@ -1002,3 +1002,8 @@ def test_the_header_alpha_is_the_rank_whatever_the_caller_passed(tmp_path, fmt):
                 fmt=fmt)
     with safe_open(str(path), framework="pt") as f:
         assert float(f.metadata()["ss_network_alpha"]) == 8.0
+
+
+def test_the_dora_refusal_names_every_adapter_dora_works_on():
+    with pytest.raises(ValueError, match="dora works on a LoRA, LoKr, LoHa or GLoRA; PSOFT"):
+        TrainConfig(dataset_dir="ds", network_type="psoft", dora=True).validate()

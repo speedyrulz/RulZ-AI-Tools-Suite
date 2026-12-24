@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { GridJob } from '@shared/grid'
+import { isFileAxis, type GridJob } from '@shared/grid'
 import {
   CHART_BOX,
   chartName,
@@ -19,12 +19,15 @@ import { useScores } from '../../stores/scores'
 import { Card, Segmented } from '../ui'
 import { useShownEntry } from './ScoreLine'
 
+/** How much of the end of a value's name always shows above a chart. */
+const NAME_END = 10
+
 /** One small chart for one row: the score against the swept value. Hover or focus on a point shows its value and score. */
 function RowChart({ job, row, points, range, measure }: { job: GridJob; row: number; points: ChartPoint[]; range: { min: number; max: number }; measure: Measure }) {
   const [active, setActive] = useState<number | null>(null)
   const box = CHART_BOX
   const kind = job.request.axis.kind
-  const categories = kind === 'modelFile'
+  const categories = isFileAxis(kind)
   const plot = useMemo(() => layoutSeries(points, range, box), [points, range, box])
   const segments = useMemo(() => (categories ? [] : lineSegments(plot)), [plot, categories])
   const ticks = useMemo(() => tickIndexes(plot), [plot])
@@ -37,12 +40,16 @@ function RowChart({ job, row, points, range, measure }: { job: GridJob; row: num
   const faint = { fontSize: 12, fill: 'var(--faint)' }
   return (
     <figure className="min-w-0 rounded-lg border border-border bg-panel-2 p-3">
-      <figcaption className="mb-1 flex items-baseline justify-between gap-2 text-xs">
-        <span className="min-w-0 truncate text-muted" title={title}>
+      <figcaption className="mb-1 flex items-baseline text-xs">
+        <span className="mr-auto min-w-0 truncate pr-2 text-muted" title={title}>
           {title}
         </span>
-        <span className="shrink-0 text-faint tabular-nums" aria-hidden="true">
-          {shown ? `${shown.label} · ${name} ${formatScore(shown.value)}` : '\u00a0'}
+        {/* A long file name is cut in its middle: its end (the epoch) and the score always show. */}
+        <span className="min-w-0 truncate whitespace-pre text-faint tabular-nums" aria-hidden="true">
+          {shown?.label.slice(0, -NAME_END)}
+        </span>
+        <span className="shrink-0 whitespace-pre text-faint tabular-nums" aria-hidden="true">
+          {shown ? `${shown.label.slice(-NAME_END)} · ${name} ${formatScore(shown.value)}` : '\u00a0'}
         </span>
       </figcaption>
       <svg viewBox={`0 0 ${box.width} ${box.height}`} className="block h-auto w-full" role="group" aria-label={`${chartName(job, row, measure)}. ${summary}`}>
@@ -97,11 +104,11 @@ export function ScoreCharts({ job, page }: { job: GridJob; page: number }) {
   const data = useMemo(() => (entry ? pageSeries(job, entry, page, m) : null), [job, entry, page, m])
   if (!entry || !data || !data.range) return null
   const range = data.range
-  const categories = job.request.axis.kind === 'modelFile'
+  const files = isFileAxis(job.request.axis.kind) ? (job.request.axis.kind === 'loraFile' ? 'LoRA file' : 'model file') : null
   return (
     <Card
       title="Score by value"
-      description={categories ? 'One dot per model file. Hover or focus a dot to read it.' : 'Where the change starts. Hover or focus a point to read it.'}
+      description={files ? `One dot per ${files}. Hover or focus a dot to read it.` : 'Where the change starts. Hover or focus a point to read it.'}
       actions={
         lp ? (
           <Segmented

@@ -16,7 +16,7 @@
 ## Notes
 
 - **Camera rotation** (the EXIF orientation setting) is applied automatically, so phone photos show the right way up.
-- **HEIC/HEIF and AVIF** only open if Windows can already open them. If they don't, install the free *HEIF Image Extensions* / *AV1 Video Extension* from the Microsoft Store.
+- **HEIC/HEIF and AVIF** only open if Windows can already open them. If they don't, the app says so. Install the extensions from the Microsoft Store: *HEIF Image Extensions* (free) for all of them, plus *HEVC Video Extensions* (a small charge) for iPhone HEIC photos or *AV1 Video Extension* (free) for AVIF.
 - **Hidden files** are skipped when you add a folder.
 - Very large images, such as 6000 × 4000 photos, work fine. The app keeps smaller copies for fast drawing when zoomed out.
 - Images are loaded into memory, so the files themselves are never locked. That's what lets the app move or delete them while the tournament is running.

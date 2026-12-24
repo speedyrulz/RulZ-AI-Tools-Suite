@@ -14,6 +14,9 @@ interface UiState {
   /** Settings shows Model settings expanded (opened from the model sheet). */
   modelSettingsOpen: boolean
   setModelSettingsOpen: (open: boolean) => void
+  /** Long lines in a diff wrap instead of scrolling sideways. Kept while the app is open. */
+  diffWrap: boolean
+  setDiffWrap: (wrap: boolean) => void
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -24,5 +27,7 @@ export const useUi = create<UiState>((set, get) => ({
   back: () => set({ view: get().view === 'settings' ? get().previous : 'projects' }),
   setTab: (tab) => set({ tab }),
   modelSettingsOpen: false,
-  setModelSettingsOpen: (modelSettingsOpen) => set({ modelSettingsOpen })
+  setModelSettingsOpen: (modelSettingsOpen) => set({ modelSettingsOpen }),
+  diffWrap: false,
+  setDiffWrap: (diffWrap) => set({ diffWrap })
 }))

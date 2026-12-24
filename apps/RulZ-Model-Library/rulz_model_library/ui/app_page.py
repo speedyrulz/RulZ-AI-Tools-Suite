@@ -19,6 +19,7 @@ from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .inbox_tab import InboxTab
 from .library_tab import LibraryTab
+from .missing_tab import MissingTab
 from .new.frame import NewFrame
 from .problems_tab import ProblemsTab
 from .runs_tab import RunsTab, register_picture_route
@@ -45,6 +46,7 @@ class ModelLibraryPage:
         self.library_tab: LibraryTab | None = None
         self.duplicates_tab: DuplicatesTab | None = None
         self.problems_tab: ProblemsTab | None = None
+        self.missing_tab: MissingTab | None = None
         self.holding_tab: HoldingTab | None = None
         self.space_tab: SpaceTab | None = None
         self.runs_tab: RunsTab | None = None
@@ -118,6 +120,10 @@ class ModelLibraryPage:
         self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
         self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
         self.duplicates_tab.lazy = self.problems_tab.lazy = True  # their cards are drawn when the tab is opened
+        if callable(getattr(self.library, 'missing_models', None)):
+            self.missing_tab = MissingTab(self.library, self.actions, on_inspect=self._inspect_file,
+                                          on_goto=self._switch_tab)
+            self.missing_tab.lazy = True
         self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
         self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
         if callable(getattr(self.library, 'runs_view', None)):
@@ -206,6 +212,8 @@ class ModelLibraryPage:
                 with ui.tab('problems', label='Problems', icon='warning_amber'):
                     self._prob_badge = ui.badge('', color='negative').props('rounded').classes('ml-1')
                     self._prob_badge.set_visibility(False)
+                if self.missing_tab is not None:
+                    ui.tab('missing', label='Missing', icon='link_off')
                 ui.tab('space', label='Space', icon='pie_chart')
                 if callable(getattr(self.library, 'runs_view', None)):
                     ui.tab('runs', label='Runs', icon='model_training')
@@ -224,6 +232,9 @@ class ModelLibraryPage:
                     self.duplicates_tab.build()
                 with ui.tab_panel('problems').classes('p-0 pt-2'):
                     self.problems_tab.build()
+                if self.missing_tab is not None:
+                    with ui.tab_panel('missing').classes('p-0 pt-2'):
+                        self.missing_tab.build()
                 with ui.tab_panel('space').classes('p-0 pt-2'):
                     self.space_tab.build()
                 if self.runs_tab is not None:
@@ -290,8 +301,9 @@ class ModelLibraryPage:
         if lib is not None:
             lib.refresh()
         place = str(carry.get('place') or 'library')
-        missing = (place == 'runs' and self.runs_tab is None) or (place == 'inbox' and self.inbox_tab is None)
-        if place != 'library' and not missing:
+        absent = (place == 'runs' and self.runs_tab is None) or (place == 'inbox' and self.inbox_tab is None) \
+            or (place == 'missing' and self.missing_tab is None)
+        if place != 'library' and not absent:
             self._switch_tab(place)
         # the address bar loses the token, so a reload draws the page plainly
         ui.add_head_html('<script>history.replaceState(null, "", location.pathname)</script>')
@@ -384,6 +396,8 @@ class ModelLibraryPage:
             self.duplicates_tab.refresh()
         elif tab_name == 'problems' and self.problems_tab is not None:
             self.problems_tab.refresh()
+        elif tab_name == 'missing' and self.missing_tab is not None:
+            self.missing_tab.refresh(True)
         elif tab_name == 'space' and self.space_tab is not None:
             self.space_tab.refresh(force=True)
         elif tab_name == 'runs' and self.runs_tab is not None:
@@ -758,7 +772,8 @@ class ModelLibraryPage:
                      *kept_lines,
                      'Then restart RulZ Model Library.']
             label = 'Start with default settings'
-        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        page = page_slot()
+        with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label(title).classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -767,7 +782,8 @@ class ModelLibraryPage:
 
                 async def go(_=None) -> None:
                     dialog.close()
-                    await self._settings_way_out(which)
+                    with page:  # the dialog is deleted once it has closed, and a slow write ends after that
+                        await self._settings_way_out(which)
 
                 ui.button(label, color=None, on_click=go).props('unelevated dense no-caps color=primary')
         dialog.on('hide', lambda _=None: dialog.delete())  # made on each click: removed when it closes
@@ -836,6 +852,8 @@ class ModelLibraryPage:
             self.duplicates_tab.refresh()
         elif active == 'problems' and self.problems_tab is not None:
             self.problems_tab.refresh()
+        elif active == 'missing' and self.missing_tab is not None:
+            self.missing_tab.refresh()  # read again only when missing_version() changed
         elif active == 'space' and self.space_tab is not None:
             self.space_tab.refresh()
         elif active == 'runs' and self.runs_tab is not None:
@@ -866,6 +884,8 @@ class ModelLibraryPage:
                 self.duplicates_tab.set_busy(busy)
             if self.holding_tab is not None:
                 self.holding_tab.set_busy(busy)
+            if self.missing_tab is not None:
+                self.missing_tab.set_busy(busy)
             if self.runs_tab is not None:
                 self.runs_tab.set_busy(busy)
             if self.inbox_tab is not None:
@@ -966,6 +986,8 @@ class ModelLibraryPage:
 
         if self.inbox_tab is not None:  # at most every few seconds: the badge, and the open Inbox tab
             self.inbox_tab.tick(self.tabs is not None and self.tabs.value == 'inbox')
+        if self.missing_tab is not None and self.tabs is not None and self.tabs.value == 'missing':
+            self.missing_tab.refresh()  # missing_version() can change when view_version() does not
 
         # Redraw data only when the Library says what the tabs show may have changed (or a scan or hash just ended).
         # Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.

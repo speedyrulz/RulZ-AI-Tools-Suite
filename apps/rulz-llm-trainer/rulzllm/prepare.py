@@ -22,12 +22,10 @@ from pathlib import Path
 def load_tokenizer(cfg_model):
     """The tokenizer of `model.path` (a local folder or a Hugging Face repo id; for a repo only its small metadata
     files are fetched, never the weights)."""
-    from transformers import AutoTokenizer
-
-    from rulzllm.source import resolve_source
+    from rulzllm.source import resolve_source, tokenizer_of
 
     src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
-    return AutoTokenizer.from_pretrained(src.path)
+    return tokenizer_of(src.path)
 
 
 def build_data(cfg, tokenizer):
@@ -60,6 +58,15 @@ def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int
                    f"them (about {mean} samples a step). For a new run, train.tokens_per_step {want} (two samples of "
                    f"the longest length) lets both cards work; it changes the training, so it is your choice.")
     return {"steps": len(steps), "samples_per_step_mean": mean, "one_sample_steps": one, "warning": warning}
+
+
+def unmatched_ids(report: dict) -> str | None:
+    """What to say when ids in data.held_out.ids hold nothing out (a typo): those samples are trained on."""
+    ids = [str(x) for x in (report.get("held_out") or {}).get("ids_unmatched") or []]
+    if not ids:
+        return None
+    return (f"data.held_out.ids: no kept sample matches {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}, so "
+            f"nothing is held out for {'it' if len(ids) == 1 else 'them'}. Check the spelling")
 
 
 def summary(build, cfg=None) -> dict:
@@ -107,13 +114,17 @@ def main(argv: list[str] | None = None) -> int:
     report = {**build.report, "fingerprint": build.fingerprint,
               "step_shape": step_shape([len(s.input_ids) for s in build.train], cfg.train.tokens_per_step,
                                        cfg.gpus.mode, seed=cfg.train.seed)}
-    if a.out is not None:
+    print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
+    if a.out is not None:  # after the print: a path that cannot be written must not cost the answer
         from rulzllm.common.atomic import writing
 
-        a.out.parent.mkdir(parents=True, exist_ok=True)
-        with writing(a.out) as tmp:
-            Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(json.dumps(report, indent=2))  # ASCII escapes: a Windows console's code page cannot print everything
+        try:
+            a.out.parent.mkdir(parents=True, exist_ok=True)
+            with writing(a.out) as tmp:
+                Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError as e:
+            print(f"prepare: could not write {a.out}: {e}", file=sys.stderr)
+            return 1
     return 0
 
 

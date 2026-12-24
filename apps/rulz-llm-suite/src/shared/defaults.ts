@@ -119,6 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   rightPanelOpen: true,
   minimizeToTray: false,
   closeToTray: false,
+  notifyWhenDone: true,
   writingRoot: '',
   guidedModels: { planModelId: '', writingModelId: '' },
   phoneEnabled: false,
@@ -142,7 +143,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultModelId: '',
     unknownModelFallback: true,
     autoUnloadIdle: false,
-    answerRoom: true
+    answerRoom: true,
+    modelMap: []
   },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,

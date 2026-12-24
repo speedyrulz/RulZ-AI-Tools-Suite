@@ -503,7 +503,8 @@ class SettingsTab:
             'index.sqlite.before-rebuild-<date>.',
             'It happens when you restart the app; until then nothing changes. Your files on disk are never touched.',
         ]
-        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        page = page_slot()
+        with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label('Rebuild the index when the app starts again?').classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -512,7 +513,8 @@ class SettingsTab:
 
                 async def go(_=None) -> None:
                     dialog.close()
-                    await self._request_rebuild()
+                    with page:  # the dialog is deleted once it has closed, and a slow write ends after that
+                        await self._request_rebuild()
 
                 ui.button('Rebuild at the next start', color=None, on_click=go) \
                     .props('unelevated dense no-caps color=primary')

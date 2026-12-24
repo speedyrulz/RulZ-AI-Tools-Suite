@@ -444,6 +444,18 @@ describe('a document that cannot be read', () => {
     expect(await refused('/v1/chat/completions', chat({ file_data: 'data:text/plain,%E0%A4%A' }))).toMatch(/not a valid data: URL/)
   })
 
+  it('checks base64 with long runs of whitespace without holding up the app', async () => {
+    const spaces = ' '.repeat(100_000)
+    const at = performance.now()
+    expect(await refused('/v1/messages', block({ type: 'base64', media_type: 'text/plain', data: `AAAA${spaces}!` }))).toMatch(/not valid base64/)
+    expect(await refused('/v1/messages', block({ type: 'base64', media_type: 'text/plain', data: `AA=${spaces}=${spaces}!` }))).toMatch(/not valid base64/)
+    expect(await refused('/v1/chat/completions', chat({ file_data: `data:text/plain;base64,AAAA${spaces}!` }))).toMatch(/not valid base64/)
+    // It took seconds for each of these; now it takes a few milliseconds.
+    expect(performance.now() - at).toBeLessThan(2000)
+    // Whitespace in valid base64 is still fine, wherever it is.
+    expect(await refused('/v1/messages', block({ type: 'base64', media_type: 'text/plain', data: ' aGVs\r\nbG8= \n' }))).toBe('read')
+  }, 60_000)
+
   it('names what is wrong with the file', async () => {
     const pdf = buildPdf([['one'], ['two']])
     const base64 = (data: Buffer | string, media_type = 'application/pdf'): unknown => ({ type: 'base64', media_type, data: b64(data) })

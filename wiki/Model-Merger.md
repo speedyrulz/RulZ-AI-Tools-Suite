@@ -35,7 +35,7 @@ It starts its own ComfyUI on Windows (or uses one you already run), checks memor
   ComfyUI servers use, and whether the folders and Python exist. Anything that needs your OK has to be ticked first.
 - **GPU picker** with memory and load, a live server log, and a summary of what the server can do (models found, merge
   and save nodes, per-model block merge nodes).
-- **Pages:** Merge, LoRA merge, Quantize, Sweep, Results and History in the left bar, and Server and Settings below
+- **Pages:** Merge, LoRA merge, Quantize, Sweep, Queue, Results and History in the left bar, and Server and Settings below
   them. **Settings** has the dark or light theme (dark is the default; the button at the top right or Ctrl+Shift+L
   switches too), **Cloud keys**, the **vast.ai machines** lists and the version.
 
@@ -66,6 +66,7 @@ The **Own server** card has these fields (they are locked while the server runs)
 | Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default: a `comfy` folder in the app's own data folder). It must be outside the ComfyUI folder. |
 | Models folder | The models it reads. Empty means the `models` folder inside your ComfyUI folder. |
 | First port | The first free port at or above this one is used (default 8288). |
+| Load my custom nodes | Also loads the node packs of your ComfyUI folder. Off by default. |
 | Extra options | Added to the ComfyUI command line, split on spaces. |
 | Minimum free memory (GiB) | Below this much free memory you must confirm before starting (default 24). |
 | Stop wait (seconds) | The time between Ctrl+C and forcing the server to stop (default 20). |
@@ -179,16 +180,30 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   names (different trainers or model types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than half their
   layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the shrink mode
   it also blocks LoRAs whose ranks add up to more than 4096 in one layer.
+- **Strength per block (0.36.0).** **Block strengths** under each LoRA sets a factor from -10 to 10 for every block that LoRA
+  changes, on top of its weight; 0 leaves the block out and 1 changes nothing. It counts in the merge, the shrink and the rank
+  table, and the check after saving looks at a layer of every changed block. With **Keep every rank** one LoRA is enough
+  when a block strength is set. Choosing another file sets the strengths back to 1. An app older than 0.36.0 ignores
+  block strengths without a warning, also in jobs that wait in the queue.
+- **Block table (0.36.0).** **Compute** shows how large each LoRA's weight change is in every block, with the weights and block
+  strengths above, and how much two LoRAs overlap: 1 is the same direction, 0 unrelated, below 0 against each other. It
+  is about the weights, not about how strong the effect looks in an image.
 - **After saving** the app reads the file back and compares 16 of its layers with the weighted sum of the inputs.
 - An existing file is never overwritten; the new one gets `-2`, `-3`… instead. A `.recipe.json` with the inputs,
   weights, mode and rank is saved next to it. **Cancel** removes only the merge's own partial file.
-- Speed on the CPU, two rank-32 LoRAs with 252 layers: exact merge about 10 s, shrink to rank 32 about 25 s. Shrinking
+- Speed on the CPU, two rank-32 LoRAs with 252 layers: exact merge 11 s, shrink to rank 32 about 25 s. Shrinking
   many high-rank LoRAs can take minutes. One SDXL LoRA of rank 64 with 788 layers (0.18.0): rank table 44 s, shrink to
-  rank 32 about 72 s (394 MB to 197 MB, 98.0% kept on average, lowest layer 81.5%).
+  rank 32 in 74 s (394 MB to 197 MB, 98.0% kept on average, lowest layer 81.5%). Version 0.32.1 cut the shrink and
+  the rank table by about 60% in tests.
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows; use a hard link or a
   copy in the models folder.
 
 ![The LoRA merge page (made-up files)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/06-lora-merge-dark.png)
+
+**Try this LoRA (0.35.0):** a finished LoRA merge or extract has this button, also in History. It asks for the base model and
+sets up a sweep of the LoRA at strength 0, 0.25, 0.5, 0.75 and 1. This replaces the merge on the Merge page, so the
+message afterwards offers **Undo**. Nothing is rendered until you press **Start sweep**. For a full checkpoint, the
+text-encoder part of a merged LoRA stays on in every column, also at 0.
 
 </details>
 
@@ -444,11 +459,18 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 - **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen.
 - **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being started. The spend cap stops the run; traffic is billed on top.
 - **Tokens:** **Send Hugging Face and Civitai tokens** is off by default, and then the machine gets no token. Turn it on only for private or gated sources: the tokens that are set go to the machine as part of its environment when it is rented, and the tick says so. A build with an upload needs the Hugging Face token, so it stays on then. The vast.ai key never goes to the machine.
-- **Build on the rental** (optional) builds mixes there and can upload them to a Hugging Face bucket.
+- **Build on the rental** (optional) builds mixes there and uploads them to a Hugging Face bucket (`hf-bucket:owner/bucket`, optionally with `/prefix`). The bucket is required: the built files are not copied back to this PC.
 - **Not from the queue:** a queued job that asks for a rental fails. Quick quantize, Mixes and Verify never rent.
 - **Rentals of earlier versions** (before 0.27.0, under WSL) are not known to this version. Look at the vast.ai console once and destroy any you no longer need.
 
-**When the machine is destroyed:** when the run ends, with a report or an error; when the spend cap or the time cap is reached; on **Cancel**; and when you close the app (the app waits up to ten minutes for it). The app never kills the engine, because that would skip the destroy.
+**When the machine is destroyed:**
+
+- when the run ends, with a report or an error;
+- when the spend cap or the time cap is reached;
+- when the machine dies during the job (0.33.1): vast.ai says it stopped or is gone, or it has not answered for about 30 minutes;
+- on **Cancel**, and when you close the app (the app waits up to ten minutes for it).
+
+The app never kills the engine, because that would skip the destroy.
 
 **What covers a crash:**
 
@@ -482,7 +504,7 @@ Windows is kept awake while a rental runs, and for the checks right after it.
 Mark a vast.ai machine as a favorite or ignore it. The lists are shared with every RulZ app that rents on vast.ai.
 
 - **Ignored:** the engine never rents a machine on your ignored list.
-- **Favorite:** the engine picks a favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour. This app is the only one that picks a machine by itself.
+- **Favorite:** the engine picks a favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour.
 - **Mark a machine:** use **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details.
 - **See and edit the lists:** Settings, **vast.ai machines**, lists both, with **Remove favorite** and **Un-ignore**.
 - **What is marked:** the machine (vast.ai's machine id), not the single offer. A machine is on one list only.
@@ -506,6 +528,7 @@ for other seeds). With a second setting each prompt or seed is a page of its own
 | Block ratio (0.22.0) | Per block: the blocks you choose take the value, the others keep theirs |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
+| LoRA file (0.36.0) | Any mode: 2 to 8 LoRA files, one per column |
 | Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
 
 - **Block ratio** shows what a group of blocks does. Choose blocks one by one, as a range or a whole group. It needs a
@@ -555,6 +578,30 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   **Use this value** sets the Merge page to that column's value, keeping your output name; it is not offered for Model
   file sweeps. With two settings it is **Use this mix**, under each image, and sets both.
 - An app older than 0.22.0 cannot show a sweep of two settings correctly, and stars you set there can be lost.
+- **LoRA file (0.36.0)** puts 2 to 8 LoRA files side by side, for example the epochs of one LoRA. The files go in an extra LoRA
+  that exists only for the sweep, with its own strength, or take the place of a LoRA of the merge. The second setting can
+  be their strength: 0 shows the image without them. Every file is checked first, and one that does not fit stops the
+  start. **Use this value** puts the chosen file on the Merge page. Zoom in is not offered. An app older than 0.36.0
+  does not list these sweeps; they are still there when you update again.
+- **Test sets (0.35.0):** the bar at the top of the page saves the workflow with its prompts or seeds under a name (up to 50
+  sets). **Load** fills in only those; the setting, its values and the Merge page stay. The set points to the workflow file:
+  if the file is gone you are asked to choose one, and if it changed the page says so. **Update** saves what is on the
+  page over the chosen set.
+- **Finish missing images (0.35.0):** a sweep that was cancelled, failed, or has failed images gets only the missing ones, in the
+  same sweep, with the settings and workflow it was started with. Finished images and stars stay. A model, LoRA or input
+  file that changed or is gone stops it. The app asks first when it cannot check a file, or when the ComfyUI version, the
+  server or an old version of this app differs. It does not check the files your workflow loads by itself (such as
+  the VAE), custom nodes, ComfyUI's start options or the graphics card. Sweeps made on two cards cannot be finished this way.
+- **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
+  or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
+  server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
+  name. This knows ComfyUI's own loaders and those of VideoHelperSuite. On a server by URL nothing is copied.
+- **The LoRAs are checked first (0.34.0),** with the rules of the Merge page. A LoRA that does not fit model A stops the
+  start, because every column would look the same. One that fits partly, or that could not be checked, gives a warning
+  on the sweep and on Results. The app also counts the LoRA weights ComfyUI's log says it did not load; no such warning
+  does not prove that every weight was applied. This needs the own server; Model file sweeps skip the check.
+- **Overnight (0.34.0):** Windows does not go to sleep by itself while a sweep, the queue or scoring runs (the screen may
+  turn off). The launcher gets a note when a sweep is done or failed.
 - The images run one at a time, column by column. **Cancel** removes only this sweep's job (on a server you share, a job
   that is already running finishes and its image is dropped).
 - Speed on an RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps: about 60 s for the first image with model loading,
@@ -563,6 +610,12 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   models, 4 images at 512x512 in about 45 s, and about 12 s before it to start the second server. A second sweep was cancelled
   while both cards rendered. Not tried on real cards: **Model A alone** on two cards, sweeps of two settings, Model file
   sweeps, queued sweeps, and a second server that is lost during a sweep.
+- Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
+  skipped weights, and staying awake during a sweep.
+- Not tried with a real server or model yet (0.36.0): LoRA files as columns, Add to this sweep, and block strengths with real
+  LoRAs.
+- Not tried with a real server or model yet (0.35.0): finishing missing images, Zoom in, Try this LoRA, and Blind pick on a
+  real sweep.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -625,6 +678,17 @@ image; it uses no merge, so **Save this mix** is not offered for it.
     model again.
   - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing. **Install lpips**
     installs the package into the app's own folder; its weights download the first time it is used.
+- **Zoom in (0.35.0):** pick one cell and start a new sweep with up to five values between its neighbours, in both settings
+  of a two-setting sweep. It uses the workflow, prompts and seeds saved with the old sweep, makes all images anew on one
+  card, and leaves the old sweep, the Merge page and the Sweep page's form alone. Model file sweeps do not have it.
+- **Add to this sweep (0.36.0):** add or remove values, LoRA or model files, prompts or seeds of a finished or stopped sweep. You get
+  a new sweep: images whose merge, prompt and seed are the same are copied, with their stars, and only the rest are made.
+  The old sweep does not change. It uses the workflow saved with the old sweep and has the same checks as Finish missing
+  images. Scores and votes are not copied. Sweeps made on two cards do not have it, and it cannot be added to the queue.
+- **Blind pick (0.35.0)** shows two images of the same prompt or seed without saying which setting made them. Press Left or
+  Right for the better one, Down for can't tell, S to skip, Backspace to undo. **Show ranking** then lists 2 to 8 settings
+  by their share of wins (a tie counts as half), with the number of comparisons; few comparisons say little. Votes are
+  saved with the sweep, so you can stop and go on later. A vote no longer counts when one of its images is made again.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -639,14 +703,14 @@ Every merge, bake, quantize, measurement and sweep, newest first. Reopen or re-r
 <details>
 <summary>More details</summary>
 
-The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
+The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes (besides the sweeps, the newest 500).
 Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe; for a sweep it also sets the Merge page to the sweep's merge and
   loads its workflow again.
 - **Re-run** reopens the entry and starts it with the same checks as that page's start button; if a check fails, or you
   change the recipe while it checks, it stops and says why.
-- **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
+- **Remove from history** forgets an entry that is not a sweep (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
 ![The History page (made-up files)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/12-history-dark.png)
@@ -693,6 +757,42 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.36.0:** Compare LoRA files, add to a sweep, and LoRA strength per block.
+  - **LoRA file** is a new setting of a sweep: 2 to 8 files side by side, for example the epochs of one LoRA. Older versions do
+    not list these sweeps.
+  - **Add to this sweep** makes a new sweep with more values, files, prompts or seeds, and copies the images that exist already.
+  - **Block strengths** set how much each block of a LoRA counts in a LoRA merge. Older versions ignore them.
+  - **Block table** shows the size of each LoRA per block and how much two LoRAs overlap.
+  - **Change:** layers that a LoRA with weight 0 would have added no longer count as fully kept, so the "kept on average" of
+    such a shrink can be lower than before. The saved file is the same.
+  - **Fix:** the check after an exact merge of rank-1 LoRAs could call a good file wrong.
+  - **Fix:** a sweep of a LoRA's strength stays with that LoRA when you reorder the LoRAs on the Merge page.
+- **0.35.0:** More to do with a sweep.
+  - **Test sets** remember a workflow with its prompts or seeds on the Sweep page.
+  - **Try this LoRA** sets up a strength sweep for a LoRA you just merged or extracted.
+  - **Blind pick** compares images without showing their settings, and ranks the settings.
+  - **Finish missing images** completes a cancelled or failed sweep without making the finished images again.
+  - **Zoom in** starts a new sweep with finer values around a cell you like.
+  - **Fix:** the saved record of a sweep is better protected against a power cut while it is written.
+- **0.34.0:** Safer sweeps, and sweeps that can run overnight.
+  - **Input files:** a sweep on the own server brings over the images, videos and audio the workflow loads from your ComfyUI
+    folder, so image-edit workflows work. **Model A alone** does the same.
+  - **LoRA check:** a sweep refuses a LoRA that does not fit model A, and warns about one that fits partly or that ComfyUI
+    did not load completely.
+  - **Overnight:** Windows stays awake while a sweep, the queue or scoring runs, and the launcher gets a note when a sweep ends.
+  - **Fixes:** a merge of fine-tunes no longer keeps the recipe of an earlier merge from its base model in the file, and
+    **Try again** works for a queued job the app could not read after an earlier start. GLoRA files are no longer refused as
+    having no layers.
+- **0.33.1:** Fixes from an audit.
+  - **Rentals:** a rented machine that dies during a measurement is given up and destroyed (within minutes when vast.ai says it
+    stopped, after about 30 minutes when it only does not answer), not at the time or spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.
+  - **Cancel:** cancelling a merge no longer ends it as failed with "Interrupted", which also stopped the queue.
+  - **Sweeps:** one lost answer of the server no longer ends the sweep. A sweep whose folder you deleted yourself can be
+    removed from the list.
+  - **Keys:** a damaged key file no longer blocks the keys. Save the key again; the damaged file is kept.
+  - **Messages:** History says when its file cannot be read, **Install LPIPS** shows how it ended after you left the page,
+    Add difference refuses the same file as B and C, and starting the app while it is still closing says so.
+  - The engine is now Model Quantization Optimizer 0.4.4.
 - **0.33.0:** Before a quick quantize, mix build, measurement or verification on this PC, the app asks its own idle ComfyUI
   server to unload its models, as the queue already did. That frees the graphics memory and RAM of its last job.
 - **0.32.3:** Uses less memory, with the same results. In tests, an exact LoRA merge needed about 15 % less memory at its
@@ -726,6 +826,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
   when another one has the same name, use your seeds and steps when the workflow links them, and work with Flux and SD3
   text nodes. Quantize refuses files with diffusers layer names, which came out broken before. Compare models no longer
   shows plain bf16 or fp8 rounding as a change. The engine is now Model Quantization Optimizer 0.4.3.
+
+<details>
+<summary>Older versions</summary>
+
 - **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
   key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
   in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known
@@ -801,10 +905,6 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
   lines broke the check ("printed no valid JSON").
 - **0.14.3:** Node packs that expect ComfyUI's web server (route, preview or progress calls) load and run in a
   measure: some packs failed to load, and a preview call could stop calibration.
-
-<details>
-<summary>Older versions</summary>
-
 - **0.14.2:** Files sent to a rented machine whose names have spaces, quotes or other special characters are
   uploaded safely.
 - **0.14.1:** On vast.ai, model files uploaded from this PC keep their names (a LoRA was seen on the rented
