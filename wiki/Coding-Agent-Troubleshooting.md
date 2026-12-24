@@ -79,7 +79,7 @@ See [Phone Access](Coding-Agent-Phone-Access) and [Android App](Coding-Agent-And
 - If **Settings → Phone access** says *Tailscale isn't connected on this computer*, start Tailscale and sign in. The app checks again every 15 seconds, so you don't need to switch phone access off and on.
 - *The pairing code doesn't match*: the code was changed on the computer (**Make a new code**), or typed wrong. Scan the QR code in **Settings → Phone access** again.
 - *Too many wrong codes*: after 10 wrong pairing codes, that device is locked out for 10 minutes. Check the code (the eye button in Settings shows it), wait, and tap **Try again** on the phone.
-- *This app needs an update* or *The computer needs an update*: the phone app and RulZ Coding Agent are too far apart in version. Update the one it names.
+- *This app needs an update* or *The computer needs an update*: the phone app and RulZ Coding Agent are too far apart in version. Update the one it names. After updating the computer, open the phone app again or tap **Try again** (since phone app 0.24.6).
 
 ## "This needs RulZ LLM Suite 0.15.0 or later"
 

@@ -1,6 +1,7 @@
 # Plan: 9 new features for RulZ Coding Agent for Android
 
-Written 2026-12-13. Status: **decisions answered 2026-12-13 (see "Answers"); progress per release at the end.**
+Written 2026-12-13. Status: **all five releases shipped; see the table at the end.** Decisions were
+answered 2026-12-13 (see "Answers").
 
 ## Answers (owner, 2026-12-13)
 
@@ -28,8 +29,8 @@ Five releases, smallest and safest first. Each is its own branch, PR, merge, ver
 | A. Android 0.15.0 | 2 Notes and interrupt, 3 Message actions, 6 Quick prompts | Phone only | 2 | Small |
 | B. Android 0.18.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
 | C. Android 0.20.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
-| D. Coding Agent (next free) + Android (next free) | 5 Browse and read project files | Both | 3 | Medium |
-| E. Android (next free) | 8 Several computers at once | Phone only | 3 | Large |
+| D. Coding Agent 0.30.0 + Android 0.21.0 | 5 Browse and read project files | Both | 3 | Medium |
+| E. Android 0.23.0 | 8 Several computers at once | Phone only | 3 | Large |
 
 Why this order:
 - A uses requests the computer already serves, so it ships value fast with no risk to the computer app.
@@ -219,11 +220,11 @@ and the widget and watch them change during a task; pair a computer by scanning.
 
 ---
 
-## Release D: Coding Agent (next free) + Android (next free) (level 3)
+## Release D: Coding Agent 0.30.0 + Android 0.21.0 (level 3)
 
 ### 5. Browse and read the project's files
 
-What it does: a **Files** tab (next to Steps and Files changed) lists the open project's folders and files; tap a
+What it does: a **Browse** tab (next to Steps and Files) lists the open project's folders and files; tap a
 file to read it with syntax colours. Read-only: no editing, deleting or downloading.
 
 **The security catch:** "only inside the open project" is not a real limit on its own. The phone can already
@@ -249,7 +250,7 @@ Computer side (`apps/rulz-coding-agent`):
   tab by probing `files:list`, not by a version number.
 - Added to the shared types in `src/shared/ipc.ts`, copied to the phone with `npm run sync-shared`. No change to
   the protocol number is needed (new requests, nothing changed or removed); the phone hides the tab for computers
-  older than 0.28.0.
+  older than 0.30.0.
 
 Phone side: new `src/components/FileBrowser.tsx`, a tab in `Workspace.tsx`, reusing the code view from the diff
 sheet.
@@ -257,8 +258,8 @@ sheet.
 **Team:** the advisor reads the request design and path-guard plan before building. The interface (the two request
 signatures and their result types) is written first by the orchestrator in `src/shared/ipc.ts` and `types.ts`.
 Then Opus builds the computer side and Sonnet the phone side, in parallel (different apps, different files).
-Reviews: Codex and Antigravity, plus a background Grok review. Two tags: `coding-agent-v0.28.0` and
-`coding-agent-android-v0.18.0`.
+Reviews: Codex and Antigravity, plus a background Grok review. Two tags: `coding-agent-v0.30.0` and
+`coding-agent-android-v0.21.0`.
 
 **Tests:** path-guard tests on the computer side for `..`, absolute paths, links out of the project, a project that
 isn't the open one, and the sensitive-file rule.
@@ -268,7 +269,7 @@ the tab is hidden.
 
 ---
 
-## Release E: Android (next free) (level 3)
+## Release E: Android 0.23.0 (level 3)
 
 ### 8. Several computers at once
 
@@ -333,7 +334,7 @@ Version numbers moved on 2026-12-14: the Coding Agent features plan released Cod
 | B. Android 0.18.0 | Shipped 2026-12-14 (PR #567), tested on the owner's phone |
 | C. Android 0.20.0 | Shipped 2026-12-14 (PR #577; 0.19.0 was taken by PR #581, so released as 0.20.0), tested on the owner's phone |
 | D. Coding Agent 0.30.0 + Android 0.21.0 | Shipped 2026-12-14 (PR #588), not tested on a phone (ships automatically) |
-| E. Android (next free) | Being built 2026-12-14; waits for the owner's phone test |
+| E. Android 0.23.0 | Shipped 2026-12-14 (PR #591) |
 
 ## Not covered by this plan
 

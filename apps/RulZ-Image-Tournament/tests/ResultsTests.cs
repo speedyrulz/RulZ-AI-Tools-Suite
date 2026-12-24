@@ -36,6 +36,30 @@ static class ResultsTests
         s = Standings.Of(t);
         check(Shape(s) == "Champion: 2 | Runner-up: 4 | Last 3: 1 | Last 4: 3", "an image that came back counts once: " + Shape(s));
 
+        // A new image under a moved loser's old name is another one, unless the loser was put back.
+        string reuse = Path.Combine(temp, "reuse");
+        Directory.CreateDirectory(reuse);
+        string moved = Path.Combine(reuse, "2.png");
+        File.WriteAllText(moved, "");
+        foreach (bool putBack in new[] { false, true })
+            foreach (bool newWins in new[] { false, true })
+            {
+                if (putBack) File.Delete(moved); else File.WriteAllText(moved, "");
+                t.Start(Files(2));
+                t.Choose(true, LoserFate.Moved, moved);
+                t.Add(new[] { @"C:/Pics/2.png" });
+                t.Choose(!newWins, LoserFate.Kept, null);
+                s = Standings.Of(t);
+                check(s.Entries.Count() == (putBack ? 2 : 3) && s.Entries.Count(e => e.File == moved) == (putBack ? 0 : 1), "a loser's old name used again" + (putBack ? " by itself" : "") + ": " + Shape(s));
+            }
+        // The Losers folder was emptied in between, and another image got the same name there.
+        t.Start(new[] { "C:/a/1.png", "C:/a/2.png", "C:/b/1.png", "C:/b/2.png" });
+        t.Choose(true, LoserFate.Moved, "C:/L/2.png");
+        t.Choose(true, LoserFate.Moved, "C:/L/2.png");
+        t.Choose(true, LoserFate.Kept, null);
+        var same = Standings.Of(t).Entries.Where(e => e.Name == "2.png").ToList();
+        check(same.Count == 2 && same.Single(e => e.File != null).Path == "C:/b/2.png" && same.Single(e => e.File == null).Problem.Contains("Another image"), "a file that is another image's now isn't shown as the first one's");
+
         t.Start(Files(5));
         t.KeepBoth();
         while (t.HasMatch) t.Choose(true);
@@ -81,6 +105,11 @@ static class ResultsTests
         ResultsFile.DeleteOthers(folder, 2);
         check(Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(f => f, StringComparer.Ordinal).SequenceEqual(new[] { "results-2.txt", "results-mine.txt" }), "only the current one stays, and other files");
 
+        // Held by another program for a moment when it is read.
+        var hold = new FileStream(ResultsFile.PathFor(folder, 2), FileMode.Open, FileAccess.Read, FileShare.None);
+        using (new System.Threading.Timer(delegate { hold.Dispose(); }, null, 300, System.Threading.Timeout.Infinite))
+            check(ResultsFile.Read(folder, 2, t.Id, 2).Count == 3, "a file that is held for a moment is waited for");
+
         // With tournament.txt, and without the results (an older version saved in between).
         string state = Path.Combine(folder, "tournament.txt");
         t.ResultsNumber = 2;
@@ -104,6 +133,9 @@ static class ResultsTests
         t.Start(new[] { "C:/a,b/=1,x.png", "C:/2.png" });
         t.Choose(true, LoserFate.Kept, null);
         string csv = Standings.Of(t).ToCsv();
+        t.Start(new[] { "C:/a;=1;b;-2.png", "C:/2.png" });
+        t.Choose(true, LoserFate.Kept, null);
+        check(Standings.Of(t).ToCsv().Contains(",a;'=1;b;'-2.png,"), "CSV, where semicolons separate cells");
         check(csv.Contains("1,Champion,\"'=1,x.png\",\"C:/a,b/=1,x.png\"") && csv.Split('\n').Length == 4, "CSV: " + csv);
     }
 }
