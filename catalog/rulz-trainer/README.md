@@ -3859,6 +3859,9 @@ a resumed run keeps them.
 - A held-out photo that nearly matches a training photo (the near-duplicate check names such pairs before training) is
   not unseen.
 
+**The new UI's Overview** has a **Held-out identity** tile (since 5.24.0) when a run holds photos out: the subject's
+score on them at the last sweep, with the best and its step.
+
 **Monitor → Details** shows the held-out photos as thumbnails under the held-out charts, each with its file name and its
 own score.
 
