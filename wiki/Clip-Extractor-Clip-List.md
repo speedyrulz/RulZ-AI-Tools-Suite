@@ -44,7 +44,7 @@ To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Sce
 | # | The clip's place in the list |
 | In, Out | Where the clip starts and ends, counted from the video's first frame |
 | Length | The clip's length in seconds |
-| Applied | What is applied to the clip: "81f" (a video model's frame count), "turned" (rotated or flipped), "crop", "colour", "repair". Empty for a plain cut. Hover over a row for the details. |
+| Applied | What is applied to the clip: "81f" (a video model's frame count), "turned" (rotated or flipped), "crop", "colour", "repair", and "note" if it has a [note](#notes). Empty for a plain cut without a note. Hover over a row for the details. |
 | Status | Empty while the clip waits, "queued", a percentage while it is being written, "saved", "saved, check" (the file does not have the frame count asked for; hover for the details) or "failed" |
 
 A strip above the timeline bar shows where the clips are: solid red while a clip waits, outlined once it is saved.
@@ -52,8 +52,27 @@ A strip above the timeline bar shows where the clips are: solid red while a clip
 - **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with; see [Change a listed clip](#change-a-listed-clip). With Fixed length on, the status bar tells you when the box gives another length than the clip has.
 - **Remove** takes the selected clips out of the list. **Clear** empties it, after asking. Exported files are never deleted.
 - **Right-click** a clip for *Go to clip*, *Load this clip's settings* and *Replace with current selection* (see [Change a listed clip](#change-a-listed-clip)), *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
+- The right-click menu also has *Note...* (see [Notes](#notes)), *Export as dataset...* and *Save sound as WAV* (see [Dataset and sound](#dataset-and-sound)).
 
 The list is only shown while it has clips in it. Its title counts them: "Clip list 5 clips, 2 to export", or "all saved" when every clip is written.
+
+## Notes
+
+New in 1.18.0. A note is a text for a clip, such as what is seen or heard. It becomes part of the caption in a [training dataset](Clip-Extractor-Exporting#training-dataset).
+
+- Right-click one or more clips and choose **Note...**. **Ctrl+Enter** or **OK** accepts, **Esc** cancels.
+- With several clips selected, the note goes to all of them. The dialog says how many, and shows the old note only if they all have the same one.
+- A clip with a note shows "note" under Applied; hover over the row to read it.
+- Notes are saved with the list at once, also while it exports. Replacing a clip's selection keeps its note.
+
+## Dataset and sound
+
+New in 1.18.0.
+
+- **[Training dataset](Clip-Extractor-Exporting#training-dataset):** *File > Export list as dataset...* writes all listed clips as numbered MP4 files with caption files. Right-click > *Export as dataset...* does the selected clips.
+- **[Sound as WAV](Clip-Extractor-Exporting#save-the-sound-as-wav):** right-click > *Save sound as WAV* writes the sound of each selected clip.
+
+Neither changes a clip's status.
 
 ## Change a listed clip
 

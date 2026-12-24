@@ -467,6 +467,7 @@
    "sigma_max": 1.0,
    "sigma_min": 0.0,
    "sigmoid_scale": 1.0,
+   "signal_correction_noise": 0.0,
    "soup_files": "",
    "soup_rank": 32,
    "soup_run": false,
