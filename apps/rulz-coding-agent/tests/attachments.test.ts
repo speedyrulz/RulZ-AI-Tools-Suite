@@ -4,8 +4,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AttachmentStore } from '../src/main/agent/attachments'
+import { pdfHandlers } from '../src/main/agent/pdfHandlers'
+import type { ProjectSession } from '../src/main/agent/session'
 import { projectKey } from '../src/main/project/store'
 import type { PdfReader } from '../src/main/pdf/reader'
+import { fakeDecoder, fakePng } from './helpers/imageBuilder'
 
 const CHUNK = 524288
 const dirs: string[] = []
@@ -277,6 +280,27 @@ describe('chunked uploads', () => {
     await store.dropProject('p')
     expect((await ls(folderOf(dir, 'p'))).sort()).toEqual([ofWindow.id, sent.id].sort())
     expect(await store.list('q')).toEqual([elsewhere])
+  })
+  it("removes a phone's unsent pictures and PDFs with their project; sent ones and the window's stay", async () => {
+    const { dir, store } = await setup({ images: fakeDecoder() })
+    // Through the handlers, which say whose upload it is.
+    let caller = 'window'
+    const session = (): ProjectSession => ({ root: 'p' }) as ProjectSession
+    const pdf = pdfHandlers({ store, session, caller: () => caller })
+    const send = async (name: string, data: Buffer): Promise<string> => {
+      const { uploadId } = await pdf.uploadBegin('p', name, data.length)
+      await pdf.uploadChunk(uploadId, 0, data.toString('base64'))
+      return (await pdf.uploadEnd(uploadId)).id
+    }
+    const ofWindow = [await send('w.png', fakePng()), await send('w.pdf', fakePdf(100))]
+    caller = 'some-phone-uuid'
+    const sent = await send('sent.png', fakePng())
+    store.taken([sent])
+    await send('unsent.png', fakePng())
+    await send('unsent.pdf', fakePdf(100))
+    expect(await store.list('p')).toHaveLength(5)
+    await store.dropProject('p')
+    expect((await ls(folderOf(dir, 'p'))).sort()).toEqual([...ofWindow, sent].sort())
   })
 })
 

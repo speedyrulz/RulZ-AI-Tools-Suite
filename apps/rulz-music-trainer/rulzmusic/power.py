@@ -1,6 +1,7 @@
 # Copied from rulztrainer 4.22.0 rulztrainer/power.py
 # Adapted for RulZ Music Trainer: actions only; the state machine is in webui/watchers.py
-"""After-queue actions: put this PC to sleep, hibernate it, shut it down or run a command.
+"""After-queue actions: put this PC to sleep, hibernate it, shut it down or run a command. And the opposite: keep Windows
+awake while the run queue works (keep_awake).
 
 Standard library only. Nothing here decides when: webui/watchers.py waits, settles and counts down, checks its blockers
 again, and only then calls run(). RULZMUSIC_POWER_DRY_RUN=1 (or true / yes) makes run() report the command instead of
@@ -24,6 +25,18 @@ _WIN_SLEEP = ("Add-Type -AssemblyName System.Windows.Forms; "
 def dry_run_enabled() -> bool:
     """MT: RULZMUSIC_POWER_DRY_RUN set to 1, true or yes (any case)."""
     return os.environ.get(DRY_RUN_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+def keep_awake(on: bool, platform: str = sys.platform) -> None:
+    """Keep Windows from going to sleep by itself (on), or let it again (off); the screen may still turn off. Nothing on
+    other systems. Windows ties it to the calling thread: call both from the same one, and it ends with that thread."""
+    if not platform.startswith("win"):
+        return
+    import ctypes
+
+    flags = 0x80000000 | (0x00000001 if on else 0)  # ES_CONTINUOUS, ES_SYSTEM_REQUIRED
+    if not ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags)):
+        raise OSError("Windows refused to be kept awake")
 
 
 def command_for(action: str, platform: str = sys.platform) -> list[str] | None:

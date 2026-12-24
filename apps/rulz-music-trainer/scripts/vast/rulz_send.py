@@ -1003,6 +1003,11 @@ class SendManager:
         if plan.blockers:
             raise SendError("It cannot be sent: " + "; ".join(f"{b['reason']}: {b['path'] or b['key']}"
                                                               for b in plan.blockers[:4]))
+        if instance and not update and not install:  # MT 0.29.0: excluded or trimmed songs need a newer app there
+            old = rulz_plan.songs_too_old(plan, ((self.fleet.snapshots().get(str(row["id"])) or {}).get("trainer")
+                                                 or {}).get("version"))
+            if old:
+                raise SendError(f"It cannot be sent: {old}")
         for entry in plan.files:
             choice = choice_for(entry, choices)
             if choice is None or choice.get("how") not in ("upload", "bucket", "standard"):
@@ -2154,6 +2159,11 @@ class SendManager:
     def _w_files(self, s: dict) -> None:
         sid = s["id"]
         plan = self._plan(s)
+        if rulz_plan.songs_too_old(plan, "0.0.0"):  # MT 0.29.0: it has excludes or trims; asked before any upload
+            snap = self._look(s["instance"], fresh=True)
+            old = rulz_plan.songs_too_old(plan, (snap.get("trainer") or {}).get("version"))
+            if old:
+                raise _Fatal(f"Nothing was uploaded: {old}")
         todo = []
         for entry in plan.files:
             choice = choice_for(entry, s["choices"]) or {}

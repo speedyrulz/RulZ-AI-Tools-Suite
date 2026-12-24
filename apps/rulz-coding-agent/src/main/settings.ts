@@ -43,6 +43,7 @@ const schema = z.object({
   remoteEnabled: z.boolean().catch(D.remoteEnabled),
   remotePort: z.number().int().min(1024).max(65535).catch(D.remotePort),
   remoteToken: z.string().catch(D.remoteToken),
+  remoteStayAwake: z.boolean().catch(D.remoteStayAwake),
   keepThinkingOpen: z.boolean().catch(D.keepThinkingOpen),
   notifyWhenNeeded: z.boolean().catch(D.notifyWhenNeeded),
   reRecording: z.boolean().catch(D.reRecording),

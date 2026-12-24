@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.59.0**, which shows why a workflow step failed.
+**Latest version: 1.59.2**, with a clearer name for a RulZ Pose and Body Match folder in **Settings backup**.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.59.2**: **Settings backup** names the **Save copy** folder of RulZ Pose and Body Match correctly.
 - **1.59.0**: a failed step of a workflow shows its error and the end of its log.
 - **1.58.0**: a settings backup also lists your installed apps with their versions.
 - **1.57.0**: warns you before an install, and when an update starts, that a drive may be too full.

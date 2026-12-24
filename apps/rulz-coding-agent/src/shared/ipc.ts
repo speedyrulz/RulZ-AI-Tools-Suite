@@ -4,6 +4,8 @@ import type { PointAnswer, PointedElement } from './pointed'
 import type {
   AgentEvent,
   AgentMode,
+  AppShot,
+  AppShotView,
   AppSettings,
   BatchOptions,
   BatchState,
@@ -221,6 +223,11 @@ export interface IpcInvoke {
   'run:check': (projectPath: string) => void
   /** Starts a normal task that fixes the problems a "Check my app" task (`taskId`) found; the text is rebuilt from that check's report. */
   'run:fixCheck': (projectPath: string, taskId: string) => void
+  /**
+   * A JPEG (at most 2 MB) of the page of the app "Run my app" runs or opened, for the phone. The caller can't choose the page.
+   * Refused while the agent checks a page, and dropped when such a check starts meanwhile.
+   */
+  'run:screenshot': (projectPath: string, view: AppShotView) => AppShot
 
   /** The project's active saved checks, with their last results (this computer only). */
   'checks:list': (projectPath: string) => SavedCheckInfo[]

@@ -89,8 +89,9 @@ def faces(w, name="eve") -> Path:
 def test_check_job_report_findings_near_dups_and_resolutions(w):
     ds = faces(w)
     ident = w.ident(ds)
-    assert w.call("GET", f"/datasets/{ident}/check").json() == {"report": None, "stale": False, "findings": [],
-                                                                "resolutions": None, "near_dups": []}
+    first = w.call("GET", f"/datasets/{ident}/check").json()
+    first.pop("captions")  # (worked out at every look, saved report or not: tests/test_app_setaside.py)
+    assert first == {"report": None, "stale": False, "findings": [], "resolutions": None, "near_dups": []}
     w.change({"resolutions": [1.0, 2.0]})
     r = w.client.post(f"/api/v1/datasets/{ident}/check", headers=w.token)  # (no body: the page sends none)
     assert r.status_code == 200, r.text

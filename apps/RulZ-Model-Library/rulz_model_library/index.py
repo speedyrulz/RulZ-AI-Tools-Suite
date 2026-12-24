@@ -93,6 +93,7 @@ LIGHT_COLUMNS = ('key', 'side', 'path', 'name', 'root_id', 'size', 'mtime', 'hea
                  'sha256', 'hash_state', 'sha_size', 'sha_mtime', 'run')
 _UNREAD = object()
 MTIME_TOLERANCE = 0.002
+ROOT_READ = 'root_read:'  # meta keys: the source (side and path) whose last scan saw the whole folder
 HASH_MTIME_TOLERANCE = 1e-3
 USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
 
@@ -555,6 +556,7 @@ class Index:
         conn = self._conn()
         with conn:
             cur = conn.execute('DELETE FROM files WHERE side=?', (side,))
+            conn.execute('DELETE FROM meta WHERE k LIKE ? AND v LIKE ?', (ROOT_READ + '%', '["%s",%%' % side))
         self._bump()
         return cur.rowcount
 
@@ -574,8 +576,35 @@ class Index:
         conn = self._conn()
         with conn:
             cur = conn.execute('DELETE FROM files WHERE root_id=?', (root_id,))
+            conn.execute('DELETE FROM meta WHERE k=?', (ROOT_READ + root_id,))
         self._bump()
         return cur.rowcount
+
+    # ---- which sources were read completely (0.14.0)
+
+    def set_root_read(self, root_id: str, side: str, path: str, read: bool) -> None:
+        """Record that the last scan of a source saw its whole folder, or (read=False) that it did not."""
+        self.set_meta(ROOT_READ + root_id, json.dumps([side, path]) if read else '')
+
+    def root_read(self, root_id: str, side: str, path: str) -> bool:
+        """Was this folder (not another one that had the id before) read completely by its last scan?"""
+        return self.get_meta(ROOT_READ + root_id) == json.dumps([side, path])
+
+    def mark_old_roots(self, roots) -> None:
+        """Once per index: an index of an older version has no marks, so a source that a finished scan listed counts as
+        read (the scan log does not say whether that scan saw all of it)."""
+        if self.get_meta('root_marks'):
+            return
+        listed: set = set()
+        for row in self._conn().execute('SELECT roots_json FROM scans WHERE finished IS NOT NULL').fetchall():
+            try:
+                listed.update(json.loads(row['roots_json'] or '[]'))
+            except (ValueError, TypeError):
+                continue
+        for r in roots:
+            if r.id in listed:
+                self.set_root_read(r.id, r.side, r.path, True)
+        self.set_meta('root_marks', '1')
 
     # ---- rows after a file action (rows only; the action itself changed the file)
 

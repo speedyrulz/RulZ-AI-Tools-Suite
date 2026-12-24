@@ -677,7 +677,36 @@ class Datasets:
     def json_wins(self, side: dict) -> bool:
         return side["family"] in self.api.json_archs
 
-    def pictures(self, ident: str, offset: int, limit: int) -> dict:
+    def aside_file(self, e: dict, name) -> Path:
+        """A set aside picture from its name inside excluded_by_look (the same checks as any name; the resolved file
+        stays inside the dataset)."""
+        check_name(e["abs"], name, allow_excluded=True)  # (the name on its own: no "..", drive or dot part)
+        p = check_name(e["abs"], f"{EXCLUDED_DIR}/{name}", allow_excluded=True)
+        if p.suffix.lower() not in self.api.image_exts:
+            raise ApiError(404, "name", "No such picture in this dataset.")
+        return p
+
+    def set_aside(self, e: dict) -> list[tuple[str, Path]]:
+        """(name inside excluded_by_look, file) of every set aside picture (none when that folder is a link out)."""
+        from rulztrainer.lookfilter import excluded_images
+
+        aside = Path(e["abs"]) / EXCLUDED_DIR
+        if aside.is_symlink() or getattr(aside, "is_junction", lambda: False)():
+            return []
+        out = []
+        for p in excluded_images(e["abs"]):
+            name = p.relative_to(aside).as_posix()
+            try:
+                if self.aside_file(e, name).is_file():
+                    out.append((name, p))
+            except ApiError:
+                pass
+        return out
+
+    def pictures(self, ident: str, offset: int, limit: int, q: str = "", show: str = "all") -> dict:
+        """One page of the pictures. q: a text the caption holds (any case). show: "all", "no_caption", "flagged" (by
+        the saved Check) or "moved" (the set aside pictures, named inside excluded_by_look). The filters cover the whole
+        dataset, before the page is cut: `matching` counts what passes them, `total` every picture of the dataset."""
         side = draft_side(self.ui)
         e = self.resolve(ident, side=side)
         api, folder = self.api, e["abs"]
@@ -688,26 +717,42 @@ class Datasets:
             except OSError:
                 pass
         imgs, vids, *sounds = self._media_of(e, cdir)  # (one walk for the pictures, the clips and the recordings)
-        page = imgs[offset:offset + limit]
         wins = self.json_wins(side)
         root = real_root(folder)
-        refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
-        from .dsscan import look_map
+        from .dsscan import Scans, look_map
 
-        looks = look_map(folder, [rel_name(p, folder) for p in page])
+        flags = Scans(self).flags(e, cdir)
+        moved = show == "moved"
+        found = self.set_aside(e) if moved else [(rel_name(p, folder), p) for p in imgs]
+        if show == "flagged":
+            found = [(n, p) for n, p in found if n in flags]
+        if q or show == "no_caption":
+            want, kept = q.casefold(), []
+            for n, p in found:
+                cap = self.caption_of(p, wins, folder, root)
+                if want and want not in cap["text"].casefold():
+                    continue
+                if show == "no_caption" and (cap.get("error") or cap["text"].strip()):
+                    continue
+                kept.append((n, p))
+            found = kept
+        page = found[offset:offset + limit]
+        refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
+        looks = {} if moved else look_map(folder, [n for n, _ in page])
         pics = []
-        for img in page:
+        for name, img in page:
             try:
                 size = img.stat().st_size
             except OSError:
                 size = None
             key = path_key(str(img), self.base)
-            pics.append({"name": rel_name(img, folder), "bytes": size,
+            pics.append({"name": name, "bytes": size,
                          "caption": self.caption_of(img, wins, folder, root),
                          "refs": {"face": key in refs["face_refs"], "body": key in refs["body_refs"]},
-                         "look": looks.get(rel_name(img, folder))})
+                         "look": looks.get(name), "flags": [] if moved else flags.get(name, []),
+                         **({"moved": True} if moved else {})})
         pairs = api.edit_pairs(folder, cdir, imgs)
-        out = {"total": len(imgs), "offset": offset, "pictures": pics,
+        out = {"total": len(imgs), "matching": len(found), "offset": offset, "pictures": pics,
                "pairs": {k: pairs[k] for k in ("control_dir", "missing", "duplicates")} if pairs else None,
                "videos": len(vids), "recordings": len(sounds[0]) if sounds else 0, "json_captions": wins, "family": side["family"]}
         if note:
@@ -720,15 +765,17 @@ class Datasets:
             out["control_hint"] = text
         return out
 
-    def picture(self, ident: str, name, fresh: bool = False) -> tuple[dict, Path]:
+    def picture(self, ident: str, name, fresh: bool = False, allow_excluded: bool = False) -> tuple[dict, Path]:
+        """A picture of the dataset. allow_excluded (viewing only, never a write): `name` is a set aside picture's,
+        inside excluded_by_look."""
         e = self.resolve(ident, fresh=fresh)
-        p = check_name(e["abs"], name)
+        p = self.aside_file(e, name) if allow_excluded else check_name(e["abs"], name)
         if p.suffix.lower() not in self.api.image_exts or not p.is_file():
             raise ApiError(404, "name", "No such picture in this dataset.")
         return e, p
 
-    def thumb(self, ident: str, name) -> Path:
-        e, p = self.picture(ident, name)
+    def thumb(self, ident: str, name, allow_excluded: bool = False) -> Path:
+        e, p = self.picture(ident, name, allow_excluded=allow_excluded)
         return Path(self.api.thumb(p, e["abs"]))
 
     @contextlib.contextmanager
