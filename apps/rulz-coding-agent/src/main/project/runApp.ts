@@ -226,6 +226,18 @@ export class AppRunner {
     this.preview?.cancelPoint()
   }
 
+  /**
+   * The project's page to show the phone: the one in the preview, or the one it started with. A page can give itself any
+   * address without leaving (a route of its own, or one that reads like another server's), so only a real web page counts.
+   */
+  async previewPage(): Promise<string | null> {
+    if (this.shown?.kind !== 'file') return null
+    const own = this.shown.page
+    const now = this.previewState()?.page
+    if (!now || now === own) return own
+    return projectPage(this.root, now).then(() => now, () => own)
+  }
+
   /** Closes the preview, also one that is still opening. Never fails, and takes about a second at most. */
   async closePreview(): Promise<void> {
     await this.preview?.close().catch(() => undefined)
