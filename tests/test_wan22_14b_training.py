@@ -680,3 +680,28 @@ def test_adapter_memory_counts_both_experts():
     one = runplan._adapter_gb(TrainConfig(model_arch="wan22_14b", wan_experts="high", lora_ema=0.0), {})
     both = runplan._adapter_gb(TrainConfig(model_arch="wan22_14b", wan_experts="both", lora_ema=0.0), {})
     assert one > 0 and abs(both - 2 * one) < 1e-9
+
+
+def test_signal_correction_noise_reaches_the_step(rig, monkeypatch):
+    """The noise with the picture mixed in is what the loss, the target and the noised input are built from."""
+    from rulztrainer.losses import signal_correction
+
+    seen, plain = [], []
+
+    def spy(noise, latents, sigma, scale):
+        plain.append((noise.clone(), latents.clone(), sigma.clone(), scale))
+        return signal_correction(noise, latents, sigma, scale)
+
+    real_loss = T.elementwise_loss
+    monkeypatch.setattr(T, "signal_correction", spy)
+    monkeypatch.setattr(T, "elementwise_loss",
+                        lambda kind, pred, target, latents, noise, sigma: seen.append((target.clone(), noise.clone()))
+                        or real_loss(kind, pred, target, latents, noise, sigma))
+    T.Trainer(rig(steps=2, signal_correction_noise=0.1)).run()
+    assert len(seen) == len(plain) == 2
+    for (target, noise), (raw, latents, sigma, scale) in zip(seen, plain):
+        want = signal_correction(raw, latents, sigma, 0.1)
+        assert scale == 0.1 and torch.equal(noise, want) and torch.equal(target, want - latents)
+    seen.clear(), plain.clear()
+    T.Trainer(rig(steps=2, job_name="off")).run()
+    assert len(seen) == 2 and not plain  # off: the step never asks
