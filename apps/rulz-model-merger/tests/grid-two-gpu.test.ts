@@ -1,13 +1,16 @@
 // A sweep split over two servers of the app: the real services over fake processes (tests/fixtures/twoGpu.ts).
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import * as nativePath from 'node:path'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GRID_MEMORY_CODE, GRID_START_CANCELLED, GRID_VERSION, gridCardOfPage, gridRowParts, type GridJob } from '@shared/grid'
 import type { RunningServer } from '@shared/types'
 import { ComfyError } from '../src/main/comfy/client'
+import type { OwnFolders } from '../src/main/grid/inputs'
 import { BusyError, TargetError } from '../src/main/queue/busy'
-import { BASE, CARD1, CARD2, GIB, makeRig, objectInfo, PORT1, until, type Rig } from './fixtures/twoGpu'
+import { BASE, CARD1, CARD2, GIB, makeRig, objectInfo, PORT1, until, WORKFLOW, type Rig } from './fixtures/twoGpu'
 
 // Waits here end on an event, so a slow PC only needs more time.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
@@ -768,5 +771,59 @@ describe('the fixes of 0.31.0 on two cards', () => {
     expect(job.status).toBe('done')
     expect(job.referencesError).toMatch(/Lost the connection/)
     await until(() => r.comfy1.interrupted.includes('card1-p5'), 'the prompt to be taken back')
+  })
+})
+
+describe('input files of a sweep on two cards', () => {
+  const copy = `rulz_${createHash('sha256').update('picture').digest('hex').slice(0, 16)}_start.png`
+  let folders: OwnFolders
+  let sent: unknown[]
+
+  beforeEach(async () => {
+    folders = { base: join(r.root, 'base'), comfy: join(r.root, 'ComfyUI'), models: join(r.root, 'models'), path: nativePath }
+    await mkdir(join(folders.comfy, 'input'), { recursive: true })
+    // The sampler starts from a picture; the second loader feeds nothing, so its missing file does not count.
+    await writeFile(
+      r.oneCard().templatePath,
+      JSON.stringify({
+        ...WORKFLOW,
+        '6': { ...WORKFLOW['6'], inputs: { ...WORKFLOW['6'].inputs, latent_image: ['11', 0] } },
+        '10': { class_type: 'LoadImage', inputs: { image: 'start.png [temp]' } },
+        '11': { class_type: 'VAEEncode', inputs: { pixels: ['10', 0], vae: ['7', 0] } },
+        '12': { class_type: 'LoadImage', inputs: { image: 'unused.png' } }
+      })
+    )
+    ;(r.grids as unknown as { d: { ownFolders?: () => OwnFolders } }).d.ownFolders = () => folders
+    sent = []
+    for (const comfy of [r.comfy1, r.comfy2]) {
+      comfy.info = { ...objectInfo(), LoadImage: { input: { required: { image: [['other.png'], {}] } } }, VAEEncode: { input: { required: {} } } }
+      const queue = comfy.client.queuePrompt
+      comfy.client.queuePrompt = (p, ...rest) => {
+        sent.push((p['10'] as { inputs: { image: string } } | undefined)?.inputs.image)
+        return queue(p, ...rest)
+      }
+    }
+  })
+
+  it('both cards and both reference renders read the copy in the first server\'s input folder', async () => {
+    await mkdir(join(folders.base, 'temp'), { recursive: true })
+    await writeFile(join(folders.base, 'temp', 'start.png'), 'picture')
+    await r.startFirst()
+    const { id } = await r.grids.start(r.req({}, { references: true }))
+    const job = await r.ended(id)
+    expect(job.status).toBe('done')
+    expect(job.referencesError).toBeNull()
+    expect(sent).toEqual(Array(12).fill(copy))
+    expect(await readFile(join(folders.base, 'input', copy), 'utf8')).toBe('picture')
+    expect(job.files).toMatchObject([{ kind: 'input', name: 'start.png [temp]' }])
+  })
+
+  it('refuses a missing file before a second server is started', async () => {
+    await r.startFirst()
+    await expect(r.grids.start(r.req())).rejects.toThrow('"start.png" (looked in')
+    await idle()
+    expect(r.proc2()).toBeUndefined()
+    expect(await gridFolders()).toEqual([])
+    expect(sent).toEqual([])
   })
 })

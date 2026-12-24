@@ -23,16 +23,20 @@ What each source file does.
 | Path | What's in it |
 |---|---|
 | `src\Tournament.cs` | The bracket: pairing, byes, rounds, saving and loading. No UI code. |
+| `src\Results.cs` | The record of the matches, its file, and the standings made from it. No UI code. |
+| `src\StandingsWindow.cs`, `src\CullWindow.cs`, `src\ThumbGrid.cs`, `src\LookKit.cs` | The standings and quick cull windows, their thumbnails, and what makes one window fit both looks. |
 | `src\LoadedImage.cs` | Decodes an image fully into memory (ordinary JPG, PNG and BMP files straight through Windows Imaging Component, which takes the least memory and gives the same pixels; everything else through GDI+, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
-| `src\CompareView.cs` | The custom-drawn view: side-by-side and split modes, synced zoom and pan, the divider. |
+| `src\CompareView.cs` | The custom-drawn view: side-by-side, split and flip modes, synced zoom and pan, the divider. |
 | `src\MainForm.cs` | The main window: picking, Losers handling, undo, drag and drop, resume, the keys and the options. It builds no controls of its own: the current look does. |
 | `src\UiLayout.cs` | What every look provides (build, show the options and the status, ask a question), so the two looks can be swapped while the app runs. |
 | `src\OldUi\OldLayout.cs` | The old look: the toolbar and the bottom buttons, with **Try the new UI**. |
 | `src\NewUi\` | The new look (preview): its colours (`NewPalettes.cs`), the Lucide icons drawn from their path data (`Icons.cs`), the drawn controls (`NewControls.cs`), the dialog (`NewDialog.cs`) and the layout with its side bar, header, pick bar and panels (`NewLayout.cs`). |
 | `src\KeyRouting.cs` | Decides when a key press belongs to a text box or dropdown instead of the app's shortcuts. |
 | `src\ChooseLook.cs` | The first-run "Choose your look" window. |
+| `src\ThemedMenu.cs` | The drop-down menus in the RulZ look: an image's menu and **More**. |
 | `src\ThemedControls.cs` | The rounded buttons, toggles and check boxes in the RulZ look, with a 2 px ring for keyboard focus. |
 | `src\SendTo.cs` | Hands the champion to RulZ Image Preparer through the launcher. |
+| `src\GenerationInfo.cs` | Reads the generation settings from a PNG's text (ComfyUI and A1111/Forge) and compares two images'. No UI code. |
 | `src\Scene.cs` | Works out where both images go and draws them, on the screen or ahead of time. |
 | `src\Support.cs` | Color palettes (dark and light), settings storage, and small Windows helpers such as the folder picker and the same-file check. |
 | `src\RecycleBin.cs` | Sends a loser to the Recycle Bin, and only there: a file Windows can't recycle is left alone instead of deleted for good. |
@@ -40,7 +44,9 @@ What each source file does.
 | `src\Program.cs` | Entry point, long-path support and version number. |
 | `tests\TournamentTests.cs` | Tests for the bracket and everything that needs no window: saving, the picks journal, one running copy, memory limits. |
 | `tests\SendToTests.cs` | The suite's shared Send to cases (`tests\fixtures\send-to.json` in the repository's root). |
+| `tests\GenerationInfoTests.cs` | Tests for reading and comparing generation settings, on made-up PNG files. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
+| `tests\WindowTests.cs` | Tests for the standings and quick cull windows and their grid, in both looks. |
 | `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
 | `tools\shortcuts.ps1` | Adds and removes the shortcuts, for `install.bat` and `uninstall.bat`. |
 | `build.ps1` | Builds the `.exe`; with `-Test` it also runs the tests. |
@@ -55,7 +61,7 @@ What each source file does.
 <details>
 <summary>What the tests check</summary>
 
-**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`), before the build:
+**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`, `GenerationInfoTests.cs`), before the build:
 
 - pairing order, byes, and every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches)
 - saving and loading mid-tournament, and refusing a damaged save file
@@ -65,6 +71,7 @@ What each source file does.
 - that adding 20,000 images and taking 2,000 undo snapshots stay fast
 - which controls keep the arrow keys for themselves, and that a held-down key is recognised
 - the suite's shared Send to cases
+- reading and comparing generation settings
 
 **The built `.exe`:** that it says it targets .NET Framework 4.8. The compiler doesn't add that by itself, and without it .NET falls back to older behaviour (long paths blocked, accessibility improvements off).
 
