@@ -1,11 +1,14 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
-import { memo, useMemo, useRef, useState } from 'react'
+import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, FolderCheck, FolderCog, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatExportScope, ConversationSummary } from '@shared/types'
+import { SEARCH_MAX_CHARS } from '@shared/chatSearch'
 import { cn, relativeTime } from '../../lib/format'
 import { useGrowing } from '../../hooks/useGrowing'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
+import { ProjectDialog, RenameFolderDialog } from './ProjectDialog'
+import { SearchResults } from './SearchResults'
 
 export function ConversationList() {
   const summaries = useChat((s) => s.summaries)
@@ -16,6 +19,10 @@ export function ConversationList() {
   const [query, setQuery] = useState('')
   const [folderDialog, setFolderDialog] = useState(false)
   const [folderName, setFolderName] = useState('')
+  // Here and not in the folder's own section, which goes when its folder is renamed or deleted.
+  const [asked, setAsked] = useState<{ what: 'settings' | 'rename' | 'delete'; folder: string } | null>(null)
+  const closeAsked = (): void => setAsked(null)
+  const { loadFolderProjects } = useChat.getState()
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -38,7 +45,7 @@ export function ConversationList() {
       <div className="px-3 pb-2">
         <div className="relative">
           <Search size={13} className="absolute top-1/2 left-2.5 -translate-y-1/2 text-faint" />
-          <Input className="h-8 pl-7.5" placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-8 pl-7.5" placeholder="Search chats" aria-label="Search chats" maxLength={SEARCH_MAX_CHARS} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-3">
@@ -47,11 +54,20 @@ export function ConversationList() {
           const items = filtered.filter((s) => !s.pinned && s.folder === f)
           if (query && !items.length) return null
           return (
-            <FolderSection key={f} name={f} items={items} folders={folders} onRemove={() => void removeFolder(f)} />
+            <FolderSection
+              key={f}
+              name={f}
+              items={items}
+              folders={folders}
+              onSettings={() => void loadFolderProjects().then((ok) => ok && setAsked({ what: 'settings', folder: f }))}
+              onRename={() => setAsked({ what: 'rename', folder: f })}
+              onRemove={() => void loadFolderProjects().then((ok) => ok && (useChat.getState().folderProjects.has(f) ? setAsked({ what: 'delete', folder: f }) : void removeFolder(f)))}
+            />
           )
         })}
         <Section title={folders.length || pinned.length ? 'Chats' : undefined} items={loose} folders={folders} />
-        {filtered.length === 0 && <div className="px-3 py-6 text-center text-xs text-faint">{query ? 'No matching chats' : 'No chats yet'}</div>}
+        {filtered.length === 0 && <div className="px-3 py-6 text-center text-xs text-faint">{query ? 'No matching titles' : 'No chats yet'}</div>}
+        <SearchResults query={query} />
       </div>
 
       <Dialog
@@ -81,6 +97,32 @@ export function ConversationList() {
           <Input autoFocus placeholder="Folder name" value={folderName} onChange={(e) => setFolderName(e.target.value)} />
         </div>
       </Dialog>
+      {asked?.what === 'settings' && <ProjectDialog folder={asked.folder} onClose={closeAsked} />}
+      {asked?.what === 'rename' && <RenameFolderDialog folder={asked.folder} onClose={closeAsked} />}
+      {asked?.what === 'delete' && (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && closeAsked()}
+          title="Delete folder?"
+          description={`The project settings of "${asked.folder}" are deleted with it. Its chats are kept, with the settings they have now.`}
+          footer={
+            <>
+              <Button variant="ghost" onClick={closeAsked}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  void removeFolder(asked.folder)
+                  closeAsked()
+                }}
+              >
+                Delete
+              </Button>
+            </>
+          }
+        />
+      )}
     </aside>
   )
 }
@@ -107,24 +149,59 @@ function Section({ title, items, folders }: { title?: string; items: Conversatio
   )
 }
 
-function FolderSection({ name, items, folders, onRemove }: { name: string; items: ConversationSummary[]; folders: string[]; onRemove: () => void }) {
+function FolderSection({
+  name,
+  items,
+  folders,
+  onSettings,
+  onRename,
+  onRemove
+}: {
+  name: string
+  items: ConversationSummary[]
+  folders: string[]
+  onSettings: () => void
+  onRename: () => void
+  onRemove: () => void
+}) {
+  const newChat = useChat((s) => s.newChat)
   const [open, setOpen] = useState(true)
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen}>
       <div className="group flex items-center">
-        <Collapsible.Trigger className="flex flex-1 items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-muted hover:text-text">
-          <ChevronRight size={13} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
-          <Folder size={13} />
+        <Collapsible.Trigger className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium text-muted hover:text-text">
+          <ChevronRight size={13} className={cn('shrink-0 transition-transform', open && 'rotate-90')} />
+          <Folder size={13} className="shrink-0" />
           <span className="truncate">{name}</span>
           <span className="text-faint">{items.length}</span>
         </Collapsible.Trigger>
+        <IconButton
+          label={`New chat in ${name}`}
+          className="size-auto shrink-0 rounded p-1 text-faint opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={() => {
+            setOpen(true)
+            void newChat(name)
+          }}
+        >
+          <Plus size={14} />
+        </IconButton>
         <DropdownMenu
           trigger={
-            <button className="rounded p-1 text-faint opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-text" aria-label="Folder options">
+            <button
+              className="shrink-0 rounded p-1 text-faint opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-text focus-visible:opacity-100 data-[state=open]:opacity-100"
+              aria-label={`Folder options: ${name}`}
+            >
               <Ellipsis size={14} />
             </button>
           }
-          items={[...exportItems({ type: 'folder', folder: name }).map((i) => ({ ...i, disabled: !items.length })), 'sep', { label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true }]}
+          items={[
+            { label: 'Project settings…', icon: <FolderCog size={13} />, onSelect: onSettings },
+            { label: 'Rename', icon: <Pencil size={13} />, onSelect: onRename },
+            'sep',
+            ...exportItems({ type: 'folder', folder: name }).map((i) => ({ ...i, disabled: !items.length })),
+            'sep',
+            { label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true }
+          ]}
         />
       </div>
       <Collapsible.Content className="ml-3 space-y-px border-l border-border pl-1">
@@ -139,10 +216,19 @@ function FolderSection({ name, items, folders, onRemove }: { name: string; items
 function ChatRows({ items, folders }: { items: ConversationSummary[]; folders: string[] }) {
   const currentId = useChat((s) => s.current?.id)
   const generatingId = useChat((s) => s.generation?.conversationId)
+  const projects = useChat((s) => s.folderProjects)
   // Hundreds of saved chats took a few tenths of a second at every start and every visit of the page.
   const shown = useGrowing(items.length, 40, 80)
   return items.slice(0, shown).map((s) => (
-    <ChatRow key={s.id} summary={s} folders={folders} active={currentId === s.id} generating={generatingId === s.id} age={relativeTime(s.updatedAt)} />
+    <ChatRow
+      key={s.id}
+      summary={s}
+      folders={folders}
+      active={currentId === s.id}
+      generating={generatingId === s.id}
+      hasProject={!!s.folder && !s.reOutcome && folders.includes(s.folder) && projects.has(s.folder)}
+      age={relativeTime(s.updatedAt)}
+    />
   ))
 }
 
@@ -151,15 +237,18 @@ const ChatRow = memo(function ChatRow({
   folders,
   active,
   generating,
+  hasProject,
   age
 }: {
   summary: ConversationSummary
   folders: string[]
   active: boolean
   generating: boolean
+  /** Its folder has project settings it can take. */
+  hasProject: boolean
   age: string
 }) {
-  const { open, rename, togglePin, duplicate, remove } = useChat.getState()
+  const { open, rename, togglePin, duplicate, remove, applyProjectSettings } = useChat.getState()
   const [renaming, setRenaming] = useState(false)
   const cancelRename = useRef(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -179,6 +268,7 @@ const ChatRow = memo(function ChatRow({
       onSelect: () => void togglePin(summary.id)
     },
     { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => ask(setMoving), disabled: !folders.length },
+    ...(hasProject ? [{ label: 'Apply project settings', icon: <FolderCheck size={13} />, onSelect: () => void applyProjectSettings(summary.id) }] : []),
     { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicate(summary.id) },
     'sep',
     ...exportItems({ type: 'chat', id: summary.id }),
@@ -296,6 +386,10 @@ function MoveDialog({
 }) {
   const moveToFolder = useChat((s) => s.moveToFolder)
   const [target, setTarget] = useState(summary.folder ?? '')
+  // The chat's folder can have changed or been renamed since the dialog was last open.
+  useEffect(() => {
+    if (open) setTarget(summary.folder && folders.includes(summary.folder) ? summary.folder : '')
+  }, [open, summary.folder, folders])
   return (
     <Dialog
       open={open}

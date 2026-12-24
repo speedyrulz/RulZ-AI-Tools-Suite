@@ -7,7 +7,7 @@ import type { ExtractJob } from '@shared/extract'
 import type { GridJob, GridTwoGpuState } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
-import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
+import type { LoraBlockTableProgress, LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantRentals, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
@@ -299,6 +299,8 @@ function registerIpc(): void {
   handle('loraMerge:jobs', () => loraMerge.jobs())
   handle('loraMerge:rankTable', (req) => loraMerge.rankTable(req))
   handle('loraMerge:rankTableCancel', () => loraMerge.cancelRankTable())
+  handle('loraMerge:blockTable', (req) => loraMerge.blockTable(req))
+  handle('loraMerge:blockTableCancel', () => loraMerge.cancelBlockTable())
   handle('loraMerge:list', () => loraMerge.list())
   handle('extract:models', (kind) => extract.models(kind))
   handle('extract:inspect', (req) => extract.inspect(req))
@@ -373,6 +375,8 @@ function registerIpc(): void {
   handle('grid:finishPlan', (id) => grids.finishPlan(id))
   handle('grid:finish', (id, confirmed) => grids.finishMissing(id, confirmed))
   handle('grid:zoom', (id, changes) => grids.zoom(id, changes))
+  handle('grid:addPlan', (id, changes) => grids.addPlan(id, changes))
+  handle('grid:addTo', (id, changes, confirmed) => grids.addTo(id, changes, confirmed))
   handle('grid:filesChanged', (id) => grids.filesChanged(id))
   handle('grid:checkTwoGpus', (req, secondIndex) => grids.checkTwoGpus(req, secondIndex))
   handle('grid:cancelStart', () => grids.cancelStart())
@@ -596,6 +600,7 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'loraMerge', job })
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
+  loraMerge.on('blockTableProgress', (p: LoraBlockTableProgress) => broadcast('loraMerge:blockTableProgress', p))
 
   // Extract, Compare models and Combine each read whole models on the CPU: only one of the three runs at a time.
   extract = new ExtractService({

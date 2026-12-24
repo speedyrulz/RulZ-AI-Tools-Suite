@@ -6,7 +6,7 @@
 // (ComfyUI interrupts only when that id is the running one). The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import type { ServerCapabilities } from '@shared/types'
 import {
   GRID_MAX_PROMPTS,
@@ -15,6 +15,7 @@ import {
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
   GRID_START_CANCELLED,
+  GRID_LORA_FILE_VERSION,
   GRID_TWO_GPU_VERSION,
   GRID_VERSION,
   axisPairProblem,
@@ -26,8 +27,10 @@ import {
   gridRowOf,
   gridRowParts,
   gridYCount,
+  lorasOfSweep,
   ratioHasEffect,
   recipeForCell,
+  recipeForValue,
   splitPages,
   GRID_UNKNOWN,
   type GridAxis,
@@ -45,12 +48,27 @@ import {
   type GridTwoGpus,
   type GridTwoGpuState
 } from '@shared/grid'
+import { ADD_TWO_CARDS, applyAdd, type GridAddPlan } from '@shared/gridAdd'
 import { resumedAtOf, type GridFinishPlan } from '@shared/gridFinish'
 import { applyZoom } from '@shared/zoom'
-import type { MergeRecipe } from '@shared/merge'
+import { MAX_LORAS, type MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
+import {
+  ADD_DAMAGED,
+  ADD_NOTHING_NEW,
+  ADD_NOTHING_OLD,
+  addedNote,
+  carriedNotes,
+  dropDamagedReuse,
+  recordsForBoth,
+  sharedFiles,
+  takesFor,
+  usableImages,
+  wholeImage,
+  type Take
+} from './add'
 import {
   FINISH_DAMAGED,
   FINISH_NOTHING,
@@ -62,12 +80,13 @@ import {
   compareFiles,
   laterNote,
   missingCells,
+  mustAgree,
   resumedJob,
   serverDifferences,
   type FinishDifference
 } from './finish'
 import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
-import { checkSweepLoras } from './loraCheck'
+import { LORAS_UNCHECKED, checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
@@ -167,6 +186,8 @@ interface Ctx {
   stopLog: (() => void) | null
   /** Only while the missing images of an old sweep are made; `note`: under which other conditions, or null. */
   later?: { note: string | null }
+  /** Goes to the sweep's notes once a first image was made ("Add to this sweep"). */
+  firstNote?: string | null
   /** Settles when the run has let go of the folder, which can be a moment after a cancel. */
   ended?: Promise<void>
 }
@@ -181,6 +202,20 @@ interface FinishCheck {
   differences: FinishDifference[]
   run: RunCheck | null
   prompts: Array<Record<string, unknown>>
+}
+
+/** What a look at a sweep found that others are added to (see addPlan). `run`, `req` and `prompts` are there when nothing blocks it. */
+interface AddCheck {
+  source: GridJob
+  serverVersion: string | null
+  appVersion: string
+  templateText: string
+  req: GridRequest | null
+  /** One for every cell of the new sweep. */
+  takes: Take[]
+  blocks: string[]
+  differences: FinishDifference[]
+  run: RunCheck | null
 }
 
 /** What checkRun found: all that is needed to build the prompts and send them. */
@@ -259,6 +294,34 @@ function modelFileProblems(models: unknown, values: number[]): string[] {
   return problems
 }
 
+/**
+ * Problems with the files and the slot of a sweep over LoRA files (empty when fine). Also decides whether a saved one can be
+ * read, so nothing about the axis is taken for granted. The names stay as they are: the server knows them in its own spelling.
+ */
+function loraFileProblems(axis: GridAxis, recipe: MergeRecipe): string[] {
+  const files: unknown = axis.loraFiles
+  if (!Array.isArray(files) || files.length < GRID_MIN_VALUES || files.length > GRID_MAX_VALUES) return [`Choose ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} LoRA files.`]
+  if (!files.every((f): f is string => typeof f === 'string' && f.trim() !== '')) return ['Every LoRA file needs a name.']
+  const problems: string[] = []
+  for (const f of files) {
+    try {
+      sourcePath('C:\\models', 'lora', f)
+    } catch {
+      problems.push(`"${f}" is not a file name inside the loras folder.`)
+    }
+  }
+  if (new Set(files.map(normalizeModelName)).size !== files.length) problems.push('The LoRA files must all be different.')
+  if (axis.values.length !== files.length || !axis.values.every((v, i) => v === i)) problems.push('The values of a LoRA file sweep are the column numbers 0, 1, 2 and so on.')
+  const loras: unknown = recipe.loras
+  const count = Array.isArray(loras) ? loras.length : 0
+  const i = axis.loraIndex
+  const extra: unknown = axis.extraSlot
+  if (typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= count) problems.push('Choose which LoRA the files take the place of.')
+  else if (extra !== undefined && (extra !== true || i !== count - 1)) problems.push('The extra LoRA of this sweep is not valid.')
+  if (extra === true && count > MAX_LORAS) problems.push(`A merge can have at most ${MAX_LORAS} LoRAs, so there is no room for an extra one. Choose which LoRA the files take the place of.`)
+  return problems
+}
+
 /** The UNETLoader's file list from /object_info, or null when the server does not give one. */
 function unetNamesFromObjectInfo(info: Record<string, unknown>): string[] | null {
   const required = recOf(recOf(recOf(info.UNETLoader).input).required)
@@ -301,6 +364,8 @@ export class GridService extends EventEmitter {
   /** The sweep whose missing images are about to be made: its record and its stars do not change until it runs. `before` is
    *  its state while grid.json is being written (a reader would take the new record for a cut-off one). */
   private finishing: { id: string; before: GridJob | null } | null = null
+  /** The sweep whose images are being copied into a new one: it is not deleted meanwhile. `abort`: why the start must stop. */
+  private adding: { id: string; abort: Error | null } | null = null
   /** Sweeps on their way to the Recycle Bin. */
   private deleting = new Set<string>()
   private closing = false
@@ -490,6 +555,9 @@ export class GridService extends EventEmitter {
     else if (axis.kind === 'modelFile') {
       if (isY) add('A Model file sweep cannot vary a second setting.')
       else out.push(...modelFileProblems(axis.models, axis.values).map((m) => (who ? `${who}: ${m}` : m)))
+    } else if (axis.kind === 'loraFile') {
+      if (isY) add('LoRA file can only be the first setting.')
+      else loraFileProblems(axis, recipe).forEach(add)
     } else {
       const [lo, hi, what] =
         axis.kind === 'ratio'
@@ -593,8 +661,12 @@ export class GridService extends EventEmitter {
       })
   }
 
-  /** Ends a start on two cards that has not answered yet; false when there is none. */
+  /** Ends a start that has not answered yet, on two cards or of "Add to this sweep"; false when there is none. */
   private abortStart(why: Error): boolean {
+    if (this.adding) {
+      this.adding.abort ??= why
+      return true
+    }
     const p = this.pendingStart
     if (!p) return false
     p.abort ??= why
@@ -602,7 +674,7 @@ export class GridService extends EventEmitter {
     return true
   }
 
-  /** Cancels a start on two cards that has not answered yet: the second server is stopped and the start rejects. */
+  /** Cancels such a start: the second server is stopped, what was copied is removed, and the start rejects. */
   cancelStart(): boolean {
     return this.abortStart(new Error(GRID_START_CANCELLED))
   }
@@ -610,7 +682,8 @@ export class GridService extends EventEmitter {
   /** The app's own server was stopped or lost: a sweep on two cards ends with it (one card notices by its lost connection). */
   private firstServerDown(reason: string): void {
     if (this.closing) return
-    this.abortStart(new TargetError(reason))
+    // One card notices by its lost connection, also when its images are still being copied.
+    if (!this.adding) this.abortStart(new TargetError(reason))
     for (const ctx of this.jobs) {
       if (ctx.lanes.length < 2 || ctx.job.status !== 'running') continue
       if (ctx.job.cells.some((c) => c.status === 'pending' || c.status === 'running')) void this.failSweep(ctx, reason)
@@ -673,9 +746,10 @@ export class GridService extends EventEmitter {
     return splitPages(pages, caps[first.index], caps[second.index])
   }
 
-  /** Throws when a start must not go on (the app closes, or a start on two cards was stopped). */
+  /** Throws when a start must not go on (the app closes, or the start was stopped). */
   private checkpoint(start: PendingStart | null): void {
     if (start?.abort) throw start.abort
+    if (this.adding?.abort) throw this.adding.abort
     if (this.closing) throw new Error('The app is closing.')
   }
 
@@ -860,6 +934,7 @@ export class GridService extends EventEmitter {
    */
   private async checkRun(req: GridRequest, json: unknown, connection: Promise<MergeConnection>, start: PendingStart | null): Promise<RunCheck> {
     const modelFile = req.axis.kind === 'modelFile'
+    const loraFile = req.axis.kind === 'loraFile'
     const t = this.tpl()
     const info = t.inspectTemplate(json, req.templatePath)
     if (info.error) throw new Error(info.error)
@@ -919,9 +994,11 @@ export class GridService extends EventEmitter {
         }
       }
       // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
+      // With LoRA files as columns every column is a recipe of its own; what they have in common is said once.
+      const recipes = loraFile ? req.axis.values.map((v) => recipeForValue(checked, req.axis, v)) : [checked]
       const problems = modelFile
         ? []
-        : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
+        : [...new Set(recipes.flatMap((r) => validateRecipe(r, caps, blockInputs)))].filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
       return { blockInputs, error: problems.length ? problems.join(' ') : null, onlyMissingFiles: problems.length > 0 && problems.every((p) => MISSING_FILE_PROBLEM.test(p)) }
     }
     let objectInfo = await this.objectInfo(url, client)
@@ -961,7 +1038,7 @@ export class GridService extends EventEmitter {
       if (!conn.own) notes = ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.']
       else if (!folders) notes = ['The app could not check whether the LoRAs fit: the folders of the own server are not known.']
       else {
-        const loraCheck = await checkSweepLoras(req.recipe, folders)
+        const loraCheck = await checkSweepLoras({ ...req.recipe, loras: lorasOfSweep(req) }, folders)
         this.checkpoint(start)
         if (loraCheck.problems.length) throw new Error(loraCheck.problems.join(' '))
         notes = loraCheck.notes
@@ -971,7 +1048,7 @@ export class GridService extends EventEmitter {
   }
 
   /** The rest of a start: brings the input files over, starts the second server, writes the folder and lets the sweep run. */
-  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck, sourceId?: string): Promise<GridJob> {
+  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck, sourceId?: string, add?: AddCheck): Promise<GridJob> {
     const { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes } = run
     // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     let inputs: InputRename[] = []
@@ -979,8 +1056,13 @@ export class GridService extends EventEmitter {
     if (folders) {
       const prompts = this.pagePrompts(req, { template, info, blockInputs, serverNames, inputs })
       const [staged, models] = await Promise.all([stageInputs(prompts, folders), modelRecords(filesOf(req), folders)])
+      if (add) checkStagedInputs(add.source, staged.records)
       inputs = staged.renames
       files = [...models, ...staged.records]
+    }
+    if (add) {
+      const both = recordsForBoth(add.source, req, files ?? [])
+      files = both.length ? both : undefined
     }
 
     this.checkpoint(start)
@@ -1013,13 +1095,15 @@ export class GridService extends EventEmitter {
       ...(sourceId ? { sourceId } : {}),
       ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
+    if (add) this.describeAdded(job, add)
     const ctx: Ctx = {
       job,
       dir,
       template,
       info,
-      serverVersion: conn.version,
-      appVersion: this.d.appVersion,
+      // Those of the oldest images, as when missing images are made later.
+      serverVersion: add ? add.serverVersion : conn.version,
+      appVersion: add ? add.appVersion : this.d.appVersion,
       blockInputs,
       serverNames,
       inputs,
@@ -1031,8 +1115,10 @@ export class GridService extends EventEmitter {
       cancelling: null,
       refs: new Map(),
       refError: null,
-      stopLog: null
+      stopLog: null,
+      ...(add ? { firstNote: addedNote(add.differences) } : {})
     }
+    const copied: string[] = []
     this.startingId = id
     // undefined: the folder was there before, so it is not this start's to remove.
     const made = await mkdir(dir, { recursive: true })
@@ -1044,10 +1130,14 @@ export class GridService extends EventEmitter {
         throw new Error(`The grid could not be saved: ${e.message}`)
       })
       this.checkpoint(start)
+      // The record is there first and calls no image made: a crash half way leaves a sweep without images, never a wrong one.
+      if (add) await this.copyImages(ctx, add, copied)
+      this.checkpoint(start)
     } catch (e) {
       // A sweep that never ran leaves no folder behind.
       if (made !== undefined) {
-        for (const name of ['template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlinkWithRetry(join(dir, name)))
+        // The record goes first: a stop in between must not leave one that names images which are gone.
+        for (const name of ['grid.json', 'grid.json.tmp', ...copied, 'template.json']) await quietly(() => unlinkWithRetry(join(dir, name)))
         await quietly(() => rmdirWithRetry(dir))
       }
       throw e
@@ -1063,6 +1153,144 @@ export class GridService extends EventEmitter {
     const snapshot = structuredClone(job)
     ctx.ended = this.run(ctx)
     return snapshot
+  }
+
+  // ---------------------------------------------------------------- add to this sweep
+
+  /** What "Add to this sweep" would copy and make, what stops it and what the user has to agree to. Changes nothing. */
+  async addPlan(id: unknown, changes: unknown): Promise<GridAddPlan> {
+    const busy = this.busyReason()
+    const c = await this.checkAdd(this.cleanId(id), changes)
+    const blocks = busy && c.source.status !== 'running' && !this.deleting.has(c.source.id) ? [busy, ...c.blocks] : c.blocks
+    return {
+      cells: c.takes.length,
+      reused: c.takes.filter((t) => t.from !== null).length,
+      blocks,
+      confirms: c.differences.map(({ code, message }) => ({ code, message }))
+    }
+  }
+
+  /** "Add to this sweep": a new sweep made from a saved one. What exists already is copied into it; from there on it is a start
+   *  like any other. The source is only read. */
+  async addTo(id: unknown, changes: unknown, confirmed: unknown): Promise<GridJob> {
+    const sourceId = this.cleanId(id)
+    const codes = this.cleanCodes(confirmed)
+    return this.claimStart(async () => {
+      this.checkpoint(null)
+      if (this.deleting.has(sourceId)) throw new Error('This sweep is being deleted.')
+      this.adding = { id: sourceId, abort: null }
+      try {
+        const old = this.jobs.find((c) => c.job.id === sourceId)
+        // A run that was just cancelled may still remove the image it was writing, and stars that are being saved come along.
+        await old?.ended
+        await old?.writing
+        await this.oldGridWrites.get(sourceId)
+        const c = await this.checkAdd(sourceId, changes)
+        this.checkpoint(null)
+        if (c.blocks.length || !c.run || !c.req) throw new Error(c.blocks.join(' '))
+        mustAgree(c.differences, codes)
+        return await this.launch(c.req, c.templateText, null, c.run, undefined, c)
+      } finally {
+        this.adding = null
+      }
+    })
+  }
+
+  private async checkAdd(id: string, changes: unknown): Promise<AddCheck> {
+    // Asked before anything is awaited, as a start does.
+    const connection = this.d.getConnection()
+    connection.catch(() => undefined)
+    const source = await this.getJob(id)
+    if (!source) throw new Error(GRID_UNKNOWN)
+    const made = await this.versionsOf(id)
+    const out: AddCheck = { source, serverVersion: made.serverVersion || null, appVersion: made.appVersion, templateText: '', req: null, takes: [], blocks: [], differences: [], run: null }
+    const no = (why: string): AddCheck => ({ ...out, blocks: [why] })
+    if (this.deleting.has(id)) return no('This sweep is being deleted.')
+    if (source.status === 'running') return no('This sweep is running. Wait for it to finish or cancel it first.')
+    if (source.lanes || source.request.twoGpus) return no(ADD_TWO_CARDS)
+    if (!cellsSound(source)) return no(ADD_DAMAGED)
+    const scoring = this.d.deleteBlocked?.(id) ?? null
+    if (scoring) return no(scoring)
+    const dir = join(this.d.gridsDir, id)
+    // The workflow as it was when the sweep started, never the file it came from.
+    const { json, text, error } = await this.readTemplateFile(join(dir, 'template.json'))
+    if (error !== null) return no(`The workflow that was saved with this sweep cannot be used. ${error}`)
+    out.templateText = text
+    try {
+      // The cells are told apart by what the source says of them, so that has to be sound first.
+      if (this.validateRequest(source.request).length) return no(ADD_DAMAGED)
+      const req = applyAdd(source.request, changes)
+      this.tidyRequest(req)
+      const usable = await usableImages(source, dir, (name) => IMAGE_NAME.test(name))
+      const stars = this.cleanFavourites(source, source.favourites ?? [])
+      const find = (blockInputs: string[] | null): Take[] => takesFor(source, usable, stars, req, blockInputs)
+      // Also without a server the window can say how many images there would be.
+      out.takes = find(null)
+      const run = await this.checkRun(req, json, connection, null)
+      out.takes = find(run.blockInputs)
+      if (!out.takes.some((t) => t.from !== null)) return no(ADD_NOTHING_OLD)
+      if (out.takes.every((t) => t.from !== null)) return no(ADD_NOTHING_NEW)
+      const shared = sharedFiles(source, req)
+      const files = await compareFiles(shared.job, shared.req, this.pagePrompts(req, { ...run, inputs: [] }), run.folders)
+      out.blocks = files.blocks
+      out.differences = [
+        ...appDifferences(made.appVersion, this.d.appVersion, 'new images'),
+        ...serverDifferences(source, out.serverVersion, { own: run.conn.own, url: run.url, version: run.conn.version }, 'new images'),
+        ...files.differences
+      ]
+      out.req = req
+      out.run = run
+    } catch (e) {
+      return no((e as Error).message)
+    }
+    return out
+  }
+
+  /** What the record of the new sweep says before anything is copied. Server and versions are those of the source, as when its
+   *  missing images are made later: a later look then asks about every difference again. */
+  private describeAdded(job: GridJob, { source }: AddCheck): void {
+    job.own = source.own
+    job.serverUrl = source.serverUrl
+    job.continuedFrom = { id: source.id, reused: 0 }
+  }
+
+  /** Copies the images that exist already under the names of their new cells, then records them, with the stars and what the
+   *  source says about them. `copied` gets every name that may be there, for a start that fails. */
+  private async copyImages(ctx: Ctx, { source, takes }: AddCheck, copied: string[]): Promise<void> {
+    const { job } = ctx
+    const byPlace = new Map(job.cells.map((c) => [`${c.row}:${c.col}`, c]))
+    const used: GridCell[] = []
+    for (const t of takes) {
+      const cell = byPlace.get(`${t.row}:${t.col}`)
+      if (t.from === null || !cell) continue
+      this.checkpoint(null)
+      const from = source.cells[t.from]
+      const name = from.file as string
+      const bytes = await readFile(join(this.d.gridsDir, source.id, name)).catch(() => null)
+      // It was there a moment ago: this image is made like the others.
+      if (!bytes || !wholeImage(bytes)) continue
+      const file = `c${cell.col}-r${cell.row}${extname(name)}`
+      copied.push(file)
+      await writeFile(join(ctx.dir, file), bytes, { flush: true }).catch((e: Error) => {
+        throw new Error(`The images could not be copied, so nothing was started: ${e.message}`)
+      })
+      cell.status = 'done'
+      cell.file = file
+      cell.seconds = typeof from.seconds === 'number' && Number.isFinite(from.seconds) ? from.seconds : null
+      cell.reused = true
+      used.push(from)
+    }
+    if (!used.length) throw new Error(ADD_NOTHING_OLD)
+    job.continuedFrom = { id: source.id, reused: used.length }
+    // Not before: after a crash half way there would be stars and notes about images that are not there.
+    const stars = takes.filter((t) => t.starred).map(({ col, row }) => ({ col, row }))
+    if (stars.length) job.favourites = stars
+    const workflowLoras = Object.values(ctx.template).some((n) => /lora/i.test(String(recOf(n).class_type)))
+    const unchecked = job.notes?.some((n) => n.startsWith(LORAS_UNCHECKED)) ? lorasOfSweep(job.request).map((l) => l.name) : []
+    for (const n of carriedNotes(source, used, workflowLoras, unchecked)) addNote(job, n)
+    await this.persist(ctx).catch((e: Error) => {
+      throw new Error(`The grid could not be saved: ${e.message}`)
+    })
   }
 
   // ---------------------------------------------------------------- the missing images of an old sweep
@@ -1082,14 +1310,14 @@ export class GridService extends EventEmitter {
    */
   async finishMissing(id: unknown, confirmed: unknown): Promise<GridJob> {
     const gridId = this.cleanId(id)
-    if (!Array.isArray(confirmed) || confirmed.length > 50 || !confirmed.every((c) => typeof c === 'string')) throw new Error('The confirmed points are not valid.')
+    const codes = this.cleanCodes(confirmed)
     const busy = this.busyReason()
     if (busy) throw new BusyError(busy)
     this.checkpoint(null)
     this.starting = true
     this.finishing = { id: gridId, before: null }
     try {
-      return await this.finishMissingInner(gridId, confirmed as string[])
+      return await this.finishMissingInner(gridId, codes)
     } finally {
       this.starting = false
       this.finishing = null
@@ -1099,6 +1327,11 @@ export class GridService extends EventEmitter {
   private cleanId(id: unknown): string {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error(GRID_UNKNOWN)
     return id
+  }
+
+  private cleanCodes(confirmed: unknown): string[] {
+    if (!Array.isArray(confirmed) || confirmed.length > 50 || !confirmed.every((c) => typeof c === 'string')) throw new Error('The confirmed points are not valid.')
+    return confirmed as string[]
   }
 
   private async checkFinish(id: string): Promise<FinishCheck> {
@@ -1152,8 +1385,7 @@ export class GridService extends EventEmitter {
     await this.oldGridWrites.get(id)
     const c = await this.checkFinish(id)
     if (c.blocks.length || !c.run) throw new Error(c.blocks.join(' '))
-    const open = c.differences.filter((d) => !confirmed.includes(d.code))
-    if (open.length) throw new Error(`Agree to this first: ${open.map((d) => d.message).join(' ')}`)
+    mustAgree(c.differences, confirmed)
     const { run } = c
 
     let inputs: InputRename[] = []
@@ -1364,7 +1596,7 @@ export class GridService extends EventEmitter {
     const job = ctx.job
     try {
       this.openSocket(ctx, lane)
-      // A new sweep has only pending cells; when missing images are made, the finished ones are left alone.
+      // A new sweep has only pending cells; when missing images are made, or some were copied, the finished ones are left alone.
       for (const cell of this.order(job, lane.pages).filter((c) => c.status === 'pending')) {
         // A cancel in progress holds the next cell back; if it fails the run goes on, if it works the run ends.
         while (lane.cancelRequested && !lane.cancelled) await sleep(5)
@@ -1593,6 +1825,7 @@ export class GridService extends EventEmitter {
     const yi = gridRowParts(req, cell.row).yi
     const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
     if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
+    if (axis.kind === 'loraFile' && !axis.loraFiles?.[Math.round(axis.values[cell.col])]) throw new Error('This column has no LoRA file.')
     if (req.axisY && missing(req.axisY.values[yi])) throw new Error('This row has no value.')
     let recipe = recipeForCell(req, cell)
     if (recipe.mode === 'blocks' && f.blockInputs) recipe = completeBlocks(recipe, f.blockInputs)
@@ -1651,6 +1884,7 @@ export class GridService extends EventEmitter {
       // Only once an image was really made that way.
       if (ctx.later.note) addNote(job, ctx.later.note)
     }
+    if (ctx.firstNote) addNote(job, ctx.firstNote)
     this.putProgress(ctx, lane, null)
   }
 
@@ -1768,12 +2002,14 @@ export class GridService extends EventEmitter {
   /**
    * Fields decide, not the version. A grid with a second setting must have what the pages rely on (known settings with 2 to 8
    * values, a pair that works, one cell for every column and row); one without it only needs block names where a block ratio is.
+   * A sweep over LoRA files is always checked in full: a wrong file or slot would put another LoRA in a column.
    */
   private settingsReadable(request: Record<string, unknown>, cells: unknown[]): boolean {
     const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string' && k !== ''))
     const x = recOf(request.axis)
     if (!blockKeysOk(x)) return false
-    if (request.axisY === undefined) return true
+    const loraFile = x.kind === 'loraFile'
+    if (request.axisY === undefined && !loraFile) return true
     const KINDS = ['ratio', 'multiplier', 'loraStrength', 'blockRatio']
     const sound = (a: Record<string, unknown>): boolean =>
       typeof a.kind === 'string' &&
@@ -1783,14 +2019,20 @@ export class GridService extends EventEmitter {
       a.values.length <= GRID_MAX_VALUES &&
       a.values.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
       blockKeysOk(a)
+    if (loraFile) {
+      const loras = recOf(request.recipe).loras
+      const number = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v)
+      if (!Array.isArray(loras) || !loras.map(recOf).every((l) => typeof l.name === 'string' && number(l.strength) && number(l.clipStrength))) return false
+      if (loraFileProblems(x as unknown as GridAxis, request.recipe as MergeRecipe).length > 0) return false
+    } else if (!sound(x)) return false
     const y = recOf(request.axisY)
-    if (!sound(x) || !sound(y)) return false
+    if (request.axisY !== undefined && !sound(y)) return false
     // A LoRA strength down the page needs a LoRA of the recipe to act on (the first setting is not checked: older records stay listed).
     if (y.kind === 'loraStrength') {
       const loras = recOf(request.recipe).loras
       if (typeof y.loraIndex !== 'number' || !Number.isInteger(y.loraIndex) || y.loraIndex < 0 || !Array.isArray(loras) || y.loraIndex >= loras.length) return false
     }
-    if (axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
+    if (request.axisY !== undefined && axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
     const cols = (x.values as unknown[]).length
     const rows = gridRowCount(request as unknown as GridRequest)
     if (cells.length !== cols * rows) return false
@@ -1831,7 +2073,7 @@ export class GridService extends EventEmitter {
       if (this.finishing?.id === folder && this.finishing.before) return structuredClone(this.finishing.before)
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
-      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
+      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION || version === GRID_LORA_FILE_VERSION))) return null
       const job = recOf(recOf(raw).job) as unknown as GridJob
       if (typeof job.id !== 'string' || job.id !== folder || !Array.isArray(job.cells) || typeof job.status !== 'string') return null
       // The shape the pages rely on; a record that lacks it is skipped rather than shown broken.
@@ -1848,12 +2090,16 @@ export class GridService extends EventEmitter {
       ) {
         return null
       }
+      // Version 4 and LoRA files as columns belong together: one without the other is damaged.
+      if ((version === GRID_LORA_FILE_VERSION) !== (recOf(request.axis).kind === 'loraFile')) return null
       if (!this.settingsReadable(request, job.cells)) return null
-      // Version 3 means two cards: its cards and pages must be sound, or scores could mix images of different cards.
-      const twoCards = (typeof version === 'number' && version > GRID_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
+      // Version 3 means two cards, and a sweep over LoRA files (version 4) says so itself: its cards and pages must be sound, or
+      // scores could mix images of different cards.
+      const twoCards = (typeof version === 'number' && version > GRID_VERSION && version !== GRID_LORA_FILE_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
       if (twoCards && !twoCardRecordReadable(request, job)) return null
       // Only a hint where it came from: a damaged one is dropped, not the sweep.
       if (job.sourceId !== undefined && !(typeof job.sourceId === 'string' && ID_PATTERN.test(job.sourceId))) delete job.sourceId
+      dropDamagedReuse(job, (id) => ID_PATTERN.test(id))
       if (job.status === 'running') {
         job.status = 'cancelled'
         cancelUnfinished(job)
@@ -1989,6 +2235,7 @@ export class GridService extends EventEmitter {
   async delete(id: string): Promise<void> {
     if (id === this.startingId) throw new Error('This sweep is starting. Wait for it, or cancel it first.')
     if (id === this.finishing?.id) throw new Error('The missing images of this sweep are about to be made, so it cannot be deleted now. Try again in a moment.')
+    if (id === this.adding?.id) throw new Error('The images of this sweep are being copied into a new one, so it cannot be deleted now. Try again in a moment.')
     // The end of a second delete would lift the guard of the first one.
     if (this.deleting.has(id)) throw new Error('This sweep is being deleted.')
     this.deleting.add(id)
