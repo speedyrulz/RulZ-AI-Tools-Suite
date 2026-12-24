@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from rulzllm import config as rcfg
+from rulzllm import starting
 
 from . import runconfig, settings
 from .jobs import suggest_free_name
@@ -44,21 +45,25 @@ PRESET_KEYS = (
     "gpu_mode", "gpu_primary", "gpu_second", "gpu_balance", "gpu_split_plan",
 )
 
-_TEXT = {"model_path", "model_revision", "held_out_ids", "target_list", "exclude", "gpu_split_plan", "eval_probes"}
-_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check", "keep_best", "export_best"}
+_TEXT = {"model_path", "model_revision", "held_out_ids", "target_list", "exclude", "gpu_split_plan", "eval_probes",
+         "start_run"}
+_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check", "keep_best", "export_best",
+             "drop_duplicates", "held_out_stable", "start_unchecked"}
 _CHOICES = {
     "base_format": runconfig.BASE_FORMAT_CHOICES, "long_sessions": runconfig.LONG_SESSION_CHOICES,
     "targets": runconfig.TARGET_CHOICES, "schedule": runconfig.SCHEDULE_CHOICES, "loss": runconfig.LOSS_CHOICES,
     "keep_blocks": ("auto", "n"), "gpu_mode": runconfig.GPU_MODE_CHOICES, "gpu_balance": runconfig.BALANCE_CHOICES,
+    "start_data": runconfig.START_DATA_CHOICES,
 }
 _CARDS = {"gpu_primary", "gpu_second"}
 _NUMBERS = {
     "max_tokens", "held_out_every", "text_window", "text_overlap", "rank", "alpha", "epochs", "max_steps",
     "tokens_per_step", "lr", "warmup_steps", "weight_decay", "max_grad_norm", "seed", "eval_every", "save_every",
     "keep_checkpoints", "vram_limit_gb", "tile_mlp", "keep_blocks_n", "block_swap", "ce_chunk", "eval_probe_every",
-    "eval_max_new_tokens", "eval_pairs_every", "early_stop",
+    "eval_max_new_tokens", "eval_pairs_every", "early_stop", "start_step",
 }
-_MAY_BE_EMPTY = {"max_steps", "vram_limit_gb", "gpu_second", "early_stop"}  # None here is a choice, not a lost value
+# None here is a choice, not a lost value
+_MAY_BE_EMPTY = {"max_steps", "vram_limit_gb", "gpu_second", "early_stop", "start_step"}
 
 _lock = threading.Lock()
 
@@ -212,11 +217,17 @@ def delete_preset(name: str, folder: Path | None = None) -> None:
         _write(path, data)
 
 
-def apply_preset(form: dict[str, Any], values: Mapping[str, Any]) -> None:
-    """Set exactly the preset keys of `form`, in place: the preset's value, else the default. Everything else stays."""
+def apply_preset(form: dict[str, Any], values: Mapping[str, Any]) -> list[str]:
+    """Set exactly the preset keys of `form`, in place: the preset's value, else the default. Everything else stays.
+    While the run continues from an earlier one, the fields that run locks stay too; returns those the preset would
+    have changed."""
     defaults = runconfig.form_defaults()
     stored = clean(values)
-    form.update({k: stored.get(k, defaults[k]) for k in PRESET_KEYS})
+    new = {k: stored.get(k, defaults[k]) for k in PRESET_KEYS}
+    locked = runconfig.START_LOCKED if str(form.get("start_run") or "").strip() else ()
+    kept = [k for k in locked if k in new and new[k] != form.get(k)]
+    form.update({k: v for k, v in new.items() if k not in locked})
+    return kept
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -250,10 +261,12 @@ def _there(name: str, cwd: str | Path | None) -> bool:
 
 
 def use_run(form: dict[str, Any], run_dir: str | Path, output_root: str | Path, *, cwd: str | Path | None = None,
-            llama_cpp_dir: str | None = None, reserved: Collection[str] = ()) -> list[tuple[str, str]]:
+            llama_cpp_dir: str | None = None, reserved: Collection[str] = (),
+            continue_from: bool = False) -> list[tuple[str, str]]:
     """Fill `form` in place with the settings of the run in `run_dir`, under a free run name and the current output
-    folder. Returns what to tell the user as (`"info"` or `"warn"`, text). Raises LoadError and leaves `form` alone when
-    the run's config cannot be used."""
+    folder. `continue_from`: the new run starts from the best checkpoint of that run, on all rows; else it repeats the
+    run, its own starting point included. Returns what to tell the user as (`"info"` or `"warn"`, text). Raises
+    LoadError and leaves `form` alone when the run's config cannot be used or it has no checkpoint to continue from."""
     raw = read_run_config(run_dir)
     try:
         cfg = rcfg.from_dict(raw)
@@ -263,6 +276,24 @@ def use_run(form: dict[str, Any], run_dir: str | Path, output_root: str | Path, 
     new["name"] = suggest_free_name(output_root, cfg.name, reserved)  # (queued names count)
 
     notes = [("info", f"Loaded the settings of {Path(run_dir).name}. The new run is named {new['name']}.")]
+    if continue_from:
+        parent = Path(run_dir).resolve()
+        try:
+            step = starting.pick(parent)
+        except starting.StartRefused as e:
+            raise LoadError(str(e)) from None
+        new.update(start_run=str(parent), start_step=step, start_data="all", start_unchecked=False)
+        notes.append(("info", f"The new run continues from {parent.name}, step {step}: it starts with that LoRA "
+                              f"instead of the base model. {parent.name} is not changed. Choose another checkpoint "
+                              "under Starting point."))
+    elif new["start_run"]:
+        if cwd is not None and not Path(new["start_run"]).is_absolute():  # as the trainer reads a relative path
+            new["start_run"] = str(Path(cwd) / new["start_run"])
+        step = "the best checkpoint" if new["start_step"] is None else f"step {new['start_step']}"
+        notes.append(("info", f"It continues from {Path(new['start_run']).name}, {step}, as that run did."))
+        why = runconfig.start_problem(new, Path(output_root) / new["name"])
+        if why:
+            notes.append(("warn", runconfig.plain_start(why)))
     ids = len(cfg.data.held_out.ids or [])
     if ids:
         notes.append(("info", f"Its held-out ids came along ({ids}); they are on the Data page."))

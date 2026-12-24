@@ -7,14 +7,17 @@ import re
 import stat
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as NotYet
+from concurrent.futures import wait
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable, QSortFilterProxyModel,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check, decode_gate, folder_settings, placeholders, terms, video
+from . import check, decode_gate, folder_settings, marks, placeholders, terms, video
 from .config import MEDIA_EXTS
 
 PathRole = Qt.UserRole + 1
@@ -23,10 +26,17 @@ HasFileRole = Qt.UserRole + 3
 ReviewRole = Qt.UserRole + 4  # what the caption check found, in a word or two each; "" when nothing
 IsVideoRole = Qt.UserRole + 5  # True for a video clip (the grid draws a "clip" mark on it)
 UnsavedRole = Qt.UserRole + 6  # text typed for the caption that could not be saved, else None
+CheckedRole = Qt.UserRole + 7  # True when the user marked this very caption as checked
 THUMB_GEN = 256
 RECHECK_MS = 500   # the caption check runs at most this often while captions change (a job, typing)
 LOOK_SLICE = 0.04  # seconds of looking at new captions per pass of the check, then
 LOOK_GAP_MS = 15   # this long for the window before the next pass
+MANY_RUNS = 200    # changes in more places than this are told to the grid as one (see ImageModel._tell)
+MARKS_RETRY_MS = 2000   # another window is using the file with the review marks: try again after this
+MARKS_TRIES = 30        # and this often at most, for one batch of added images
+MARKS_DIRECT = 200      # marks of this many images are read or written at once, more on a thread
+MARKS_SLOW = 0.05       # seconds: when that took longer, everything goes to the thread
+MARKS_CLOSE = 5         # seconds closing the window waits for marks that are still being written
 UNDO_STEPS = 30    # caption changes that can be undone, oldest dropped first
 UNDO_CHANGES = 200_000  # and at most this many captions in all of them (two copies of each are kept)
 CUT_OFF_NOTE = "cut off by the token limit"
@@ -34,6 +44,10 @@ CUT_OFF_NOTE = "cut off by the token limit"
 # smaller), several screens' worth even at the smallest card size on a 4K monitor. A count limit
 # let 1500 of them reach ~390 MB.
 CACHE_BYTES = 192 * 1024 * 1024
+
+# the orders the grid can be sorted in (FilterProxy.apply_order)
+ADDED, NAME, LENGTH, PROBLEM = "added", "name", "length", "problem"
+ORDERS = (ADDED, NAME, LENGTH, PROBLEM)
 
 # status values
 IDLE, QUEUED, BUSY, ERROR = "idle", "queued", "busy", "error"
@@ -381,22 +395,81 @@ class _ThumbJob(QRunnable):
         return decode_gate.read(r, sz, scaled)
 
 
+class _MarkSignals(QObject):
+    loaded = Signal(object, object, int)  # what was asked, what was found, tries left (-1: the whole answer is there)
+    busy = Signal()                       # marks are waiting: another window is using the file
+    problem = Signal(str)
+
+
+# These run one at a time and in the order they were asked for, mostly on the model's marks thread (see _use_store).
+def _mark_job(store, sig, work):
+    before = store.problem
+    work()
+    try:
+        if store.problem and store.problem != before:
+            sig.problem.emit(store.problem)
+        if store.pending and not store.memory_only:
+            sig.busy.emit()
+    except RuntimeError:  # the window is gone
+        pass
+
+
+def _read_marks(store, sig, asked, tries):
+    """The stored marks of `asked` ([(image path, caption)]), each with whether it fits that caption."""
+    def work():
+        found = store.get_many([p for p, _ in asked])
+        left = tries - 1 if store.busy else -1
+        captions = dict(asked)
+        answer = {p: (mark, marks.fingerprint(captions[p]) == mark[0]) for p, mark in found.items()}
+        try:
+            sig.loaded.emit(asked, answer, left)
+        except RuntimeError:
+            pass
+    _mark_job(store, sig, work)
+
+
+def _close_marks(store):
+    for _ in range(MARKS_CLOSE * 4):  # each try waits marks.TIMEOUT for another window
+        if store.flush() or store.memory_only:
+            break
+    store.close()
+
+
 class ImageModel(QAbstractListModel):
     stats_changed = Signal()
     history_changed = Signal()   # there is something else to undo or redo now
     disk_replaced = Signal(str)  # (image path) typed text was saved over a caption another program had written
+    marks_problem = Signal(str)  # a sentence for the log and the status bar: the review marks can't be kept as usual
 
-    def __init__(self):
+    def __init__(self, store=None):
         super().__init__()
         # dicts: path, caption, has_file, status (+ unreadable: error text; issues: what the caption
-        # check found; cut_off: the model's reply hit the token limit; ok: the caption the user marked
-        # as checked; own: the check's cached look at this caption; unsaved: typed text a save failed for)
+        # check found; cut_off: the model's reply hit the token limit; ok: the caption, while the mark
+        # "checked" fits it, and ok_codes: the problems that mark hides; mark: the stored mark (fingerprint, codes),
+        # also when it is for another caption, None for none, not there while it isn't read yet; rank: the place in
+        # the sorted grid; own: the check's cached look at this caption; unsaved: typed text a save failed for)
         self.items = []
         self.index_of = {}       # path -> row
         self.history = History()
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
         self.failed = 0          # images whose status was ERROR at the last recheck
+        self.problems = {}       # check code -> how many images show it, in check.CODES order, only those that occur
+        self._checked = 0        # images whose caption is marked as checked, kept up to date
+        self._next_rank = 0      # for the next image added: after all others, whatever the order
+        self._store_marks = store or marks.Marks()
+        self._marks_thread = ThreadPoolExecutor(1, "marks")  # Python waits for it at exit: no mark is lost
+        self._marks_open = True
+        self._marks_last = None  # the newest job given to the thread
+        self._marks_slow = False
+        self._marks_pruned = False
+        self._mark_sig = _MarkSignals()
+        self._mark_sig.loaded.connect(self._marks_loaded)
+        self._mark_sig.busy.connect(self._marks_busy)
+        self._mark_sig.problem.connect(self.marks_problem)
+        self._marks_timer = QTimer(self, singleShot=True, interval=MARKS_RETRY_MS)
+        self._marks_timer.timeout.connect(self._retry_marks)
+        self._marks_again = []   # [(asked, tries left)]: images whose marks could not be read yet
         # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words,
         # folder settings, token limit
         self._review_opts = ((), frozenset(), "", "", "", (), (), {}, 0)
@@ -434,7 +507,10 @@ class ImageModel(QAbstractListModel):
             return it["caption"]
         if role == Qt.ToolTipRole:
             notes = "".join(f"\n • {m}" for _, m in it.get("issues", ()))
-            return it["path"] + (f"\n\nNeeds review:{notes}" if notes else "")
+            return (it["path"] + (f"\n\nNeeds review:{notes}" if notes else "")
+                    + ("\n\nMarked as checked" if "ok" in it else ""))
+        if role == CheckedRole:
+            return "ok" in it
         if role == ReviewRole:
             return ", ".join(check.TAGS[c] for c, _ in it.get("issues", ()))
         if role == PathRole:
@@ -547,9 +623,12 @@ class ImageModel(QAbstractListModel):
         for e in entries:
             self.index_of[e["path"]] = len(self.items)
             self.items.append(e)
+            e["rank"] = self._next_rank
+            self._next_rank += 1
             self.captioned += _has_text(e["caption"])
             self.clips += video.is_video(e["path"])
         self.endInsertRows()
+        self._read_marks([(e["path"], e["caption"]) for e in entries])
         self._stale()
         self.stats_changed.emit()
         return len(entries)
@@ -571,6 +650,7 @@ class ImageModel(QAbstractListModel):
             for it in self.items[lo:hi + 1]:
                 self._uncache(it["path"])
                 self.captioned -= _has_text(it["caption"])
+                self._checked -= "ok" in it
                 self.clips -= video.is_video(it["path"])
             del self.items[lo:hi + 1]
             self.endRemoveRows()
@@ -582,7 +662,8 @@ class ImageModel(QAbstractListModel):
     def clear(self):
         self.beginResetModel()
         self.items, self.index_of, self.captioned, self.review, self.failed = [], {}, 0, 0, 0
-        self.clips = 0
+        self.clips = self._checked = self._next_rank = 0
+        self.problems = {}
         self.cache.clear()
         self.cache_bytes = 0
         self.endResetModel()
@@ -703,8 +784,9 @@ class ImageModel(QAbstractListModel):
             raise WriteFailed(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
-        for k in ("cut_off", "ok", "stamp", "unsaved", "clash"):
+        for k in ("cut_off", "stamp", "unsaved", "clash"):
             it.pop(k, None)
+        self._fit_mark(it)
         if it["status"] == ERROR:
             it["status"] = IDLE
         self._changed(row)
@@ -792,8 +874,9 @@ class ImageModel(QAbstractListModel):
     def _store(self, it, text):
         self.captioned += _has_text(text) - _has_text(it["caption"])
         it["caption"], it["has_file"] = text, True
-        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved", "clash"):  # those were about the caption it had
+        for k in ("unreadable", "cut_off", "stamp", "unsaved", "clash"):  # those were about the caption it had
             it.pop(k, None)
+        self._fit_mark(it)
         self._stale()
 
     def set_status(self, path, status):
@@ -832,34 +915,44 @@ class ImageModel(QAbstractListModel):
         the options changed); the results are kept on the images. With a `deadline` (time.perf_counter),
         stops there and returns False when captions are left. Every pass looks at one caption at
         least, and goes on from where the last one stopped, so a long list can't hold it up for good."""
+        n = len(self.items)
+        start = self._look_from if self._look_from < n else 0
+        look, looked = self._looker(), 0
+        for k in range(n):
+            it = self.items[(start + k) % n]
+            if self._unseen(it):
+                if deadline is not None and looked and time.perf_counter() > deadline:
+                    self._look_from = (start + k) % n
+                    return False
+                look(it)
+                looked += 1
+        self._look_from = 0
+        return True
+
+    def _unseen(self, it):
+        own = it.get("own")
+        return own is None or own[1] != self._opts_version or own[0] != it["caption"]
+
+    def _looker(self):
+        """A function that looks at the caption of one image with the options as they are now."""
         version, find = self._opts_version, self._find_word
         suffix, prefix, trigger, required = self._review_opts[2:6]
         folders, seen = self._review_opts[7], {}
         limit = self._review_opts[8]
         find_banned = self._find_banned
-        n = len(self.items)
-        start = self._look_from if self._look_from < n else 0
-        looked = 0
-        for k in range(n):
-            it = self.items[(start + k) % n]
-            own = it.get("own")
-            if own is None or own[1] != version or own[0] != it["caption"]:
-                if deadline is not None and looked and time.perf_counter() > deadline:
-                    self._look_from = (start + k) % n
-                    return False
-                path = it["path"]  # the prefix, suffix and required words can differ per image
-                trig, pre, suf = trigger, prefix, suffix
-                if folders:  # its folder's own prefix, suffix and trigger word
-                    ov = folder_settings.for_image(path, folders, seen)
-                    if ov:
-                        trig, pre, suf = ov.get("trigger", trig), ov.get("prefix", pre), ov.get("suffix", suf)
-                it["own"] = (it["caption"], version, check.inspect(
-                    it["caption"], find, placeholders.fill(suf, path, trig),
-                    placeholders.fill(pre, path, trig),
-                    [placeholders.fill(w, path, trig) for w in required], find_banned, limit, trig))
-                looked += 1
-        self._look_from = 0
-        return True
+
+        def look(it):
+            path = it["path"]  # the prefix, suffix and required words can differ per image
+            trig, pre, suf = trigger, prefix, suffix
+            if folders:  # its folder's own prefix, suffix and trigger word
+                ov = folder_settings.for_image(path, folders, seen)
+                if ov:
+                    trig, pre, suf = ov.get("trigger", trig), ov.get("prefix", pre), ov.get("suffix", suf)
+            it["own"] = (it["caption"], version, check.inspect(
+                it["caption"], find, placeholders.fill(suf, path, trig),
+                placeholders.fill(pre, path, trig),
+                [placeholders.fill(w, path, trig) for w in required], find_banned, limit, trig))
+        return look
 
     def recheck(self, full=True):
         """Run the caption check over the list and mark what it finds (see check.py). full=False is
@@ -871,19 +964,21 @@ class ImageModel(QAbstractListModel):
             return
         skip = self._review_opts[1]
         found = check.review([it["own"][2] for it in self.items], skip)
-        changed, review, failed = [], 0, 0
+        changed, review, failed, counts = [], 0, 0, Counter()
         for row, (it, issues) in enumerate(zip(self.items, found)):
             if it.get("cut_off") and "cut" not in skip and it["caption"].strip():
                 issues = (("cut", CUT_OFF_NOTE),) + tuple(i for i in issues if i[0] != "cut")
-            if issues and it.get("ok") == it["caption"]:
-                issues = ()
+            if issues and "ok" in it:  # only what was showing when it was marked; anything else is news
+                issues = tuple(i for i in issues if i[0] not in it["ok_codes"])
             if issues != it.get("issues", ()):
                 it["issues"] = issues
                 changed.append(row)
+            if issues:
+                counts.update({c for c, _ in issues})
             review += bool(issues) or it["status"] == ERROR
             failed += it["status"] == ERROR
-        for lo, hi in _runs(changed):
-            self.dataChanged.emit(self.index(lo), self.index(hi), [ReviewRole, Qt.ToolTipRole])
+        self.problems = {c: counts[c] for c in check.CODES if counts[c]}
+        self._tell(changed, [ReviewRole, Qt.ToolTipRole])
         if changed or review != self.review or failed != self.failed:  # a flagged image that fails is in review already
             self.review, self.failed = review, failed
             self.stats_changed.emit()
@@ -911,11 +1006,200 @@ class ImageModel(QAbstractListModel):
             self.items[row]["cut_off"] = True
             self._stale()
 
+    # -- marks: captions the user looked at and found fine
+    def checked(self, row):
+        """True when the user marked the caption of `row`, as it is now, as checked."""
+        return "ok" in self.items[row]
+
+    def checked_count(self):
+        return self._checked
+
     def mark_checked(self, rows):
-        """The user looked at these captions and they are fine: no longer for review, until they change."""
+        """The user looked at these captions and they are fine, until they change: the problems they have now are no
+        longer for review, another one that comes up later is. Images without a caption, and those with typed text
+        that isn't saved, are left out. Returns how many were marked."""
+        rows = [r for r in sorted(set(rows)) if self.items[r]["caption"].strip()
+                and self.items[r].get("unsaved") is None]
+        if not rows:
+            return 0
+        self._let_store_finish(len(rows))
+        look = self._looker()
+        for row in rows:  # typed a moment ago, say: the check may not have come to it yet
+            if self._unseen(self.items[row]):
+                look(self.items[row])
+        self.recheck(full=False)
+        skip, todo = self._review_opts[1], []
         for row in rows:
-            self.items[row]["ok"] = self.items[row]["caption"]
-        self.recheck()
+            it = self.items[row]
+            codes = {c for c, _ in it["own"][2][0] if c not in skip}
+            codes.update(c for c, _ in it.get("issues", ()) if c in check.SET_CODES)
+            if it.get("cut_off") and "cut" not in skip:
+                codes.add("cut")
+            codes = frozenset(codes.union(it.get("ok_codes", ())))  # marked before: what it hid stays hidden
+            self._checked += "ok" not in it
+            it["mark"] = marks.fingerprint(it["caption"]), codes
+            it["ok"], it["ok_codes"] = it["caption"], codes
+            todo.append((it["path"], it["caption"], codes))
+        self._marks_shown(rows)
+        # last: two busy threads slow each other down
+        self._use_store(len(todo), _mark_job, functools.partial(self._store_marks.set_many, todo))
+        return len(rows)
+
+    def unmark_checked(self, rows):
+        """Take the mark off these images; what the check finds shows again. Returns how many captions had one."""
+        rows = [r for r in sorted(set(rows)) if self.items[r].get("mark", True)]  # (True: not read yet)
+        if not rows:
+            return 0
+        self._let_store_finish(len(rows))
+        changed = [r for r in rows if "ok" in self.items[r]]
+        for row in rows:
+            self.items[row]["mark"] = None
+            self._fit_mark(self.items[row])
+        paths = [self.items[r]["path"] for r in rows]
+        if changed:
+            self._marks_shown(changed)
+            self.recheck(full=False)
+        self._use_store(len(paths), _mark_job, functools.partial(self._store_marks.remove_many, paths))
+        return len(changed)
+
+    def _fit_mark(self, it):
+        """After the caption or the mark of `it` changed: "ok" is there only while the mark is for this caption."""
+        self._checked -= "ok" in it
+        it.pop("ok", None)
+        it.pop("ok_codes", None)
+        mark = it.get("mark")
+        if mark and it["caption"].strip() and marks.fingerprint(it["caption"]) == mark[0]:
+            it["ok"], it["ok_codes"] = it["caption"], mark[1]
+            self._checked += 1
+
+    def _marks_shown(self, rows):
+        """The marks of `rows` changed: take the problems they hide off the cards, and tell the views."""
+        counts = Counter(self.problems)
+        for row in rows:
+            it = self.items[row]
+            issues, hide = it.get("issues", ()), it.get("ok_codes")
+            if issues and hide:
+                left = tuple(i for i in issues if i[0] not in hide)
+                counts.subtract({c for c, _ in issues} - {c for c, _ in left})
+                if not left and it["status"] != ERROR:
+                    self.review -= 1
+                it["issues"] = left
+        self.problems = {c: counts[c] for c in check.CODES if counts[c] > 0}
+        self._tell(rows, [CheckedRole, ReviewRole, Qt.ToolTipRole])
+        self.stats_changed.emit()
+
+    def _use_store(self, many, job, *args):
+        """Run job(store, signals, *args) on the marks thread, in the order asked. For a few images it is done here at
+        once, which takes a few milliseconds; not while the thread is at work or another window has the file, and
+        never again once that was slow (a slow disk)."""
+        if not self._marks_open:
+            return
+        if (many <= MARKS_DIRECT and not self._marks_slow and not self._store_marks.busy
+                and (self._marks_last is None or self._marks_last.done())):
+            start = time.perf_counter()
+            job(self._store_marks, self._mark_sig, *args)
+            self._marks_slow = time.perf_counter() - start > MARKS_SLOW
+        else:
+            self._marks_last = self._marks_thread.submit(job, self._store_marks, self._mark_sig, *args)
+
+    def _let_store_finish(self, many):
+        """Before work on thousands of images: a moment for marks still being written. Qt asks Python about every image
+        then, and with the thread busy at the same time that took ten times as long (5 s for 20,000)."""
+        if many > MARKS_DIRECT and self._marks_last is not None:
+            wait([self._marks_last], timeout=1)
+
+    def _read_marks(self, asked, tries=MARKS_TRIES):
+        if asked:
+            self._use_store(len(asked), _read_marks, asked, tries)
+
+    def _marks_loaded(self, asked, found, left):
+        """The marks of images added a moment ago. Meanwhile an image may be gone, have another caption, or have been
+        marked by the user, whose mark is the newer one."""
+        rows = []
+        for path, caption in asked:
+            row = self.index_of.get(path)
+            if row is None:
+                continue
+            it = self.items[row]
+            if "mark" in it or (left >= 0 and path not in found):
+                continue
+            mark, fits = found.get(path, (None, False))
+            it["mark"] = mark
+            if mark and it["caption"] != caption:
+                self._fit_mark(it)
+            elif fits:
+                it["ok"], it["ok_codes"] = it["caption"], mark[1]
+                self._checked += 1
+            if "ok" in it:
+                rows.append(row)
+        if rows:
+            self._marks_shown(rows)
+        if left > 0:
+            self._marks_again.append(([a for a in asked if a[0] not in found], left))
+            self._marks_busy()
+        elif left == 0:
+            self.marks_problem.emit("The saved review marks could not be read: another window keeps their file busy. "
+                                    "Add the images again to see which captions were checked.")
+        elif not self._marks_pruned:
+            self._marks_pruned = True
+            old = time.time() - marks.KEEP_SECONDS
+            self._use_store(len(asked), _mark_job, functools.partial(self._store_marks.prune_before, old))
+
+    def _marks_busy(self):
+        if self._marks_open and not self._marks_timer.isActive():
+            self._marks_timer.start()
+
+    def _retry_marks(self):
+        again, self._marks_again = self._marks_again, []
+        self._use_store(self._store_marks.pending, _mark_job, self._store_marks.flush)
+        for asked, tries in again:
+            self._read_marks(asked, tries)
+
+    def close_marks(self):
+        """The window closes: write the marks that are still waiting. True when that was done in time. Marks set
+        after this last until the app ends."""
+        if not self._marks_open:
+            return True
+        self._marks_open = False
+        self._marks_timer.stop()
+        if self._marks_last is None:  # the thread was never needed
+            _close_marks(self._store_marks)
+        else:
+            done = self._marks_thread.submit(_close_marks, self._store_marks)
+            self._marks_thread.shutdown(wait=False)
+            try:
+                done.result(MARKS_CLOSE)
+            except NotYet:  # Python waits for the thread before it ends
+                return False
+        return not self._store_marks.pending or self._store_marks.memory_only
+
+    # -- order of the grid
+    def rank(self, order, reverse=False):
+        """Give every image its place in `order` as things are now. Places stay as they are until the next call, and
+        images added later get the ones after all others. `reverse` is for LENGTH: longest first."""
+        items = self.items
+        self._let_store_finish(len(items))
+        if order == PROBLEM:
+            self.recheck()  # the check trails captions by a moment
+            place = {c: i for i, c in enumerate(check.CODES)}
+            last = len(place)
+
+            def key(it):
+                return -1 if it["status"] == ERROR else min((place[c] for c, _ in it.get("issues", ())), default=last)
+        elif order == NAME:
+            def key(it):
+                return sort_key(it["path"])
+        elif order == LENGTH:
+            def key(it):
+                return len(it["caption"].strip())
+        elif order == ADDED:
+            key = None
+        else:
+            raise ValueError(f"unknown order: {order}")
+        ordered = sorted(items, key=key, reverse=reverse and order == LENGTH) if key else items  # equal ones: as added
+        for n, it in enumerate(ordered):
+            it["rank"] = n
+        self._next_rank = len(items)
 
     def set_statuses(self, rows, status, only=None):
         """set_status for many rows, with one change signal per run of rows instead of one per row
@@ -927,10 +1211,18 @@ class ImageModel(QAbstractListModel):
             if it["status"] != status and (only is None or it["status"] in only):
                 it["status"] = status
                 changed.append(row)
-        for lo, hi in _runs(changed):
-            self.dataChanged.emit(self.index(lo), self.index(hi), [StatusRole])
+        self._tell(changed, [StatusRole])
         if changed:
             self._stale()
+
+    def _tell(self, rows, roles):
+        """Signal a change to many rows: one signal per run of neighbours, or a single one over all of them when they
+        are scattered. In a sorted grid each signal takes Qt half a millisecond, however few rows it is about."""
+        runs = list(_runs(rows))
+        if len(runs) > MANY_RUNS:
+            runs = [(runs[0][0], runs[-1][1])]
+        for lo, hi in runs:
+            self.dataChanged.emit(self.index(lo), self.index(hi), roles)
 
     def _changed(self, row):
         i = self.index(row)
@@ -944,6 +1236,8 @@ class FilterProxy(QSortFilterProxyModel):
     def __init__(self):
         super().__init__()
         self.mode, self.text = "all", ""
+        self.reason = ""  # in mode "review": a check code, to show only the images with that problem
+        self.order, self.reverse = ADDED, False
         self.term, self.term_mode, self._term_match = "", terms.TAGS, None  # a tag or word the caption must have
         # images whose caption box is open: kept in the grid even when the filter would drop them now
         # (a recheck after another caption changed), because Qt throws a hidden row's editor away
@@ -971,11 +1265,52 @@ class FilterProxy(QSortFilterProxyModel):
         except RuntimeError:  # the window was closed meanwhile
             pass
 
-    def set_filter(self, mode=None, text=None):
+    # -- order
+    def apply_order(self, order, reverse=False):
+        """Sort the grid (see ORDERS), once: cards don't move when captions change afterwards, and images added later
+        go to the end. The same order again sorts anew. The rows of the model never change."""
+        self.sourceModel().rank(order, reverse)
+        self.order, self.reverse = order, bool(reverse and order == LENGTH)
+        if order == ADDED:
+            self.sort(-1)
+        elif self.sortColumn() == 0:  # sort(0) does nothing then, whatever the new ranks are; this does sort
+            self.setDynamicSortFilter(False)
+            self.setDynamicSortFilter(True)
+        else:
+            self.sort(0)
+
+    def sort_again(self):
+        self.apply_order(self.order, self.reverse)
+
+    def setSourceModel(self, model):
+        self._src = model
+        super().setSourceModel(model)
+
+    def lessThan(self, left, right):  # 250,000 times to sort 20,000 images, so no more than this
+        items = self._src.items
+        return items[left.row()]["rank"] < items[right.row()]["rank"]
+
+    def shown_rows(self):
+        """The model's rows of all images shown, in the order the grid shows them."""
+        return [self.mapToSource(self.index(i, 0)).row() for i in range(self.rowCount())]
+
+    def in_shown_order(self, rows):
+        """`rows` of the model as the grid shows them; those not shown come last, in the model's order."""
+        n = self.rowCount()
+        model = self.sourceModel()
+
+        def place(row):
+            i = self.mapFromSource(model.index(row))
+            return (i.row() if i.isValid() else n), row
+        return sorted(rows, key=place)
+
+    def set_filter(self, mode=None, text=None, reason=None):
         if mode is not None:
             self.mode = mode
         if text is not None:
             self.text = text.lower()
+        if reason is not None:
+            self.reason = reason
         self.invalidateFilter()
 
     def set_term(self, term, mode=terms.TAGS):
@@ -997,8 +1332,14 @@ class FilterProxy(QSortFilterProxyModel):
             return False
         if self.mode == "failed" and it["status"] != ERROR:
             return False
-        if self.mode == "review" and not (it.get("issues") or it["status"] == ERROR):
+        if self.mode == "unchecked" and (not has or "ok" in it):
             return False
+        if self.mode == "review":
+            if self.reason:
+                if not any(c == self.reason for c, _ in it.get("issues", ())):
+                    return False
+            elif not (it.get("issues") or it["status"] == ERROR):
+                return False
         if self.text and self.text not in it["caption"].lower() and self.text not in os.path.basename(it["path"]).lower():
             return False
         return True

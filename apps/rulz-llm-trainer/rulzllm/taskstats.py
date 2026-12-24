@@ -44,6 +44,7 @@ class TrainingTasks:
     untagged: int = 0                    # training samples (or rows) without a task id: they cannot be checked
     reason: str = ""                     # why source is unknown
     doubt: str = ""                      # why an id that is not listed may still have been trained on
+    earlier_untagged: bool = False       # start.run: an earlier run trained rows without a task id
 
     @property
     def known(self) -> bool:
@@ -104,7 +105,8 @@ def _run_fingerprint(job: Path) -> str | None:
 
 def _signature(job: Path, fingerprint: str | None) -> tuple:
     stamps = []
-    for p in [job / "config.yaml", *sorted((job / "data_cache").glob("*.json"))]:
+    for p in [job / "config.yaml", job / "start" / "start.json", job / "start" / "history.json",
+              *sorted((job / "data_cache").glob("*.json"))]:
         try:
             stamps.append((p.name, p.stat().st_mtime_ns))
         except OSError:
@@ -184,9 +186,43 @@ def _from_sources(job: Path, *, skip_re: bool = False) -> TrainingTasks:
     return TrainingTasks("sources", frozenset(train), untagged=untagged, doubt=doubt)
 
 
+def _earlier(job: Path) -> TrainingTasks:
+    """What the runs before this one trained and held out, for a run that continues from an earlier one (start.run):
+    its data need not hold their tasks any more. Nothing for any other run."""
+    import yaml
+
+    from . import starting
+
+    try:
+        cfg = yaml.safe_load((job / "config.yaml").read_text(encoding="utf-8-sig"))
+        continues = bool((cfg.get("start") or {}).get("run"))
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):  # (then its folder says it)
+        continues = (job / starting.FOLDER / starting.INFO).is_file()
+    if not continues:
+        return TrainingTasks("cache")
+    doubt = "the run continues from an earlier one whose training data is not known"
+    try:
+        h = starting.read(job).history
+    except starting.StartRefused:
+        return TrainingTasks("cache", doubt=doubt)
+    return TrainingTasks("cache", *(frozenset(map(str, h.sides[s]["task"])) for s in ("trained", "held_out")),
+                         doubt=doubt if h.unknown else "", earlier_untagged=any(r.get("no_task") for r in h.runs))
+
+
 def _find(job: Path, fingerprint: str | None) -> TrainingTasks:
     if not job.is_dir():
         raise _Unknown("the run folder is gone", keep=False)
+    own, before = _own(job, fingerprint), _earlier(job)
+    train = own.train | before.train
+    held = (own.held_out | before.held_out) - train
+    if not (train or held):
+        raise _Unknown("the training data carries no task ids")
+    return replace(own, train=train, held_out=held, doubt=own.doubt or before.doubt,
+                   earlier_untagged=before.earlier_untagged)
+
+
+def _own(job: Path, fingerprint: str | None) -> TrainingTasks:
+    """The tasks in the run's own data (without a single id when its rows name none)."""
     cached = _from_cache(job, fingerprint) if fingerprint else None
     if cached is not None and (cached[0].train or cached[0].held_out):
         found, partial = cached
@@ -198,15 +234,13 @@ def _find(job: Path, fingerprint: str | None) -> TrainingTasks:
             return replace(found, doubt=f"part of the training data carries no task ids and {e}")
         return replace(found, train=found.train | (more.train - found.held_out), doubt=more.doubt)
     # No matching cache, or one without a single id (auto-detection can miss them): the data files may still say
-    read = _from_sources(job)
-    if not read.train:
-        raise _Unknown("the training data carries no task ids")
-    return read
+    return _from_sources(job)
 
 
 def training_tasks(job_dir: str | Path) -> TrainingTasks:
     """The task ids the run in `job_dir` trained on and held out: from its data cache, else (approximate) from its
-    data files, else unknown with a reason. Never raises and writes nothing. Kept per run, and only one caller at a
+    data files, else unknown with a reason. Of a run that continues from an earlier one, with those of all runs before
+    it: a task any of them trained is trained. Never raises and writes nothing. Kept per run, and only one caller at a
     time reads a run's data; it can take minutes, so call it off the UI's event loop."""
     try:
         job = Path(job_dir)
@@ -367,6 +401,9 @@ def note_lines(result: dict) -> list[str]:
     if training.known and training.untagged:
         what = "rows of the data files" if training.approximate else "training samples"
         out.append(f"{training.untagged} {what} carry no task id and could not be checked.")
+    if training.known and training.earlier_untagged:
+        out.append("An earlier run this one continues from also trained rows without a task id, which could not be "
+                   "checked.")
     m = result.get("compared", 1)
     if stricter := stricter_line(m):
         out.append(stricter)

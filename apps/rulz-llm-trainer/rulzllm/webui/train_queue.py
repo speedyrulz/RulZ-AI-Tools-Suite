@@ -28,6 +28,7 @@ changes the queue through run.io_bound; `peek`, `reserved_names` and `QueueRunne
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import logging
@@ -43,7 +44,7 @@ from typing import Any
 
 from rulzllm import config as rcfg
 
-from .. import keepawake
+from .. import keep, keepawake, starting
 from ..runlock import HELD_ERRNOS, is_held
 from . import jobs as jobs_mod
 from . import runconfig, settings
@@ -308,21 +309,36 @@ class TrainQueue:
     # ---- the pages
     def add(self, raw: dict, name: str, output_root: str | Path, cwd: str | Path | None = None) -> dict:
         """Put a run at the end of the queue; returns its entry. `raw` is runconfig.build(...).raw, `cwd` the folder
-        relative data paths belong to (JobManager.cwd). Hashes the data files first, which can take minutes."""
+        relative data paths belong to (JobManager.cwd). Hashes the data files first, which can take minutes.
+
+        A run that continues from an earlier one (start.run) starts from the checkpoint that is chosen now, which gets
+        an ordinary pin, so it stays until the user unpins it. The answer then has `pinned` {run, step} when it had
+        none before (not stored)."""
         config = json.loads(json.dumps(raw))
         try:
             cfg = rcfg.from_dict(config)
         except rcfg.ConfigError as e:
             raise QueueError(f"The settings are not accepted: {e}") from e
         self._refuse_name(self._load_or_empty(), output_root, name)
-        entry = {"id": uuid.uuid4().hex[:10], "name": name, "output_root": str(output_root), "added": time.time(),
-                 "config": config, "files": files_of(cfg, cwd), "state": "waiting", "held": None, "anyway": False,
-                 "started": None}
-        with self._edit() as data:
-            self._refuse_name(data, output_root, name)
-            entry["added"] = time.time()
-            data["entries"].append(entry)
-        return json.loads(json.dumps(entry))
+        if cfg.start.run:
+            cfg = _fix_start(config, Path(output_root) / name, cwd)
+        # pinned before the hashing, which can take minutes: the earlier run may still be training and deleting
+        pinned = _pin_start(cfg) if cfg.start.run else None
+        try:
+            entry = {"id": uuid.uuid4().hex[:10], "name": name, "output_root": str(output_root), "added": time.time(),
+                     "config": config, "files": files_of(cfg, cwd), "state": "waiting", "held": None, "anyway": False,
+                     "started": None}
+            with self._edit() as data:
+                self._refuse_name(data, output_root, name)
+                entry["added"] = time.time()
+                data["entries"].append(entry)
+        except BaseException:
+            if pinned:  # nothing was queued: not left behind
+                with contextlib.suppress(keep.PinError):
+                    keep.set_pin(Path(cfg.start.run), cfg.start.step, False)
+            raise
+        out = json.loads(json.dumps(entry))
+        return {**out, "pinned": pinned} if pinned else out
 
     def _load_or_empty(self) -> dict:
         try:
@@ -388,6 +404,9 @@ class TrainQueue:
             raise QueueError(f"The settings are not accepted: {e}") from e
         with self._edit() as data:
             e = self._find(data, id, "held", "waiting")
+            # the checkpoint a continued run starts from is the one chosen when it was queued, never a changed one
+            if chosen := _start_files(e["files"]):
+                files = [f for f in files if f["role"] != "start"] + chosen
             e["files"], e["state"], e["held"] = files, "waiting", None
 
     def rename(self, id: str, name: str) -> None:
@@ -541,12 +560,62 @@ class TrainQueue:
 
 
 # ----------------------------------------------------------------------------------------------------------------
+# A queued run that continues from an earlier one
+# ----------------------------------------------------------------------------------------------------------------
+
+def _fix_start(config: dict, folder: Path, cwd: str | Path | None):
+    """Fix in `config` what a continued run starts from, now that it is queued: the earlier run's folder as an absolute
+    path (as the trainer reads it) and the number of the checkpoint. Returns the RunConfig; QueueError when it cannot
+    continue from there."""
+    section = config["start"]
+    parent = Path(section["run"])
+    if not parent.is_absolute() and cwd is not None:
+        parent = Path(cwd) / parent
+    section["run"] = str(parent)
+    cfg = rcfg.from_dict(config)
+    if why := starting.problem(cfg, folder):
+        raise QueueError(runconfig.plain_start(why))
+    try:
+        section["step"] = starting.pick(parent, cfg.start.step)
+    except starting.StartRefused as e:
+        raise QueueError(str(e)) from None
+    return rcfg.from_dict(config)
+
+
+def _pin_start(cfg) -> dict | None:
+    """Pin the checkpoint a queued run starts from; {run, step} when it was not pinned before. The pin stays: it is the
+    user's to remove."""
+    parent, step = Path(cfg.start.run), cfg.start.step
+    try:
+        was = step in keep.read_pins(parent)
+        keep.set_pin(parent, step, True)
+    except keep.PinError as e:
+        raise QueueError(f"Step {step} of {parent.name} could not be pinned, so the run was not queued: {e}.") from e
+    return None if was else {"run": parent.name, "step": step}
+
+
+def _start_problem(cfg, folder: Path) -> str | None:
+    """Why a queued run cannot continue from its checkpoint any more, or None."""
+    if not cfg.start.run:
+        return None
+    parent, step = Path(cfg.start.run), cfg.start.step
+    if step is not None and step not in starting.complete_steps(parent):
+        return f"Step {step} of {parent.name} is not there any more."
+    why = starting.problem(cfg, folder)
+    return runconfig.plain_start(why) if why else None
+
+
+def _start_files(files: list[dict]) -> list[dict]:
+    return [f for f in files if f.get("role") == "start"]
+
+
+# ----------------------------------------------------------------------------------------------------------------
 # The data files of a queued run
 # ----------------------------------------------------------------------------------------------------------------
 
 def _configured(cfg, cwd: str | Path | None) -> list[tuple[str, str, Path]]:
-    """(role, configured kind, path) of every file or folder of data the trainer reads. A relative path belongs to the
-    trainer's working folder."""
+    """(role, configured kind, path) of every file or folder of data the trainer reads, and the LoRA a continued run
+    starts from (role "start"). A relative path belongs to the trainer's working folder."""
     def at(path: str) -> Path:
         p = Path(path)
         return p if p.is_absolute() or cwd is None else Path(cwd) / p
@@ -554,7 +623,10 @@ def _configured(cfg, cwd: str | Path | None) -> list[tuple[str, str, Path]]:
     out = [("data", s.kind, at(s.path)) for s in cfg.data.sources]
     if str(cfg.eval.probes or "").strip():
         out.append(("probes", "", at(cfg.eval.probes)))
-    return out + [("pairs", "", at(p)) for p in cfg.eval.pairs]
+    out += [("pairs", "", at(p)) for p in cfg.eval.pairs]
+    if cfg.start.run and cfg.start.step is not None:
+        out.append(("start", "", at(cfg.start.run) / "checkpoints" / f"step-{cfg.start.step}" / "lora.safetensors"))
+    return out
 
 
 def _stamps(role: str, kind: str, path: Path) -> list[list]:
@@ -1095,11 +1167,17 @@ class QueueRunner:
             return self._hold(entry, "config", f"The settings are not accepted: {e}")
         if job_taken(folder.parent, folder.name):
             return self._hold(entry, "name_taken", f"The folder {name} already holds a run.")
+        if why := _start_problem(cfg, folder):
+            return self._hold(entry, "start", why)
         try:
             if not self._files_checked(entry):
                 self._show(waiting_for=f"Checking the data files of {name}.")
                 now = files_of(cfg, self.st.jobs.cwd)
                 if not same_files(entry["files"], now):
+                    if not same_files(_start_files(entry["files"]), _start_files(now)):
+                        parent = Path(cfg.start.run).name
+                        return self._hold(entry, "start",
+                                          f"Step {cfg.start.step} of {parent} changed since you queued this run.")
                     names = changed_names(entry["files"], now)
                     return self._hold(entry, "files_changed", "A data file changed since you queued this run: "
                                       + ", ".join(names[:3]) + (", ..." if len(names) > 3 else "") + ".")

@@ -10,7 +10,7 @@ from PySide6.QtCore import (QCoreApplication, QDateTime, QEvent, QItemSelection,
                             Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
-                               QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
@@ -24,13 +24,13 @@ from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
-from .prompt_dialogs import PreviewDialog, RecaptionDialog
+from .prompt_dialogs import SET_LABELS, PreviewDialog, PromptCombo, RecaptionDialog, SaveAsDialog
 from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
-from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, WriteFailed, caption_clashes,
-                    _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
+from .model import (ADDED, BUSY, ERROR, IDLE, LENGTH, NAME, PROBLEM, QUEUED, FilterProxy, ImageModel, PathRole,
+                    WriteFailed, caption_clashes, _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
                     write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
@@ -50,7 +50,9 @@ PROGRESS_FROM = 500   # more captions than this written at once get a progress d
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
-           ("review", "Needs review"), ("failed", "Failed")]
+           ("review", "Needs review"), ("failed", "Failed"), ("unchecked", "Not checked")]
+SORTS = [("As added", ADDED, False), ("Folder and name", NAME, False), ("Caption length", LENGTH, False),
+         ("Caption length, longest first", LENGTH, True), ("Problem", PROBLEM, False)]
 REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
               "image is changed, what is right stays in the same words, names and style words included. Good for "
               "captions that name things the model can't tell apart by itself. An image with no caption yet is "
@@ -89,7 +91,10 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
+        self._set_undo = None  # ({key: value before}, {key: value the pick gave}) of the settings a prompt replaced
+        self._set_live = ""  # the prompt whose remembered settings were picked or saved last
         self.model = ImageModel()
+        self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
         self.proxy = FilterProxy()
         self.proxy.setSourceModel(self.model)
         self.servers = ServerManager()
@@ -234,7 +239,8 @@ class MainWindow(QMainWindow):
         self.a_replace = self._act("Find and Replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
         self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
-        self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
+        self.a_checked = self._act("Mark as checked", self.mark_checked, "Ctrl+M")
+        self.a_unchecked = self._act("Remove checked mark", self.unmark_checked, "Ctrl+Shift+M")
         self.a_send = self._act("Send folder to RulZ AI Trainer…", self.send_folder_to_trainer)
         self.a_exit = self._act("Exit", self.close)
         self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
@@ -255,6 +261,23 @@ class MainWindow(QMainWindow):
         self.filter_box = QComboBox()
         self.filter_box.addItems([label for _, label in FILTERS])
         self.filter_box.currentIndexChanged.connect(self._filter_changed)
+        # under Needs review: one problem only (filled by _update_reasons, hidden otherwise)
+        self.reason_box = QComboBox()
+        self.reason_box.setAccessibleName("Problem to show")
+        self.reason_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.reason_box)
+        self.reason_box.currentIndexChanged.connect(self._reason_changed)
+        self._reasons = None  # the entries the box holds
+        self.sort_box = QComboBox()
+        self.sort_box.addItems([label for label, _, _ in SORTS])
+        self.sort_box.setAccessibleName("Sort by")
+        self.sort_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.sort_box)
+        self.sort_box.currentIndexChanged.connect(self._sort_changed)
+        self.sort_again_btn = QPushButton("Sort again")
+        self.sort_again_btn.setToolTip("Cards stay where they are when captions change. This sorts them as they are now.")
+        self.sort_again_btn.setAutoDefault(False)
+        self.sort_again_btn.clicked.connect(lambda _=False: self._sort_changed(self.sort_box.currentIndex()))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search captions / names")
         self.search.setClearButtonEnabled(True)
@@ -290,9 +313,16 @@ class MainWindow(QMainWindow):
         """The prompt, the output fields and the prompt buttons (a dock in the old look, a card in the new)."""
         w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
-        self.prompt_combo = QComboBox()
+        self.prompt_combo = PromptCombo()
+        self.prompt_combo.view().setTextElideMode(Qt.ElideMiddle)  # a long name keeps its " + settings"
         guard_combo(self.prompt_combo)  # another entry replaces the prompt being typed
+        # a long name must not push the panel wider
+        self.prompt_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.prompt_combo.setMinimumContentsLength(16)
+        self.prompt_combo.setAccessibleName("Saved prompts")
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
+        # activated is the user's own pick only (mouse or keys): nothing the app selects changes a setting
+        self.prompt_combo.activated.connect(self._prompt_picked)
         self._sections = []  # (label, the old look's text, the new look's)
         v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
         v.addWidget(self.prompt_combo)
@@ -321,15 +351,20 @@ class MainWindow(QMainWindow):
                 b.setObjectName("primary")
             row.addWidget(b)
             self.prompt_button[text] = b
-        # the new look keeps Save as and Delete in a menu behind this button
+        # the menu behind this button: in the new look Save as and Delete too
         self.prompt_more = QPushButton("…")
         self.prompt_more.setToolTip("More prompt actions")
         self.prompt_more.setAccessibleName("More prompt actions")
         more = QMenu(self.prompt_more)
-        more.addAction("Save as…", self.save_prompt_as)
-        more.addAction("Delete", self.delete_prompt)
+        more.setToolTipsVisible(True)
+        self.prompt_menu_new = [more.addAction("Save as…", self.save_prompt_as),
+                                more.addAction("Delete", self.delete_prompt), more.addSeparator()]
+        self.prompt_menu_builtins = more.addAction("Add built-in prompts", self.add_builtin_prompts)
+        self.prompt_menu_put_back = more.addAction("Put back the settings from before", self.put_back_settings)
+        self.prompt_menu_put_back.setToolTip("The settings as they were before picking a prompt changed them")
+        self.prompt_menu_put_back.setVisible(False)
+        more.aboutToShow.connect(self._update_prompt_menu)
         self.prompt_more.setMenu(more)
-        self.prompt_more.setVisible(False)
         row.addWidget(self.prompt_more)
         v.addLayout(row)
         v.addWidget(self._section("OUTPUT", "Output"))
@@ -368,9 +403,10 @@ class MainWindow(QMainWindow):
         self.prompt_button["Save"].setObjectName("" if new else "primary")  # the new look's one primary is Caption all
         self.prompt_button["Save As…"].setVisible(not new)
         self.prompt_button["Delete"].setVisible(not new)
-        self.prompt_more.setVisible(new)
+        for a in self.prompt_menu_new:
+            a.setVisible(new)
         self.prompt_more.setObjectName("more" if new else "")
-        self.prompt_more.setText("" if new else "…")
+        self.prompt_more.setText("" if new else "More")
         if new:
             from .ui.new import style
             side = style.size("icon-md")
@@ -397,6 +433,7 @@ class MainWindow(QMainWindow):
         self.frame.build()
         self.prompt_look(new)
         self.grid.card.set_look(new)
+        self._show_view_controls()
         self._update_stats()
         self._update_review()
         if self._eta_timer.isActive():  # the new status bar starts empty
@@ -450,49 +487,182 @@ class MainWindow(QMainWindow):
         self.frame.show_log()
 
     # ------------------------------------------------------------------ prompts
-    def _reload_prompt_combo(self, select=None):
+    def _reload_prompt_combo(self, select=None, texts=True):
+        """Fill the box again and select `select` (else the first). The name is each entry's data: the shown text
+        may say more. ``texts`` False keeps what is in the two prompt boxes."""
         self.prompt_combo.blockSignals(True)
         self.prompt_combo.clear()
-        self.prompt_combo.addItems([p["name"] for p in self.prompts])
-        i = max(0, self.prompt_combo.findText(select or ""))
+        for p in self.prompts:
+            self.prompt_combo.addItem(p["name"] + (" + settings" if p.get("settings") else ""), p["name"])
+            self.prompt_combo.setItemData(self.prompt_combo.count() - 1, self._set_tip(p), Qt.ToolTipRole)
+        i = max(0, self.prompt_combo.findData(select or ""))
         self.prompt_combo.setCurrentIndex(i)
         self.prompt_combo.blockSignals(False)
-        self._prompt_selected(i)
+        if texts:
+            self._prompt_selected(i)
+        else:
+            self.prompt_combo.setToolTip(self.prompt_combo.itemData(i, Qt.ToolTipRole) or "")
+
+    @staticmethod
+    def _set_tip(prompt):
+        keys = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in prompt.get("settings", {})]
+        return f"Has remembered settings. Picking it sets: {', '.join(keys)}." if keys else ""
+
+    def prompt_name(self):
+        """The name of the selected saved prompt ("" for none), without what the box shows after it."""
+        return self.prompt_combo.currentData() or ""
 
     def _prompt_selected(self, i):
         if 0 <= i < len(self.prompts):
             self.sys_edit.setPlainText(self.prompts[i]["system"])
             self.user_edit.setPlainText(self.prompts[i]["user"])
+            self.prompt_combo.setToolTip(self._set_tip(self.prompts[i]))
+
+    def _prompt_picked(self, i):
+        """The user picked an entry: a prompt with remembered settings sets them and says what changed."""
+        if not 0 <= i < len(self.prompts):
+            return
+        wanted = self.prompts[i].get("settings") or {}
+        self._set_live = self.prompts[i]["name"] if wanted else ""
+        self.current_settings()
+        changed = {k: v for k, v in wanted.items() if self.s[k] != v}
+        if not changed:
+            self.frame.show_settings(wanted)
+            return
+        # The way back holds the user's own values: a value an earlier pick put there, untouched since, keeps the
+        # one from before that pick (the arrow keys go through several prompts).
+        before, after = self._set_undo or ({}, {})
+        before = {k: v for k, v in before.items() if self.s[k] == after[k]}
+        after = {k: after[k] for k in before}
+        for k, v in changed.items():
+            before.setdefault(k, self.s[k])
+            after[k] = v
+        for k in [k for k in before if before[k] == after[k]]:
+            del before[k], after[k]
+        self._set_undo = (before, after) if before else None
+        self.prompt_menu_put_back.setVisible(bool(before))
+        self._change_settings(changed, f"Prompt '{self.prompts[i]['name']}'")
+        self.frame.show_settings(wanted)  # an edit not applied yet, of a value the prompt has just as it was, too
+
+    def _change_settings(self, values, lead):
+        """Set, save and show some settings at once, and say which changed. A job that runs keeps its own copy."""
+        parts = []
+        for k in config.SET_KEYS:
+            if k not in values:
+                continue
+            old, new, label = self.s[k], values[k], SET_LABELS[k]
+            label = label[0].lower() + label[1:]
+            if k in ("prefix", "suffix", "required_words"):
+                label = label.replace("caption ", "")
+                parts.append(f"{label} {'set' if new else 'cleared'}")
+            elif k == "single_line":
+                parts.append(f"one line {'on' if new else 'off'}")
+            else:
+                parts.append(f"{label} {old:g} to {new:g}")
+        self.s.update(values)
+        for k, box in (("prefix", self.prefix), ("suffix", self.suffix)):
+            if k in values:
+                box.setText(values[k])
+                box.setCursorPosition(0)
+        self._apply_review_options()
+        self.frame.show_settings(values)
+        self._save_settings()
+        message = f"{lead}: {', '.join(parts)}. Trigger word unchanged."
+        self.statusBar().showMessage(message, 12000)
+        self._log(message)
+
+    def put_back_settings(self):
+        """The prompt menu: the settings as they were before picking a prompt replaced them."""
+        if not self._set_undo:
+            return
+        before, after = self._set_undo
+        self.current_settings()
+        edited = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in before and self.s[k] != after[k]]
+        if edited and QMessageBox.question(
+                self, "Put back the settings", f"Changed since the prompt was picked: {', '.join(edited)}. "
+                "Replace with the settings from before?") != QMessageBox.Yes:
+            return
+        self._set_undo, self._set_live = None, ""
+        self.prompt_menu_put_back.setVisible(False)
+        values = {k: v for k, v in before.items() if self.s[k] != v}
+        if values:
+            self._change_settings(values, "Settings from before put back")
+
+    def _update_prompt_menu(self):
+        missing = config.missing_builtins(self.prompts)
+        self.prompt_menu_builtins.setEnabled(bool(missing))
+        self.prompt_menu_builtins.setToolTip("Adds " + ", ".join(p["name"] for p in missing) if missing
+                                             else "All built-in prompts are in the list")
+
+    def add_builtin_prompts(self):
+        """The prompt menu: the built-in prompts that are not in the list (by name). What is typed stays."""
+        missing = config.missing_builtins(self.prompts)
+        if not missing:
+            return
+        name = self.prompt_name()
+        self.prompts += missing
+        saved = self._save_prompts()
+        self._reload_prompt_combo(name, texts=False)
+        if saved:
+            message = "Added built-in prompts: " + ", ".join(p["name"] for p in missing)
+            self.statusBar().showMessage(message, 6000)
+            self._log(message)
+
+    def _settings_now(self):
+        """The settings a prompt would remember now."""
+        s = self.current_settings()
+        return config.prompt_settings({k: s[k] for k in config.SET_KEYS})
 
     def save_prompt(self):
         i = self.prompt_combo.currentIndex()
         if i < 0:
             return self.save_prompt_as()
-        self.prompts[i]["system"] = self.sys_edit.toPlainText()
-        self.prompts[i]["user"] = self.user_edit.toPlainText().strip()
+        p = self.prompts[i]
+        also, now = bool(p.get("settings")), self._settings_now()
+        # selected but not picked (after a start, say): the settings in use have nothing to do with the prompt's own
+        if also and p["name"] != self._set_live and any(now[k] != v for k, v in p["settings"].items()):
+            answer = QMessageBox.question(
+                self, "Save prompt", f"'{p['name']}' remembers other settings than the ones in use now. Replace them too?"
+                "\n\nNo saves only the prompt's text.", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.No)
+            if answer not in (QMessageBox.Yes, QMessageBox.No):
+                return
+            also = answer == QMessageBox.Yes
+        p["system"] = self.sys_edit.toPlainText()
+        p["user"] = self.user_edit.toPlainText().strip()
+        if also:
+            p["settings"], self._set_live = now, p["name"]
+            self.prompt_combo.setItemData(i, self._set_tip(p), Qt.ToolTipRole)
+            self.prompt_combo.setToolTip(self._set_tip(p))
         if self._save_prompts():
-            self.statusBar().showMessage(f"Saved prompt '{self.prompts[i]['name']}'", 3000)
+            self.statusBar().showMessage(f"Saved prompt '{p['name']}'" + (" and its settings" if also else ""), 3000)
 
     def save_prompt_as(self):
-        name, ok = QInputDialog.getText(self, "Save prompt", "Name:", text=self.prompt_combo.currentText())
-        name = name.strip()
+        current = self.prompt_name()
+        values = self._settings_now()
+        dlg = SaveAsDialog(self.prompts, current, values, self)
+        ok = dlg.exec()
+        name, remember = dlg.choice()
+        dlg.deleteLater()
         if not ok or not name:
             return
         # the prompt that is selected may be saved over, as with Save; another one only after a question
-        i = self.prompt_combo.currentIndex()
-        current = self.prompts[i]["name"] if 0 <= i < len(self.prompts) else None
         if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
                 self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
+        if remember:
+            entry["settings"], self._set_live = values, name
         for i, p in enumerate(self.prompts):
             if p["name"] == name:
                 self.prompts[i] = entry
                 break
         else:
             self.prompts.append(entry)
-        self._save_prompts()
+        saved = self._save_prompts()
         self._reload_prompt_combo(name)
+        if saved:
+            self.statusBar().showMessage(f"Saved prompt '{name}'" + (" and its settings" if remember else ""), 3000)
 
     def delete_prompt(self):
         i = self.prompt_combo.currentIndex()
@@ -902,6 +1072,10 @@ class MainWindow(QMainWindow):
         return sorted({px.mapToSource(px.index(r, 0)).row() for g in self.grid.selectionModel().selection()
                        for r in range(g.top(), g.bottom() + 1)})
 
+    def _selected_as_shown(self):
+        """The selected rows in the order the grid shows them, which Caption Selected and Compare follow."""
+        return self.proxy.in_shown_order(self._selected_rows())
+
     def remove_selected(self):
         # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
         gone = {self.model.items[r]["path"] for r in self._selected_rows()}
@@ -1007,7 +1181,7 @@ class MainWindow(QMainWindow):
         change()
         shown = [i.row() for i in (self.proxy.mapFromSource(self.model.index(r)) for r in rows) if i.isValid()]
         again = QItemSelection()
-        for lo, hi in _runs(shown):
+        for lo, hi in _runs(shown):  # (sorted there: a sorted grid gives them in any order)
             again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
         sm.select(again, QItemSelectionModel.Select)
         # Qt holds the newest select() as one still being made, and the next Shift+click would take its place
@@ -1018,7 +1192,54 @@ class MainWindow(QMainWindow):
         if mode == "review":
             self.model.recheck()  # the check trails captions by a moment: list what is true now
         self._refilter(lambda: self.proxy.set_filter(mode=mode))
+        self._show_view_controls()
         self._update_stats()
+
+    def _reason_changed(self, i):
+        code = self.reason_box.itemData(i) or ""
+        # before the check: it can fill the box anew, which then shows the problem the grid is filtered by
+        self._refilter(lambda: self.proxy.set_filter(reason=code))
+        self.model.recheck()  # as when Needs review is picked: list what is true now
+        self._update_stats()
+
+    def _sort_changed(self, i):
+        """Sort the grid as the Sort box says, once: cards don't move when captions change afterwards."""
+        _, order, reverse = SORTS[i]
+        self._commit_open_editors()  # sorted by the captions as they are on screen
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # about a second for 20,000
+        try:
+            self._refilter(lambda: self.proxy.apply_order(order, reverse))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._show_view_controls()
+        self.grid.scrollToTop()
+
+    def _update_reasons(self):
+        """The problem box: "All problems" and each problem that occurs, with counts. A problem that is gone is no
+        longer picked."""
+        problems = self.model.problems
+        if self.proxy.reason and self.proxy.reason not in problems:
+            self._refilter(lambda: self.proxy.set_filter(reason=""))
+        entries = [("", f"All problems ({self.model.review:,})")]
+        entries += [(c, f"{check.TAGS[c].capitalize()} ({n:,})") for c, n in problems.items()]
+        box = self.reason_box
+        if entries != self._reasons and not box.view().isVisible():  # not under the user's mouse
+            self._reasons = entries
+            box.blockSignals(True)
+            box.clear()
+            for code, text in entries:
+                box.addItem(text, code)
+            box.setCurrentIndex(max(0, box.findData(self.proxy.reason)))
+            box.blockSignals(False)
+        self._show_view_controls()
+
+    def _show_view_controls(self):
+        """The problem box shows under Needs review only, Sort again only when the grid is sorted."""
+        # without a parent (while a frame is taken down) "visible" would open a window of its own
+        if self.reason_box.parent() is not None:
+            self.reason_box.setVisible(self.proxy.mode == "review" and bool(self.model.problems))
+        if self.sort_again_btn.parent() is not None:
+            self.sort_again_btn.setVisible(self.proxy.order != ADDED)
 
     def _apply_search(self):
         self.search_timer.stop()
@@ -1031,13 +1252,15 @@ class MainWindow(QMainWindow):
         self.grid.set_thumb_size(v)
 
     def _update_stats(self):
+        self._update_reasons()  # first: it may change what is shown
         n, c = len(self.model.items), self.model.captioned_count()
         shown = self.proxy.rowCount()
+        checked = f" · {self.model.checked_count():,} of {c:,} checked" if c else ""
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
         clips = self.model.clips
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
-        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
+        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}{checked}"
                            + (f" · showing {shown}" if shown != n else ""))
         if self.frame is not None:
             self.frame.stats_changed()
@@ -1055,8 +1278,11 @@ class MainWindow(QMainWindow):
         m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
-        if any(self.model.items[r].get("issues") for r in self._selected_rows()):
-            m.addAction("Mark as checked", self.mark_checked)
+        can_mark, can_unmark = self._mark_choices()
+        if can_mark:
+            m.addAction(self.a_checked)
+        if can_unmark:
+            m.addAction(self.a_unchecked)
         # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
         m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
@@ -1186,12 +1412,43 @@ class MainWindow(QMainWindow):
         dlg.exec()
         dlg.deleteLater()  # its parent, the window, would keep it until the app closes (here and below)
 
+    def _mark_choices(self):
+        """(Mark as checked, Remove checked mark): which of the two has something to do for the selection. A checked
+        caption with a new problem can be marked again."""
+        items = [self.model.items[r] for r in self._selected_rows()]
+        return (any(it["caption"].strip() and ("ok" not in it or it.get("issues")) for it in items),
+                any("ok" in it for it in items))
+
     def mark_checked(self):
-        rows = [r for r in self._selected_rows() if self.model.items[r].get("issues")]
-        if rows:
-            self.model.mark_checked(rows)
-            self.statusBar().showMessage(f"{len(rows)} caption(s) marked as checked (until they change or "
-                                         "the app closes)", 4000)
+        """The selected captions are fine as they are, until they change. What is being typed is saved first, and when
+        that fails nothing is marked."""
+        paths = [self.model.items[r]["path"] for r in self._selected_rows()]  # a saved card may leave the filter
+        if not paths:
+            self.statusBar().showMessage("Select the images to mark as checked", 4000)
+            return
+        if not self._save_open_editors():
+            self.statusBar().showMessage("Nothing was marked: a caption could not be saved", 8000)
+            return
+        rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
+        marked = []
+        self._refilter(lambda: marked.append(self.model.mark_checked(rows)))
+        n, left = marked[0], len(rows) - marked[0]
+        msg = f"{n:,} caption(s) marked as checked" if n else "Nothing was marked"
+        if left:
+            msg += f"; {left:,} left out (no caption, or typed text that isn't saved)"
+        self.statusBar().showMessage(msg, 4000)
+
+    def unmark_checked(self):
+        rows = self._selected_rows()
+        removed = []
+        self._refilter(lambda: removed.append(self.model.unmark_checked(rows)))
+        self.statusBar().showMessage(f"Checked mark removed from {removed[0]:,} caption(s)", 4000)
+
+    def _marks_problem(self, msg):
+        self._log(msg)
+        self._show_log()
+        # a moment later: this can come while images are being added, whose own message would replace it
+        QTimer.singleShot(0, lambda: self.statusBar().showMessage(msg, 15000))
 
     def undo(self):
         if not self.a_stop.isEnabled():  # see _update_undo
@@ -1531,7 +1788,7 @@ class MainWindow(QMainWindow):
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
                       skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
-                      last_prompt=self.prompt_combo.currentText())
+                      last_prompt=self.prompt_name())
         return dict(self.s)
 
     def open_settings(self):
@@ -1547,6 +1804,9 @@ class MainWindow(QMainWindow):
         """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
         self.s = s
         self._apply_review_options()
+        self._save_settings()
+
+    def _save_settings(self):
         if not config.save_settings(self.s):
             QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
                                 "couldn't be read when the app started, so it isn't overwritten, or "
@@ -1730,10 +1990,10 @@ class MainWindow(QMainWindow):
     def _job_rows(self, which, s):
         """The rows Caption All (which="all") or Caption Selected would caption."""
         if which == "selected":
-            rows = self._selected_rows()
+            rows = self._selected_as_shown()
         else:  # everything currently visible in the grid
             self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
-            rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
+            rows = self.proxy.shown_rows()
         if which == "all" and s.get("revise_existing"):
             # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
             # unknown, so there is nothing to correct and a caption of its own may be lost
@@ -1938,7 +2198,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
             return
         self._commit_open_editors()
-        rows, clips = video.split_clips(self._selected_rows(), lambda r: self.model.items[r]["path"])
+        rows, clips = video.split_clips(self._selected_as_shown(), lambda r: self.model.items[r]["path"])
         if clips and not rows:
             self.statusBar().showMessage(f"Compare prompts works on images only: {clips} clip(s) left out, "
                                          "nothing to compare", 6000)
@@ -2010,6 +2270,7 @@ class MainWindow(QMainWindow):
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
         dlg.fresh = self._export_items
+        dlg.checked_of = self._checked_paths  # Leave out images not checked
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
@@ -2019,6 +2280,9 @@ class MainWindow(QMainWindow):
         self._commit_open_editors()
         self.model.recheck()  # the check trails captions by a moment: flag what is true now
         return [(it["path"], it["caption"], export.flagged(it.get("issues"))) for it in self.model.items]
+
+    def _checked_paths(self):
+        return {it["path"] for it in self.model.items if "ok" in it}
 
     def _trigger_of(self):
         """trigger_of(path): the trigger word of that image as it is set when asked (its folder may have its own)."""
@@ -2329,6 +2593,7 @@ class MainWindow(QMainWindow):
                 self.servers.stop()
                 self._end_job_point()  # captions still on their way are not saved any more (_closing)
                 self.put_done()
+                self.model.close_marks()  # last: the typed captions are saved and the window does close
         e.accept()
 
     def _typed_done(self):

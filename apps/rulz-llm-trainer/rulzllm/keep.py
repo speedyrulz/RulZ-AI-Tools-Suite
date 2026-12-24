@@ -2,11 +2,13 @@
 Used by the trainer and by the WebUI, so there is one answer to each question. Standard library only (no torch).
 
 The held-out history is the run's list of [step, loss] rows (status.json and trainer_state.json `held_out`). Step 0 is
-the base model: it is the line to beat, never a checkpoint.
+what the run started from: the base model or, for a run that continues from an earlier one, that run's adapter
+(zero_name). It is the line to beat, never a checkpoint.
 
     best_of(held_out)                 # (step, loss) of the lowest loss after step 0, or None
     best_of(held_out, steps=[50, 75]) # ... among these steps only (the checkpoints on disk)
     beats_base(held_out, step)        # True / False, None without a step-0 loss
+    zero_name(status)                 # what step 0 is, for a sentence
     early_stop_due(held_out, 3)       # the last 3 measurements were all no better than the best one before them
     read_pins(job); set_pin(job, step, True)
 
@@ -75,17 +77,26 @@ def best_of(held_out: Any, steps: Iterable[int] | None = None) -> tuple[int, flo
 
 
 def base_loss(held_out: Any) -> float | None:
-    """The base model's held-out loss (step 0), or None."""
+    """The held-out loss at step 0 (zero_name), or None."""
     loss = _measured(held_out).get(0)
     return loss if loss is not None and math.isfinite(loss) else None
 
 
 def beats_base(held_out: Any, step: int) -> bool | None:
-    """Whether the held-out loss at `step` is lower than the base model's; None when either is not known."""
+    """Whether the held-out loss at `step` is lower than the one at step 0; None when either is not known."""
     base, loss = base_loss(held_out), _measured(held_out).get(int(step))
     if base is None or loss is None:
         return None
     return loss < base
+
+
+def zero_name(status: Any) -> str:
+    """What step 0 of a run is, by its status.json: "the base model", or for a run that continues from an earlier one
+    "the adapter of run-a, step 150"."""
+    start = status.get("start") if isinstance(status, dict) else None
+    if not isinstance(start, dict) or not start.get("run"):
+        return "the base model"
+    return f"the adapter of {start['run']}, step {start.get('step')}"
 
 
 def since_best(held_out: Any) -> int:

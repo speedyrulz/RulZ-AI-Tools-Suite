@@ -224,6 +224,69 @@ def test_a_newer_export_under_the_same_name_gives_doubt_without_a_cache(tmp_path
     assert taskstats.assess(LATE, found)["basis"] == "all"
 
 
+def continued(tmp_path, tokenizer, tasks, *, trained=("s1-old-001",), held_out=("s1-old-002",), unknown=False,
+              no_task=0):
+    """A run on `tasks` that continues from one that trained and held out these."""
+    from rulzllm import starting
+    from rulzllm.data.history import History
+
+    job = tmp_path / "run"
+    build, source = make_data(tmp_path, tokenizer, job, tasks=tasks)
+    raw = json.loads((job / "config.yaml").read_text(encoding="utf-8"))
+    (job / "config.yaml").write_text(json.dumps({**raw, "start": {"run": "D:/out/run-a", "step": 2}}), encoding="utf-8")
+    h = History(runs=[{"name": "run-a", "step": 2, "how": "rows", "rows": 2, "tokens": True, "no_task": no_task}],
+                unknown=unknown)
+    for side, names in (("trained", trained), ("held_out", held_out)):
+        for name in names:
+            h.add(side, task=name)
+    starting.store(job, starting.Start({"format": starting.FORMAT}, {}, h, {starting.LORA_CONFIG: b"{}"}))
+    return job, build, source
+
+
+def test_tasks_only_an_earlier_run_had_are_not_new(tmp_path, tiny_tokenizer):
+    own = sorted(TASKS)
+    job, build, _ = continued(tmp_path, tiny_tokenizer, own, held_out=["s1-old-002", own[0]])
+    before = files_of(job)
+    found = taskstats.training_tasks(job)
+    assert files_of(job) == before and found.source == "cache" and not found.doubt
+    train = {s.task_id for s in build.train} | {"s1-old-001"}
+    assert found.train == train and found.held_out == (set(own) | {"s1-old-002"}) - train
+    result = taskstats.assess([{"taskId": t, "attempt": 1, "base": "wrong", "adapter": "solved"}
+                               for t in ("s1-old-001", "s1-old-002", "s1-new-001")], found)
+    assert [g["tasks"] for g in result["groups"]] == [1, 1, 1] and result["basis"] == "never"
+    assert "without a task id" not in " ".join(taskstats.report_lines(result))
+
+
+def test_a_run_whose_own_data_names_no_task_still_knows_the_earlier_ones(tmp_path, tiny_tokenizer):
+    job, _, source = continued(tmp_path, tiny_tokenizer, TASKS, no_task=3)
+    write_jsonl(source, [{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yes"}]}])
+    next((job / "data_cache").glob("*.json")).unlink()
+    found = taskstats.training_tasks(job)
+    assert found.train == {"s1-old-001"} and found.held_out == {"s1-old-002"} and found.untagged == 1
+    text = " ".join(taskstats.report_lines(taskstats.assess(LATE, found)))
+    assert "also trained rows without a task id" in text
+
+
+@pytest.mark.parametrize("why", ["unknown", "damaged", "gone"])
+def test_an_unknown_history_gives_doubt(tmp_path, tiny_tokenizer, why):
+    job, build, _ = continued(tmp_path, tiny_tokenizer, TASKS, unknown=why == "unknown")
+    if why != "unknown":
+        assert not taskstats.training_tasks(job).doubt
+        path = job / "start" / "history.json"
+        path.write_bytes(b"{}") if why == "damaged" else path.unlink()
+    found = taskstats.training_tasks(job)
+    assert found.doubt == "the run continues from an earlier one whose training data is not known"
+    assert {s.task_id for s in build.train} <= found.train
+    result = taskstats.assess(LATE, found)
+    assert result["basis"] == "all" and "Never in the data" not in " ".join(taskstats.report_lines(result))
+    # a `start` folder in a run that does not continue from one means nothing
+    raw = json.loads((job / "config.yaml").read_text(encoding="utf-8"))
+    del raw["start"]
+    (job / "config.yaml").write_text(json.dumps(raw), encoding="utf-8")
+    os.utime(job / "config.yaml", (1e9, 1e9))
+    assert not taskstats.training_tasks(job).doubt and "s1-old-001" not in taskstats.training_tasks(job).train
+
+
 def test_unknown_says_why_and_the_answer_is_kept(tmp_path, monkeypatch):
     assert "run folder is gone" in taskstats.training_tasks(tmp_path / "none").reason
     job = tmp_path / "run"

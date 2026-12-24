@@ -385,7 +385,8 @@ every picture the way the probes are scored.
 - **Table:** column means (face, body, gold, combined), the best strength per LoRA and the winner.
 - **Scale:** when the LoRAs come from runs scored the same way, the numbers are on the run's own scale; otherwise on the
   references' scale, and the page says so.
-- **Pick** puts a label on that run here in Previous Runs.
+- **Pick** puts a label on that run here in Previous Runs, and the picked strength is remembered for the file's
+  [info card in ComfyUI](RulzTrainer-ComfyUI).
 - Tests are kept and reopen without rendering again; **Export** saves the grid as pictures (8 x 8 per page), a
   spreadsheet and a PDF.
 

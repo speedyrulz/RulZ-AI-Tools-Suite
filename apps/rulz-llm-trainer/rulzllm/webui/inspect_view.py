@@ -86,6 +86,13 @@ def later_parts_unused(index: dict, s: dict) -> bool:
     return mode == "parts" and s["split"] == "held_out" and bool(s["cut"])
 
 
+def first_left_out(samples: list[dict]) -> set[tuple]:
+    """(source, line) of the sessions listed with later parts and no first one: with "Leave out exact copies" a first
+    part that repeats another row's is left out, and the parts that stand nowhere else stay."""
+    return {(s["source"], s["line"]) for s in samples if s.get("part")} \
+        - {(s["source"], s["line"]) for s in samples if not s.get("part")}
+
+
 def filter_samples(samples: list[dict], *, source: int | None = None, split: str = "", cut: str = "",
                    shortened: bool = False, text: str = "", order: str = "file") -> list[int]:
     """The positions in `samples` that pass the filters, in `order` (the index is in source and row order). `cut`:
@@ -104,13 +111,25 @@ def filter_samples(samples: list[dict], *, source: int | None = None, split: str
     return found
 
 
+def continued(index: dict) -> bool:
+    """Whether the checked run continues from an earlier one, whose history leaves samples out."""
+    return bool((index.get("report") or {}).get("start"))
+
+
 def refused_and_cut(index: dict) -> list[dict]:
     """The refused rows and the samples that were cut, in source and row order: {source, line, document, window,
-    reason (readable), length (tokens before a cut; None when unknown)}. A session split into parts is one row."""
+    reason (readable), length (tokens before a cut; None when unknown)}. A session split into parts is one row, also
+    one whose first part was left out."""
     rows = [{**r, "window": None, "reason": reason_text(r["reason"])} for r in index["refused"]]
     rows += [{"source": s["source"], "line": s["line"], "document": s["document"], "window": s["window"],
               "reason": CUT_TEXT.get(s["cut"], str(s["cut"])), "length": s["full_length"]}
              for s in index["samples"] if s["cut"] and not s.get("part")]
+    lost = {(s["source"], s["line"]): s["full_length"] for s in index["samples"] if s.get("part")}
+    why = ("Split into parts, the first left out as trained or held out before, or as a repeat" if continued(index)
+           else "Split into parts, the first left out as a repeat")
+    rows += [{"source": source, "line": line, "document": None, "window": None, "reason": why,
+              "length": lost[source, line]}
+             for source, line in first_left_out(index["samples"])]
     return sorted(rows, key=lambda r: (r["source"], r["line"] or 0, r["document"] or "", r["window"] or 0))
 
 
@@ -379,6 +398,9 @@ class InspectView:
                  f"{s['tokens']:,} tokens, {s['trained']:,} trained", cut]
         if later_parts_unused(index, s):
             facts.append("Held out: its later parts are not used")
+        if s.get("part") and (s["source"], s["line"]) in first_left_out(index["samples"]):
+            facts.append("Its first part is left out: an earlier run trained or held it out, or it repeats another "
+                         "row's" if continued(index) else "Its first part repeats another row's, so it is left out")
         if s.get("shortened"):
             facts.append(f"{s['shortened']:,} trained turn(s) after a shortened tool result")
         self.meta.set_text(". ".join(facts) + f". Sample ID {s['id']}")
@@ -430,5 +452,5 @@ class InspectView:
         self.more.set_text(f"Show more ({end:,} of {total:,} characters shown)")
 
 
-__all__ = ["InspectView", "PagedTable", "filter_samples", "later_parts_unused", "load_inspection", "note", "place",
-           "reason_text", "refused_and_cut", "shortened_line", "slice_segments", "source_labels"]
+__all__ = ["InspectView", "PagedTable", "filter_samples", "first_left_out", "later_parts_unused", "load_inspection",
+           "note", "place", "reason_text", "refused_and_cut", "shortened_line", "slice_segments", "source_labels"]
