@@ -176,8 +176,12 @@ export class RemoteLink implements RulzApi {
     const pending = [...this.pending.values()].filter((p) => !p.check)
     if (pending.some((p) => p.big)) return BUSY_CHECK_TIMEOUT_MS
     const since = pending.flatMap((p) => p.bigAnswerSince ?? [])
-    // Counted from the request: one sent before the phone slept gets no more time.
-    if (since.length) return Math.max(CHECK_TIMEOUT_MS, (limitMs < CHECK_TIMEOUT_MS ? BIG_ANSWER_RESUME_MS : BIG_ANSWER_MS) - (Date.now() - Math.max(...since)))
+    if (since.length) {
+      // Counted from the request (a picture of the page: from when it can be ready), so one sent before the phone slept gets no more time.
+      const age = Date.now() - Math.max(...since)
+      // The owner is looking: no extra wait for a picture still being taken, which holds up no other answer.
+      return Math.max(CHECK_TIMEOUT_MS, limitMs < CHECK_TIMEOUT_MS ? BIG_ANSWER_RESUME_MS - Math.max(0, age) : BIG_ANSWER_MS - age)
+    }
     return pending.length ? Math.max(CHECK_TIMEOUT_MS, limitMs) : limitMs
   }
 

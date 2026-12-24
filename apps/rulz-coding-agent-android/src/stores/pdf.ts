@@ -8,6 +8,7 @@ import { shrinkPicture } from '../lib/pictureShrink'
 import { link } from '../lib/remote'
 import { computerAtLeast, PICTURES_MIN_VERSION } from '../lib/version'
 import { readableShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
+import { draftOf, useComposer } from './composer'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -62,6 +63,20 @@ const syncScope = (): void => {
 useLink.subscribe(syncScope)
 useWorkspace.subscribe(syncScope)
 syncScope()
+
+/**
+ * A message whose answer was lost (the connection dropped) may have started its task all the same. It shows in the chat
+ * then, and what it was made of goes from the message box: sending it again would do the task twice.
+ */
+useWorkspace.subscribe((s, before) => {
+  const { chips, clearSent } = usePdf.getState()
+  if (s.timeline === before.timeline || !s.project || !chips.length) return
+  const mine = new Set(chips.flatMap((c) => (c.attachment ? [c.attachment.id] : [])))
+  const sent = s.timeline.find((i) => i.kind === 'user' && !!i.attachments?.some((a) => mine.has(a.id)))
+  if (sent?.kind !== 'user') return
+  clearSent((sent.attachments ?? []).map((a) => a.id))
+  if (draftOf(s.project.path).trim() === sent.text.trim()) useComposer.getState().setDraft(s.project.path, '')
+})
 
 /**
  * Whether the project on screen is the computer's open one now. After a drop (or another computer) the store still

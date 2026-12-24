@@ -20,8 +20,8 @@ export function SentPdfChip({ pdf }: { pdf: PdfAttachment }) {
   )
 }
 
-/** The PDFs and pictures waiting to go with the next message, above the text box. */
-export function PdfChips() {
+/** The PDFs and pictures waiting to go with the next message, above the text box. `locked`: they are on their way with one, so none can be taken out. */
+export function PdfChips({ locked = false }: { locked?: boolean }) {
   const chips = usePdf((s) => s.chips)
   const remove = usePdf((s) => s.remove)
   const retry = usePdf((s) => s.retry)
@@ -65,7 +65,7 @@ export function PdfChips() {
               )}
               {c.note && <div className="mt-1 text-danger-text">{c.note}</div>}
             </div>
-            <IconButton label={uploading ? `Cancel sending ${c.name}` : `Remove ${c.name}`} onClick={() => void remove(c.key)}>
+            <IconButton label={uploading ? `Cancel sending ${c.name}` : `Remove ${c.name}`} disabled={locked && c.state === 'ready'} onClick={() => void remove(c.key)}>
               <X size={18} />
             </IconButton>
           </li>

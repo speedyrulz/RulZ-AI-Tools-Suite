@@ -219,6 +219,8 @@ public class SharePlugin extends Plugin {
         } catch (IOException | RuntimeException e) {
             return errorItem("The shared text file could not be read from this phone. Share it again.");
         }
+        // A picture or a program that another app calls text: its bytes don't belong in the message box.
+        if (text.indexOf("\0") >= 0) return errorItem("The shared file is not a text file.");
         if (text.length() > 0 && text.charAt(0) == '\uFEFF') text.deleteCharAt(0);
         if (text.length() > MAX_TEXT) text.setLength(MAX_TEXT);
         String s = text.toString().trim();
@@ -240,8 +242,11 @@ public class SharePlugin extends Plugin {
             Uri one = streamOf(intent);
             if (one != null) found.add(one);
         } else {
-            List<Uri> many = streamsOf(intent);
-            if (many != null) found.addAll(many);
+            // Before Android 13 nothing checks what another app put in the list.
+            List<?> many = streamsOf(intent);
+            if (many != null) {
+                for (Object one : many) if (one instanceof Uri) found.add((Uri) one);
+            }
         }
         if (found.isEmpty()) {
             ClipData clip = intent.getClipData();
