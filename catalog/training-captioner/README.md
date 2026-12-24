@@ -32,6 +32,7 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 | [Compare prompts](#compare-prompts) | **Captions** menu | 2 or 3 prompts side by side on 1 to 4 images |
 | [Export dataset](#export-dataset) | **File** menu | Copies images and captions into a new dataset folder |
 | [Bulk edits, undo](#edit-many-captions-at-once) | **Edit** menu | Find and replace, add text, remove banned words |
+| [Restore points, run review](#restore-points-and-run-review) | **Captions** menu | Brings old captions back; steps through what a run changed |
 | [Tags and words](#edit-many-captions-at-once) | **View** menu | Counts, filters, renames and deletes tags |
 | [Large preview](#large-preview) | `Space` | The image at full size next to its caption |
 
@@ -186,6 +187,32 @@ counts what is in them. **Undo and redo** (Ctrl+Z / Ctrl+Y) cover all of it.
   every caption that has it: each lists before and after first, and is one undo step.
 - **Undo and redo** cover typing, bulk edits, clearing captions and captions written by a captioning run, one step per
   edit or per run (the last 30 steps).
+
+</details>
+
+### Restore points and run review
+
+Before a run or a bulk change writes a caption, its old text is saved to disk. **Captions ▸ Restore points…** brings it
+back, also after the app was closed or crashed. After a run, **Review changes** steps through what it changed.
+
+<details>
+<summary>What is covered, and the review keys</summary>
+
+- A restore point is made by every captioning run (here or on vast.ai), bulk edit, tag rename or delete, **Clear
+  captions**, **Remove banned words** and **Compare prompts** save. Typing in a single caption box makes none.
+- Pick a point, compare before and now, tick what to bring back. Restoring can be undone and makes its own point.
+- Points are kept for 30 days, and always the last 10. **Delete all…** removes them; your captions stay as they are.
+- A caption changed since is marked, not ticked, and never overwritten by a revert.
+- **Captions ▸ Review last run…** (or the button that appears when a run ends) shows only the captions the run changed,
+  with the changed words marked. It also works after a restart, and for captions recovered from vast.ai whose images
+  are not in the list.
+
+| Key | Does |
+| --- | --- |
+| **K** | Keep, go to the next |
+| **R** | Revert; again undoes that |
+| **E** | Edit the caption |
+| **Ctrl+Enter** | In the box: saves and goes to the next one |
 
 </details>
 
@@ -557,7 +584,7 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 
 ## Settings folder
 
-Settings, the theme choice, saved prompts and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
+Settings, the theme choice, saved prompts, restore points and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
 **`settings.json` also holds any API keys and tokens you saved: do not share it.** Set the environment variable
 `RULZ_CAPTIONER_DIR` to use another folder instead (for a portable setup or for testing with a fresh
 profile).
