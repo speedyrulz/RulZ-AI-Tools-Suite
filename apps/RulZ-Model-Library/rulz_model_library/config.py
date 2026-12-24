@@ -5,12 +5,15 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import stat
 import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
+
+from .headers import in_backup
 
 Side = Literal['win', 'wsl']
 RootKind = Literal['comfyui', 'trainer', 'llm', 'hf_cache', 'custom', 'downloads']
@@ -82,6 +85,8 @@ class Settings:
     workflow_folders: list[WorkflowFolder] = field(default_factory=list)  # ComfyUI workflow folders (0.7.0); never scanned for models
     inbox_path: str = ''  # 0.10.0: the Downloads inbox (a Windows folder); '' = off. Never one of the roots
     inbox_target_root: str = ''  # 0.10.0: id of the turned-on comfyui source the inbox suggests; '' = the only one
+    backup_path: str = ''  # 0.16.0: the full path of the RulZ-Model-Backup folder on another drive; '' = off
+    backup_id: str = ''  # 0.16.0: 32 hex, the id in that folder's marker file; both are set or both are ''
     ui: str = 'old'  # 0.12.0: the look of the page, 'old' or 'new' (the preview); left out of settings.json while 'old'
 
 
@@ -133,6 +138,17 @@ def settings_to_dict(s: Settings) -> dict:
     return d
 
 
+def _bad_backup(path, backup_id) -> str:
+    """The name of the backup setting that cannot be used ('' = both can): backup_path is a full local path that ends in
+    the backup folder's name, backup_id 32 hex digits."""
+    if not isinstance(path, str) or not os.path.isabs(path) or path.startswith(('\\\\', '//')) or \
+            not in_backup(os.path.basename(path)):
+        return 'backup_path'
+    if not isinstance(backup_id, str) or not re.fullmatch(r'[0-9a-f]{32}', backup_id):
+        return 'backup_id'
+    return ''
+
+
 def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, list[str]]:
     """Settings from a JSON object, and the names of the known keys whose value the app does not accept. Each such
     field falls back to its default, except holding_days, which becomes 0 (never): an unreadable number of days must
@@ -148,6 +164,12 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
                 setattr(s, name, data[name])
             else:
                 bad.append(name)
+    if data.get('backup_path') or data.get('backup_id'):  # 0.16.0: both good, or off
+        why = _bad_backup(data.get('backup_path'), data.get('backup_id'))
+        if why:
+            bad.append(why)
+        else:
+            s.backup_path, s.backup_id = data['backup_path'], data['backup_id']
     if 'ui' in data:  # 0.12.0
         if data['ui'] in LOOKS:
             s.ui = data['ui']
