@@ -8,10 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
-from .. import batch, config, imageio
+from .. import batch, checks, config, imageio
 from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, process_cached
 from ..session import file_stamp, plain_key
@@ -64,6 +65,10 @@ class ImageItem:
     stamp: tuple[int, int] | None = None  # the file's size and time changed when it was added or last looked at
     read_stamp: tuple[int, int] | None = None  # the same, just before the file was last read (set by the workers)
     state: str = ""  # MISSING, CHANGED or CHECKING
+    size: tuple[int, int] | None = None  # (width, height) of the full picture, upright (set by ThumbLoad)
+    fingerprint: checks.Print | None = None  # to find pictures that look like it (set by ThumbLoad)
+    alike: tuple[int, int, int] | None = None  # (group, its place in there, how many): showing.py
+    hidden: bool = False  # the Show filter hides its card: showing.py
 
     @property
     def absent(self) -> bool:
@@ -97,7 +102,28 @@ def without_traceback(e: BaseException) -> BaseException:
     return e
 
 
+_ROWS = 256  # of a picture with transparency at a time: all at once took ten times its gray copy's memory
+
+
+def _fingerprint(img: np.ndarray, thumb: np.ndarray, side: int, width: int, height: int) -> checks.Print | None:
+    """The picture's print, made from its thumbnail. One with transparency is laid over gray before it is made smaller,
+    or the colors hidden in its clear areas mix into the edges."""
+    small = thumb
+    if img.ndim == 3 and img.shape[2] == 4 and img.shape != thumb.shape:
+        try:
+            gray = np.empty(img.shape[:2], np.uint8)
+            for y in range(0, len(img), _ROWS):
+                gray[y:y + _ROWS] = checks.to_gray(imageio.to_8bit(img[y:y + _ROWS]))
+            small = imageio.shrink(gray, side)
+        except (MemoryError, cv2.error):  # no print then; its card is fine
+            return None
+    return checks.fingerprint(small, width, height)
+
+
 class ThumbLoad(QRunnable):
+    """A picture's thumbnail for the grid. Its full size and fingerprint are noted on the item on the way, before the
+    thumbnail is sent, so no file is read for them again."""
+
     def __init__(self, item: ImageItem, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
         super().__init__()
         self.item, self.emitter, self.side = item, emitter, side
@@ -110,10 +136,13 @@ class ThumbLoad(QRunnable):
         if item.stamp is None:  # one that is known stays: it is what the painted areas were made for
             item.read_stamp = file_stamp(item.path)
         try:
-            img = imageio.shrink(imageio.load(item.path, self.side), self.side)
-            result = imageio.to_8bit(img)
-            del img  # a 16-bit one: not held while the signal is sent
+            img, (height, width) = imageio.load_sized(item.path, self.side)
+            result = imageio.to_8bit(imageio.shrink(img, self.side))
+            item.size = width, height
+            item.fingerprint = _fingerprint(img, result, self.side, width, height)
+            del img  # not held while the signal is sent
         except Exception as e:  # noqa: BLE001 - reported on the card
+            item.size = item.fingerprint = None  # what an earlier file had
             result = without_traceback(e)
         emitter.done.emit(item, result)
 
