@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Callable
 
@@ -58,6 +58,7 @@ class Job:
     ended: int | None = None
     node: str = ""
     reason: str = ""
+    error: str = field(default="", compare=False)   # the exception's type name, for the phone alerts
 
     @property
     def seconds(self) -> float | None:
@@ -90,14 +91,15 @@ def _job_id(value) -> str:
     return value if isinstance(value, str) and 0 < len(value) <= 200 else ""
 
 
-def _failure(error: dict) -> tuple[str, str]:
-    """(node type, short reason) of an ``execution_error``."""
-    kind = _line(error.get("exception_type")).rsplit(".", 1)[-1]
+def _failure(error: dict) -> tuple[str, str, str]:
+    """(node type, short reason, error type) of an ``execution_error``."""
+    full = _line(error.get("exception_type"))
+    kind = full.rsplit(".", 1)[-1]
     if kind.endswith("OutOfMemoryError") or kind == "OOM_ERROR":
         reason = "out of memory"
     else:
         reason = _line(error.get("exception_message")) or kind
-    return _line(error.get("node_type"), 80), reason
+    return _line(error.get("node_type"), 80), reason, full
 
 
 def parse_jobs(data) -> list[Job] | None:
@@ -115,12 +117,12 @@ def parse_jobs(data) -> list[Job] | None:
             continue   # one that waits or runs, or junk
         error = entry.get("execution_error")
         outcome = DONE if status == "completed" else CANCELLED
-        node = reason = ""
+        node = reason = kind = ""
         if status == "failed" and isinstance(error, dict) and error:
             outcome = FAILED
-            node, reason = _failure(error)
+            node, reason, kind = _failure(error)
         jobs.append(Job(job_id, outcome, _ms(entry.get("create_time")), _ms(entry.get("execution_start_time")),
-                        _ms(entry.get("execution_end_time")), node, reason))
+                        _ms(entry.get("execution_end_time")), node, reason, kind))
     return jobs
 
 
@@ -152,16 +154,16 @@ def parse_history(data) -> list[Job] | None:
                     error = info
                 elif name == "execution_interrupted":
                     interrupted = True
-        outcome, node, reason = DONE, "", ""
+        outcome, node, reason, kind = DONE, "", "", ""
         if status.get("status_str") == "error":
             outcome = CANCELLED
             if error and not interrupted:
                 outcome = FAILED
-                node, reason = _failure(error)
+                node, reason, kind = _failure(error)
         prompt = entry.get("prompt")
         extra = prompt[3] if isinstance(prompt, (list, tuple)) and len(prompt) > 3 else None
         created = _ms(extra.get("create_time")) if isinstance(extra, dict) else None
-        jobs.append(Job(job_id, outcome, created, started, ended, node, reason))
+        jobs.append(Job(job_id, outcome, created, started, ended, node, reason, kind))
     return None if data and not entries else jobs
 
 
@@ -237,9 +239,13 @@ class QueueSummary:
     failed: int
     seconds: float
     failure_told: bool = False   # a "job failed" message was shown for one of them
+    phone_told: bool = field(default=False, compare=False)   # the same for the phone alerts
 
-    def worth_telling(self) -> bool:
-        if self.jobs <= 0 or (self.jobs == 1 and self.failed == 1 and self.failure_told):
+    def worth_telling(self, told: bool | None = None) -> bool:
+        """``told``: whether the one who is to get the message has had a "job failed" one (the tray's, when
+        not given)."""
+        told = self.failure_told if told is None else told
+        if self.jobs <= 0 or (self.jobs == 1 and self.failed == 1 and told):
             return False   # nothing ran, or one failed job that has had its message
         return self.failed > 0 or self.seconds >= MIN_QUEUE_SECONDS
 
@@ -266,6 +272,7 @@ class _Queue:
         self.jobs = 0
         self.failed = 0
         self.told = False
+        self.phone_told = False
 
 
 class JobTracker:
@@ -396,10 +403,13 @@ class JobTracker:
                 queue.first_start = min(job.started, queue.first_start or job.started)
                 queue.last_end = max(job.ended, queue.last_end or job.ended)
 
-    def failure_told(self, job_id: str) -> None:
-        """A "job failed" message was shown for this job of the last answer."""
+    def failure_told(self, job_id: str, phone: bool = False) -> None:
+        """A "job failed" message was shown (``phone``: sent as an alert) for this job of the last answer."""
         if self._queue is not None and job_id in self._counted_failed:
-            self._queue.told = True
+            if phone:
+                self._queue.phone_told = True
+            else:
+                self._queue.told = True
 
     def finished(self) -> QueueSummary | None:
         """The queue that has just finished, once: idle long enough, and the jobs were read since it went
@@ -419,7 +429,7 @@ class JobTracker:
         # A server found again may have rendered for hours before the first reading: the jobs' own times say so.
         if queue.first_start is not None and 0 < queue.last_end - queue.first_start <= MAX_SPAN_MS:
             seconds = max(seconds, (queue.last_end - queue.first_start) / 1000)
-        return QueueSummary(queue.jobs, queue.failed, seconds, queue.told)
+        return QueueSummary(queue.jobs, queue.failed, seconds, queue.told, queue.phone_told)
 
 
 class FailureLimiter:

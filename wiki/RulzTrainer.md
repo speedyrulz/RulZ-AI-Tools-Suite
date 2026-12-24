@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.15.0 | **Signal correction noise (experimental, off by default).** New `signal_correction_noise` setting, from AI-Toolkit: a little of the inverted picture is mixed into the training noise, fading to none at pure noise, so the model learns to push harder toward the picture. Try 0.1; too high can oversaturate. It can be raced. Every model except Ostris MGIT. Not yet tried in a real training run here. See [Loss type](RulzTrainer-Training-options#loss-type-loss_type). |
+| 5.13.1 | Nothing changes in the app. Adds a plan and a developer script for trying SaladCloud; training there is not available yet. |
 | 5.13.0 | Security and stability fixes from an audit. |
 | 5.7.0 | Test your LoRA together with others. |
 | 5.6.0 | You are warned when a GPU is already in use. |

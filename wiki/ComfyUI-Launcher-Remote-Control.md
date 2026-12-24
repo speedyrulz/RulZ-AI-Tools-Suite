@@ -27,7 +27,8 @@ When no launcher is running:
 status), by its name or id. `--start` does not.
 
 A stop from `rcl` or the control service is carried out at once: it never asks, also when the server is rendering, and it
-drops a stop or restart that waits for the queue.
+drops a stop or restart that waits for the queue. It never saves the waiting jobs; jobs that a restart in the window has
+saved already are kept and offered there.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -58,7 +59,8 @@ drops a stop or restart that waits for the queue.
 
 A start by `rcl`, the control service or at sign-in never opens a question box. **Anything a normal start would have
 warned or asked about refuses it instead:** low RAM, two servers on one GPU, a port that something else uses, an option
-conflict.
+conflict, a folder on a drive that is not mounted. A missing folder or little free disk space does not: it is written
+in the log and the server starts.
 
 <details>
 <summary>Where the reasons are shown</summary>
