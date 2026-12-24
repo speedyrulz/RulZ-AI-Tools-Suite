@@ -86,16 +86,48 @@ def file_sha256(path, cache_file=None) -> str:
 
 # --- safetensors header -------------------------------------------------------------------------
 def read_header(path) -> tuple[dict, int]:
-    """``(header_dict, data_start_offset)`` of a safetensors file. ``__metadata__`` stays in it."""
+    """``(header_dict, data_start_offset)`` of a safetensors file. ``__metadata__`` stays in it. ValueError when the
+    header is damaged or the file is shorter than its header says (a download that stopped early)."""
     with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
         raw = f.read(8)
         if len(raw) != 8:
             raise ValueError(f"{path}: too short to be a safetensors file")
         (n,) = struct.unpack("<Q", raw)
         if n > 100 << 20:
             raise ValueError(f"{path}: implausible safetensors header size {n}")
-        header = json.loads(f.read(n))
+        if 8 + n > size:
+            raise ValueError(f"{path}: the file ends inside its safetensors header, so it is incomplete or not a "
+                             f"safetensors file. Download it again.")
+        try:
+            header = json.loads(f.read(n))
+        except (ValueError, RecursionError):
+            header = None
+    end = _data_end(header)
+    if end is None:
+        raise ValueError(f"{path}: the safetensors header is damaged. Download the file again.")
+    # A file with no data at all is a header on its own (inspect takes one); some data but not all is a cut-off download.
+    if 8 + n < size < 8 + n + end:
+        raise ValueError(f"{path}: the file is incomplete: it has {size} bytes and its header asks for {8 + n + end}. "
+                         f"Download it again.")
     return header, 8 + n
+
+
+def _data_end(header):
+    """Where the data of the last tensor ends, or None when this is not a well-formed safetensors header."""
+    if not isinstance(header, dict):
+        return None
+    end = 0
+    for key, v in header.items():
+        if key == "__metadata__":
+            continue
+        if not (isinstance(v, dict) and isinstance(v.get("dtype"), str) and isinstance(v.get("shape"), list)):
+            return None
+        o = v.get("data_offsets")
+        if not (isinstance(o, list) and len(o) == 2 and all(type(x) is int for x in o) and 0 <= o[0] <= o[1]):
+            return None
+        end = max(end, o[1])
+    return end
 
 
 def tensor_infos(header: dict) -> dict:

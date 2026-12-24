@@ -18,6 +18,7 @@ import {
 } from '@shared/dataset'
 import { Badge, Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Textarea } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { openFolder } from '../lib/openFolder'
 import { cn, relativeTime } from '../lib/format'
 import { useDataset } from '../stores/dataset'
 import { useModels } from '../stores/models'
@@ -418,7 +419,7 @@ function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; 
                 if (!r) return
                 onClose()
                 toast.success(`Exported ${r.train} training row${r.train === 1 ? '' : 's'} and ${r.pairs} pair${r.pairs === 1 ? '' : 's'}.`, {
-                  action: { label: 'Open folder', onClick: () => void invoke('shell:openPath', r.outDir) }
+                  action: { label: 'Open folder', onClick: () => void openFolder(r.outDir) }
                 })
               } catch (e) {
                 toast.error(errorMessage(e))

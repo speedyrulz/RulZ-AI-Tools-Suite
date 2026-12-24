@@ -9,25 +9,37 @@ instance if you close the app or your internet drops.
 
 Open **vast.ai** in the top bar, give the app your vast.ai API key (or let it find the one you already set), and attach one of your instances.
 
+> Your **ssh key must be in your vast.ai account** (*Keys*) **before** you rent the instance; for an instance rented
+> earlier, add the key to that instance on vast.ai.
+
 <details>
 <summary>More details</summary>
 
-Open **vast.ai** in the top bar.
-
 ![The vast.ai page: an attached instance, the instance list and the command prompt](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/hf-manager/screenshots/06-vast.png)
 
-- **With a vast.ai API key** (the easy way): if you once ran `vastai set api-key <key>` (or set the `VAST_API_KEY`
-  environment variable), the app already finds that key. Otherwise open **vast.ai API key and ssh key**, paste a key from
-  [cloud.vast.ai/manage-keys](https://cloud.vast.ai/manage-keys/) and click **Save**. (A saved key is never shown
-  again: the box shows its first and last characters; the key-off button next to **Save** forgets it.) Your instances
-  appear in a list; click **Attach** on a running one. The app tries the instance's direct ssh port first, then vast's ssh proxy.
-- **Without an API key:** open **Connect with an ssh command instead**, paste the command from the instance's
-  *Connect* button on vast.ai (`ssh -p 12345 root@ssh4.vast.ai -L 8080:localhost:8080`) and click **Connect**. This
-  also works for any other Linux machine you reach with ssh.
+**With a vast.ai API key** (the easy way)
 
-Your ssh key must be in your vast.ai account (*Keys*) **before** you rent the instance; for an instance rented
-earlier, add the key to that instance on vast.ai. If you use a key that is not one of ssh's defaults
-(`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`), enter its file under **ssh private key file**.
+1. If you once ran `vastai set api-key <key>` (or set the `VAST_API_KEY` environment variable), the app already finds that
+   key. Otherwise open **vast.ai API key and ssh key**, paste a key from
+   [cloud.vast.ai/manage-keys](https://cloud.vast.ai/manage-keys/) and click **Save**.
+2. Your instances appear in a list; click **Attach** on a running one. The app tries the instance's direct ssh port first,
+   then vast's ssh proxy.
+
+A saved key is never shown again: the box shows its first and last characters; the key-off button next to **Save**
+forgets it.
+
+**Without an API key**
+
+Open **Connect with an ssh command instead**, paste the command from the instance's *Connect* button on vast.ai
+(`ssh -p 12345 root@ssh4.vast.ai -L 8080:localhost:8080`) and click **Connect**. This also works for any other Linux
+machine you reach with ssh, if it has Python 3.10 or newer.
+
+**Your ssh key file**
+
+If you use a key that is not one of ssh's defaults (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`), enter its file under **ssh
+private key file**.
+
+**Afterwards**
 
 The attached instance stays attached until you click **Detach**, also after a restart of the app. **Test** checks it
 answers and shows its GPU and free disk space; **Browse files** looks around its folders. If another tab attached a
@@ -132,6 +144,9 @@ no checksum the instance can check, so they are compared by size only.
 
 Run a command on the attached instance and watch its output, for example to check the GPU.
 
+> **Leaving the vast.ai page or closing the app stops the command.** Start anything long (a training, a big download) with
+> `nohup ... &` or in a terminal.
+
 <details>
 <summary>More details</summary>
 
@@ -147,9 +162,7 @@ input run those for you.
 - **↑ / ↓** bring back earlier commands. `clear` empties the box.
 - Progress bars (pip, downloads, tqdm) show as one live line under the box instead of hundreds of lines.
 - While a command runs, **Enter** types your answer into it, for a question like `Proceed (y/n)?`.
-- **Stop** presses Ctrl+C on the instance and closes the connection, so nothing is left running. Leaving the vast.ai
-  page or closing the app stops the command too: start anything long (a training, a big download) with `nohup ... &`
-  or in a terminal.
+- **Stop** presses Ctrl+C on the instance and closes the connection, so nothing is left running.
 - **Open terminal** opens a real ssh window on your computer, logged in to the instance. vast.ai runs that session
   in `tmux`, so it keeps going when you close the window (press Ctrl+B then D to leave it running).
 - **Copy ssh command** copies the line to paste into a terminal of your own.
@@ -166,11 +179,13 @@ Private and gated repos work; your Hugging Face token goes to the instance only 
 <summary>More details</summary>
 
 - **Private and gated repos** work: the app hands your Hugging Face token to the transfer over ssh, but only when a
-  repo or bucket in the transfer is private or gated (since 1.8.3; before, it always went). A transfer of public
-  repos runs without it. When the app cannot check a repo, the token does not go: the dialog says so, and **Retry
-  with token** is there if the transfer then fails. The token lives only in the environment of the transfer process
-  on the instance, never on a command line and never in a file there. For a gated model (Flux, Llama...) accept its
-  terms on huggingface.co with the same account first.
+  repo or bucket in the transfer is private or gated (since 1.8.3; before, it always went).
+  - A transfer of public repos runs without it.
+  - When the app cannot check a repo, the token does not go: the dialog says so, and **Retry with token** is there if the
+    transfer then fails.
+  - The token lives only in the environment of the transfer process on the instance, never on a command line and never in
+    a file there.
+  - For a gated model (Flux, Llama...) accept its terms on huggingface.co with the same account first.
 - **The first transfer** on a new instance takes some seconds longer: it installs `huggingface_hub` into
   `~/.rulz-hf` on the instance (about 30 MB). The instance's own Python environments, ComfyUI's included, are not
   touched.
@@ -195,13 +210,31 @@ Fixes for the common problems: an ssh key the instance doesn't know, an instance
 | --- | --- |
 | "refused your ssh key" | Add your public key (`~/.ssh/id_ed25519.pub` or `id_rsa.pub`) under *Keys* on cloud.vast.ai. An instance rented before that needs the key added to the instance itself (its key button on vast.ai). |
 | "Could not connect" | The instance may still be starting, or stopped. Click refresh, then **Attach** again: it looks up the instance's current address. If the proxy route fails, the direct one often works (and the other way round). |
-| "answered with a different host key than last time" | vast.ai gave the address to a new rental, or the instance was rebuilt. Since 1.8.4 the app stops here instead of switching to the instance's other route: nothing is sent, and following a transfer stops too (the transfer keeps running on the instance). If it is your instance and you know why the key changed, press **Test** on the attached instance, then **Forget this host's key** (or **Forget key and connect** while attaching), confirm, and the app connects again; then **Follow** a running transfer again. If the message is about another route than the attached one, or another instance, it says so: Detach, then Attach that instance again, which connects on a route that works or offers **Forget key and connect** for the route whose key changed. If you don't know why, don't forget the key: check the instance on vast.ai first. |
+| "answered with a different host key than last time" | vast.ai gave the address to a new rental, or the instance was rebuilt. See [below](#a-changed-host-key). |
 | "vast.ai refused the API key" | Make a new key at cloud.vast.ai/manage-keys and paste it under *vast.ai API key and ssh key*. |
+| "… has a character that cannot be in a key" (vast.ai API key) | The key was pasted with a line break, a quote or a hidden character. Copy it again; the message names where the key came from. |
+| "This machine has Python 3.x. Transfers need Python 3.10 or newer" | Use an instance or template with a newer Python. |
 | "vast.ai answered 410 Gone" when listing instances | Versions before 1.8.3 used a list vast.ai has retired. Update the app. |
 | "the list may be incomplete" or "changed while it was read" | vast.ai's instance list came back partial or changed while the app read it. Click refresh; the app does not show a list that could hide an instance. |
 | "The instance's disk is full" | Delete files on the instance (the command prompt: `df -h /workspace`, then `rm`), then **Retry**. |
 | "No ssh program found" | Windows: *Settings ▸ System ▸ Optional features ▸ OpenSSH Client*. Ubuntu: `sudo apt install openssh-client`. |
 | A file failed with 401, 403 or "gated" | Check your token under **Settings**, and accept the model's terms on huggingface.co. Then **Retry**, or **Retry with token** when the transfer ran without your token. |
 | "Could not install huggingface_hub on the instance" | The instance has no internet access to PyPI, or no `pip`. Try another instance or template. |
+
+### A changed host key
+
+Since 1.8.4 the app stops when an instance answers with another host key than last time, instead of switching to the
+instance's other route: nothing is sent, and following a transfer stops too (the transfer keeps running on the instance).
+
+> If you don't know why the key changed, **don't forget the key**: check the instance on vast.ai first.
+
+If it is your instance and you know why:
+
+1. Press **Test** on the attached instance, then **Forget this host's key** (or **Forget key and connect** while
+   attaching) and confirm. The app connects again.
+2. **Follow** a running transfer again.
+
+If the message is about another route than the attached one, or another instance, it says so: Detach, then Attach that
+instance again. That connects on a route that works, or offers **Forget key and connect** for the route whose key changed.
 
 </details>

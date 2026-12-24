@@ -9,7 +9,7 @@
 > (see [Settings and Launcher Updates](Settings-and-Launcher-Updates)).
 
 **Updates** show up as an **Update** button on the app's card. Exit the ComfyUI Launcher before you update it: exiting
-also stops the servers it started.
+also stops the servers it started, except the ones in WSL set to [keep running](ComfyUI-Launcher-Keep-Running).
 
 ## Without the launcher
 

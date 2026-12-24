@@ -5,6 +5,8 @@ There is no menu bar: its commands are the header's Add, Export and vast.ai menu
 selection bar and the side panels. They are the window's own actions, so every shortcut works as before. The frame
 arranges the window's controls and gives them back in ``teardown``, so a look switch keeps what they hold.
 """
+import html
+
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCh
 from ... import config, theme, vast
 from ...model import ERROR
 from ...settings_dialog import SettingsForm
+from ...wheel import NoWheel
 from . import style
 
 RAIL_W = 72
@@ -200,16 +203,6 @@ class _Keys(QObject):
         return False
 
 
-class _NoWheel(QObject):
-    """The wheel over a number or list without the focus scrolls the page instead of changing the value."""
-
-    def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Wheel and not obj.hasFocus():
-            ev.ignore()  # goes on to the scroll area
-            return True
-        return False
-
-
 class NewFrame(QObject):
     new = True
     side_changed = Signal(str)
@@ -316,6 +309,7 @@ class NewFrame(QObject):
         h.addLayout(titles)
         h.addSpacing(px(16))
         self.note = _label("", "pageNote")  # the status bar's messages: the new look shows no status bar
+        self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
         self.undo = _icon_button("Undo (Ctrl+Z)", w.a_undo.trigger)
@@ -577,6 +571,7 @@ class NewFrame(QObject):
         self.act_bar.setAccessibleName("Run progress")
         v.addWidget(self.act_bar)
         self.act_now = _label("", "hint", True)
+        self.act_now.setTextFormat(Qt.PlainText)
         v.addWidget(self.act_now)
         self.act_fail = _label("", None, True)
         v.addWidget(self.act_fail)
@@ -666,7 +661,7 @@ class NewFrame(QObject):
         row.addWidget(box)
         row.addStretch(1)
         v.addLayout(row)
-        no_wheel = _NoWheel(self.settings_form)
+        no_wheel = NoWheel(self.settings_form)
         for c in (*self.settings_form.findChildren(QAbstractSpinBox), *self.settings_form.findChildren(QComboBox), box):
             c.setFocusPolicy(Qt.StrongFocus)  # the wheel does not give it the focus either
             c.installEventFilter(no_wheel)
@@ -812,7 +807,7 @@ class NewFrame(QObject):
 
     def _status(self, text):
         self.note.setText(text)
-        self.note.setToolTip(text)
+        self.note.setToolTip(f"<p>{html.escape(text)}</p>" if "<" in text else text)
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)

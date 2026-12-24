@@ -3,8 +3,8 @@
 /** The goals the owner can pick (0 = off). */
 export const GOAL_CHOICES = [0, 250, 500, 1000] as const
 
-/** Days of history kept. */
-export const KEEP_DAYS = 60
+/** Days of history kept (three years). The streak can't be longer than this. */
+export const KEEP_DAYS = 1100
 
 export interface DayEntry {
   /** Words counted that day. */
