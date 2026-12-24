@@ -581,6 +581,7 @@ namespace RulZ.ImageTournament
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            if (e.Cancel) return; // a window of its own said no: the app stays open, so nothing may be marked as closing
             // A pick still being carried out (the Recycle Bin keeps the window responsive meanwhile) finishes
             // first and the window closes after it; otherwise its loser could be gone while the saved
             // tournament still lists it.

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace RulZ.ImageTournament
 {
@@ -90,7 +91,7 @@ namespace RulZ.ImageTournament
         {
             var none = new List<MatchResult>();
             if (number <= 0) return none;
-            List<string> lines = JournalFile.ReadLines(PathFor(folder, number));
+            List<string> lines = Lines(PathFor(folder, number));
             if (lines == null || lines.Count == 0 || lines[0] != Header + "\t" + tournament.ToString(CultureInfo.InvariantCulture)) return none;
             var results = new List<MatchResult>();
             int count = 0;
@@ -103,6 +104,18 @@ namespace RulZ.ImageTournament
                 results.Add(r);
             }
             return results;
+        }
+
+        // The file's lines, or null. A backup or virus scanner can hold it for a moment, and the next save would delete a file
+        // that wasn't read, so that is waited for: at most two seconds.
+        static List<string> Lines(string path)
+        {
+            for (int i = 0; ; i++)
+            {
+                List<string> lines = JournalFile.ReadLines(path);
+                if (lines != null || i == 20 || !File.Exists(path)) return lines;
+                Thread.Sleep(100);
+            }
         }
 
         static string Format(MatchResult r)
@@ -157,6 +170,7 @@ namespace RulZ.ImageTournament
                     case LoserFate.Recycled: return "In the Recycle Bin";
                     case LoserFate.Deleted: return "Deleted";
                     case LoserFate.Missing: return "Its file was already gone";
+                    case LoserFate.Moved: return "Another image took its place in the Losers folder";
                     default: return "Its place isn't known (the app was closed in the middle of this pick)";
                 }
             }
@@ -186,32 +200,53 @@ namespace RulZ.ImageTournament
             var original = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Func<string, string> same = path => { string o; return original.TryGetValue(path, out o) ? o : path; };
             var last = new Dictionary<string, KeyValuePair<int, MatchResult>>(StringComparer.OrdinalIgnoreCase); // each image's last loss
+            // Where a loser was moved away from: a new image can be saved under its old name and be added too. It is another one
+            // when the loser is still where it was moved to; otherwise the loser was put back.
+            var movedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // losers whose file isn't theirs any more
+            Action<string, int> seen = (path, i) =>
+            {
+                string to;
+                if (!movedFrom.TryGetValue(path, out to)) return;
+                movedFrom.Remove(path);
+                if (System.IO.File.Exists(to)) original[path] = path + "|" + i.ToString(CultureInfo.InvariantCulture);
+            };
             for (int i = 0; i < t.Results.Count; i++)
             {
                 MatchResult r = t.Results[i];
                 if (!r.Decided) continue;
+                seen(r.Left, i);
+                seen(r.Right, i);
                 string id = same(r.Loser);
                 last[id] = new KeyValuePair<int, MatchResult>(i, r);
-                if (r.MovedTo != null) original[r.MovedTo] = id;
+                replaced.Remove(id);
+                if (r.MovedTo == null) continue;
+                // Names in the Losers folder are free ones: an image moved there before under this name is gone.
+                string before;
+                if (original.TryGetValue(r.MovedTo, out before) && !string.Equals(before, id, StringComparison.OrdinalIgnoreCase)) replaced.Add(before);
+                original[r.MovedTo] = id;
+                if (!string.Equals(r.MovedTo, r.Loser, StringComparison.OrdinalIgnoreCase)) movedFrom[r.Loser] = r.MovedTo;
             }
+            seen(t.Champion, t.Results.Count);
             last.Remove(same(t.Champion));
 
             s.Add("Champion", new[] { new StandingEntry { Path = t.Champion, File = t.Champion, Fate = LoserFate.Kept } });
-            var losers = last.Values.OrderByDescending(l => l.Key).ToList();
+            var losers = last.OrderByDescending(l => l.Value.Key).ToList();
+            Func<KeyValuePair<string, KeyValuePair<int, MatchResult>>, StandingEntry> entry = l => Entry(l.Value.Value, replaced.Contains(l.Key));
             MatchResult final = t.Results.LastOrDefault(r => r.Decided);
-            if (losers.Count > 0 && final == losers[0].Value && string.Equals(final.Winner, t.Champion, StringComparison.OrdinalIgnoreCase))
+            if (losers.Count > 0 && final == losers[0].Value.Value && string.Equals(final.Winner, t.Champion, StringComparison.OrdinalIgnoreCase))
             {
-                s.Add("Runner-up", new[] { Entry(final) });
+                s.Add("Runner-up", new[] { entry(losers[0]) });
                 losers.RemoveAt(0);
             }
-            foreach (var round in losers.GroupBy(l => l.Value.Round).OrderByDescending(g => g.Key))
-                s.Add(null, round.Select(l => Entry(l.Value)).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase));
+            foreach (var round in losers.GroupBy(l => l.Value.Value.Round).OrderByDescending(g => g.Key))
+                s.Add(null, round.Select(entry).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase));
             return s;
         }
 
-        static StandingEntry Entry(MatchResult r)
+        static StandingEntry Entry(MatchResult r, bool replaced)
         {
-            return new StandingEntry { Path = r.Loser, Fate = r.Fate, File = r.Fate == LoserFate.Moved ? r.MovedTo : r.Fate == LoserFate.Kept ? r.Loser : null };
+            return new StandingEntry { Path = r.Loser, Fate = r.Fate, File = replaced ? null : r.Fate == LoserFate.Moved ? r.MovedTo : r.Fate == LoserFate.Kept ? r.Loser : null };
         }
 
         void Add(string title, IEnumerable<StandingEntry> entries)
@@ -255,8 +290,10 @@ namespace RulZ.ImageTournament
 
         static string Csv(string s)
         {
-            // A spreadsheet would run a name that starts like a formula.
-            if (s.Length > 0 && "=+-@".IndexOf(s[0]) >= 0) s = "'" + s;
+            // A spreadsheet would run a name that starts like a formula. Where lists are separated by semicolons, Excel also
+            // starts a cell after each of those.
+            for (int i = s.Length - 1; i >= 0; i--)
+                if ("=+-@".IndexOf(s[i]) >= 0 && (i == 0 || s[i - 1] == ';')) s = s.Insert(i, "'");
             return s.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
         }
     }
