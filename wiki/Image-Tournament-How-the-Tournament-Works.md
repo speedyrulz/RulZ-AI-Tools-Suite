@@ -85,9 +85,9 @@ What counts:
 Models, LoRAs and samplers come from the [generation settings](Image-Tournament-Comparing-Images#generation-settings) in PNG files. They are noted when you pick, so recycled and deleted losers still count. The window tells how many matches aren't counted, and why:
 
 - an image's file has no settings, or they don't name the model or sampler
-- the settings weren't recorded: the match was played with a version before 1.14.0, or the app found the pick again after a crash
+- the settings weren't recorded: the match was played with a version before 1.14.0, the app found the pick again after a crash, or the image or its settings couldn't be read
 
-Such matches still count for the folders.
+Such matches still count for the folders. Matches from before 1.11.0 weren't recorded at all, so they are missing on every list; the window says so.
 
 **Save as CSV** on this tab saves the list that is shown.
 

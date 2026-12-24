@@ -195,7 +195,7 @@ Once there is a champion, open **Standings** and choose **Wins by group**. It sh
 - It is a hint, not a test: in a knockout, strong images play more matches than weak ones. Groups with fewer than 10 matches are marked *Too few to tell* and come last.
 - A match between two images of the same group isn't counted. An image counts for each LoRA that the other image doesn't have. **No LoRA** stands for images whose settings name none, when they meet an image that has some.
 - A folder is where the image was before the tournament moved it.
-- Models, LoRAs and samplers come from the [generation settings](#generation-settings). Matches with an image that has none aren't counted, and neither are matches played before version 1.14.0. The window tells how many there were. Folders always count.
+- Models, LoRAs and samplers come from the [generation settings](#generation-settings). Matches with an image that has none aren't counted, and neither are matches played before version 1.14.0. The window tells how many there were. Folders count for all of these. Matches from before 1.11.0 weren't recorded at all, so they are missing here.
 - *Decide later* and *Keep both* don't count. **Save as CSV** saves the list that is shown.
 
 ## The new look (preview)

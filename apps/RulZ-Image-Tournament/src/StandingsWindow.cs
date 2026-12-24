@@ -52,7 +52,7 @@ namespace RulZ.ImageTournament
         {
             _standings = standings;
             // Taller than other windows at least are: the tabs and the longer foot leave little for the list.
-            MinimumSize = new Size(MinimumSize.Width, Math.Min(Screen.FromControl(this).WorkingArea.Height, Kit.Px(560)));
+            MinimumSize = new Size(MinimumSize.Width, Math.Min((owner == null ? Screen.PrimaryScreen : Screen.FromHandle(owner.Handle)).WorkingArea.Height, Kit.Px(560)));
             Ask = ask;
             ShowFile = ShowInExplorer;
             PickFolder = () => FolderPicker.Show(this, "Choose where to copy the images", null);
