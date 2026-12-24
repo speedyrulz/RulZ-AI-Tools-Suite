@@ -16,6 +16,19 @@ def stored_file_types() -> str:
     return batch.KEEP if config.settings().value(FILE_TYPES_KEY) == batch.KEEP else batch.TRAINING
 
 
+def left_out_text(n: int) -> str:
+    """For the closing message: the pictures that weren't saved because their files weren't there."""
+    if not n:
+        return ""
+    return "\n\n" + ("1 picture was left out: its file wasn't there." if n == 1 else
+                     f"{n} pictures were left out: their files weren't there.")
+
+
+def say_none_there(parent, title: str) -> None:
+    QMessageBox.information(parent, title, "None of these pictures can be found now, so there is nothing to save.\n"
+                                           "Their settings are kept. They are being looked for again.")
+
+
 class FileTypesBox(QComboBox):
     """The File types choice. It is saved as soon as it is picked; refresh() shows one picked elsewhere."""
 

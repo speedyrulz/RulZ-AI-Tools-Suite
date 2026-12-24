@@ -52,8 +52,8 @@ Open a photo and paint over a shadow to brighten it to the light level around it
 - **Shadow lift** — how far the shadow is brightened (100 matches its surroundings).
 - **Edge blend** — how softly the painted area fades into the rest of the picture.
 
-**Painted areas are per photo and aren't kept after the app closes.** **Save all** and Auto crop's clean-up
-option apply them.
+**Painted areas are per photo and are kept after you close the app** (see [The list is kept](#the-list-is-kept)).
+**Save all** and Auto crop's clean-up option apply them.
 
 It doesn't just raise brightness: it undoes the shadow the way extra light would, so texture and contrast are kept.
 
@@ -163,6 +163,21 @@ Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/W
   is then saved as 8-bit.
 - Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved, or turned into a PNG.
 - A floating-point TIFF is read only when its values are about 0 to 1.
+
+## The list is kept
+
+Close the app and start it again: the list comes back, with each picture's own values and painted areas.
+
+- It is saved as you work in `%LOCALAPPDATA%\RulZ\Image Preparer\session.json`, which holds file paths and settings,
+  never pictures. Your picture files are not touched. To start empty, use **Clear** (the list is cleared, after a
+  question).
+- **Not found** on a card: the file isn't there now. Its settings are kept, and it is looked for again when you come
+  back to the window. **Save all** and Auto crop leave these out and say how many.
+- **Changed** on a card: the file changed since you last had it here. Check its painted areas; opening it removes
+  the mark.
+- A second window opened while one is running starts empty and is not remembered.
+- When pictures arrive from another RulZ app and you haven't touched the restored list yet, the app asks: **Add to
+  the list** (the default) or **Start fresh with these**.
 
 ## Send to other RulZ apps
 

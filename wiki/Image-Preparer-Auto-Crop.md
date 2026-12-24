@@ -16,7 +16,9 @@ found before you crop.
 <summary>Show the steps</summary>
 
 1. **Pick the pictures.** Ctrl+click or Shift+click pictures on the main screen to select them. With none
-   selected, every picture is used.
+   selected, every picture is used. Pictures that are
+   [Not found](Image-Preparer-Comparing-and-Saving#the-list-is-kept) are left out, and the closing message says how
+   many.
 2. Click **Auto crop…** in the top bar, or right-click a picture and choose **Auto crop**. The first time, the
    app offers a one-time setup (see [below](#setting-it-up)).
 3. **Type what to crop** in the box at the top.

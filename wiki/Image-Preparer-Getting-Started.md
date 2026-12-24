@@ -89,7 +89,8 @@ For [Auto crop](Image-Preparer-Auto-Crop), these two, in this order:
 4. Click **Save all…** and pick a folder.
 
 On the very first start, all three sliders are at 0, so nothing is changed until you choose a setting. After that
-the app remembers your slider values.
+the app remembers your slider values. It also keeps the list of pictures, with their own values and painted areas
+(see [The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)).
 
 ## Setting up Best quality (AI) mode
 
