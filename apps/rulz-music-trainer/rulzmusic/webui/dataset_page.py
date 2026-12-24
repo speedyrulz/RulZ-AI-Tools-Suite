@@ -16,7 +16,7 @@ from . import audio, dataset, prep, state
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok
 from .jobs import JobError, encode_command, prep_display_state, prep_job_dir, read_status  # noqa: F401  (encode_command: the default EncodeJob command)
 from .player import audio_player
-from .runconfig import to_config
+from .runconfig import YUE2_LICENSE_NEEDED, to_config
 from .theme import button, set_button_kind
 from .widgets import card, folder_input, page_title
 
@@ -27,9 +27,12 @@ SONG_GRID_STYLE = "grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
     """The config of an encode-only run: the Train page's model settings for this dataset. The `samples` block is
-    left out (encoding does not use it), so an older RunConfig that does not know it still reads the file."""
+    left out (encoding does not use it), so an older RunConfig that does not know it still reads the file.
+    ValueError for a YuE2 form without the licence acceptance: the trainer would refuse it."""
     f = {**form, "dataset": dataset_dir, "output_root": out_dir, "name": "encode"}
     cfg = to_config(f, hf_cache_dir)
+    if cfg["family"] == "yue2" and not cfg["model"]["license_accepted"]:  # a loaded or remembered form
+        raise ValueError(YUE2_LICENSE_NEEDED)
     cfg["output_dir"] = out_dir
     cfg.pop("samples", None)
     cfg.pop("probes", None)

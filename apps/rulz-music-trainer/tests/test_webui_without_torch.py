@@ -52,6 +52,7 @@ clean("music_plan")
 
 @pytest.mark.parametrize("module", ["prepare", "prep.health", "race_plan", "probes", "publish", "tryit", "renderhelper",
                                     "runfolder", "resume", "webui.runqueue",
+                                    "webui.formstore",
                                     "runreport", "status"])
 def test_jobs_that_may_not_need_torch_do_not_import_it(tmp_path, module):
     run(f"import rulzmusic.{module}\nclean({module!r})\n", tmp_path)

@@ -33,6 +33,8 @@ JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # rulzmusic.webu
 SA3_LICENSE_NOTE = ("Your acceptance of the Stability AI Community License and the Gemma Terms of Use applies to "
                     "this run on your rented instance.")  # the same words as the send dialog's (vastui.SA3_LICENSE_NOTE)
 LICENSE_REASON = ("accept the licence in the WebUI first (the Stability AI Community License and the Gemma Terms of Use)")
+YUE2_LICENSE_REASON = ("accept YuE2's non-commercial licence first (on the Train page, press Read and accept in the Model "
+                       "card)")
 
 
 @dataclass
@@ -212,6 +214,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
     # ---- the licence of a family that needs the owner's acceptance
     if config.get("family") == "stableaudio3" and model.get("license_accepted") is not True:
         blocker("model.license_accepted", model.get("license_accepted"), LICENSE_REASON)
+    if config.get("family") == "yue2" and model.get("license_accepted") is not True:  # a loaded or remembered form
+        blocker("model.license_accepted", model.get("license_accepted"), YUE2_LICENSE_REASON)
 
     # ---- facts that live in files that do not travel, pinned into the config
     if dataset_loc is not None:
@@ -329,7 +333,7 @@ def plan_queue(config: dict, root, race: dict | None = None) -> dict:
       them and the encoding cache does not; `datasets` has each folder's file count, bytes and `stems_files`.
     - changes: [{"key", "old", "new", "reason"}], as the Send dialog lists them (the race line included).
     - licence_line: the Stable Audio 3 note when that family's licence is accepted, else "".
-    - refused: one sentence, or "". A Stable Audio 3 config without `license_accepted` is refused; so is anything the
+    - refused: one sentence, or "". A Stable Audio 3 or YuE2 config without `license_accepted` is refused; so is anything the
       send plan blocks, and a model file only on this PC that is not a standard one (a checkpoint to resume from): the
       queue uploads datasets, not model files, so those go through Send to vast.ai."""
     cfg = copy.deepcopy(config)

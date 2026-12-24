@@ -50,7 +50,8 @@ The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both c
 4. **Monitor:** follow the loss, listen to the samples as they come in, and press **Stop** to end early (it saves a
    checkpoint and exports the LoRA first). **Continue** goes on later, see [Continue a run](#continue-a-run).
 
-To train several runs one after another, use the [run queue](#run-queue).
+To train several runs one after another, use the [run queue](#run-queue). To start from the settings of an earlier
+run, see [Reuse settings](#reuse-settings).
 
 The LoRA is written to the run folder as `<name>.safetensors` (for ComfyUI's LoRA loader) and `<name>_peft/` (a PEFT
 adapter folder for ACE-Step's own tools), with `<name>.workflow.json` next to it: a ComfyUI workflow to drag into
@@ -262,6 +263,37 @@ train one after another. The app has to stay open; the browser can be closed.
 Races cannot be queued, and runs do not train side by side on several GPUs. The list is `.webui_queue.json` in the app
 folder; a damaged one is kept under another name and the card says so. The queue was checked with tests and stand-in jobs
 on the CPU only. It has **not been tried yet** with a real training, on a GPU or on Windows.
+
+## Reuse settings
+
+The Train page **reopens as you left it**, also after the app was closed. **Settings from**, at the top of the page,
+loads other settings into it, and only when you press **Load**:
+
+- **A past run** from the output folder. **Use these settings** on the run's Monitor page does the same, for any run that
+  holds its settings, also one trained on vast.ai. The run gets a new name (`my-style` becomes `my-style-2`), the output
+  folder on the page stays, and the dataset folder is the run's when it is still on this computer.
+- **A preset**: **Save as preset** keeps the page's settings under a name. A preset holds no run name, dataset or output
+  folder, so it works on any dataset. **Delete preset** removes it.
+
+A note on the page says what was loaded, and lists every setting of the run that could **not** be carried over, with the
+value the run used and the value the page will use now (for example a setting added by hand to a config file). Read it
+before you start.
+
+A run's timestep mode is loaded too. The page has no field for it, so when it is not the default a line in the Model card
+says so, with **Use the default** to set it back.
+
+Some things are never loaded, and are not there after a restart either:
+
+- **The Race group**, so that a forgotten one cannot be sent to vast.ai as several paid runs.
+- **What continues an earlier run:** a fine-tune's **Continue from a delta**, a checkpoint to resume from and a fixed list
+  of held-out songs. To go on from a run, use [Continue](#continue-a-run).
+- **The rights of the songs**, which are read from the dataset folder.
+- **A licence acceptance.** A YuE2 form asks again (**Read and accept** in the Model card) before it can be trained,
+  queued, sent or encoded, and Stable Audio 3 needs its licence accepted on this computer as always.
+
+The remembered page is `.webui_form.json` and the presets `.webui_presets.json`, in the app folder. A damaged one is kept
+under another name and the app says so. This was checked with tests on the CPU only. It has **not been tried yet** on
+Windows or with a real run's folder.
 
 ## Stable Audio 3
 
@@ -690,6 +722,7 @@ behaviour.
 
 ## What has been checked
 
+- 0.27.0 adds [Reuse settings](#reuse-settings), checked with tests on the CPU only, not yet on a GPU or on Windows.
 - 0.26.0 adds the [run queue](#run-queue), checked with tests and stand-in jobs on the CPU only. Keeping Windows awake was
   checked against a stand-in for the Windows call, not on Windows.
 - 0.25.0 adds [Continue](#continue-a-run) and records step, sample and encoding times and the GPU's name in

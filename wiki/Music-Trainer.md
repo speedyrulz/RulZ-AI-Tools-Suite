@@ -65,7 +65,8 @@ a default dataset folder, the Hugging Face cache folder, the host and port (read
 `--port` when starting the WebUI, or give the port as the first argument of `run_webui.bat`) and the notification channels. The
 Stable Audio 3 licence is accepted in a dialog the first time you pick Stable Audio 3 on the Train page. The Wizard
 only offers the **Style LoRA** goal; Voice, Instrument and Remix LoRA say "Coming later". The app keeps its own state
-in `.webui_settings.json`, `.webui_notify.json` and `.webui_job.json` in its folder (`RULZMUSIC_APP_DIR` moves it).
+in `.webui_settings.json`, `.webui_notify.json`, `.webui_job.json`, `.webui_form.json` and `.webui_presets.json` in its
+folder (`RULZMUSIC_APP_DIR` moves it).
 
 </details>
 
@@ -264,6 +265,31 @@ You can add runs while something else is running. The app has to stay open; the 
 - Races cannot be queued, and runs do not train side by side on several GPUs.
 
 Checked so far with tests and stand-in jobs on the CPU only, not yet with a real training, on a GPU or on Windows.
+
+</details>
+
+## Reuse settings (0.27.0)
+
+The Train page reopens as you left it, and **Settings from** at the top loads the settings of a past run or a saved
+preset.
+
+<details>
+<summary>More details</summary>
+
+- **Nothing is replaced until you press Load** (or **Use these settings** on a run's Monitor page).
+- **A past run** gets a new name (`my-style` becomes `my-style-2`), the output folder on the page stays, and the dataset
+  folder is the run's when it is still on this computer. Runs trained on vast.ai can be loaded too.
+- **A preset** (**Save as preset**) holds no run name, dataset or output folder, so it works on any dataset.
+- **A note says what was loaded** and lists every setting of the run that could not be carried over, with the value the
+  run used and the value the page will use now. Read it before you start.
+- **A run's timestep mode** is loaded too. When it is not the default, a line in the Model card says so, with **Use the
+  default** to set it back.
+- **Never loaded, and not there after a restart:** the Race group, a fine-tune's delta, a checkpoint to resume from, a
+  fixed list of held-out songs, the rights of the songs (read from the dataset folder) and a licence acceptance. A YuE2
+  form asks again before it can be trained, queued, sent or encoded, and Stable Audio 3 needs its licence accepted on
+  this computer as always.
+
+Checked so far with tests on the CPU only, not yet on a GPU or on Windows.
 
 </details>
 
@@ -684,6 +710,10 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.27.0:** **Reuse settings.** The Train page reopens as you left it. **Settings from** loads a past run's settings or a
+  saved preset, and **Use these settings** on the Monitor does the same for a run. A note lists whatever could not be
+  carried over. See [Reuse settings](#reuse-settings-0270).
+  - Tested on the CPU only, not yet on a GPU or on Windows.
 - **0.26.0:** **A run queue for this PC.** **Add to the queue** on the Train page lets runs train one after another, each
   with an optional **Prepare the dataset first**. The Monitor shows the queue, why it waits, and buttons to move, remove,
   pause and resume. A failed run is marked and the next one starts. See [Run queue](#run-queue-0260).

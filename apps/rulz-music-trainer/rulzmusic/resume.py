@@ -110,11 +110,16 @@ def find(run: str | Path) -> Source:
 
 
 def new_name(source: Source, output_root: str | Path) -> str:
-    """A free run name for the continuation: `<name>-2`, or the next number when the run is a numbered one itself.
+    """A free run name for the continuation (`next_name` of the run's)."""
+    return next_name(source.run.name, output_root)
+
+
+def next_name(run_name: str, output_root: str | Path) -> str:
+    """A free run name after `run_name`: `<name>-2`, or the next number when the run is a numbered one itself.
     Only a number that follows the name of another run counts as such: the 8 of a race's `my-race-rank-8` stays."""
     from .webui.jobs import job_taken, safe_job_name, suggest_free_name
 
-    name = safe_job_name(source.run.name)
+    name = safe_job_name(run_name)
     stem = re.sub(r"-\d+$", "", name)
     if stem == name or not job_taken(output_root, stem):
         stem = name
