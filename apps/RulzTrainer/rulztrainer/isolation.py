@@ -140,6 +140,32 @@ def _kind(kind: str, noun: str) -> str:
     return kind if kind in ("person", "thing") else ("person" if noun.lower() in PEOPLE_WORDS else "thing")
 
 
+NO_TRIGGER = ("LoRA Isolation joins the trigger word to a class word it read from the captions, so no trigger word is "
+              "given here. The run's log says which word to prompt with.")
+
+
+def prompt_triggers(cfg) -> tuple[list[str], str]:
+    """(the words a run's LoRA is prompted with, "") from its saved settings, one per subject; ([], why) when they
+    cannot be told for certain. A saved config holds the plain trigger: with LoRA Isolation on the run trained on the
+    fused word, which the settings alone give only when the class is set, the trigger already ends in it, or the
+    subject is a style (else it was read from the captions, which may have changed since)."""
+    words: list[str] = []
+    for spec in cfg.dataset_specs():
+        trigger = " ".join(str(spec.trigger or cfg.trigger_word or "").split())
+        if not trigger:
+            continue
+        if cfg.isolation:
+            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
+            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
+            try:
+                trigger = resolve_subject(spec.path, trigger, [], cls, kind).fused
+            except ValueError:
+                return [], NO_TRIGGER
+        if trigger not in words:
+            words.append(trigger)
+    return words, ""
+
+
 def fusion_warning(tokenizer, subject: Subject) -> str | None:
     """A warning when the fused word does not end in the class word's own token(s): "fyxo" + "woman" may read as
     "f|yx|ow|oman", and then the class token is not whole and the decoupling is weaker."""

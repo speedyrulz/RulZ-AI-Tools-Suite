@@ -125,6 +125,10 @@ Click **Launch** in the launcher, or double-click `start-windows.bat` (source in
 - **Include subfolders** is on by default.
 - A new library needs a name that is not in use. To add folders to a library you have, select it
   and click **Add**.
+- **New images:** the panel says how many images are new or changed since the last **Analyse**, for
+  example *12 new images, 3 changed*. It looks when you choose a library and when you come back to the
+  window (at most once a minute), and never analyses by itself. A folder or drive it cannot read is
+  named under the button. **Look for new images** in Settings turns this off.
 - The first run takes a while, depending on library size and engine. After **Stop**, click
   **Analyse** again to resume. Unchanged files are skipped on later runs.
 - **A folder that cannot be read** (for example a protected one on a drive) is skipped, and the
@@ -150,6 +154,109 @@ Click **Launch** in the launcher, or double-click `start-windows.bat` (source in
 
 </details>
 
+### Search options
+
+Click **Search options** by the sliders to search for something else than the input shows. Everything
+in it is off at the start, and your choices are remembered. **Reset options** puts it all back.
+
+![Search options](docs/images/search-options.png)
+*Search options opened and **Check everyone in a photo** on, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>What the search options do</summary>
+
+- **Facing wanted** keeps the pose but looks for references that face another way: front,
+  three-quarter, profile, back three-quarter or back. Left and right are the image's.
+- **Compare** leaves the arms, the legs or the head out of the score. A part stays on when too little
+  of the input would be left to compare.
+- **Check everyone in a photo** ranks each picture by the best matching person in it, not only the main
+  one. A result matched by someone else says *Person 2 of 3* and outlines them. People much smaller
+  than the main person (under a quarter of their size) are skipped. ComfyUI still gets the whole
+  picture.
+- **Show only** hides results by the way they face, when the arms or legs are not in frame, or when
+  fewer limbs were compared than you ask for. *In frame* means inside the picture; with the NLF engine
+  a limb hidden behind something still counts.
+- In a small window the opened options take the place of the sliders until you close them.
+
+</details>
+
+### Group similar poses
+
+Photos of a burst fill the results with nearly the same pose. Switch on **Group similar poses** in
+**Search options** to see each of them once: the best one, with a **+4** badge when it stands for four
+more. Click the badge, or press Space, to see them all, and **Back** or Esc to return.
+
+![Similar poses grouped](docs/images/similar-poses.png)
+*Similar poses grouped, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>How grouping works</summary>
+
+- Two pictures share a tile when the pose is nearly the same, no arm, leg or the head is far off, and
+  both face the same way.
+- **Similar** (50 to 100, 85 at the start) sets how alike they must be. Higher asks for more.
+- **Show top** counts tiles, and only the first 500 results are grouped.
+- Copy, save, drag, pin and hide act only on the tiles you selected, never on the ones behind a badge.
+  Hide a group's tile and the next best takes its place. **Select all similar** (right-click) opens a
+  group with everything in it selected.
+- A picture that shows both hips never shares a tile with one that does not. A turned head or a wrist
+  that cannot be seen may still be grouped with a different one.
+
+</details>
+
+### Pin, hide and save several
+
+Right-click a result to **Pin** or **Hide** it, or press P or H. Select several with Ctrl+click or
+Shift+click to pin, hide or save copies of all of them at once.
+
+![Pinned and used results](docs/images/shortlist.png)
+*Pinned and used results, two of them selected, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>What the marks do</summary>
+
+- **Pinned** results have a pin and also show under the **Pinned** chip.
+- **Hidden** pictures leave the matches. The **Hidden** chip shows them, and **Show again** brings one
+  back.
+- A check marks a picture you have copied, saved or dragged out. **Clear used mark** and **Clear all
+  used marks** take it away.
+- **Save N copies** saves mirrored matches flipped, unless you switch off **Save mirrored ones
+  flipped** in that menu. **Stop saving** ends a long save after the file it is writing.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a
+  library. A picture that was moved or renamed has none. They are kept in `marks.json` in the data
+  folder; the pictures themselves are never changed.
+
+</details>
+
+### Match many images at once
+
+Click **Batch** on the input, or drop several images on the app. Choose how many matches each image gets
+and press **Start**. Each image gets a row with its best matches.
+
+![The Batch window](docs/images/batch-window.png)
+*A finished batch with one match left out, taken with the built-in test engine and drawn stick figures.*
+
+Every match starts picked. Click the ones you do not want, then press **Save picks**.
+
+<details>
+<summary>How a batch works</summary>
+
+- It uses the main window's library, sliders and options as they are when you press **Start**, also
+  **Group similar poses** and hidden pictures. Later changes do not reach a batch that is running.
+- When an image shows several people, **Person 1 of 2** under it chooses who is matched. That row is then
+  matched again and all of its matches are picked.
+- Double-click a match, or press Enter, to compare it.
+- An image without a person, or one that cannot be read, says so in its row; the others go on. **Stop**
+  ends the batch after the image it is at and keeps the finished rows.
+- You can close the Batch window and search as usual meanwhile. Analysing, clearing saved results and
+  changing libraries are off until the batch ends.
+- **Save picks** names each copy after its input, the match's number and the reference, for example
+  `portrait__1__pose_04.png`. Nothing is overwritten. Mirrored matches are saved flipped, unless you
+  switch that off.
+- **Start again** matches every image anew and picks every match.
+
+</details>
+
 ### Compare view
 
 Double-click a result, or select it and press Enter. You see the input and the reference side by
@@ -164,8 +271,9 @@ pose model.*
 <summary>What the compare view shows</summary>
 
 - The scores, each limb's agreement, and which way each body faces.
-- In a reference with several people, a click on another person scores that person instead. This is
-  for the compare view only; the list keeps using the most prominent person.
+- It opens on the person the list matched, and follows when a slider makes another person win. In a
+  reference with several people, a click on another person scores that person instead and keeps them
+  until you open another result. This is for the compare view only; the list does not change.
 - A mirrored match is shown flipped (the **Show flipped** switch).
 
 </details>
@@ -173,7 +281,7 @@ pose model.*
 ### Into ComfyUI
 
 Drag a result from the grid, or the reference from the compare view, onto ComfyUI's page. Or
-right-click it to copy or save it. The app never contacts ComfyUI and never changes a reference
+right-click it to copy or save it, or its **pose skeleton** for ControlNet. The app never contacts ComfyUI and never changes a reference
 file.
 
 <details>
@@ -181,6 +289,10 @@ file.
 
 - Right-click offers **Copy image**, **Copy path**, **Open folder** and **Save copy** to a folder
   (remembered). For a mirrored match there are also **Copy flipped image** and **Save flipped copy**.
+- **Pose skeleton** in that menu copies or saves the OpenPose picture that ControlNet reads, of the
+  matched person only (in the compare view, the person you picked there), as `<name>-pose.png`. A
+  mirrored match also offers it flipped. In the compare view a right-click on the input offers the
+  input's skeleton. It has no hands and no face, and a hidden limb is the model's guess.
 - A drag from the flipped view gives the flipped picture.
 - Saving never overwrites: a name that is taken gets `-2`, `-3`.
 - Flipped pictures a drag needs are kept under the data folder's `handover\` (the 10 newest) and
@@ -231,6 +343,7 @@ look).
 | **Engine and graphics card** | **NLF (GPU)** needs an NVIDIA card and uses only the card chosen. **RTMW3D-x (CPU only)** runs on the CPU |
 | **Unload time** | Unloads the model after this idle time (5 minutes by default) |
 | **Theme** | Dark or Light (the **Light mode** switch in the new look) |
+| **Look for new images** | Counts new and changed images of the chosen library (on by default). Turn it off if a library is on a slow drive |
 | **Clear saved results** | Deletes the saved poses and thumbnails of every library, for every engine, after a question |
 
 **Clear saved results** never touches your image files.
@@ -265,6 +378,8 @@ Everything else is in the data folder, `%LOCALAPPDATA%\RulZ Pose and Body Match\
 | `library.sqlite` | The library database |
 | `thumbs\` | Thumbnails |
 | `settings.json` | Settings |
+| `marks.json` | Pinned, hidden and used marks |
+| `marks.json.corrupt-<time>` | A copy of a marks file that was damaged |
 | `settings.json.corrupt-<time>` | A copy of a settings file that was damaged, kept when the defaults were used |
 | `logs\errors.log` | Unexpected errors. Above 1 MB the old log moves to `errors.log.1` |
 | `inputs\` | Pasted input images, deleted when the app closes |

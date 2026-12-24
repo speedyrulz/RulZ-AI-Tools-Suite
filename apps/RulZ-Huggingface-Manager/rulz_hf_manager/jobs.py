@@ -16,6 +16,7 @@ from typing import Any
 
 from nicegui import background_tasks, run
 
+from . import alerts
 from .hub import friendly_error
 
 log = logging.getLogger('rulz_hf_manager')
@@ -37,6 +38,10 @@ class Job:
     result: Any = None
     limited: bool = True  # False: a follow that only watches work on an instance (ending the app does not stop that work)
     result_is_dir: bool = False  # set by the worker thread when fn returns: result is a folder (Path.is_dir touches the disk)
+    need_bytes: int = 0  # disk space a download still needs when it starts (see space.py); 0: not known, or none
+    written_bytes: int = 0  # how much of need_bytes is on disk by now, as far as the download reports it
+    volume: str = ''  # the drive it goes to (space.Room.volume)
+    warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
@@ -137,6 +142,7 @@ class JobManager:
                 j.result_is_dir = False
             return result
 
+        failure: BaseException | None = None
         async with self._sem if limited else contextlib.nullcontext():
             job.status = 'running'
             job.started = time.time()
@@ -148,12 +154,14 @@ class JobManager:
                 callback = on_success
             except Exception as e:  # noqa: BLE001
                 log.warning('Job "%s" failed:\n%s', job.title, traceback.format_exc())
+                failure = e
                 job.status = 'error'
                 job.error = friendly_error(e)
                 callback = on_error
             finally:
                 job.finished = time.time()
                 self.bump()
+        alerts.job_finished(job, failure)  # here, not in a page's callback: every tab may be closed
         if callback:
             try:
                 result = callback(job)

@@ -27,7 +27,9 @@ import type {
   TestSpec,
   TestStatus
 } from '@shared/types'
+import type { RetryRequest } from '@shared/ipc'
 import type { LoraEntry } from '@shared/loraFiles'
+import type { ExtendPreview } from '@shared/testExtend'
 import type { GalleryQuery, TournamentFolder } from '@shared/gallery'
 
 // ---------------------------------------------------------------------------------------------
@@ -202,7 +204,8 @@ export interface Library {
   has(jobId: string, outputIndex?: number): boolean
   /** `hideWorkflowText`: a text search passes over pictures made with a workflow. Their prompts stay on this computer, so
    *  a search from the phone must not tell them by matching. Kept out of LibraryQuery, which comes from outside. */
-  query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean }): LibraryPage
+  /** `jobIds`: with a testId, also the pictures of these jobs (those the test reuses carry another test's id). */
+  query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean; jobIds?: string[] }): LibraryPage
   get(id: string): LibraryItem | null
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -300,6 +303,9 @@ export interface Scheduler {
   /** One batch of jobs with their own settings (test cells), in the given order; seeds exactly as given; each job
    *  carries req.testId and req.tags. Throws on 0 or more than TEST_MAX_CELLS jobs. */
   submitJobs(req: JobListRequest): { batchId: string; jobIds: string[] }
+  /** Puts a new job in the place of each failed or cancelled one (same batch, number, settings and seed; a new id).
+   *  Throws in plain words, with nothing changed, when one of them cannot be queued again. Window only. */
+  retry(req: RetryRequest): { jobIds: string[] }
   list(): Job[]
   others(): OtherJob[]
   status(): ServerStatus[]
@@ -353,8 +359,8 @@ export interface TestServiceDeps {
   recipes: RecipeService
   scheduler: Scheduler
   library: Library
-  /** The LoRA list of a server (online, or the first online one). */
-  loras: (serverId?: string) => Promise<LoraInfo[]>
+  /** The LoRA list of a server (online, or the first online one). `fresh`: read again, not from a cache. */
+  loras: (serverId?: string, fresh?: boolean) => Promise<LoraEntry[]>
   onTests: (tests: TestStatus[]) => void
   /** True while the test's pictures wait for likeness scores: needsGrid stays false so the grid is drawn with them. */
   holdGrid?: (testId: string) => boolean
@@ -366,6 +372,9 @@ export interface TestService {
   /** Reads the LoRA list of the test's server first (trigger words, the rulz-combined check), so it is async. */
   run(spec: TestSpec): Promise<TestStatus>
   preview(spec: TestSpec): { cells: number; cols: string[]; rows: string[] }
+  /** Extending a test: src/shared/testExtend.ts. */
+  previewExtend(testId: string, spec: TestSpec): Promise<ExtendPreview>
+  extend(testId: string, spec: TestSpec, expectRender: number): Promise<TestStatus>
   list(): TestStatus[]
   saveGrid(testId: string, png: Uint8Array): Promise<string>
   cancel(testId: string): Promise<void>

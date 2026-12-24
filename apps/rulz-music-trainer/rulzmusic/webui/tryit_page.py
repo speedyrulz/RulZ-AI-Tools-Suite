@@ -537,8 +537,11 @@ def build() -> None:
                             with ui.column().classes("flex-1 gap-1 min-w-0").mark(f"tryit-{name}-{label}"):
                                 s = strengths_of[label]
                                 ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
-                                if r is not None:
-                                    await audio_player(run_dir, Path(job) / r["path"])
+                                rel = r.get("path") if r is not None else None
+                                if rel is not None and not (isinstance(rel, str) and safe_relative(rel)):
+                                    ui.label("This render names a file outside the run.").classes("rz-hint")
+                                elif rel is not None:  # checked first: status.json may come from a rented machine
+                                    await audio_player(run_dir, Path(job) / rel)
                                     if view["paint"] != mine:
                                         return
                 if status.get("step") and (status.get("family") or family) in WORKFLOW_FAMILIES:

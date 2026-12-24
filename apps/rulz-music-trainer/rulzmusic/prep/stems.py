@@ -387,6 +387,8 @@ class Separator:
         ref = mix.mean(0)
         mean, std = ref.mean(), ref.std()
         del ref
+        if not torch.isfinite(std):
+            raise ValueError("the song holds samples that are not numbers (NaN or infinite): export it again")
         if float(std) < 1e-8:  # one channel is the other inverted: their mean is silent, the song is not
             mean, std = mix.mean(), mix.std()
         if not torch.isfinite(std) or float(std) < 1e-8:  # silence

@@ -45,36 +45,58 @@ data is and lists warnings, each with a word (**Warning** or **Problem**) and an
 - an out-of-memory error
 - an Automagic learning rate that collapsed (checked once 20 rates are logged)
 
+These are warnings only: stop a run in RulZ AI Trainer's Monitor or Fleet pages.
+
+<details>
+<summary>How it refreshes</summary>
+
 Findings that are normal in the middle of a run, such as "still rising" or "low likeness so far", are not shown here.
-The section re-reads the run every minute and updates only itself, so the flaws and fixes you have ticked stay;
-**Reload run** re-opens the run in full. When the run is seen finished it says so and stops checking. These are
-warnings only: stop a run in RulZ AI Trainer's Monitor or Fleet pages. A vast.ai run is only as fresh as its last pull
-to this PC.
+
+- The section re-reads the run every minute and updates only itself, so the flaws and fixes you have ticked stay.
+- **Reload run** re-opens the run in full.
+- When the run is seen finished it says so and stops checking.
+- A vast.ai run is only as fresh as its last pull to this PC.
+
+</details>
 
 ### Did the fix work?
 
-Every time you save, validate or queue a next config from this tab (see [Make the next config](#make-the-next-config)),
-the app adds a line to `exports.jsonl` beside its `settings.json`: the new job name, the run it was made from, the fixes
-you ticked and the config file. When you later open the run with that job name, a **Did the fix work?** section sits
-under its chart (0.29.0):
+When you open a run that was trained from a next config made on this tab (see
+[Make the next config](#make-the-next-config)), a **Did the fix work?** section under its chart compares it with the run
+it came from (0.29.0):
 
 - a verdict: **Better** or **Worse** when the best combined likeness moved 4 points or more (more when the probe seeds
   disagree with each other by more than that), **Too close to call** below that. It says so instead when a run has too
   few probes or the two runs' scores are on different scales. A run still going is compared as it is so far.
+- each flaw (0.41.0): **Gone**, **Still there**, **New**, **Not reviewed** or **Cannot be judged**, with the reason, and
+  your mark of both runs. A flaw found by a score is only called gone when the new run measured the same score
 - a Before / After / Change table for face, body, combined and the best step
 - the fixes applied, in words, and the settings that differ (40 rows at most)
+
+A job name used twice is told apart by the time, the model and the changed settings. When they do not fit, the section says
+that this run's settings differ from the export.
+
+<details>
+<summary>How it finds the run it came from</summary>
+
+Every time you save, validate or queue a next config, the app adds a line to `exports.jsonl` beside its `settings.json`:
+the new job name, the run it was made from, the fixes you ticked and the config file.
 
 The parent run is the folder named in the log, else a folder found under **Find runs** with its job name (never the run
 itself). If it cannot be found, the section names the job the config was made from and asks you to add its folder under
 **Find runs**. A run with no log line shows no section. To see both runs' likeness on one chart, open them on RulZ AI
 Trainer's Previous Runs page.
 
+</details>
+
 ### The likeness chart
 
 A line chart of **face**, **body** and **combined** likeness against the step. The lines use the same neutral tones as the
-trainer's own chart (face solid, body dashed, combined thicker), so they stay readable in both looks. For a race, the
-chart, best checkpoints and probe images all come from one racer: the winner, or the racer probed last when there is none yet. Hover for the values. Without probes (the trainer's `probe_every` was
-off) the chart is replaced by a note.
+trainer's own chart (face solid, body dashed, combined thicker), so they stay readable in both looks. Hover for the
+values. Without probes (the trainer's `probe_every` was off) the chart is replaced by a note.
+
+For a race, the chart, best checkpoints and probe images all come from one racer: the winner, or the racer probed last
+when there is none yet.
 
 The chart uses the trainer's normalised scores where the run has them, and falls back to the raw ones otherwise.
 
@@ -85,27 +107,57 @@ saved nearest to that step (if one lies within about 5% of the step, or 50 steps
 saved at that step. If the run did not keep images at exactly that step, the nearest saved step is used, and the app
 says so. The grid shows small copies; click an image to see the original at full size.
 
-**Copy to ComfyUI** (0.28.0), next to each best checkpoint file, copies it into ComfyUI's loras folder as
-`<job>_step<step>_<face|body|combined>.safetensors`, in a sub-folder named for the model, so it shows up in ComfyUI's
-LoRA list under a clear name. The folder is the one set in RulZ AI Trainer, else the first one the RulZ ComfyUI
+**Copy to ComfyUI** (0.28.0), next to each best checkpoint file, copies it into ComfyUI's loras folder under a clear
+name. It never replaces a different file without asking. Needs RulZ AI Trainer 4.14.0 or newer.
+
+<details>
+<summary>The name, the folder and files that are already there</summary>
+
+The copy is named `<job>_step<step>_<face|body|combined>.safetensors`, in a sub-folder named for the model, so it shows up in ComfyUI's
+LoRA list under that name. The folder is the one set in RulZ AI Trainer, else the first one the RulZ ComfyUI
 Launcher knows. If the same file is already there, nothing is copied. If a different file has that name, the app asks:
 **Keep both** (the copy gets `_2`, `_3` ...), **Replace**, or **Cancel**. It never replaces a file without that
-choice, even one that appears while the copy runs. The copy runs the trainer's own code, so it needs RulZ AI Trainer
-4.14.0 or newer; with an older one the app says so.
+choice, even one that appears while the copy runs. The copy runs the trainer's own code, so with a
+RulZ AI Trainer older than 4.14.0 the app says it cannot.
+
+</details>
 
 Only images inside a run folder the app has found are ever shown.
 
+### Best usable step
+
+The best score is not always the step to use. This section (0.43.0) shows the highest combined score with no copied photo,
+no lost body and a passed prompt check. If that is not the best scoring step, it says why, and what went wrong later.
+**Copy usable step to ComfyUI** copies that step's checkpoint. A check the trainer did not make is named, never counted as
+passed. Overfit scores and sharpness are shown as notes only.
+
+If you held photos out of the training, it also shows where learning on them peaked. Without them it says that memorizing by
+region cannot be judged.
+
 ### Race verdict
 
-A race run gets a **Race verdict** card: each row's mean combined likeness over the second half of the run, its gap
-to `current`, the ruler (4 points or the twin row's gap, whichever is larger) and **ahead**, **behind** or **too close
-to call**. It always says it is one seed and names the seed to race next, and never names a winner when the gap is too
-small. A row the trainer stopped early is shown as having left the race. Rows are compared only up to the last step they
-all reached, and when the row they are measured against left the race there is no verdict.
+A race run gets a **Race verdict** card that says for each row whether it is **ahead**, **behind** or **too close to
+call**. It is one seed, and the card names the seed to race next.
+
+<details>
+<summary>How the verdict is worked out</summary>
+
+- **Score:** each row's mean combined likeness over the second half of the run, and its gap to `current`.
+- **Ruler:** 4 points or the twin row's gap, whichever is larger. It never names a winner when the gap is smaller.
+- **Rows that left:** a row the trainer stopped early is shown as having left the race. Rows are compared only up to the
+  last step they all reached, and when the row they are measured against left the race there is no verdict.
+
+</details>
+
+Since 0.42.0 a **Both seeds** card follows when the other seed's run is found. A row is **ahead** or **behind** only when
+both seeds say so; else it is too close to call, or the seeds disagree. It is preliminary until both runs trained to the
+end. The final result is shown on the Recommend tab.
 
 ### Samples
 
-The **Samples** section shows the run's sample images step by step, with the step of the best checkpoint marked, so you can see how the pictures changed around it. Pick a **Step** in the list (the newest is shown first, and the best checkpoint's step is tagged); up to twelve images of that step are shown. If no samples were rendered at the best checkpoint's step, the app says which step is nearest.
+The **Samples** section shows the run's sample images step by step, with the step of the best checkpoint marked, so you can see how the pictures changed around it.
+
+Pick a **Step** in the list (the newest is shown first, and the best checkpoint's step is tagged); up to twelve images of that step are shown. If no samples were rendered at the best checkpoint's step, the app says which step is nearest.
 
 ![Samples: the run's sample images per step](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/07-samples.png)
 
@@ -129,7 +181,7 @@ trainer's normalised likeness scale.
 | `peaked_early` | Best likeness came before 70% of the run and the last probe is at least 8 points lower |
 | `likeness_unstable` | A spread of more than 35 points between probe seeds, or a median jump of more than 15 points between neighbouring probes |
 | `lost_framing` | Body probes were missing in at least two probe rounds, or prompt checks kept less than 60% of the framing, or drifted in at least 30% of checks, at the best point |
-| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1 |
+| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted. Also when the gap to your held-out photos grew 15 points or more, to at least 15: the region is named (0.43.0) |
 | `lr_collapsed` | With an Automagic or Keel optimizer, the learning rate was below 1e-5 for more than half of the logged steps |
 | `out_of_memory` | The log or the run status reports an out-of-memory error (shown as a bad problem) |
 | `alpha_lr_off` | A LoRA run's alpha differs from its rank, and its learning rate, converted to alpha = rank, is more than 3 times above or below the recommendation for that model |
@@ -146,6 +198,11 @@ except under isolation: there Automagic and Keel runs train with AdamW, so the l
 recommended rate for the model, a converted rate more than 3 times from it becomes the warning `alpha_lr_off` above, and
 one within 3 times is noted on the line; without a recommendation the line makes no comparison.
 
+**Photos behind this** (0.44.0) sits under `memorized`. It names the training photos the copying probes came closest to, with
+the steps, and shows them when it can find them. It only looks in folders you scanned, saved or gave, and never matches a
+folder by a name that says nothing, such as `images`. If a picture is missing it says why, and you can give the folder.
+Folders on a network share are not read. Nothing is changed or sent.
+
 For a race (several racers in one run), the app analyses the winner, or each racer when there is no winner.
 
 </details>
@@ -156,15 +213,28 @@ Some flaws the numbers cannot show. Under **What do you see in the images?** tic
 sample images, for example plastic skin, washed colours, identity bleed or the same face for everyone. Hover a label for
 its description. Ticked flaws are added to the detected ones.
 
+Your ticks are saved on this PC as you click, and come back when you open the run again (0.41.0). When you have looked at
+the images, tick **I have looked at this run**. Only then does a flaw you did not tick count as not there in
+[Did the fix work?](#did-the-fix-work). If the run trains on after that, the box is empty again.
+
 ### Ask AI to look at your images
 
-**Ask AI to look at these images** sends up to 6 probe or sample images of one step to the AI helper you choose
-(Claude Code, Codex, Grok Build or Antigravity) and asks which flaws from the list it sees. Every time, a dialog first
-shows exactly the images that will leave this PC and which company's servers they go to; nothing is sent until you
-press **Send**, and nothing is remembered. The images are re-saved without metadata at most 1024 px; no paths, run
-names, prompts or trigger words are sent. Suggested flaws show with the images and a reason and are ticked only when
-you press **Add to my ticks**. If the AI declines (for example because of nudity) or answers in another form, the tab
-says so: that never means no flaws.
+**Ask AI to look at these samples** sends up to 6 probe or sample images of one step to the AI helper you choose
+(Claude Code, Codex, Grok Build or Antigravity) and asks which flaws from the list it sees.
+
+> **These images leave your PC.** Every time, a dialog first shows exactly which images and which company's servers they
+> go to. Nothing is sent until you press **Send**, and nothing is remembered.
+
+<details>
+<summary>What is sent, and what comes back</summary>
+
+- **Sent:** the images, re-saved without metadata at most 1024 px. No paths, run names, prompts or trigger words.
+- **The answer:** suggested flaws show with the images and a reason, and are ticked only when you press **Add to my
+  ticks**.
+- **No answer is not a clean bill:** if the AI declines (for example because of nudity) or answers in another form, the
+  tab says so. That never means no flaws.
+
+</details>
 
 ## Proposed fixes
 

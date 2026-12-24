@@ -2,7 +2,8 @@
 
 With a `probes` section in the run config, every sample set is a probe set: each probe is rendered at each seed and the
 renders are scored against the training songs, the held-out songs and the probe's own prompt. Nothing here picks a
-"best" step: the numbers (with their seed spread) are shown and the user decides.
+"best" step: the numbers (with their seed spread) are shown and the user decides. The same goes for the loss on the
+held-out songs, which rulzmusic.heldout measures and `probes_state.json` keeps as `held_loss`.
 
 Probes: `in_style` (the first training song's caption and lyrics), `instrumental` (the same caption,
 "[Instrumental]"), `neutral` (a fixed caption with no dataset words: its drift toward the training songs is the
@@ -24,7 +25,7 @@ import logging
 import math
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
@@ -42,6 +43,10 @@ HELD_OUT_MODULO = 8  # a song is held out when its hash mod 8 is 0 (1 in 8)
 MIN_SONGS = 6  # a smaller folder holds nothing out
 STATE_VERSION = 1
 CACHE_LOCK_TIMEOUT = 5.0  # seconds to wait for a busy dataset before the reference cache is not written
+# the loss on held-out songs (rulzmusic.heldout measures it, rulzmusic.estimate counts its time)
+LOSS_SONGS = 4  # measured on at most this many
+LOSS_INTERVAL = 25  # steps between two checks at least, besides those at a save or a sample set
+LOSS_SHARE = 0.10  # of the run's time: above it every second check still to come is left out
 
 
 # ---------------------------------------------------------------------------------------------------- settings
@@ -199,6 +204,13 @@ def resume_held_out(dataset: str | Path, config_value: list | None, state: dict 
     elif resolved != held:
         log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
     return held
+
+
+def loss_check_steps(steps: int, every: Iterable[int]) -> tuple[list[int], list[int]]:
+    """When a run of `steps` steps measures the loss on its held-out songs: every how many steps, and at which ones.
+    `every`: the steps between saves and between sample sets, where a check is made too (0: none)."""
+    each = sorted({n for n in (max(LOSS_INTERVAL, steps // 20), *every, steps) if n > 0})
+    return each, sorted({0, *(s for n in each for s in range(n, steps + 1, n))})
 
 
 # ---------------------------------------------------------------------------------------------------- probe prompts

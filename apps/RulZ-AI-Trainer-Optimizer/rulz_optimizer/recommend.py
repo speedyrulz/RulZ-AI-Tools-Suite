@@ -13,6 +13,8 @@ from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TUR
 JSON_CAPTION_MODELS = ('ideogram4', 'ideogram46', 'fibo2')
 # Models whose recipe trains video clips; the others train with train_frames 1, where the trainer leaves clips out.
 CLIP_MODELS = ('minimax_h3',)
+NO_VRAM_WARNING = ('GPU memory is empty, so the settings are not fitted to your card. Enter it and press Recommend '
+                   'settings again.')
 
 
 @dataclass
@@ -159,7 +161,9 @@ def _other_variant(model, chosen_path: str | None, base: dict) -> dict | None:
         return None
     # the trainer reads transformer_file only with model_source files
     named = (base.get('model_source') == 'files' and base.get('transformer_file')) or base.get('model_path')
-    explicit = next((p for p, v in variants.items() if v.get('id') == base.get('zimage_variant')), None)
+    explicit = None
+    if model.id == 'zimage':  # the trainer ignores the setting for every other model
+        explicit = next((p for p, v in variants.items() if v.get('id') == base.get('zimage_variant')), None)
     if model.id == 'zimage' and not explicit and named:  # the trainer's rule: turbo in the name, but not de-turbo
         last = re.split(r'[\\/]', str(named).strip().rstrip('\\/'))[-1].lower()
         turbo = 'turbo' in last and not re.search(r'de[-_ ]?turbo', last)
@@ -289,6 +293,8 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if pins:
         apply(pins, 'race_side')
         pinned = {key: choices[key] for key in pins}
+    if goals.vram_gb is None:  # the resolution (and on most models the memory settings) goes by it
+        warnings.append(NO_VRAM_WARNING)
     spec = model.steps
     crop = choices.get('crop_augment').value if 'crop_augment' in choices else 'none'
     factor = 1 if model_id == 'ideogram4' else {'face': 1.6, 'face+bust': 2.2}.get(crop, 1)

@@ -87,6 +87,20 @@ async def confirm(title: str, message: str = "", *, ok_label: str = "OK", primar
     return bool(await dialog)
 
 
+async def choose(title: str, message: str, options: list[tuple[str, str]]) -> str | None:
+    """A question with more than one way on, as [(value, label)]: the first is the recommended one (solid, and last in
+    the row, as in `confirm`). Returns the value picked, None for Cancel or Esc."""
+    with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
+        ui.label(title).classes("text-lg font-semibold")
+        if message:
+            ui.label(message).classes("whitespace-pre-line text-sm rulz-muted")
+        with ui.row().classes("w-full justify-end gap-2"):
+            button("Cancel", on_click=lambda: dialog.submit(None))
+            for i, (value, label) in reversed(list(enumerate(options))):
+                button(label, on_click=lambda v=value: dialog.submit(v), kind="secondary" if i else "primary")
+    return await dialog
+
+
 def running_badge_state() -> str:
     """The top bar's badge: the state of the training job, "none" while nothing trains."""
     st = state.get()

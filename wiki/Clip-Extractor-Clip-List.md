@@ -44,16 +44,58 @@ To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Sce
 | # | The clip's place in the list |
 | In, Out | Where the clip starts and ends, counted from the video's first frame |
 | Length | The clip's length in seconds |
-| Applied | What is applied to the clip: "81f" (a video model's frame count), "turned" (rotated or flipped), "crop", "colour", "repair". Empty for a plain cut. Hover over a row for the details. |
+| Applied | What is applied to the clip: "81f" (a video model's frame count), "turned" (rotated or flipped), "crop", "colour", "repair", and "note" if it has a [note](#notes). Empty for a plain cut without a note. Hover over a row for the details. |
 | Status | Empty while the clip waits, "queued", a percentage while it is being written, "saved", "saved, check" (the file does not have the frame count asked for; hover for the details) or "failed" |
 
 A strip above the timeline bar shows where the clips are: solid red while a clip waits, outlined once it is saved.
 
-- **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with. To change a listed clip, remove it and add it again.
+- **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with; see [Change a listed clip](#change-a-listed-clip). With Fixed length on, the status bar tells you when the box gives another length than the clip has.
 - **Remove** takes the selected clips out of the list. **Clear** empties it, after asking. Exported files are never deleted.
-- **Right-click** a clip for *Go to clip*, *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
+- **Right-click** a clip for *Go to clip*, *Load this clip's settings* and *Replace with current selection* (see [Change a listed clip](#change-a-listed-clip)), *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
+- The right-click menu also has *Note...* (see [Notes](#notes)), *Export as dataset...* and *Save sound as WAV* (see [Dataset and sound](#dataset-and-sound)).
 
 The list is only shown while it has clips in it. Its title counts them: "Clip list 5 clips, 2 to export", or "all saved" when every clip is written.
+
+## Notes
+
+New in 1.18.0. A note is a text for a clip, such as what is seen or heard. It becomes part of the caption in a [training dataset](Clip-Extractor-Exporting#training-dataset).
+
+- Right-click one or more clips and choose **Note...**. **Ctrl+Enter** or **OK** accepts, **Esc** cancels.
+- With several clips selected, the note goes to all of them. The dialog says how many, and shows the old note only if they all have the same one.
+- A clip with a note shows "note" under Applied; hover over the row to read it.
+- Notes are saved with the list at once, also while it exports. Replacing a clip's selection keeps its note.
+
+## Dataset and sound
+
+New in 1.18.0.
+
+- **[Training dataset](Clip-Extractor-Exporting#training-dataset):** *File > Export list as dataset...* writes all listed clips as numbered MP4 files with caption files. Right-click > *Export as dataset...* does the selected clips.
+- **[Sound as WAV](Clip-Extractor-Exporting#save-the-sound-as-wav):** right-click > *Save sound as WAV* writes the sound of each selected clip.
+
+Neither changes a clip's status.
+
+## Change a listed clip
+
+New in 1.16.0. You don't have to remove a clip and add it again.
+
+1. Right-click the clip and choose **Load this clip's settings**.
+2. Change what you need: In and Out (or the fixed-length box), the crop, rotation and so on.
+3. Right-click the same clip and choose **Replace with current selection**.
+
+Both work only when exactly one clip is selected.
+
+**Load this clip's settings** replaces what the window has now: rotation, flip, crop and "Scale to" size, colour match, distortion repair and the length.
+
+- A clip with a video model's frame count turns [Fixed length](Clip-Extractor-Fixed-Length-Clips) on with that model (or Custom) and count. This becomes your **Frames for** choice.
+- A plain clip sets the In/Out marks and turns Fixed length off. If Fixed length is on without a model and its box fits the clip exactly, the box just moves there.
+- The **Aspect** menu keeps your choice if it fits the clip's crop, otherwise it shows **Free**.
+- If the clip's distortion repair can't be used, nothing changes and you are told why.
+
+**Replace with current selection** puts the selection, with the settings as they are now, in the clip's place in the list. The clip then waits to be exported.
+
+- A file saved earlier for this clip is kept. The next export writes the clip again.
+- A clip that is queued or being written can't be replaced (you can still load its settings).
+- If another listed clip is already the same as the new one, nothing changes and you are told which.
 
 ## Exporting the list
 
@@ -96,11 +138,10 @@ The list belongs to the video and is saved as you go. Open the video again, also
 - Lists are stored per user in `%LOCALAPPDATA%\SimpleCut\clip-lists`, not next to your videos.
 - A list is **not loaded when the video file has changed** since (another size or date), because its times would point at other frames. The status bar says so. The old list is kept in that folder as a `.old` file the first time you add a clip for the new file.
 - The same happens when some stored clips can't be read: the readable ones load, the status bar says how many were left out, and the original file is kept as `.old`.
-- Lists of videos that have been gone for 90 days are removed.
+- Lists of videos that have been gone for 90 days are removed, and `.old` files 90 days after they were set aside.
 
 ## Limits
 
-- A listed clip can't be edited; remove it and add it again.
 - Every clip of one Export list press uses the same encode settings (except a video model's frame rate and count). To export some clips with other settings, export those with the [Export dialog](Clip-Extractor-Exporting) instead.
 - Running two copies of the app on the same video at the same time is not supported: each copy saves its own version of the list.
 

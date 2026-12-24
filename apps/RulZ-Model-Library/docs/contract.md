@@ -2586,3 +2586,49 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
   folder, more than 4 folders or a name `fsops.check_segment` refuses gives no suggestion. A row is not ticked when the
   workflows disagree, when the folder does not fit the header or Civitai kind, or when neither knows the kind. The move
   plan, its fingerprint and the move are unchanged.
+
+# 0.15.0: true free space for WSL
+
+WSL keeps its files in a virtual disk (`ext4.vhdx`) on a Windows drive, and reports that disk's own (large) free
+figure although the Windows drive may be nearly full. This release reports the drive and warns. It never shrinks the
+file, stops WSL or runs a `wsl` command for this, stores nothing and sends nothing.
+
+## `wslhost.py` (Windows side only; `wsl_agent.py` never imports it)
+
+- `distro_disk(distro) -> dict | None`: `{'vhdx', 'vhdx_bytes', 'host_label', 'host_free', 'host_total'}`. It reads
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\{guid}`: `DistributionName` (compared without case),
+  `BasePath` (a leading `\\?\` taken off, `%VAR%` expanded), `VhdFileName` (default `ext4.vhdx`, a plain file name
+  only) and `Version` (1 gives `None`). `vhdx_bytes` is the size on disk (`GetCompressedFileSizeW`), as the file may be
+  sparse. The host figures are `shutil.disk_usage` of `BasePath`. `None` off Windows and on anything unreadable or odd;
+  it never raises, and one bad subkey does not hide the others. Under `RULZ_ML_TEST_ROOT` the real registry is not read.
+- `shortfall(nbytes, host, where)`: the warning text, or `''` when `nbytes + fsops.FREE_MARGIN <= host_free` or
+  `host` is `None`.
+
+## Library
+
+- `wsl_disk() -> None | {'distro', 'vhdx', 'vhdx_bytes', 'used', 'free_inside', 'host_label', 'host_free',
+  'host_total', 'held_back'}` for the active distro. `used` and `free_inside` are `disk_usage` of the distro's root over
+  `\\wsl.localhost` (with the trailing backslash Windows wants on a share); `held_back = max(0, vhdx_bytes - used)`, an estimate. `None` when no turned-on WSL folder is on
+  WSL's own disk (not under `/mnt/<x>`). It can start the distro: call it off the UI loop.
+- `space()` adds `'wsl_disk'` only when there is one.
+- `disk_space()` chooses the WSL folder among those not under `/mnt/<x>` (these count for the drive `X:`), and the `WSL` entry also has `host_label`,
+  `host_free` and `host_total` when they are known.
+
+## Warnings (never a refusal)
+
+- A single move that copies into a WSL folder not under `/mnt/<x>` warns when all moved bytes plus `FREE_MARGIN`
+  exceed `host_free`. Not with `warnings=False`.
+- The inbox plan has no such warning per item, but one line in its `warnings` for the summed bytes of the included
+  copies into WSL's own disk.
+- The drive is read at most once per plan. The warnings are in neither fingerprint, so changing free space never
+  causes `PlanChanged`. All refusals and free-space checks are unchanged.
+
+## Pages
+
+- Space tab (both looks): a **WSL disk** card when `space()` has `wsl_disk`, also on the empty library; **Low space**
+  (icon and words) when `host_free / host_total < 0.10`.
+- New look: the WSL meter also says `C: N free` (`, low` under 10%, and then the bar is marked low). `host_label` and
+  `host_free` are part of the meter's change check.
+- The Space lists wrap in a narrow window, and under 700 px the new look's page is never wider than the window.
+
+Not tested for real: the registry layout and `GetCompressedFileSizeW` on a running distro's disk file.

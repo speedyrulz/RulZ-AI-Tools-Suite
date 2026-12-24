@@ -9,6 +9,9 @@ name: Apps
 #     git tag image-organizer-v1.3.0 && git push origin image-organizer-v1.3.0
 #   The version must match the one in the app's source. App releases are never marked "Latest": that badge belongs
 #   to the launcher, whose self-update reads releases/latest.
+# - An app whose code, ignoring only its version number, already passed its tests in an earlier run is not tested
+#   again (.github/scripts/tested_before.py): a pull request or a push to main does not even build it, a release tag
+#   still builds and publishes it. To force the tests, re-run all jobs.
 
 on:
   push:
@@ -49,7 +52,7 @@ on:
 
 permissions:
   contents: write
-  actions: read   # trainer-already-tested reads the earlier main run's jobs
+  actions: read   # trainer-already-tested reads the earlier main run's jobs; plan looks up what already passed
 
 # A new push to a pull request cancels that pull request's older run. Every other run (a push to main, a tag) gets a
 # group of its own (the run id), so it is never cancelled and never queued behind another one: a shared group would
@@ -62,7 +65,12 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      apps: ${{ steps.pick.outputs.apps }}
+      # apps: what this run builds. picked: what changed. skip: what already passed its tests (apps and side jobs).
+      # markers: the artifact name a job that passes its tests uploads.
+      apps: ${{ steps.tested.outputs.apps }}
+      picked: ${{ steps.pick.outputs.picked }}
+      skip: ${{ steps.tested.outputs.skip }}
+      markers: ${{ steps.tested.outputs.markers }}
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
       trainer_shards: ${{ steps.shards.outputs.list }}
@@ -134,9 +142,13 @@ jobs:
             id="${tag%-v*}"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
             echo "version=${tag##*-v}" >> "$GITHUB_OUTPUT"
-            echo "apps=[\"$id\"]" >> "$GITHUB_OUTPUT"
+            echo "picked=[\"$id\"]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # A pull request is checked out merged into main, so its first parent is the main it was merged with, and the
+          # difference is what the pull request changes. Not pull_request.base.sha first: that can be days behind, and
+          # then every app that changed on main meanwhile was built and tested too.
+          if [[ -n "$BASE" ]] && git rev-parse -q --verify 'HEAD^2' > /dev/null; then BASE=$(git rev-parse 'HEAD^1'); fi
           base="${BASE:-$BEFORE}"
           if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then base=HEAD~1; fi
           changed=$(git diff --name-only "$base" HEAD)
@@ -151,8 +163,35 @@ jobs:
               picked+=("\"$id\"")
             fi
           done
-          echo "apps=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
-          echo "Building: ${picked[*]:-nothing}"
+          echo "picked=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
+          echo "Changed: ${picked[*]:-nothing}"
+      # Which of them already passed their tests as they are now, version number aside. On any doubt or error nothing
+      # is skipped. "Re-run all jobs", or starting a run by hand on a branch, tests everything ("Re-run failed jobs" does
+      # not run this job again, so it keeps the skips; auto-tag.yml starts releases by hand on the tag, so those may skip).
+      - id: tested
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PICKED: ${{ steps.pick.outputs.picked }}
+        run: |
+          look=()
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]] || { [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/tags/* ]]; }; then
+            look=(--no-skip)
+          fi
+          result=$(python3 .github/scripts/tested_before.py --repo "$GITHUB_REPOSITORY" --apps "$PICKED" "${look[@]}") || result=''
+          skip=$(sed -n 's/^skip=//p' <<< "$result")
+          markers=$(sed -n 's/^markers=//p' <<< "$result")
+          skip=${skip:-[]}
+          markers=${markers:-\{\}}
+          apps=$PICKED
+          # A tag still builds and publishes an app that needs no tests; any other run leaves it out altogether.
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then apps=$(jq -cn --argjson p "$PICKED" --argjson s "$skip" '$p - $s'); fi
+          {
+            echo "apps=$apps"
+            echo "skip=$skip"
+            echo "markers=$markers"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building: $apps"
 
   # RulZ AI Trainer's tests run on Windows in the trainer-tests jobs, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
@@ -160,7 +199,7 @@ jobs:
   # so a release does not wait for it.
   trainer-unzip-linux:
     needs: plan
-    if: contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
+    if: contains(fromJSON(needs.plan.outputs.picked), 'rulz-trainer') && !contains(fromJSON(needs.plan.outputs.skip), 'trainer-unzip-linux')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -178,6 +217,16 @@ jobs:
           command -v unzip || { sudo apt-get update && sudo apt-get install -y unzip; }
           python -m pip install --quiet pytest pyzipper py7zr psutil
           python -m pytest -q -p no:cacheprovider tests/test_hfzip.py
+      # The proof a later run looks for (tested_before.py): only the artifact's name matters, LICENSE is just a small
+      # file to put in it. Seven days, because the packages the tests install are not all pinned.
+      - if: fromJSON(needs.plan.outputs.markers)['trainer-unzip-linux']
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.markers)['trainer-unzip-linux'] }}
+          path: LICENSE
+          overwrite: true
+          retention-days: 7
+        continue-on-error: true
 
   # RulZ Model Library's tests on Linux. The build job runs them on Windows, where the tests of the file actions
   # inside WSL (POSIX permissions, symlinks, inode numbers on ext4, 0700 holding folders) are skipped; here they run.
@@ -185,7 +234,7 @@ jobs:
   # does not wait for it, but a pull request shows it as a check.
   model-library-linux:
     needs: plan
-    if: contains(fromJSON(needs.plan.outputs.apps), 'model-library')
+    if: contains(fromJSON(needs.plan.outputs.picked), 'model-library') && !contains(fromJSON(needs.plan.outputs.skip), 'model-library-linux')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -199,6 +248,15 @@ jobs:
         run: |
           python -m pip install --quiet -r requirements.txt pytest
           python -m pytest -q -p no:cacheprovider tests
+      # Tells a later run these passed (see trainer-unzip-linux).
+      - if: fromJSON(needs.plan.outputs.markers)['model-library-linux']
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.markers)['model-library-linux'] }}
+          path: LICENSE
+          overwrite: true
+          retention-days: 7
+        continue-on-error: true
 
   # RulZ Coding Agent's app tests: they drive the built app with Playwright against a mock RulZ LLM Suite. The build job
   # does not wait for them, but a pull request shows one check per shard. Not on a release tag: its commit had them.
@@ -237,7 +295,10 @@ jobs:
   # does not wait for it, but a pull request shows it as a check.
   workflow-to-bucket-tests:
     needs: plan
-    if: contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')
+    if: >-
+      contains(fromJSON(needs.plan.outputs.picked), 'workflow-to-bucket') &&
+      !(contains(fromJSON(needs.plan.outputs.skip), 'workflow-to-bucket-ubuntu-latest') &&
+      contains(fromJSON(needs.plan.outputs.skip), 'workflow-to-bucket-windows-latest'))
     strategy:
       fail-fast: false
       matrix:
@@ -257,6 +318,15 @@ jobs:
           python -m pip install --quiet -r requirements.txt -r requirements-dev.txt
           python -m pytest -q -p no:cacheprovider
           bash -n run.sh
+      # Tells a later run this system's tests passed (see trainer-unzip-linux).
+      - if: fromJSON(needs.plan.outputs.markers)[format('workflow-to-bucket-{0}', matrix.os)]
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.markers)[format('workflow-to-bucket-{0}', matrix.os)] }}
+          path: LICENSE
+          overwrite: true
+          retention-days: 7
+        continue-on-error: true
 
   # A release tag points at the merge commit that main already tested: the push to main started its own run of this
   # workflow for the same commit a few seconds before the tag push. On a tag run for RulZ AI Trainer this looks that
@@ -265,7 +335,7 @@ jobs:
   # passed=false, and the shards run as usual. While the main run is still going it waits for it (up to 90 minutes).
   trainer-already-tested:
     needs: plan
-    if: startsWith(github.ref, 'refs/tags/') && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
+    if: startsWith(github.ref, 'refs/tags/') && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && !contains(fromJSON(needs.plan.outputs.skip), 'rulz-trainer')
     runs-on: ubuntu-latest
     timeout-minutes: 100
     outputs:
@@ -293,7 +363,7 @@ jobs:
   # need would otherwise skip this job too.
   trainer-tests:
     needs: [plan, trainer-already-tested]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && needs.trainer-already-tested.outputs.passed != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && !contains(fromJSON(needs.plan.outputs.skip), 'rulz-trainer') && needs.trainer-already-tested.outputs.passed != 'true' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -342,10 +412,10 @@ jobs:
   # jobs with the same helper as the Trainer. Same install and CPU-only setup as before, moved here from the build job;
   # the pip install is repeated in every shard (about 2 minutes), which is the price of running them side by side. A pull
   # request shows one check per shard (music-tests (1) ...). The build job does not build or release the Music Trainer
-  # unless every shard passed. Always runs for it, also on a release tag.
+  # unless every shard passed. Also runs on a release tag, unless this code already passed (see plan).
   music-tests:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'music-trainer') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'music-trainer') && !contains(fromJSON(needs.plan.outputs.skip), 'music-trainer') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -391,7 +461,7 @@ jobs:
   # does not build or release the LLM Trainer unless every shard passed.
   llm-tests:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-trainer') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-trainer') && !contains(fromJSON(needs.plan.outputs.skip), 'llm-trainer') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -441,7 +511,7 @@ jobs:
   # shard passed.
   llm-suite-tests:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-suite') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-suite') && !contains(fromJSON(needs.plan.outputs.skip), 'llm-suite') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -480,7 +550,7 @@ jobs:
   # job. The build job does not build or release the app unless every shard passed.
   clip-tests:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'clip-extractor') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'clip-extractor') && !contains(fromJSON(needs.plan.outputs.skip), 'clip-extractor') }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -548,9 +618,13 @@ jobs:
       APP: ${{ matrix.app }}
       TAG: ${{ needs.plan.outputs.tag }}
       TAG_VERSION: ${{ needs.plan.outputs.version }}
+      # 'true' only on a release tag whose app already passed (other runs do not build such an app): its tests are
+      # skipped below, in this job and in the shards, and it is still built and published.
+      TESTED_BEFORE: ${{ contains(fromJSON(needs.plan.outputs.skip), matrix.app) && 'true' || 'false' }}
     steps:
       # No Trainer release (and no Trainer build) unless every test shard passed. Skipped is only fine when the tag-run
-      # lookup said the same commit already passed them on main; a skip for any other reason stops here.
+      # lookup said the same commit already passed them on main, or plan found that this code already passed
+      # (TESTED_BEFORE); a skip for any other reason stops here.
       - if: env.APP == 'rulz-trainer'
         name: Check the Trainer tests passed
         env:
@@ -559,17 +633,18 @@ jobs:
         run: |
           if ($env:TESTS -eq 'success') { 'All Trainer test shards passed.'; exit 0 }
           if ($env:TESTS -eq 'skipped' -and $env:ALREADY -eq 'true') { 'The Trainer tests were skipped: this commit already passed them on main.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:TESTED_BEFORE -eq 'true') { 'The Trainer tests were skipped: this code already passed them.'; exit 0 }
           throw "The Trainer tests did not pass (trainer-tests: '$env:TESTS', already tested on main: '$env:ALREADY'). Not building or releasing the Trainer."
 
       # The same for the Music Trainer and the LLM Trainer, whose tests run in music-tests and llm-tests. Only 'success'
-      # passes: a skipped job here means the plan did not list the app, which cannot happen for a build of it, so
-      # anything else stops the build.
+      # passes, or 'skipped' when this code already passed (TESTED_BEFORE): anything else stops the build.
       - if: env.APP == 'music-trainer'
         name: Check the Music Trainer tests passed
         env:
           TESTS: ${{ needs.music-tests.result }}
         run: |
           if ($env:TESTS -eq 'success') { 'All Music Trainer test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:TESTED_BEFORE -eq 'true') { 'The Music Trainer tests were skipped: this code already passed them.'; exit 0 }
           throw "The Music Trainer tests did not pass (music-tests: '$env:TESTS'). Not building or releasing the Music Trainer."
       - if: env.APP == 'llm-trainer'
         name: Check the LLM Trainer tests passed
@@ -577,6 +652,7 @@ jobs:
           TESTS: ${{ needs.llm-tests.result }}
         run: |
           if ($env:TESTS -eq 'success') { 'All LLM Trainer test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:TESTED_BEFORE -eq 'true') { 'The LLM Trainer tests were skipped: this code already passed them.'; exit 0 }
           throw "The LLM Trainer tests did not pass (llm-tests: '$env:TESTS'). Not building or releasing the LLM Trainer."
       # The LLM Suite's vitest tests run in llm-suite-tests; the Electron step below skips them for it.
       - if: env.APP == 'llm-suite'
@@ -585,6 +661,7 @@ jobs:
           TESTS: ${{ needs.llm-suite-tests.result }}
         run: |
           if ($env:TESTS -eq 'success') { 'All LLM Suite test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:TESTED_BEFORE -eq 'true') { 'The LLM Suite tests were skipped: this code already passed them.'; exit 0 }
           throw "The LLM Suite tests did not pass (llm-suite-tests: '$env:TESTS'). Not building or releasing the LLM Suite."
       - if: env.APP == 'clip-extractor'
         name: Check the Clip Extractor tests passed
@@ -592,6 +669,7 @@ jobs:
           TESTS: ${{ needs.clip-tests.result }}
         run: |
           if ($env:TESTS -eq 'success') { 'All Clip Extractor test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:TESTED_BEFORE -eq 'true') { 'The Clip Extractor tests were skipped: this code already passed them.'; exit 0 }
           throw "The Clip Extractor tests did not pass (clip-tests: '$env:TESTS'). Not building or releasing the Clip Extractor."
 
       - uses: actions/checkout@v4
@@ -683,11 +761,13 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run typecheck
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($env:APP -ne 'llm-suite') {
-            npm test
+          if ($env:TESTED_BEFORE -ne 'true') {
+            npm run typecheck
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($env:APP -ne 'llm-suite') {
+              npm test
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
           }
           npm run build:win -- --publish never
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -731,10 +811,12 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run typecheck
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:TESTED_BEFORE -ne 'true') {
+            npm run typecheck
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            npm test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           npm run android:apk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Render' } default { 'RulZ-Agent' } }
@@ -746,7 +828,9 @@ jobs:
       - if: env.KIND == 'gradle-android'
         working-directory: ${{ env.DIR }}
         run: |
-          ./gradlew.bat --no-daemon --no-configuration-cache test :app:assembleRelease
+          $tasks = @(':app:assembleRelease')
+          if ($env:TESTED_BEFORE -ne 'true') { $tasks = @('test') + $tasks }
+          ./gradlew.bat --no-daemon --no-configuration-cache @tasks
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force ../../out | Out-Null
           Copy-Item app/build/outputs/apk/release/app-release.apk "../../out/RulZ-ComfyUI-Remote-$env:VERSION.apk"
@@ -768,7 +852,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/RulzTrainer/web/package-lock.json
-      - if: env.APP == 'rulz-trainer'
+      - if: env.APP == 'rulz-trainer' && env.TESTED_BEFORE != 'true'
         name: Run the RulZ AI Trainer front-end tests
         working-directory: ${{ env.DIR }}/web
         run: |
@@ -781,7 +865,7 @@ jobs:
       # The Music Trainer's and LLM Trainer's Python tests run in the music-tests and llm-tests jobs; this job only goes
       # on when they passed (gate steps at the top).
       # HF Manager's tests need no network, token or vast.ai instance.
-      - if: env.APP == 'hf-manager'
+      - if: env.APP == 'hf-manager' && env.TESTED_BEFORE != 'true'
         name: Run the HF Manager tests
         working-directory: ${{ env.DIR }}
         run: |
@@ -790,7 +874,7 @@ jobs:
           python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Model Library's tests use fake model files in a temp folder; no WSL, network or GPU.
-      - if: env.APP == 'model-library'
+      - if: env.APP == 'model-library' && env.TESTED_BEFORE != 'true'
         name: Run the Model Library tests
         working-directory: ${{ env.DIR }}
         run: |
@@ -800,7 +884,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Pose and Body Match's tests run offscreen on the CPU with fake pose engines. PyTorch is not installed, so the
       # NLF tests skip, and rtmlib is not installed, so the RTMW3D-x engine tests skip. No model files are downloaded.
-      - if: env.APP == 'pose-match'
+      - if: env.APP == 'pose-match' && env.TESTED_BEFORE != 'true'
         name: Run the Pose and Body Match tests
         working-directory: ${{ env.DIR }}
         env:
@@ -814,7 +898,7 @@ jobs:
       # Model Quantization Optimizer: only the app's tests (standard library, stand-in jobs) and its tools page (the
       # dashboard and the app's bridge to it, plain Node). The engine's own tests need a ComfyUI install, which the
       # runner does not have.
-      - if: env.APP == 'quantization-optimizer'
+      - if: env.APP == 'quantization-optimizer' && env.TESTED_BEFORE != 'true'
         name: Run the Model Quantization Optimizer app tests
         working-directory: ${{ env.DIR }}
         env:
@@ -825,7 +909,7 @@ jobs:
           node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
-      - if: env.APP == 'trainer-optimizer'
+      - if: env.APP == 'trainer-optimizer' && env.TESTED_BEFORE != 'true'
         name: Run the Trainer Optimizer tests
         working-directory: ${{ env.DIR }}
         run: |
@@ -834,7 +918,7 @@ jobs:
           python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Image Preparer's tests run offscreen on the CPU; the AI extras aren't installed, so their tests skip.
-      - if: env.APP == 'image-preparer'
+      - if: env.APP == 'image-preparer' && env.TESTED_BEFORE != 'true'
         name: Run the Image Preparer tests
         working-directory: ${{ env.DIR }}
         env:
@@ -845,7 +929,7 @@ jobs:
           python -m unittest discover tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Training Captioner's tests run offscreen with a pretend model server.
-      - if: env.APP == 'training-captioner'
+      - if: env.APP == 'training-captioner' && env.TESTED_BEFORE != 'true'
         name: Run the Training Captioner tests
         working-directory: ${{ env.DIR }}
         run: |
@@ -854,7 +938,7 @@ jobs:
           python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Image Crawler installs from source too (its app/ branch); its tests need Chromium but no GPU or model.
-      - if: env.APP == 'rulz-image-crawler'
+      - if: env.APP == 'rulz-image-crawler' && env.TESTED_BEFORE != 'true'
         name: Run the Image Crawler tests
         working-directory: ${{ env.DIR }}
         run: |
@@ -872,8 +956,8 @@ jobs:
           7z a -tzip -mx=9 "../../../out/RulZ-Image-Organizer-v$env:VERSION-win64.zip" "RulZ Image Organizer"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Pop-Location
-      # ComfyUI Launcher's build.ps1 runs its tests first (always on in GitHub Actions); they use offscreen Qt and
-      # start no WSL, ComfyUI or GPU work.
+      # ComfyUI Launcher's build.ps1 runs its tests first (on in GitHub Actions unless TESTED_BEFORE, as Image
+      # Organizer's does); they use offscreen Qt and start no WSL, ComfyUI or GPU work.
       - if: env.APP == 'comfyui-launcher'
         working-directory: ${{ env.DIR }}
         run: |
@@ -896,11 +980,12 @@ jobs:
 
       # ---------- .NET Framework apps (portable zip with one .exe) ----------
       # Image Tournament builds with the csc.exe in Windows; Image Grid needs the newer Roslyn compiler from Visual
-      # Studio, which the runner has. Both run their tests first (-Test); a failure stops the release.
+      # Studio, which the runner has. Both run their tests first (-Test, left out when TESTED_BEFORE); a failure stops
+      # the release.
       - if: env.KIND == 'dotnet'
         working-directory: ${{ env.DIR }}
         run: |
-          ./build.ps1 -Test
+          if ($env:TESTED_BEFORE -eq 'true') { ./build.ps1 } else { ./build.ps1 -Test }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $stage = "../../stage/$env:NAME"
           New-Item -ItemType Directory -Force $stage, ../../out | Out-Null
@@ -926,6 +1011,20 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 14
+
+      # ---------- Remember that the tests passed ----------
+      # Only reached when the gate at the top and every step above succeeded. Never when tests were left out, here or
+      # in the shards, so a marker always means they ran. (Workflow to Bucket's tests are not in this job:
+      # workflow-to-bucket-tests has markers of its own, and this one only covers the build.) See trainer-unzip-linux for
+      # the artifact itself.
+      - if: env.TESTED_BEFORE != 'true' && needs.trainer-already-tested.outputs.passed != 'true' && fromJSON(needs.plan.outputs.markers)[matrix.app]
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.markers)[matrix.app] }}
+          path: LICENSE
+          overwrite: true
+          retention-days: 7
+        continue-on-error: true
 
       # ---------- Release (tags only) ----------
       - name: Write the release notes
