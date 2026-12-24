@@ -121,6 +121,7 @@
    "caption_dropout": 0.05,
    "caption_dropout_keep_trigger": true,
    "caption_lines": false,
+   "cep_gamma": 0.0,
    "checkpoint_keep_blocks": -1,
    "checkpoint_save_attention": false,
    "clean_share": "",

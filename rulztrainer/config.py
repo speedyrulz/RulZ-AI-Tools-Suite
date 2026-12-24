@@ -1492,6 +1492,9 @@ class TrainConfig:
     trigger_word: str = ""
     caption_dropout: float = 0.05
     caption_dropout_keep_trigger: bool = True  # a dropped caption keeps the trigger word (else the empty prompt)
+    # Conditional Embedding Perturbation (cep.py): uniform noise on a training batch's text features, its standard
+    # deviation in % of each token's own size. 0 = off, up to 15; OneTrainer suggests 2
+    cep_gamma: float = 0.0
     # every non-empty line of a .txt caption file is its own caption (the trigger word added to each); each time the
     # picture trains one line is picked at random. Off: the file is one caption. A .json caption is always one
     caption_lines: bool = False
@@ -2869,6 +2872,8 @@ class TrainConfig:
                                  "rank, so at 0 the LoRA would train nothing and be saved empty")
         if not 0.0 <= float(self.caption_dropout) <= 1.0:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
+        if not 0.0 <= float(self.cep_gamma) <= 15.0:
+            raise ValueError(f"cep_gamma is a percentage, 0 (off) to 15, got {self.cep_gamma!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
         if not isinstance(self.fused_lora, bool):
