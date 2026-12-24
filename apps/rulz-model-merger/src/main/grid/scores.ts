@@ -64,6 +64,8 @@ export interface ScoreServiceDeps {
   engineDir: () => string
   /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
   helpersDir: string
+  /** Why nothing may be scored now (the likeness of a grid is being scored), or null. */
+  blocked?: () => string | null
   /** The folder the app installs lpips into (<app data>\python-libs\lpips); it is used when it holds the package. */
   lpipsDir: string
   /** The folders of the own server that runs, or null. Absent: no input files are brought over. */
@@ -224,6 +226,8 @@ export class ScoreService extends EventEmitter {
   async start(gridIdIn: unknown, referenceIn: unknown, rerenderIn: unknown): Promise<ScoreJobState> {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.starting || this.running()) throw new Error('Scores are already being made. Wait for them to finish or cancel them first.')
+    const other = this.d.blocked?.() ?? null
+    if (other) throw new Error(other)
     this.starting = true
     this.startingPure = (referenceIn as { kind?: unknown } | null)?.kind === 'pureA'
     try {
