@@ -105,7 +105,11 @@ def sample_files(run: str | Path, step: int | None, limit: int = MAX_SAMPLES) ->
         samples = json.loads((run / "status.json").read_text(encoding="utf-8")).get("samples") or []
     except (OSError, ValueError, AttributeError):
         return []
-    rows = [s for s in samples if isinstance(s, dict) and s.get("path") and isinstance(s.get("step"), int)]
+    from .webui.jobs import safe_relative
+
+    # the text is checked before the disk is touched: status.json may come from a rented machine
+    rows = [s for s in samples if isinstance(s, dict) and isinstance(s.get("path"), str) and safe_relative(s["path"])
+            and isinstance(s.get("step"), int)]
     if not rows:
         return []
     steps = sorted({s["step"] for s in rows})
@@ -124,9 +128,11 @@ def custom_tag(cfg: dict) -> str:
     if not str(cfg.get("dataset") or "") or not dataset.is_dir():
         return ""
     try:
-        from .runsettings import read_sidecars, scan_dataset
+        from .runsettings import read_sidecars, scan_dataset, song_edits
 
-        for audio in scan_dataset(dataset)[:50]:
+        excluded, _ = song_edits(dataset, cfg.get("exclude"), {})
+        songs = [p for p in scan_dataset(dataset) if p.relative_to(dataset).as_posix() not in excluded]
+        for audio in songs[:50]:
             tag = str(read_sidecars(audio).get("custom_tag") or "").strip()
             if tag:
                 return tag

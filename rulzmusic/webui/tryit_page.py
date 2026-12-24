@@ -1,26 +1,35 @@
-"""Try it: render your own prompts with one of a run's checkpoints, at one or several strengths (a strength sweep),
-next to the base model, and save a ComfyUI workflow at the strength you liked. The renders run as a GPU job
-(rulzmusic.tryit) and stay in `<run>/tryit/<time>/`."""
+"""Try it: render your own prompts with one of a run's checkpoints or with one or two LoRA files, at one or several
+strengths (a strength sweep), next to the base model, and save a ComfyUI workflow at the strength you liked. The renders
+run as a GPU job (rulzmusic.tryit) and stay in `<run>/tryit/<time>/`, those of LoRA files in
+`<output folder>/_lora_files/tryit/<time>/`."""
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from nicegui import run, ui
 
-from .. import publish, tryit
+from .. import lorafile, publish, tryit
 from . import audio, state
+from .compare_page import base_model_refusal, run_export, running_run_dir
 from .frame import StatusBadge, ask, frame, notify_error, notify_ok
-from .jobs import JobError, list_runs, read_status, safe_relative, tryit_job_dir
+from .jobs import LORA_FILES_DIR, JobError, list_runs, read_status, safe_relative, tryit_job_dir
+from .license_dialog import ensure_sa3_license
+from .monitor_page import is_remote_running
 from .player import audio_player
+from .runconfig import recommend
 from .theme import button
 from .widgets import card, page_title
 
 SWEEP = "0.5, 0.75, 1, 1.25"
 MAX_PROMPT_ROWS = 4
 JOBS_SHOWN = 8
+WORKFLOW_FAMILIES = ("acestep15", "stableaudio3")  # the families comfy_workflow has a graph for
+EXPORT_NAME_MAX = 120  # export_checkpoint's limit (that module loads torch, so it is not imported here)
+_EXPORT_LOCK = threading.Lock()  # two workflow buttons of one checkpoint must not export it twice at once
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -35,6 +44,49 @@ def try_runs(output_root: str | Path) -> list[dict]:
         steps = tryit.checkpoints(r["path"])
         if steps:
             out.append({"name": r["name"], "path": r["path"], "steps": steps})
+    return out
+
+
+def lora_choices(output_root: str | Path) -> dict[str, str]:
+    """{path: "run / file"} of the LoRAs in this computer's runs that Try it can load, newest run first."""
+    out = {}
+    for r in publish_runs(output_root):
+        for name in r["loras"]:
+            path = Path(r["path"]) / name
+            try:
+                lorafile.inspect(path)
+            except lorafile.LoraFileError:
+                continue
+            out[str(path)] = f"{r['name']} / {name}"
+    return out
+
+
+def files_request(paths: list[str], second: Any, output_root: str | Path, gpu_gb: float | None) -> dict[str, Any]:
+    """The part of a Try it request that says which LoRA files to load (a LoraFileError or ValueError when they cannot
+    be): the first is swept, the second stays at strength `second`. The base model is in int8 where the wizard would
+    train it so. When the first file lies in a run of this app (its PEFT folder included), the base model comes from the
+    run's own model folders, and is in int8 when the run trained on that."""
+    files = [lorafile.inspect(p) for p in paths]
+    lorafile.check_pair(files)
+    first = files[0]
+    out: dict[str, Any] = {"family": first.family, "loras": [{"path": str(f.path)} for f in files]}
+    for x in out["loras"][1:]:
+        if second is None or not 0 < second <= tryit.MAX_STRENGTH:
+            raise ValueError(f"Give the second LoRA file a strength above 0 and at most {tryit.MAX_STRENGTH:g}.")
+        x["strength"] = second
+    if first.family == "acestep15":
+        out["base_precision"] = recommend(gpu_gb, 0, first.variant)["base_precision"]
+    root = Path(output_root).absolute()
+    run = next((p for p in list(first.path.parents)[:2] if p.parent == root), None)
+    if run is not None:
+        try:
+            cfg = tryit.run_config(run)
+        except Exception:  # noqa: BLE001  (not a run folder, or a damaged one: the downloaded model is used)
+            return out
+        if cfg.family == first.family and (cfg.model or {}).get("variant") == first.variant:
+            out["model_dirs"] = {k: str(cfg.model[k]) for k in tryit.MODEL_DIR_KEYS if cfg.model.get(k)}
+            if first.family == "acestep15" and cfg.model.get("base_precision") == "int8":
+                out["base_precision"] = "int8"
     return out
 
 
@@ -93,27 +145,104 @@ def past_jobs(run_dir: str | Path) -> list[dict]:
     return jobs
 
 
-def workflow_at(run_dir: str | Path, strength: float) -> Path:
-    """Write a ComfyUI workflow for the run's exported LoRA at `strength`: `<lora>.s<strength>.workflow.json`."""
+def lora_header(path: str | Path) -> dict[str, str]:
+    """The metadata of a .safetensors file ({} when it cannot be read), without loading torch. `rulzmusic_<name>`
+    entries also come as `<name>`."""
+    try:
+        with open(path, "rb") as f:
+            size = int.from_bytes(f.read(8), "little")
+            if not 0 < size <= 100 * 1024 * 1024:
+                return {}
+            meta = json.loads(f.read(size)).get("__metadata__")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(meta, dict):
+        return {}
+    return {**{k[len("rulzmusic_"):]: v for k, v in meta.items() if k.startswith("rulzmusic_")}, **meta}
+
+
+def final_export(run_dir: Path, step: int) -> Path | None:
+    """The run's own exported LoRA when it is the one of `step`, else None."""
+    rel = ((read_status(run_dir) or {}).get("exports") or {}).get("lora")
+    if not rel or not isinstance(rel, str) or not safe_relative(rel):
+        return None
+    lora = run_dir / rel
+    return lora if lora.is_file() and publish.lora_step(lora_header(lora)) == step else None
+
+
+def step_export(run_dir: Path, run_name: str, step: int) -> tuple[str, Path | None]:
+    """Where the export of checkpoint `step` goes: (name, None) when it has to be made, (name, LoRA) when an earlier
+    one of this checkpoint is there. A name whose files are something else's is left alone."""
+    checkpoint = run_dir / "checkpoints" / f"checkpoint-{step:06d}"
+    weights = [p for p in (checkpoint / "ema.safetensors", checkpoint / "trainable.safetensors") if p.is_file()]
+    made = weights[0].stat().st_mtime if weights else 0.0
+    for i in range(1, 100):
+        tail = f"-step{step:06d}" + ("" if i == 1 else f"-{i}")
+        name = run_name[:EXPORT_NAME_MAX - len(tail)] + tail
+        lora = run_dir / f"{name}.safetensors"
+        if lora.is_file():
+            if lora_header(lora).get("chosen_step") != str(step):
+                continue
+            # older than the checkpoint: the run was trained again since, so it is exported again
+            return name, lora if lora.stat().st_mtime >= made else None
+        parts = ("_peft", "_sa3.safetensors", ".NOTICE.txt", ".LICENSE.md", ".workflow.json")
+        if not any((run_dir / f"{name}{part}").exists() for part in parts):
+            return name, None
+    raise FileExistsError(f"no free file name for checkpoint {step} in {run_dir}")
+
+
+def lora_of_step(run_dir: Path, run_name: str, step: int, hf_cache_dir: str = "") -> Path:
+    """The LoRA file of checkpoint `step`: the run's own export when that is this step, else the checkpoint exported to
+    `<run>-step<step>` (in a subprocess). Refused as Keep this one refuses."""
+    lora = final_export(run_dir, step)
+    if lora is not None:
+        return lora
+    with _EXPORT_LOCK:
+        name, lora = step_export(run_dir, run_name, step)
+        if lora is not None:
+            return lora
+        if not (run_dir / "checkpoints" / f"checkpoint-{step:06d}" / "state.json").is_file():
+            raise FileNotFoundError("The checkpoint for this step is not on this PC: download the checkpoints first.")
+        refusal = base_model_refusal(run_dir, hf_cache_dir)
+        if refusal:
+            raise ValueError(refusal)
+        return Path(run_export(run_dir.resolve(), step, name)["lora"])
+
+
+def workflow_at(job_dir: str | Path, strength: float, prompt: str | None = None, *, running: Path | None = None,
+                hf_cache_dir: str = "") -> tuple[Path, Path]:
+    """Write a ComfyUI workflow for what a Try it job rendered: its checkpoint at `strength`, with the prompt named
+    `prompt` (None: the first), seed, seconds, sampler steps and guidance of the job's request. `running` is the run
+    folder training on this PC now. Returns (the workflow, its LoRA). Blocking: call it from a worker thread."""
     from ..comfy_workflow import workflow_for
     from ..prep.store import atomic_write
 
-    run_dir = Path(run_dir)
+    job_dir = Path(job_dir)
+    run_dir = job_dir.parent.parent
+    if (running is not None and Path(running).resolve() == run_dir.resolve()) or is_remote_running(run_dir):
+        raise ValueError("This run is still training: wait for it to finish, or stop it first.")
     cfg = tryit.run_config(run_dir)
-    status = read_status(run_dir) or {}
-    exports = status.get("exports")
-    rel = exports.get("lora") if isinstance(exports, dict) else None
-    if rel and not safe_relative(str(rel)):  # status.json may come from a rented machine
-        raise ValueError("the run's status.json names a LoRA outside the run folder")
-    lora = run_dir / str(rel) if rel else run_dir / f"{cfg.name}.safetensors"
-    if not lora.is_file():
-        raise FileNotFoundError("the run has no exported LoRA yet (it is written when the run ends)")
-    graph = workflow_for(cfg, lora, strength=strength)
-    if graph is None:
+    if cfg.family not in WORKFLOW_FAMILIES:
         raise ValueError("this model family has no ComfyUI workflow")
-    path = lora.with_name(f"{lora.stem}.s{strength:g}.workflow.json")
+    step = (read_status(job_dir) or {}).get("step")
+    if not isinstance(step, int):
+        raise ValueError("this render does not say which checkpoint it used")
+    request = tryit.check_request(json.loads((job_dir / tryit.REQUEST_FILE).read_text(encoding="utf-8")))
+    said = next((p for p in request["prompts"] if prompt in (None, p["name"])), None)
+    if said is None:
+        raise ValueError(f"the render has no prompt named {prompt!r}")
+    lora = lora_of_step(run_dir, cfg.name, step, hf_cache_dir)
+    note = (f"Made from a Try it render of checkpoint {step}: its prompt ({said['name']}), strength, seed, length, "
+            "sampler steps and guidance. ComfyUI runs its own sampler, so the song will be close, not identical.")
+    if cfg.family == "acestep15":
+        note += (" The render had no BPM, key or time signature, and this node needs them: they are the first training "
+                 "song's (else 120, C major, 4). Change them as you like.")
+    graph = workflow_for(cfg, lora, strength=strength, seconds=request["seconds"], seed=request["seed"],
+                         caption=said["caption"], lyrics=said["lyrics"], steps=request["steps"],
+                         guidance=request["guidance"], note=note)
+    path = lora.with_name(f"{lora.stem}.{said['name']}.s{strength:g}.workflow.json")
     atomic_write(path, json.dumps(graph, indent=1, ensure_ascii=False).encode("utf-8"))
-    return path
+    return path, lora
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -143,15 +272,36 @@ def build() -> None:
     st = state.get()
     view: dict[str, Any] = {"runs": [], "job": None, "painted": None, "rows": []}
     with frame("tryit"):
-        page_title("Try it", "Render your own prompts with a checkpoint of a run, at one or several strengths, next to "
-                             "the base model. Runs on this PC's GPU, one job at a time with training.")
+        page_title("Try it", "Render your own prompts with a checkpoint of a run or a LoRA file, at one or several "
+                             "strengths, next to the base model. Runs on this PC's GPU, one job at a time with training.")
 
         with card("LoRA", "music_note"):
-            with ui.row().classes("w-full items-start gap-3 no-wrap"):
+            source = ui.toggle({"run": "A run's checkpoint", "files": "LoRA files"}, value="run").props("no-caps") \
+                .mark("tryit-source")
+            with ui.row().classes("w-full items-start gap-3 no-wrap") as run_row:
                 run_sel = ui.select({}, label="Run").props("outlined dense").classes("flex-1").mark("tryit-run")
                 step_sel = ui.select({}, label="Checkpoint (step)").props("outlined dense").classes("w-56") \
                     .mark("tryit-step")
             run_info = ui.label("").classes("rz-hint")
+            slots: list[dict[str, Any]] = []
+            with ui.column().classes("w-full gap-2") as files_box:
+                for i, title in enumerate(("LoRA file", "Second LoRA file (optional)")):
+                    with ui.row().classes("w-full items-start gap-3 no-wrap"):
+                        slot: dict[str, Any] = {
+                            "path": ui.input(title).props('outlined dense clearable debounce=400 '
+                                                          'placeholder="Path of a .safetensors file"')
+                            .classes("flex-1").mark(f"tryit-file-{i + 1}"),
+                            "pick": ui.select({}, label="From your runs").props("outlined dense").classes("w-80")
+                            .mark(f"tryit-pick-{i + 1}")}
+                        if i:
+                            second = ui.number("Its strength", value=1.0, min=0.05, max=tryit.MAX_STRENGTH, step=0.05) \
+                                .props("outlined dense").classes("w-32").mark("tryit-second")
+                    slot["info"] = ui.label("").classes("text-sm rulz-muted").mark(f"tryit-info-{i + 1}")
+                    slots.append(slot)
+                ui.label("LoRAs this app made for ACE-Step 1.5 (LoRA, LoKr) and Stable Audio 3 (LoRA, DoRA), also those "
+                         "extracted from a full fine-tune. The strengths below are the first file's; the second keeps its "
+                         "own.").classes("rz-hint")
+            files_box.set_visibility(False)
 
         with card("Prompts", "edit_note", "Up to four prompts. Each renders once per strength, with the same seed, so "
                                           "the songs differ only by the LoRA."):
@@ -182,7 +332,7 @@ def build() -> None:
                 job_state = ui.label("").classes("text-sm rz-num rulz-muted")
 
         with card("Results", "library_music"):
-            jobs_sel = ui.select({}, label="Renders of this run").props("outlined dense").classes("w-96") \
+            jobs_sel = ui.select({}, label="Earlier renders").props("outlined dense").classes("w-96") \
                 .mark("tryit-jobs")
             results = ui.column().classes("w-full gap-3")
 
@@ -208,6 +358,20 @@ def build() -> None:
             pub_card = ui.markdown("").classes("w-full").mark("publish-card")
 
         # ------------------------------------------------------------------------------------------------------
+        def with_files() -> bool:
+            return source.value == "files"
+
+        def home() -> str | None:
+            """The folder whose `tryit` folder holds the renders of what is chosen."""
+            return str(Path(st.output_root()) / LORA_FILES_DIR) if with_files() else run_sel.value
+
+        def sings() -> bool:
+            return view.get("file_lyrics" if with_files() else "lyrics_supported", True)
+
+        def show_lyrics() -> None:
+            for r in view["rows"]:
+                r["lyrics"].set_visibility(sings())
+
         def prompt_row(caption: str = "", lyrics: str = "") -> None:
             if len(view["rows"]) >= MAX_PROMPT_ROWS:
                 notify_error(f"At most {MAX_PROMPT_ROWS} prompts.")
@@ -219,7 +383,7 @@ def build() -> None:
                         .classes("flex-1")
                     row["lyrics"] = ui.textarea("Lyrics", value=lyrics).props("outlined dense autogrow") \
                         .classes("flex-1")
-                    row["lyrics"].set_visibility(view.get("lyrics_supported", True))
+                    row["lyrics"].set_visibility(sings())
 
                     def remove(r=row, e=el) -> None:
                         view["rows"].remove(r)
@@ -261,12 +425,12 @@ def build() -> None:
             step_sel.set_value(info["steps"][-1])
             d = await run.io_bound(run_defaults, path)
             view["lyrics_supported"] = d["lyrics_supported"]
+            view["family"] = d["family"]
             seconds.set_value(d["seconds"])
             seed.set_value(d["seed"])
             steps.set_value(d["steps"])
             guidance.set_value(d["guidance"])
-            for r in view["rows"]:
-                r["lyrics"].set_visibility(d["lyrics_supported"])
+            show_lyrics()
             if not view["rows"]:
                 prompt_row(d["caption"], d["lyrics"])
             run_info.set_text(f"{len(info['steps'])} checkpoint{'s' if len(info['steps']) != 1 else ''}. A run with "
@@ -275,9 +439,50 @@ def build() -> None:
 
         run_sel.on_value_change(on_run)
 
+        async def on_source() -> None:
+            files = with_files()
+            for el, shown in ((run_row, not files), (run_info, not files), (fill_btn, not files), (files_box, files)):
+                el.set_visibility(shown)
+            show_lyrics()
+            if files:
+                if not view["rows"]:
+                    prompt_row()
+                choices = await run.io_bound(lora_choices, st.output_root())
+                for slot in slots:
+                    slot["pick"].set_options(choices)
+            await load_jobs()
+
+        source.on_value_change(on_source)
+
+        async def on_file(slot: dict[str, Any]) -> None:
+            path = (slot["path"].value or "").strip()
+            if path != slot["pick"].value:
+                slot["pick"].set_value(None)
+            text, bad = "", False
+            if path:
+                try:
+                    file = await run.io_bound(lorafile.inspect, path)
+                except lorafile.LoraFileError as e:
+                    text, bad = str(e), True
+                else:
+                    text = f"{file.name}: {file.label()}"
+                if path != (slot["path"].value or "").strip():  # changed while the file was read
+                    return
+                if not bad and slot is slots[0]:
+                    view["file_lyrics"] = file.family != "stableaudio3"
+                    show_lyrics()
+            slot["info"].set_text(text)
+            slot["info"].classes(add="rz-err" if bad else "rulz-muted", remove="rulz-muted" if bad else "rz-err")
+
+        for slot in slots:
+            slot["path"].on_value_change(lambda _, s=slot: on_file(s))
+            slot["pick"].on_value_change(lambda e, s=slot: s["path"].set_value(e.value) if e.value else None)
+
         async def load_jobs(select: str | None = None) -> None:
-            path = run_sel.value
+            path = home()
             jobs = await run.io_bound(past_jobs, path) if path else []
+            if path != home():  # something else was chosen while reading
+                return
             jobs_sel.set_options({j["path"]: f"{j['name']} ({j['status'].get('state', '')})" for j in jobs})
             if select:
                 jobs_sel.set_value(select)
@@ -306,6 +511,7 @@ def build() -> None:
             results.clear()
             run_dir = str(Path(job).parent.parent)
             audio.ROOTS.add(run_dir)
+            family = view.get("family")
             labels: list[str] = []
             strengths_of: dict[str, float | None] = {}
             for r in renders:
@@ -316,6 +522,10 @@ def build() -> None:
             with results:
                 if status.get("error"):
                     ui.label(status["error"]).classes("rz-err text-sm")
+                loras = [x for x in status.get("loras") or [] if isinstance(x, dict)]
+                if loras:
+                    ui.label(" + ".join([str(loras[0].get("name"))] + [f"{x.get('name')} at {x.get('strength')}"
+                                                                       for x in loras[1:]])).classes("text-sm rulz-muted")
                 if status.get("step"):
                     ui.label(f"Checkpoint {status['step']}" + (" (weight average)" if status.get("ema") else "")) \
                         .classes("text-sm rulz-muted")
@@ -327,31 +537,53 @@ def build() -> None:
                             with ui.column().classes("flex-1 gap-1 min-w-0").mark(f"tryit-{name}-{label}"):
                                 s = strengths_of[label]
                                 ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
-                                if r is not None:
-                                    await audio_player(run_dir, Path(job) / r["path"])
+                                rel = r.get("path") if r is not None else None
+                                if rel is not None and not (isinstance(rel, str) and safe_relative(rel)):
+                                    ui.label("This render names a file outside the run.").classes("rz-hint")
+                                elif rel is not None:  # checked first: status.json may come from a rented machine
+                                    await audio_player(run_dir, Path(job) / rel)
                                     if view["paint"] != mine:
                                         return
-                with ui.row().classes("gap-2 items-center"):
-                    for label in labels:
-                        s = strengths_of[label]
-                        if s is not None:
-                            button(f"ComfyUI workflow at {s:g}", icon="download",
-                                   on_click=lambda v=s: save_workflow(run_dir, v)).props("dense")
+                if status.get("step") and (status.get("family") or family) in WORKFLOW_FAMILIES:
+                    with ui.row().classes("gap-2 items-center flex-wrap"):
+                        for name in names:  # one button per prompt and strength that was rendered
+                            for r in renders:
+                                s = r.get("strength")
+                                if r["name"] != name or s is None:
+                                    continue
+                                which = f" at {s:g}" if len(names) == 1 else f": {name} at {s:g}"
+                                btn = button("ComfyUI workflow" + which, icon="download").props("dense") \
+                                    .mark(f"tryit-workflow-{name}-{r['label']}")
+                                btn.on_click(lambda _=None, b=btn, v=s, n=name: save_workflow(b, job, v, n))
 
-        async def save_workflow(run_dir: str, value: float) -> None:
+        async def save_workflow(btn: ui.button, job: str, value: float, name: str) -> None:
+            btn.disable()
+            btn.props("loading")  # a checkpoint that was not exported yet takes a while
             try:
-                path = await run.io_bound(workflow_at, run_dir, value)
+                path, lora = await run.io_bound(workflow_at, job, value, name, running=running_run_dir(),
+                                                hf_cache_dir=st.settings.hf_cache_dir)
             except Exception as e:  # noqa: BLE001
-                notify_error(e)
+                say, text = notify_error, e
+            else:
+                say, text = notify_ok, (f"Saved {path.name} next to the LoRA {lora.name}: copy that LoRA into "
+                                        "ComfyUI/models/loras.")
+            # a repaint (the next song, another job) may have deleted the button meanwhile, and its slot with it:
+            # the message goes through the results box, which stays
+            if results.is_deleted:  # the page is gone
                 return
-            notify_ok(f"Saved {path.name} next to the LoRA.")
+            if not btn.is_deleted:
+                btn.props(remove="loading")
+                btn.enable()
+            with results:
+                say(text)
 
         jobs_sel.on_value_change(lambda e: paint(e.value))
 
         async def start() -> None:
-            path = run_sel.value
-            if not path:
-                notify_error("Choose a run first.")
+            path = home()
+            files = [(s["path"].value or "").strip() for s in slots]
+            if not path or (with_files() and not files[0]):
+                notify_error("Choose a LoRA file first." if with_files() else "Choose a run first.")
                 return
             try:
                 values = parse_strengths(strengths.value)
@@ -359,10 +591,25 @@ def build() -> None:
                 notify_error(e)
                 return
             prompts = [{"name": f"prompt{i + 1}", "caption": r["caption"].value or "",
-                        "lyrics": (r["lyrics"].value or "") if view.get("lyrics_supported", True) else ""}
+                        "lyrics": (r["lyrics"].value or "") if sings() else ""}
                        for i, r in enumerate(view["rows"])]
-            request = {"run": path, "step": int(step_sel.value) if step_sel.value else None, "prompts": prompts,
-                       "strengths": values, "base": bool(base_sw.value), "seconds": seconds.value,
+            if with_files():
+                try:
+                    if not st.gpu_loaded:
+                        st.gpu = await run.io_bound(state.detect_gpu)
+                        st.gpu_loaded = True
+                    what = await run.io_bound(files_request, [f for f in files if f], second.value, st.output_root(),
+                                              st.gpu["gb"] if st.gpu else None)
+                except ValueError as e:
+                    notify_error(e)
+                    return
+                if what.pop("family") == "stableaudio3":
+                    if not await ensure_sa3_license(st):
+                        return
+                    what["license_accepted"] = True
+            else:
+                what = {"run": path, "step": int(step_sel.value) if step_sel.value else None}
+            request = {**what, "prompts": prompts, "strengths": values, "base": bool(base_sw.value), "seconds": seconds.value,
                        "seed": int(seed.value or 0), "steps": int(steps.value or 50), "guidance": guidance.value,
                        "hf_cache_dir": st.settings.hf_cache_dir}
             try:
@@ -399,7 +646,7 @@ def build() -> None:
                 job_state.set_text(f"{status.get('done', 0)} of {status.get('total', 0)} songs" +
                                    (" (loading the model)" if state_name == "loading" else ""))
                 if view.get("job") == str(job) and str(job) not in (jobs_sel.options or {}) \
-                        and str(Path(job).parent.parent) == str(run_sel.value):
+                        and str(Path(job).parent.parent) == str(home()):
                     await load_jobs(select=str(job))  # the job just started: show it
                 if jobs_sel.value == str(job):
                     await paint(str(job), status)

@@ -20,16 +20,19 @@ import numpy as np
 import torch
 
 from ...common.finetune import DeltaIdentity, FineTuneError, LoraFactors
-from ...common.lora import LoRALinear, adapter_label, inject_lora
+from ...common.lora import LoRALinear, adapter_label, inject_lora, set_extras_enabled, set_multiplier
 from ...core.config import setting
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+from ...lorafile import LoraFile, check_fit
+from ...prep.textlength import warn_if_cut
+from ...runsettings import MIN_KEPT_SECONDS
 from . import finetune as ace_finetune
 from .settings import (  # noqa: F401 - also read from here
     custom_caption, DEFAULT_TARGETS, AUDIO_SOURCES, VARIANTS, TRAIN_VARIANTS, ADAPTERS, BASE_PRECISIONS, SAMPLE_RATE,
     AUDIO_RULE, LATENT_RATE, LATENT_CHANNELS, TEXT_TOKENS, LYRIC_TOKENS, WEIGHT_SUFFIXES, DEFAULT_DIT_INSTRUCTION,
-    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings)
+    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings, build_metas_str, build_text_prompt)
 
 log = logging.getLogger("rulzmusic")
 
@@ -64,23 +67,6 @@ def fingerprint(files: Iterable[str | Path], variant: str, hashed: Iterable[str 
         content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
         digest.update(f"{path.name}={content};".encode("utf-8"))
     return digest.hexdigest()[:12]
-
-
-def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
-    """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
-    return (
-        f"- bpm: {bpm if bpm else 'N/A'}\n"
-        f"- timesignature: {timesignature if timesignature else 'N/A'}\n"
-        f"- keyscale: {keyscale if keyscale else 'N/A'}\n"
-        f"- duration: {duration} seconds\n"
-    )
-
-
-def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", keyscale: Any = "",
-                      duration: Any = 0, custom_tag: str = "", tag_position: str = "prepend") -> str:
-    """The text the text encoder reads (ACE-Step's preprocess_text.build_text_prompt, MIT)."""
-    metas = build_metas_str(bpm, timesignature, keyscale, duration)
-    return SFT_GEN_PROMPT.format(DEFAULT_DIT_INSTRUCTION, custom_caption(caption, custom_tag, tag_position), metas)
 
 
 def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torch.dtype) -> torch.Tensor:
@@ -131,6 +117,24 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
     if wave.shape[0] == 1:
         wave = wave.repeat(2, 1)
     return wave if limit is None else wave[:, :limit]
+
+
+def load_item_audio(item: dict, sample_rate: int, max_seconds: float | None = None) -> torch.Tensor:
+    """A dataset item's audio (load_audio_stereo of its "audio_path"), cut to its "trim" ([start, end or None] in
+    seconds) when it has one: `max_seconds` then counts from the start of the trimmed part. A ValueError naming the
+    song when the trim leaves too little of the file (it may have been replaced by a shorter one)."""
+    if not item.get("trim"):
+        return load_audio_stereo(item["audio_path"], sample_rate, max_seconds)
+    start, end = item["trim"]
+    stops = [t for t in (end, None if max_seconds is None else start + max_seconds) if t is not None]
+    wave = load_audio_stereo(item["audio_path"], sample_rate, min(stops) if stops else None)
+    wave = wave[:, round(start * sample_rate):]
+    least = MIN_KEPT_SECONDS if max_seconds is None else min(MIN_KEPT_SECONDS, max_seconds)
+    if wave.shape[1] < (least - 0.05) * sample_rate:
+        song = item.get("song_name") or Path(str(item["audio_path"])).name
+        raise ValueError(f"The trim of {song} leaves only {wave.shape[1] / sample_rate:.1f} s of audio (at least "
+                         f"{MIN_KEPT_SECONDS:g} s is needed): change it on the Dataset page.")
+    return wave
 
 
 def mono_entry_current(entry: dict, item: dict) -> bool:
@@ -288,6 +292,8 @@ class AceStepAcousticStage(Stage):
         self._model_factory = model_factory
         self.model: torch.nn.Module | None = None
         self.injected: dict[str, LoRALinear] = {}
+        self._file_loras: list[list[tuple]] = []  # per LoRA file: (module, kind, first factor, second factor)
+        self._second_strength = 1.0
         self._loaded_settings: AceStepSettings | None = None  # the settings the model was loaded with (cfg overrides)
         self.null_condition: torch.Tensor | None = None  # [1, 1, hidden], float32 on the CPU
 
@@ -348,7 +354,7 @@ class AceStepAcousticStage(Stage):
 
     def build_cache(self, item: dict) -> dict[str, Any]:
         """Encode one item: {"audio_path" or "waveform" [C, S] at 48 kHz, "caption", "lyrics", "bpm", "keyscale",
-        "timesignature", "duration", "custom_tag", optional "timing"}. Returns the cached tensors and "song_length" in
+        "timesignature", "duration", "custom_tag", optional "timing" and "trim"}. Returns the cached tensors and "song_length" in
         frames. With section crops and the item's lyric "timing", also one condition per section window
         ("segment_starts" in frames, "segment_states", "segment_masks", "segment_lyrics"; see make_example)."""
         s = self.settings
@@ -356,7 +362,7 @@ class AceStepAcousticStage(Stage):
         dtype = torch_dtype(s.model_dtype)
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE, s.cache_max_seconds)
+            wave = load_item_audio(item, SAMPLE_RATE, s.cache_max_seconds)
         wave = wave.float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)
@@ -382,12 +388,14 @@ class AceStepAcousticStage(Stage):
             latents = self.get_codec().encode(wave.unsqueeze(0))  # [1, T, 64]
             length = latents.shape[1]
             tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+            song = item.get("song_name") or Path(str(item.get("audio_path") or "a song")).name
             text_hidden, text_mask = self._encode_text(tokenizer, text_encoder, self.text_prompt(item, duration),
-                                                       device, dtype)
+                                                       device, dtype, what=f"the caption prompt of {song}")
             cond = self._condition(device, dtype)
 
-            def encode(lyrics: str) -> tuple[torch.Tensor, torch.Tensor]:
-                lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder, lyrics, device, dtype)
+            def encode(lyrics: str, what: str = "") -> tuple[torch.Tensor, torch.Tensor]:
+                lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder, lyrics, device, dtype,
+                                                               what=what)
                 refer = torch.zeros(1, 1, LATENT_CHANNELS, device=device, dtype=dtype)
                 return cond.encoder(
                     text_hidden_states=text_hidden, text_attention_mask=text_mask,
@@ -395,9 +403,12 @@ class AceStepAcousticStage(Stage):
                     refer_audio_acoustic_hidden_states_packed=refer,
                     refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long))
 
-            enc_states, enc_mask = encode(item.get("lyrics") or "[Instrumental]")
             sections = self.section_windows(item, length)
-            segment_states = [encode(text) for _, text in sections]
+            # with section crops the crops use their own lines, so a cut in the whole lyrics is not one that matters
+            enc_states, enc_mask = encode(item.get("lyrics") or "[Instrumental]",
+                                          "" if sections else f"the lyrics of {song}")
+            segment_states = [encode(text, f"the lyrics of {song} (section crop at frame {start})")
+                              for start, text in sections]
             context = build_context_latents(self.silence_latent(), length, dtype)
         out = {
             "target_latents": latents.squeeze(0).float().cpu(),
@@ -467,19 +478,21 @@ class AceStepAcousticStage(Stage):
         return self._tokenizer, self._text_encoder
 
     @staticmethod
-    def _encode_text(tokenizer, text_encoder, prompt: str, device, dtype):
+    def _encode_text(tokenizer, text_encoder, prompt: str, device, dtype, what: str = ""):
         """Prompt -> [1, 256, text_dim] hidden states and mask, as ACE-Step's preprocess_text.encode_text (MIT)."""
         inputs = tokenizer(prompt, padding="max_length", max_length=TEXT_TOKENS, truncation=True,
                            return_tensors="pt")
+        warn_if_cut(log, tokenizer, prompt, inputs.attention_mask, TEXT_TOKENS, what)
         ids = inputs.input_ids.to(device)
         mask = inputs.attention_mask.to(device).to(dtype)
         return text_encoder(ids).last_hidden_state.to(dtype), mask
 
     @staticmethod
-    def _encode_lyrics(tokenizer, text_encoder, lyrics: str, device, dtype):
+    def _encode_lyrics(tokenizer, text_encoder, lyrics: str, device, dtype, what: str = ""):
         """Lyrics -> [1, 512, text_dim] token embeddings and mask, as preprocess_lyrics.encode_lyrics (MIT)."""
         inputs = tokenizer(lyrics, padding="max_length", max_length=LYRIC_TOKENS, truncation=True,
                            return_tensors="pt")
+        warn_if_cut(log, tokenizer, lyrics, inputs.attention_mask, LYRIC_TOKENS, what)
         ids = inputs.input_ids.to(device)
         mask = inputs.attention_mask.to(device).to(dtype)
         return text_encoder.embed_tokens(ids).to(dtype), mask
@@ -526,6 +539,23 @@ class AceStepAcousticStage(Stage):
                                "base_precision")}
         s = replace(s, **{k: v for k, v in overrides.items() if v is not None})  # __post_init__ validates them
         ft_mode = ace_finetune.is_enabled(cfg)
+        model = self._load_frozen(s)
+        if ft_mode:  # a full fine-tune trains the bare layers (finetune_targets): no adapter goes in
+            self.injected = {}
+            log.info("full fine-tune: the decoder is loaded frozen, no adapter (targets %s)", tuple(s.targets))
+        else:
+            self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout,
+                                        kind=s.adapter, factor=s.lokr_factor, dora=s.dora)
+            if not self.injected:
+                raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
+            log.info("adapter: %s on %d modules",
+                     adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora), len(self.injected))
+        if s.gradient_checkpointing:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        return {"dit": model}
+
+    def _load_frozen(self, s: AceStepSettings) -> torch.nn.Module:
+        """The DiT with every weight frozen, quantized when `s` says so, its decoder on the device; no adapter yet."""
         model = self._build_model()
         model.requires_grad_(False)
         model.config.use_cache = False
@@ -542,22 +572,32 @@ class AceStepAcousticStage(Stage):
         model.null_condition_emb = torch.nn.Parameter(model.null_condition_emb.detach().to(device),
                                                       requires_grad=False)
         self._loaded_settings = s
-        if ft_mode:  # a full fine-tune trains the bare layers (finetune_targets): no adapter goes in
-            self.injected = {}
-            log.info("full fine-tune: the decoder is loaded frozen, no adapter (targets %s)", tuple(s.targets))
-        else:
-            self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout,
-                                        kind=s.adapter, factor=s.lokr_factor, dora=s.dora)
-            if not self.injected:
-                raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
-            log.info("adapter: %s on %d modules",
-                     adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora), len(self.injected))
-        if s.gradient_checkpointing:
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        self._file_loras = []
         self.model = model
         self.null_condition = null_condition
         self.timestep_mu = float(model.config.timestep_mu)
         self.timestep_sigma = float(model.config.timestep_sigma)
+        return model
+
+    def load_lora_files(self, files: list[LoraFile], second: float = 1.0) -> dict[str, torch.nn.Module]:
+        """The frozen DiT with one or two LoRA files (rulzmusic.lorafile) on it, for renders. `set_strength` sets the
+        first one's strength; the second stays at `second`. Each file's layers must all be in the decoder."""
+        tensors = [file.tensors() for file in files]  # first: a damaged file is refused before the model loads
+        model = self._load_frozen(self.settings)
+        layers = {n: m for n, m in model.decoder.named_modules() if hasattr(m, "in_features")}
+        names = {k: n for n in layers for k in (n, n.replace(".", "_"))}  # LoKr files write "_" for "."
+        sizes = {k: (layers[n].out_features, layers[n].in_features) for k, n in names.items()}
+        for file in files:
+            check_fit(file, sizes)
+        for file, weights in zip(files, tensors):
+            kind, a, b = ("lokr", "lokr_w1", "lokr_w2") if file.adapter == "lokr" else ("lora", "lora_A", "lora_B")
+            self._file_loras.append([(names[m], kind, t[a], t[b]) for m, t in weights.items()])
+        # wrappers whose own adapter stays off (multiplier 0): the files are their extras
+        self.injected = inject_lora(model.decoder, 1, 1.0, (), names={n for e in self._file_loras for n, *_ in e})
+        set_multiplier(self.injected, 0.0)
+        model.requires_grad_(False)
+        self._second_strength = float(second)
+        self.set_strength(1.0)
         return {"dit": model}
 
     # ---- full fine-tune (M10): the shared family interface, see rulzmusic/common/finetune.py
@@ -732,10 +772,18 @@ class AceStepAcousticStage(Stage):
 
     def set_strength(self, value: float) -> None:
         """The adapter's strength for renders (ComfyUI's LoRA strength: W + s x delta; 0 is the base model). Every
-        injected module's multiplier; 1.0 is how it trains."""
-        from ...common.lora import set_multiplier
-
-        set_multiplier(self.injected, float(value))
+        injected module's multiplier; 1.0 is how it trains. With LoRA files (load_lora_files) it is the first file's
+        strength, and 0 leaves the second one out too."""
+        if not self._file_loras:
+            set_multiplier(self.injected, float(value))
+            return
+        for m in self.injected.values():
+            m.extras = []
+        if value:
+            for entries, strength in zip(self._file_loras, (float(value), self._second_strength)):
+                for name, *entry in entries:
+                    self.injected[name].extras.append((*entry, strength))
+        set_extras_enabled(self.model.decoder, bool(value))
 
     def render_all(self, *args, **kwargs) -> list[dict]:
         """Every prompt of `render`, as a list."""
@@ -774,9 +822,12 @@ class AceStepAcousticStage(Stage):
                 missing = [k for k in dict.fromkeys(keys) if k not in found]
                 if missing:
                     tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+                    names = {key: prompt.get("name") or "a prompt" for key, prompt in zip(keys, prompts)}
                     for key in missing:
-                        th, tm = self._encode_text(tokenizer, text_encoder, key[2], device, dtype)
-                        lh, lm = self._encode_lyrics(tokenizer, text_encoder, key[3], device, dtype)
+                        th, tm = self._encode_text(tokenizer, text_encoder, key[2], device, dtype,
+                                                   what=f"the caption of prompt {names[key]}")
+                        lh, lm = self._encode_lyrics(tokenizer, text_encoder, key[3], device, dtype,
+                                                     what=f"the lyrics of prompt {names[key]}")
                         found[key] = tuple(t.detach().cpu() for t in (th, tm, lh, lm))
                         self._prompt_encodings[key] = found[key]
                     del tokenizer, text_encoder

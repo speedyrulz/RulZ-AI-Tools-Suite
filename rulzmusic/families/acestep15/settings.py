@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
@@ -19,6 +20,8 @@ LATENT_CHANNELS = 64
 TEXT_TOKENS = 256
 LYRIC_TOKENS = 512
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+MAIN_REPO = "ACE-Step/Ace-Step1.5"  # holds the VAE, the text encoder and the 2B turbo model
+TEXT_FOLDER = "Qwen3-Embedding-0.6B"  # the text encoder's folder in MAIN_REPO
 
 # Prompt template and instruction of ACE-Step's preprocessing (acestep/constants.py, MIT; github.com/ace-step/ACE-Step-1.5).
 DEFAULT_DIT_INSTRUCTION = "Fill the audio semantic mask based on the given conditions:"
@@ -119,3 +122,18 @@ def custom_caption(caption: str, custom_tag: str = "", tag_position: str = "prep
     return caption
 
 
+def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
+    """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
+    return (
+        f"- bpm: {bpm if bpm else 'N/A'}\n"
+        f"- timesignature: {timesignature if timesignature else 'N/A'}\n"
+        f"- keyscale: {keyscale if keyscale else 'N/A'}\n"
+        f"- duration: {duration} seconds\n"
+    )
+
+
+def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", keyscale: Any = "",
+                      duration: Any = 0, custom_tag: str = "", tag_position: str = "prepend") -> str:
+    """The text the text encoder reads (ACE-Step's preprocess_text.build_text_prompt, MIT)."""
+    metas = build_metas_str(bpm, timesignature, keyscale, duration)
+    return SFT_GEN_PROMPT.format(DEFAULT_DIT_INSTRUCTION, custom_caption(caption, custom_tag, tag_position), metas)

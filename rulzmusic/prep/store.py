@@ -149,11 +149,15 @@ def _release(path: Path) -> None:
             time.sleep(0.02 * (attempt + 1))
 
 
-@contextlib.contextmanager
 def dataset_lock(dataset: str | Path, timeout: float | None = None):
-    """Hold the dataset's lock while the body runs (re-entrant within a thread). TimeoutError when another holder
+    """Hold the dataset's lock while the body runs (see `file_lock`)."""
+    return file_lock(Path(dataset).resolve() / STORE_DIR / LOCK_NAME, timeout)
+
+
+@contextlib.contextmanager
+def file_lock(path: Path, timeout: float | None = None):
+    """Hold the lock file `path` while the body runs (re-entrant within a thread). TimeoutError when another holder
     keeps it for `timeout` seconds (default `LOCK_TIMEOUT`); a dead holder's lock is taken over."""
-    path = Path(dataset).resolve() / STORE_DIR / LOCK_NAME
     key = str(path)
     depths = _held.__dict__.setdefault("depths", {})
     if depths.get(key):

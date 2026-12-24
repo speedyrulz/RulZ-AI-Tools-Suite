@@ -79,7 +79,7 @@ def test_a_checkpoint_written_over_keeps_nothing_of_the_earlier_run(tmp_path, mo
     def full(*args):
         raise OSError("disk full")
 
-    monkeypatch.setitem(train.__globals__, "save_file", full)  # whichever copy of the module this file imported
+    monkeypatch.setitem(train.__globals__, "save_file", full)  # not by name: a page test imports rulzmusic again
     with pytest.raises(OSError):
         train(stage, stage.make_items(), LoopConfig(**cfg, seed=6))
     assert not (ckpt / "state.json").exists()  # half written over: not a complete checkpoint any more
