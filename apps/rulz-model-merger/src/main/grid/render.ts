@@ -1,7 +1,7 @@
 // The part of a sweep cell that does not depend on a grid: queue one prompt, wait for its end, fetch its image. Shared by
 // GridService (sweep cells) and the reference renderer (Model A alone). Behaviour is the one runCell always had.
 import { randomUUID } from 'node:crypto'
-import { ComfyError, type ComfyEventHandlers, type HistoryEntry, type HistoryImage } from '../comfy/client'
+import { ComfyError, type ComfyEventHandlers, type HistoryEntry, type HistoryImage, type QueuedPrompt } from '../comfy/client'
 import type { MergeClient } from '../merge/runner'
 
 /** The part of ComfyClient the grid uses: the runner's, plus a prompt id of its own and reading an image. */
@@ -11,7 +11,7 @@ export interface GridClient extends MergeClient {
     clientId: string,
     extraData?: Record<string, unknown>,
     promptId?: string
-  ): Promise<{ promptId: string; number: number }>
+  ): Promise<QueuedPrompt>
   viewImage(img: HistoryImage): Promise<Buffer>
 }
 
@@ -19,13 +19,20 @@ export class ConnectionLost extends Error {}
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/** How a prompt ended; `nodeId`: the node that failed, when the server names it. */
+export interface PromptOutcome {
+  ok: boolean
+  message: string
+  nodeId?: string | null
+}
+
 /** What one prompt's run needs to remember (a sweep's Ctx and the reference renderer's state both have it). */
 export interface RenderState {
   client: GridClient
   promptId: string | null
   cancelled: boolean
   /** Outcomes of prompts seen on the websocket, by prompt id. */
-  outcomes: Map<string, { ok: boolean; message: string }>
+  outcomes: Map<string, PromptOutcome>
   wake: (() => void) | null
   /** A cancel has begun; the run pauses before its next prompt. */
   cancelRequested: boolean
@@ -43,7 +50,12 @@ export interface RenderTiming {
   silentMs?: number
 }
 
-export type RenderOutcome = { status: 'ok'; bytes: Buffer; ext: string } | { status: 'error'; message: string } | { status: 'cancelled' }
+export type RenderOutcome =
+  /** `frames`: how many images the output returned (the first one is `bytes`). `extraError`: why an extra node failed. */
+  | { status: 'ok'; bytes: Buffer; ext: string; frames: number; extraError?: string }
+  /** `extra`: only the prompt with the extra nodes is known to fail, so it is worth a try without them. */
+  | { status: 'error'; message: string; extra?: true }
+  | { status: 'cancelled' }
 
 export function wakeUp(st: Pick<RenderState, 'wake'>): void {
   const w = st.wake
@@ -91,7 +103,7 @@ class Contact {
  * Waits for this prompt's end: websocket events first, with history looked at every pollMs as a safety net. `accepted` is
  * false when the server never answered the submit, so it may not have the prompt.
  */
-export async function waitForPrompt(st: RenderState, promptId: string, timing: RenderTiming, accepted = true): Promise<{ ok: boolean; message: string }> {
+export async function waitForPrompt(st: RenderState, promptId: string, timing: RenderTiming, accepted = true): Promise<PromptOutcome> {
   const pollMs = timing.pollMs ?? 3000
   const contact = new Contact(st, timing.silentMs)
   let missing = 0
@@ -135,25 +147,36 @@ export async function waitForPrompt(st: RenderState, promptId: string, timing: R
       continue
     }
     missing = 0
-    if (h.error) return { ok: false, message: h.error }
+    if (h.error) return { ok: false, message: h.error, nodeId: h.errorNode ?? null }
     if (h.completed) return { ok: true, message: '' }
   }
 }
 
 /**
  * Queues one prompt, waits for it and fetches the first image of one of `outputs`. The prompt id is stored in `st` the
- * moment the answer arrives, so a cancel that began meanwhile can still stop this prompt.
+ * moment the answer arrives, so a cancel that began meanwhile can still stop this prompt. `extras`: nodes the image does not
+ * need (a clip's). When one of them fails the image is still fetched: ComfyUI keeps the outputs of the nodes that ran before.
  */
-export async function renderPrompt(st: RenderState, prompt: Record<string, unknown>, outputs: Set<string>, clientId: string, timing: RenderTiming): Promise<RenderOutcome> {
+export async function renderPrompt(
+  st: RenderState,
+  prompt: Record<string, unknown>,
+  outputs: Set<string>,
+  clientId: string,
+  timing: RenderTiming,
+  extras?: ReadonlySet<string>
+): Promise<RenderOutcome> {
   if (st.cancelled) return { status: 'cancelled' }
   let promptId: string
   let accepted = true
+  /** Why the server leaves the extra nodes out, when it does. */
+  let dropped: string | null = null
   // An id made here, so a submit that got no answer (too slow, or lost on the way) can still be found (and stopped) on the server.
   const wantedId = randomUUID()
   try {
     const submit = st.client.queuePrompt(prompt, clientId, undefined, wantedId).then(
       (r) => {
         st.promptId = r.promptId
+        dropped = r.dropped?.find((d) => extras?.has(d.nodeId))?.message ?? null
         return r.promptId
       },
       (e: unknown) => {
@@ -171,7 +194,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   } catch (e) {
     const status = (e as { status?: unknown }).status
     // A rejection by ComfyUI (HTTP status) is this cell's problem; no answer at all means the server is gone.
-    if (typeof status === 'number') return { status: 'error', message: (e as Error).message }
+    if (typeof status === 'number') return { status: 'error', message: (e as Error).message, ...(extras ? { extra: true } : {}) }
     throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
   }
   st.promptId = promptId
@@ -181,9 +204,11 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   // worked the cell is cancelled (cancelUnfinished), not an error.
   if (!outcome.ok && st.cancelRequested && st.cancelling) await st.cancelling.catch(() => undefined)
   if (st.cancelled) return { status: 'cancelled' }
-  if (!outcome.ok) return { status: 'error', message: outcome.message }
+  const extraError = outcome.ok ? (dropped as string | null) : outcome.nodeId && extras?.has(outcome.nodeId) ? outcome.message : null
+  if (!outcome.ok && extraError === null) return { status: 'error', message: outcome.message }
   // ComfyUI sends execution_success before it writes the history entry, so the entry may appear a moment later.
   let found: { nodeId: string; image: HistoryImage } | undefined
+  let frames = 0
   const contact = new Contact(st, timing.silentMs)
   let lastHistoryError = ''
   let looks = 0
@@ -198,7 +223,9 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
       looks++
       contact.answered()
       lastHistoryError = ''
-      found = history?.images.find((i) => outputs.has(i.nodeId))
+      const images = history?.images.filter((i) => outputs.has(i.nodeId)) ?? []
+      found = images[0]
+      frames = images.length
     } catch (e) {
       contact.failed(e)
       if (!timedOut(e)) looks++
@@ -208,6 +235,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
     if (found) break
   }
   if (!found) {
+    if (extraError !== null) return { status: 'error', message: extraError, extra: true }
     // The last looks failed: say so, rather than claiming ComfyUI returned no image.
     return { status: 'error', message: lastHistoryError ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.' }
   }
@@ -225,7 +253,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
     }
   }
   const ext = /\.(png|jpe?g|webp)$/i.exec(found.image.filename)?.[1].toLowerCase() ?? 'png'
-  return { status: 'ok', bytes, ext }
+  return { status: 'ok', bytes, ext, frames, ...(extraError !== null ? { extraError } : {}) }
 }
 
 /**

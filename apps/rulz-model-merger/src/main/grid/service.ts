@@ -6,7 +6,7 @@
 // (ComfyUI interrupts only when that id is the running one). The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import type { ServerCapabilities } from '@shared/types'
 import {
   GRID_MAX_PROMPTS,
@@ -15,24 +15,29 @@ import {
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
   GRID_START_CANCELLED,
+  GRID_LORA_FILE_VERSION,
   GRID_TWO_GPU_VERSION,
   GRID_VERSION,
   axisPairProblem,
   gridCellPrompt,
   gridCellSeed,
+  gridClipName,
   gridPageCount,
   gridRecordVersion,
   gridRowCount,
   gridRowOf,
   gridRowParts,
   gridYCount,
+  lorasOfSweep,
   ratioHasEffect,
   recipeForCell,
+  recipeForValue,
   splitPages,
   GRID_UNKNOWN,
   type GridAxis,
   type GridCard,
   type GridCell,
+  type GridCellClip,
   type GridCellRef,
   type GridFileRecord,
   type GridJob,
@@ -45,12 +50,60 @@ import {
   type GridTwoGpus,
   type GridTwoGpuState
 } from '@shared/grid'
+import { ADD_TWO_CARDS, applyAdd, type GridAddPlan } from '@shared/gridAdd'
 import { resumedAtOf, type GridFinishPlan } from '@shared/gridFinish'
 import { applyZoom } from '@shared/zoom'
-import type { MergeRecipe } from '@shared/merge'
+import { MAX_LORAS, type MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
+import {
+  ADD_DAMAGED,
+  ADD_NOTHING_NEW,
+  ADD_NOTHING_OLD,
+  addedNote,
+  carriedNotes,
+  dropDamagedReuse,
+  recordsForBoth,
+  sharedFiles,
+  takesFor,
+  usableImages,
+  wholeImage,
+  type Take
+} from './add'
+import {
+  CLIP_FAILED,
+  CLIP_GONE,
+  CLIP_NAME,
+  CLIPS_MAX_BYTES,
+  CLIPS_NO_FOLDERS,
+  CLIPS_NO_NODES,
+  CLIPS_NO_SOUND,
+  CLIPS_NONE,
+  CLIPS_NONE_NEW,
+  carriedClipNote,
+  CLIPS_NOT_OWN,
+  CLIPS_RATE_ASSUMED,
+  CLIPS_RATE_UNREAD,
+  CLIPS_TOO_MANY,
+  ClipLeftOut,
+  clipBytes,
+  clipFailedNote,
+  clipServerOf,
+  clipsMutedNote,
+  dropDamagedClips,
+  fetchServerClip,
+  hasSound,
+  newServerClip,
+  rateLinkFits,
+  readClip,
+  removeClipParts,
+  removeOldServerClips,
+  removeServerClip,
+  secondFolders,
+  storeClip,
+  type ServerClip
+} from './clips'
 import {
   FINISH_DAMAGED,
   FINISH_NOTHING,
@@ -62,14 +115,15 @@ import {
   compareFiles,
   laterNote,
   missingCells,
+  mustAgree,
   resumedJob,
   serverDifferences,
   type FinishDifference
 } from './finish'
 import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
-import { checkSweepLoras } from './loraCheck'
+import { LORAS_UNCHECKED, checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
-import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderOutcome, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
 import { filesOf, ONE_PAGE, pageCountOf, sameCard, serverDifference, twoCardRecordReadable, twoGpuProblems } from './twoGpu'
 import { blockNodeOptions, isTextEncoderLoraKey } from '../merge/inspect'
@@ -80,7 +134,7 @@ import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
 import { SECOND_STOPPING, type SecondServer } from '../server/secondServer'
 import { renameWithRetry, rmdirWithRetry, unlinkWithRetry } from '../win/retry'
-import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
+import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate, type ClipNodes, type ClipServer } from './template'
 
 export type { GridClient }
 
@@ -167,8 +221,28 @@ interface Ctx {
   stopLog: (() => void) | null
   /** Only while the missing images of an old sweep are made; `note`: under which other conditions, or null. */
   later?: { note: string | null }
+  /** Goes to the sweep's notes once a first image was made ("Add to this sweep"). */
+  firstNote?: string | null
   /** Settles when the run has let go of the folder, which can be a moment after a cancel. */
   ended?: Promise<void>
+  /** How clips are made and what they take so far; null: this sweep keeps none. */
+  clips: (ClipPlan & { bytes: number; /** Without sound a clip failed too, so the sound is not what is wrong. */ silentFailed?: true }) | null
+}
+
+/** How the clips of a sweep are made (see clips.ts). */
+interface ClipPlan {
+  server: ClipServer
+  /** The own server's; the second server's follow from them. */
+  folders: OwnFolders
+  /** The frame rate comes from the workflow's own link. */
+  fpsLink: boolean
+  sound: boolean
+}
+
+/** A prompt that also saves a clip, and how it ended. */
+interface ClipTry {
+  clip: ServerClip
+  rendered: RenderOutcome
 }
 
 /** What a look at a stopped sweep found (see finishPlan). `run` and `prompts` are there when nothing blocks it. */
@@ -181,6 +255,20 @@ interface FinishCheck {
   differences: FinishDifference[]
   run: RunCheck | null
   prompts: Array<Record<string, unknown>>
+}
+
+/** What a look at a sweep found that others are added to (see addPlan). `run`, `req` and `prompts` are there when nothing blocks it. */
+interface AddCheck {
+  source: GridJob
+  serverVersion: string | null
+  appVersion: string
+  templateText: string
+  req: GridRequest | null
+  /** One for every cell of the new sweep. */
+  takes: Take[]
+  blocks: string[]
+  differences: FinishDifference[]
+  run: RunCheck | null
 }
 
 /** What checkRun found: all that is needed to build the prompts and send them. */
@@ -197,8 +285,10 @@ interface RunCheck {
   serverNames: Map<string, string>
   /** The folders of the own server, or null (another server, or not known). */
   folders: OwnFolders | null
-  /** What could not be checked about the LoRAs. */
+  /** What could not be checked about the LoRAs, and what the user has to know about the clips. */
   notes: string[]
+  /** Null: no clips, because none are wanted or for a reason that is in the notes. */
+  clips: ClipPlan | null
 }
 
 /** One server's part of a sweep: its prompts, its websocket and its own cancel (RenderState). */
@@ -213,6 +303,8 @@ interface Lane extends RenderState {
   lastProgressAt: number
   /** How it ended: everything rendered, or (the second server only) its server was lost. Null while it runs or was stopped. */
   outcome: 'done' | 'lost' | null
+  /** The server refused a prompt with a clip and took it without: no more are asked of it. */
+  noClips?: boolean
 }
 
 /** A sweep on two cards between grid:start and its answer. */
@@ -259,6 +351,34 @@ function modelFileProblems(models: unknown, values: number[]): string[] {
   return problems
 }
 
+/**
+ * Problems with the files and the slot of a sweep over LoRA files (empty when fine). Also decides whether a saved one can be
+ * read, so nothing about the axis is taken for granted. The names stay as they are: the server knows them in its own spelling.
+ */
+function loraFileProblems(axis: GridAxis, recipe: MergeRecipe): string[] {
+  const files: unknown = axis.loraFiles
+  if (!Array.isArray(files) || files.length < GRID_MIN_VALUES || files.length > GRID_MAX_VALUES) return [`Choose ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} LoRA files.`]
+  if (!files.every((f): f is string => typeof f === 'string' && f.trim() !== '')) return ['Every LoRA file needs a name.']
+  const problems: string[] = []
+  for (const f of files) {
+    try {
+      sourcePath('C:\\models', 'lora', f)
+    } catch {
+      problems.push(`"${f}" is not a file name inside the loras folder.`)
+    }
+  }
+  if (new Set(files.map(normalizeModelName)).size !== files.length) problems.push('The LoRA files must all be different.')
+  if (axis.values.length !== files.length || !axis.values.every((v, i) => v === i)) problems.push('The values of a LoRA file sweep are the column numbers 0, 1, 2 and so on.')
+  const loras: unknown = recipe.loras
+  const count = Array.isArray(loras) ? loras.length : 0
+  const i = axis.loraIndex
+  const extra: unknown = axis.extraSlot
+  if (typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= count) problems.push('Choose which LoRA the files take the place of.')
+  else if (extra !== undefined && (extra !== true || i !== count - 1)) problems.push('The extra LoRA of this sweep is not valid.')
+  if (extra === true && count > MAX_LORAS) problems.push(`A merge can have at most ${MAX_LORAS} LoRAs, so there is no room for an extra one. Choose which LoRA the files take the place of.`)
+  return problems
+}
+
 /** The UNETLoader's file list from /object_info, or null when the server does not give one. */
 function unetNamesFromObjectInfo(info: Record<string, unknown>): string[] | null {
   const required = recOf(recOf(recOf(info.UNETLoader).input).required)
@@ -301,6 +421,8 @@ export class GridService extends EventEmitter {
   /** The sweep whose missing images are about to be made: its record and its stars do not change until it runs. `before` is
    *  its state while grid.json is being written (a reader would take the new record for a cut-off one). */
   private finishing: { id: string; before: GridJob | null } | null = null
+  /** The sweep whose images are being copied into a new one: it is not deleted meanwhile. `abort`: why the start must stop. */
+  private adding: { id: string; abort: Error | null } | null = null
   /** Sweeps on their way to the Recycle Bin. */
   private deleting = new Set<string>()
   private closing = false
@@ -316,11 +438,21 @@ export class GridService extends EventEmitter {
   private secondCard: GridCard | null = null
   private releasing = false
   private twoState: GridTwoGpuState | null = null
+  /** Clips that are or may be in ComfyUI's output folder and have to go from there. */
+  private readonly serverClips = new Set<ServerClip>()
+  /** Clips that are being fetched or removed; clipsIdle waits for them. */
+  private readonly clipWork = new Set<Promise<unknown>>()
+  /** Settles when the app closes. */
+  private readonly closed: Promise<void>
+  private markClosed: () => void = () => undefined
   private readonly store: ScoreStore
 
   constructor(private readonly d: GridServiceDeps) {
     super()
     this.store = new ScoreStore(d.gridsDir, d.appVersion)
+    this.closed = new Promise((r) => {
+      this.markClosed = r
+    })
     d.second?.on('firstDown', (reason: string) => this.firstServerDown(reason))
     this.infoCache = d.objectInfoCache ?? new ObjectInfoCache({ ttlMs: d.objectInfoTtlMs, now: () => this.now() })
   }
@@ -338,6 +470,7 @@ export class GridService extends EventEmitter {
   /** The app is closing: no new sweep starts and no further image is sent to the server. */
   close(): void {
     this.closing = true
+    this.markClosed()
     // A sweep that runs now is not ended any more, so its log listeners go here.
     for (const ctx of this.jobs) ctx.stopLog?.()
     this.abortStart(new Error('The app is closing.'))
@@ -490,6 +623,9 @@ export class GridService extends EventEmitter {
     else if (axis.kind === 'modelFile') {
       if (isY) add('A Model file sweep cannot vary a second setting.')
       else out.push(...modelFileProblems(axis.models, axis.values).map((m) => (who ? `${who}: ${m}` : m)))
+    } else if (axis.kind === 'loraFile') {
+      if (isY) add('LoRA file can only be the first setting.')
+      else loraFileProblems(axis, recipe).forEach(add)
     } else {
       const [lo, hi, what] =
         axis.kind === 'ratio'
@@ -593,8 +729,12 @@ export class GridService extends EventEmitter {
       })
   }
 
-  /** Ends a start on two cards that has not answered yet; false when there is none. */
+  /** Ends a start that has not answered yet, on two cards or of "Add to this sweep"; false when there is none. */
   private abortStart(why: Error): boolean {
+    if (this.adding) {
+      this.adding.abort ??= why
+      return true
+    }
     const p = this.pendingStart
     if (!p) return false
     p.abort ??= why
@@ -602,7 +742,7 @@ export class GridService extends EventEmitter {
     return true
   }
 
-  /** Cancels a start on two cards that has not answered yet: the second server is stopped and the start rejects. */
+  /** Cancels such a start: the second server is stopped, what was copied is removed, and the start rejects. */
   cancelStart(): boolean {
     return this.abortStart(new Error(GRID_START_CANCELLED))
   }
@@ -610,7 +750,8 @@ export class GridService extends EventEmitter {
   /** The app's own server was stopped or lost: a sweep on two cards ends with it (one card notices by its lost connection). */
   private firstServerDown(reason: string): void {
     if (this.closing) return
-    this.abortStart(new TargetError(reason))
+    // One card notices by its lost connection, also when its images are still being copied.
+    if (!this.adding) this.abortStart(new TargetError(reason))
     for (const ctx of this.jobs) {
       if (ctx.lanes.length < 2 || ctx.job.status !== 'running') continue
       if (ctx.job.cells.some((c) => c.status === 'pending' || c.status === 'running')) void this.failSweep(ctx, reason)
@@ -673,9 +814,10 @@ export class GridService extends EventEmitter {
     return splitPages(pages, caps[first.index], caps[second.index])
   }
 
-  /** Throws when a start must not go on (the app closes, or a start on two cards was stopped). */
+  /** Throws when a start must not go on (the app closes, or the start was stopped). */
   private checkpoint(start: PendingStart | null): void {
     if (start?.abort) throw start.abort
+    if (this.adding?.abort) throw this.adding.abort
     if (this.closing) throw new Error('The app is closing.')
   }
 
@@ -860,6 +1002,7 @@ export class GridService extends EventEmitter {
    */
   private async checkRun(req: GridRequest, json: unknown, connection: Promise<MergeConnection>, start: PendingStart | null): Promise<RunCheck> {
     const modelFile = req.axis.kind === 'modelFile'
+    const loraFile = req.axis.kind === 'loraFile'
     const t = this.tpl()
     const info = t.inspectTemplate(json, req.templatePath)
     if (info.error) throw new Error(info.error)
@@ -919,9 +1062,11 @@ export class GridService extends EventEmitter {
         }
       }
       // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
+      // With LoRA files as columns every column is a recipe of its own; what they have in common is said once.
+      const recipes = loraFile ? req.axis.values.map((v) => recipeForValue(checked, req.axis, v)) : [checked]
       const problems = modelFile
         ? []
-        : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
+        : [...new Set(recipes.flatMap((r) => validateRecipe(r, caps, blockInputs)))].filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
       return { blockInputs, error: problems.length ? problems.join(' ') : null, onlyMissingFiles: problems.length > 0 && problems.every((p) => MISSING_FILE_PROBLEM.test(p)) }
     }
     let objectInfo = await this.objectInfo(url, client)
@@ -961,27 +1106,82 @@ export class GridService extends EventEmitter {
       if (!conn.own) notes = ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.']
       else if (!folders) notes = ['The app could not check whether the LoRAs fit: the folders of the own server are not known.']
       else {
-        const loraCheck = await checkSweepLoras(req.recipe, folders)
+        const loraCheck = await checkSweepLoras({ ...req.recipe, loras: lorasOfSweep(req) }, folders)
         this.checkpoint(start)
         if (loraCheck.problems.length) throw new Error(loraCheck.problems.join(' '))
         notes = loraCheck.notes
       }
     }
-    return { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes }
+    const { plan: clips, notes: aboutClips } = this.clipPlan(req, info, conn.own, folders, objectInfo, template)
+    return { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes: [...notes, ...aboutClips], clips }
+  }
+
+  /** Whether this sweep keeps clips, and what the user has to know about that. Never a reason not to start. */
+  private clipPlan(req: GridRequest, info: GridTemplateInfo, own: boolean, folders: OwnFolders | null, objectInfo: Record<string, unknown>, template: Record<string, unknown>): { plan: ClipPlan | null; notes: string[] } {
+    if (req.clips !== true || !info.clip) return { plan: null, notes: [] }
+    const no = (why: string): { plan: null; notes: string[] } => ({ plan: null, notes: [why] })
+    if (!own) return no(CLIPS_NOT_OWN)
+    if (!folders) return no(CLIPS_NO_FOLDERS)
+    const server = clipServerOf(objectInfo)
+    if (!server) return no(CLIPS_NO_NODES)
+    const fpsLink = rateLinkFits(objectInfo, template, info.clip.fpsLink)
+    const notes = !info.clip.fpsAssumed || fpsLink ? [] : [info.clip.fpsLink ? CLIPS_RATE_UNREAD : CLIPS_RATE_ASSUMED]
+    return { plan: { server, folders, fpsLink, sound: info.clip.audio !== null }, notes }
+  }
+
+  /**
+   * Brings over the input files that only the clips read, for their frame rate and their sound. The images do not need them, so
+   * whatever is missing there costs the rate or the sound and never the sweep.
+   */
+  private async stageClips(req: GridRequest, run: RunCheck, inputs: InputRename[]): Promise<{ clips: ClipPlan | null; inputs: InputRename[]; notes: string[] }> {
+    const { folders } = run
+    if (!run.clips || !folders) return { clips: run.clips, inputs, notes: [] }
+    const clips = { ...run.clips }
+    const notes: string[] = []
+    /** What the second one needs and the first one does not. False: something of that is not there. */
+    const bring = async (less: Pick<ClipNodes, 'fpsLink' | 'sound'>, more: Pick<ClipNodes, 'fpsLink' | 'sound'>): Promise<boolean> => {
+      try {
+        const prompt = (want: typeof less): Record<string, unknown> => this.cellPrompt(req, { ...run, inputs: [] }, { col: 0, row: 0 }, { prefix: 'x', ...clips.server, ...want })
+        const without = prompt(less)
+        const only = Object.fromEntries(Object.entries(prompt(more)).filter(([id]) => !(id in without)))
+        if (Object.values(only).some((n) => !(String(recOf(n).class_type) in run.objectInfo))) return false
+        inputs = [...inputs, ...(await stageInputs([only], folders)).renames]
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (clips.fpsLink && !(await bring({ fpsLink: false, sound: false }, { fpsLink: true, sound: false }))) {
+      clips.fpsLink = false
+      notes.push(CLIPS_RATE_UNREAD)
+    }
+    if (clips.sound && !(await bring({ ...clips, sound: false }, clips))) {
+      clips.sound = false
+      notes.push(CLIPS_NO_SOUND)
+    }
+    return { clips, inputs, notes }
   }
 
   /** The rest of a start: brings the input files over, starts the second server, writes the folder and lets the sweep run. */
-  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck, sourceId?: string): Promise<GridJob> {
-    const { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes } = run
+  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck, sourceId?: string, add?: AddCheck): Promise<GridJob> {
+    const { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders } = run
     // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     let inputs: InputRename[] = []
     let files: GridFileRecord[] | undefined
     if (folders) {
       const prompts = this.pagePrompts(req, { template, info, blockInputs, serverNames, inputs })
       const [staged, models] = await Promise.all([stageInputs(prompts, folders), modelRecords(filesOf(req), folders)])
+      if (add) checkStagedInputs(add.source, staged.records)
       inputs = staged.renames
       files = [...models, ...staged.records]
     }
+    if (add) {
+      const both = recordsForBoth(add.source, req, files ?? [])
+      files = both.length ? both : undefined
+    }
+    const forClips = await this.stageClips(req, run, inputs)
+    inputs = forClips.inputs
+    const notes = [...run.notes, ...forClips.notes]
 
     this.checkpoint(start)
     const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, serverNames, inputs, check: (i) => check(i, false) }) : null
@@ -1013,13 +1213,15 @@ export class GridService extends EventEmitter {
       ...(sourceId ? { sourceId } : {}),
       ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
+    if (add) this.describeAdded(job, add)
     const ctx: Ctx = {
       job,
       dir,
       template,
       info,
-      serverVersion: conn.version,
-      appVersion: this.d.appVersion,
+      // Those of the oldest images, as when missing images are made later.
+      serverVersion: add ? add.serverVersion : conn.version,
+      appVersion: add ? add.appVersion : this.d.appVersion,
       blockInputs,
       serverNames,
       inputs,
@@ -1031,8 +1233,11 @@ export class GridService extends EventEmitter {
       cancelling: null,
       refs: new Map(),
       refError: null,
-      stopLog: null
+      stopLog: null,
+      clips: forClips.clips ? { ...forClips.clips, bytes: 0 } : null,
+      ...(add ? { firstNote: addedNote(add.differences) } : {})
     }
+    const copied: string[] = []
     this.startingId = id
     // undefined: the folder was there before, so it is not this start's to remove.
     const made = await mkdir(dir, { recursive: true })
@@ -1044,10 +1249,16 @@ export class GridService extends EventEmitter {
         throw new Error(`The grid could not be saved: ${e.message}`)
       })
       this.checkpoint(start)
+      // The record is there first and calls no image made: a crash half way leaves a sweep without images, never a wrong one.
+      if (add) await this.copyImages(ctx, add, copied)
+      // The copied clips count for the limit too.
+      if (ctx.clips) ctx.clips.bytes = clipBytes(job.cells)
+      this.checkpoint(start)
     } catch (e) {
       // A sweep that never ran leaves no folder behind.
       if (made !== undefined) {
-        for (const name of ['template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlinkWithRetry(join(dir, name)))
+        // The record goes first: a stop in between must not leave one that names images which are gone.
+        for (const name of ['grid.json', 'grid.json.tmp', ...copied, 'template.json']) await quietly(() => unlinkWithRetry(join(dir, name)))
         await quietly(() => rmdirWithRetry(dir))
       }
       throw e
@@ -1063,6 +1274,164 @@ export class GridService extends EventEmitter {
     const snapshot = structuredClone(job)
     ctx.ended = this.run(ctx)
     return snapshot
+  }
+
+  // ---------------------------------------------------------------- add to this sweep
+
+  /** What "Add to this sweep" would copy and make, what stops it and what the user has to agree to. Changes nothing. */
+  async addPlan(id: unknown, changes: unknown): Promise<GridAddPlan> {
+    const busy = this.busyReason()
+    const c = await this.checkAdd(this.cleanId(id), changes)
+    const blocks = busy && c.source.status !== 'running' && !this.deleting.has(c.source.id) ? [busy, ...c.blocks] : c.blocks
+    return {
+      cells: c.takes.length,
+      reused: c.takes.filter((t) => t.from !== null).length,
+      blocks,
+      confirms: c.differences.map(({ code, message }) => ({ code, message }))
+    }
+  }
+
+  /** "Add to this sweep": a new sweep made from a saved one. What exists already is copied into it; from there on it is a start
+   *  like any other. The source is only read. */
+  async addTo(id: unknown, changes: unknown, confirmed: unknown): Promise<GridJob> {
+    const sourceId = this.cleanId(id)
+    const codes = this.cleanCodes(confirmed)
+    return this.claimStart(async () => {
+      this.checkpoint(null)
+      if (this.deleting.has(sourceId)) throw new Error('This sweep is being deleted.')
+      this.adding = { id: sourceId, abort: null }
+      try {
+        const old = this.jobs.find((c) => c.job.id === sourceId)
+        // A run that was just cancelled may still remove the image it was writing, and stars that are being saved come along.
+        await old?.ended
+        await old?.writing
+        await this.oldGridWrites.get(sourceId)
+        const c = await this.checkAdd(sourceId, changes)
+        this.checkpoint(null)
+        if (c.blocks.length || !c.run || !c.req) throw new Error(c.blocks.join(' '))
+        mustAgree(c.differences, codes)
+        return await this.launch(c.req, c.templateText, null, c.run, undefined, c)
+      } finally {
+        this.adding = null
+      }
+    })
+  }
+
+  private async checkAdd(id: string, changes: unknown): Promise<AddCheck> {
+    // Asked before anything is awaited, as a start does.
+    const connection = this.d.getConnection()
+    connection.catch(() => undefined)
+    const source = await this.getJob(id)
+    if (!source) throw new Error(GRID_UNKNOWN)
+    const made = await this.versionsOf(id)
+    const out: AddCheck = { source, serverVersion: made.serverVersion || null, appVersion: made.appVersion, templateText: '', req: null, takes: [], blocks: [], differences: [], run: null }
+    const no = (why: string): AddCheck => ({ ...out, blocks: [why] })
+    if (this.deleting.has(id)) return no('This sweep is being deleted.')
+    if (source.status === 'running') return no('This sweep is running. Wait for it to finish or cancel it first.')
+    if (source.lanes || source.request.twoGpus) return no(ADD_TWO_CARDS)
+    if (!cellsSound(source)) return no(ADD_DAMAGED)
+    const scoring = this.d.deleteBlocked?.(id) ?? null
+    if (scoring) return no(scoring)
+    const dir = join(this.d.gridsDir, id)
+    // The workflow as it was when the sweep started, never the file it came from.
+    const { json, text, error } = await this.readTemplateFile(join(dir, 'template.json'))
+    if (error !== null) return no(`The workflow that was saved with this sweep cannot be used. ${error}`)
+    out.templateText = text
+    try {
+      // The cells are told apart by what the source says of them, so that has to be sound first.
+      if (this.validateRequest(source.request).length) return no(ADD_DAMAGED)
+      const req = applyAdd(source.request, changes)
+      this.tidyRequest(req)
+      const usable = await usableImages(source, dir, (name) => IMAGE_NAME.test(name))
+      const stars = this.cleanFavourites(source, source.favourites ?? [])
+      const find = (blockInputs: string[] | null): Take[] => takesFor(source, usable, stars, req, blockInputs)
+      // Also without a server the window can say how many images there would be.
+      out.takes = find(null)
+      const run = await this.checkRun(req, json, connection, null)
+      out.takes = find(run.blockInputs)
+      if (!out.takes.some((t) => t.from !== null)) return no(ADD_NOTHING_OLD)
+      if (out.takes.every((t) => t.from !== null)) return no(ADD_NOTHING_NEW)
+      const shared = sharedFiles(source, req)
+      const files = await compareFiles(shared.job, shared.req, this.pagePrompts(req, { ...run, inputs: [] }), run.folders)
+      out.blocks = files.blocks
+      out.differences = [
+        ...appDifferences(made.appVersion, this.d.appVersion, 'new images'),
+        ...serverDifferences(source, out.serverVersion, { own: run.conn.own, url: run.url, version: run.conn.version }, 'new images'),
+        ...files.differences
+      ]
+      out.req = req
+      out.run = run
+    } catch (e) {
+      return no((e as Error).message)
+    }
+    return out
+  }
+
+  /** What the record of the new sweep says before anything is copied. Server and versions are those of the source, as when its
+   *  missing images are made later: a later look then asks about every difference again. */
+  private describeAdded(job: GridJob, { source }: AddCheck): void {
+    job.own = source.own
+    job.serverUrl = source.serverUrl
+    job.continuedFrom = { id: source.id, reused: 0 }
+  }
+
+  /** Copies the images that exist already under the names of their new cells, then records them, with the stars and what the
+   *  source says about them. `copied` gets every name that may be there, for a start that fails. */
+  private async copyImages(ctx: Ctx, { source, takes }: AddCheck, copied: string[]): Promise<void> {
+    const { job } = ctx
+    const byPlace = new Map(job.cells.map((c) => [`${c.row}:${c.col}`, c]))
+    const used: GridCell[] = []
+    for (const t of takes) {
+      const cell = byPlace.get(`${t.row}:${t.col}`)
+      if (t.from === null || !cell) continue
+      this.checkpoint(null)
+      const from = source.cells[t.from]
+      const name = from.file as string
+      const bytes = await readFile(join(this.d.gridsDir, source.id, name)).catch(() => null)
+      // It was there a moment ago: this image is made like the others.
+      if (!bytes || !wholeImage(bytes)) continue
+      const file = `c${cell.col}-r${cell.row}${extname(name)}`
+      copied.push(file)
+      await writeFile(join(ctx.dir, file), bytes, { flush: true }).catch((e: Error) => {
+        throw new Error(`The images could not be copied, so nothing was started: ${e.message}`)
+      })
+      cell.status = 'done'
+      cell.file = file
+      cell.seconds = typeof from.seconds === 'number' && Number.isFinite(from.seconds) ? from.seconds : null
+      cell.reused = true
+      used.push(from)
+      if (job.request.clips === true && from.clip) await this.copyClip(ctx, cell, join(this.d.gridsDir, source.id), from.clip, copied)
+    }
+    if (!used.length) throw new Error(ADD_NOTHING_OLD)
+    job.continuedFrom = { id: source.id, reused: used.length }
+    // Not before: after a crash half way there would be stars and notes about images that are not there.
+    const stars = takes.filter((t) => t.starred).map(({ col, row }) => ({ col, row }))
+    if (stars.length) job.favourites = stars
+    const workflowLoras = Object.values(ctx.template).some((n) => /lora/i.test(String(recOf(n).class_type)))
+    const unchecked = job.notes?.some((n) => n.startsWith(LORAS_UNCHECKED)) ? lorasOfSweep(job.request).map((l) => l.name) : []
+    // Its own note, about the images still to be made.
+    if (job.cells.some((c) => c.clip)) job.notes = job.notes?.map((n) => (n.startsWith(CLIPS_NONE) ? CLIPS_NONE_NEW + n.slice(CLIPS_NONE.length) : n))
+    for (const n of carriedNotes(source, used, workflowLoras, unchecked)) {
+      const note = carriedClipNote(n, !!ctx.clips, used.some((c) => !c.clip))
+      if (note) addNote(job, note)
+    }
+    await this.persist(ctx).catch((e: Error) => {
+      throw new Error(`The grid could not be saved: ${e.message}`)
+    })
+  }
+
+  /** The clip of a copied image comes along when it is there and whole. Without it the image is copied all the same. */
+  private async copyClip(ctx: Ctx, cell: GridCell, from: string, clip: GridCellClip, copied: string[]): Promise<void> {
+    const bytes = await readClip(from, clip.file)
+    if (!bytes) return
+    if (clipBytes(ctx.job.cells) + bytes.length > CLIPS_MAX_BYTES) return addNote(ctx.job, CLIPS_TOO_MANY)
+    const file = gridClipName(cell)
+    copied.push(file)
+    try {
+      if (await storeClip(ctx.dir, file, bytes)) cell.clip = { file, bytes: bytes.length, ...(hasSound(bytes) ? { sound: true } : {}) }
+    } catch (e) {
+      this.noteClip(ctx, e as Error)
+    }
   }
 
   // ---------------------------------------------------------------- the missing images of an old sweep
@@ -1082,14 +1451,14 @@ export class GridService extends EventEmitter {
    */
   async finishMissing(id: unknown, confirmed: unknown): Promise<GridJob> {
     const gridId = this.cleanId(id)
-    if (!Array.isArray(confirmed) || confirmed.length > 50 || !confirmed.every((c) => typeof c === 'string')) throw new Error('The confirmed points are not valid.')
+    const codes = this.cleanCodes(confirmed)
     const busy = this.busyReason()
     if (busy) throw new BusyError(busy)
     this.checkpoint(null)
     this.starting = true
     this.finishing = { id: gridId, before: null }
     try {
-      return await this.finishMissingInner(gridId, confirmed as string[])
+      return await this.finishMissingInner(gridId, codes)
     } finally {
       this.starting = false
       this.finishing = null
@@ -1099,6 +1468,11 @@ export class GridService extends EventEmitter {
   private cleanId(id: unknown): string {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error(GRID_UNKNOWN)
     return id
+  }
+
+  private cleanCodes(confirmed: unknown): string[] {
+    if (!Array.isArray(confirmed) || confirmed.length > 50 || !confirmed.every((c) => typeof c === 'string')) throw new Error('The confirmed points are not valid.')
+    return confirmed as string[]
   }
 
   private async checkFinish(id: string): Promise<FinishCheck> {
@@ -1152,8 +1526,7 @@ export class GridService extends EventEmitter {
     await this.oldGridWrites.get(id)
     const c = await this.checkFinish(id)
     if (c.blocks.length || !c.run) throw new Error(c.blocks.join(' '))
-    const open = c.differences.filter((d) => !confirmed.includes(d.code))
-    if (open.length) throw new Error(`Agree to this first: ${open.map((d) => d.message).join(' ')}`)
+    mustAgree(c.differences, confirmed)
     const { run } = c
 
     let inputs: InputRename[] = []
@@ -1162,6 +1535,8 @@ export class GridService extends EventEmitter {
       checkStagedInputs(c.job, staged.records)
       inputs = staged.renames
     }
+    const forClips = await this.stageClips(c.job.request, run, inputs)
+    inputs = forClips.inputs
     const dir = join(this.d.gridsDir, id)
     const file = join(dir, 'grid.json')
     const saved = await readFile(file)
@@ -1171,7 +1546,7 @@ export class GridService extends EventEmitter {
     const scoring = this.d.deleteBlocked?.(id) ?? null
     if (scoring) throw new Error(scoring)
     const ctx: Ctx = {
-      job: resumedJob(c.job, c.missing, this.now(), run.notes),
+      job: resumedJob(c.job, c.missing, this.now(), [...run.notes, ...forClips.notes]),
       dir,
       template: run.template,
       info: run.info,
@@ -1188,8 +1563,10 @@ export class GridService extends EventEmitter {
       refs: new Map(),
       refError: null,
       stopLog: null,
+      clips: forClips.clips ? { ...forClips.clips, bytes: 0 } : null,
       later: { note: laterNote(c.differences) }
     }
+    if (ctx.clips) ctx.clips.bytes = clipBytes(ctx.job.cells)
     this.finishing = { id, before: c.job }
     try {
       await this.persist(ctx)
@@ -1301,7 +1678,7 @@ export class GridService extends EventEmitter {
         wakeUp(lane)
       },
       onError: (p) => {
-        lane.outcomes.set(p.promptId, { ok: false, message: p.message })
+        lane.outcomes.set(p.promptId, { ok: false, message: p.message, nodeId: p.nodeId })
         wakeUp(lane)
       },
       onClose: () => wakeUp(lane)
@@ -1364,14 +1741,23 @@ export class GridService extends EventEmitter {
     const job = ctx.job
     try {
       this.openSocket(ctx, lane)
-      // A new sweep has only pending cells; when missing images are made, the finished ones are left alone.
+      // A new sweep has only pending cells; when missing images are made, or some were copied, the finished ones are left alone.
       for (const cell of this.order(job, lane.pages).filter((c) => c.status === 'pending')) {
         // A cancel in progress holds the next cell back; if it fails the run goes on, if it works the run ends.
         while (lane.cancelRequested && !lane.cancelled) await sleep(5)
         if (lane.cancelled || this.closing) return
-        await this.runCell(ctx, lane, cell)
-        if (lane.cancelled) return
+        const keepClip = await this.runCell(ctx, lane, cell)
+        if (lane.cancelled) {
+          // It keeps nothing now and only removes ComfyUI's copy.
+          await keepClip?.()
+          return
+        }
         await this.safePersist(ctx)
+        this.emitJob(ctx)
+        // Only now, with the image safe: a clip can take a moment, and it may fail.
+        if (!keepClip) continue
+        await this.clipJob(keepClip().then(() => (lane.cancelled ? undefined : this.safePersist(ctx))))
+        if (lane.cancelled) return
         this.emitJob(ctx)
       }
       if (job.lanes) {
@@ -1581,25 +1967,179 @@ export class GridService extends EventEmitter {
     return prompts
   }
 
-  /** The prompt of one cell. Throws a plain message when the cell has no value or the workflow does not fit. */
-  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames' | 'inputs'>, cell: GridCellRef): Record<string, unknown> {
+  /** The prompt of one cell; with `clip` one that also saves its clip. Throws a plain message when the cell has no value or the
+   *  workflow does not fit. */
+  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames' | 'inputs'>, cell: GridCellRef, clip?: ClipNodes): Record<string, unknown> {
     const axis = req.axis
     if (axis.kind === 'modelFile') {
       const model = axis.models?.[Math.round(axis.values[cell.col])]
       if (!model) throw new Error('This column has no model file.')
       const name = f.serverNames.get(model) ?? model
-      return applyInputNames((this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, name, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row)), f.inputs)
+      return applyInputNames((this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, name, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row), clip), f.inputs)
     }
     const yi = gridRowParts(req, cell.row).yi
     const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
     if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
+    if (axis.kind === 'loraFile' && !axis.loraFiles?.[Math.round(axis.values[cell.col])]) throw new Error('This column has no LoRA file.')
     if (req.axisY && missing(req.axisY.values[yi])) throw new Error('This row has no value.')
     let recipe = recipeForCell(req, cell)
     if (recipe.mode === 'blocks' && f.blockInputs) recipe = completeBlocks(recipe, f.blockInputs)
-    return applyInputNames(this.tpl().buildGridPrompt(f.template, f.info, recipe, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row)), f.inputs)
+    return applyInputNames(this.tpl().buildGridPrompt(f.template, f.info, recipe, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row), clip), f.inputs)
   }
 
-  private async runCell(ctx: Ctx, lane: Lane, cell: GridCell): Promise<void> {
+  // ---------------------------------------------------------------- clips
+
+  /** Work with clip files that a quit waits for. */
+  private clipJob<T>(work: Promise<T>): Promise<T> {
+    this.clipWork.add(work)
+    const done = (): void => void this.clipWork.delete(work)
+    work.then(done, done)
+    return work
+  }
+
+  /** The app closes, and its servers are stopped: waits for the clip being fetched and removes what is left in ComfyUI's folder. */
+  async clipsIdle(): Promise<void> {
+    while (this.clipWork.size > 0) await Promise.allSettled([...this.clipWork])
+    for (const c of [...this.serverClips]) if (await removeServerClip(c)) this.serverClips.delete(c)
+  }
+
+  /** The own server (or the second one) is about to start in this base folder: clips a crash left there go. Never while a sweep
+   *  runs, which may still fetch one. */
+  async removeOldClips(base: string, path?: OwnFolders['path']): Promise<void> {
+    if (!this.jobs.some((c) => c.job.status === 'running')) await removeOldServerClips(base, path)
+  }
+
+  /** One failed clip is told once per sweep, a limit too. */
+  private noteClip(ctx: Ctx, e: Error): void {
+    if (e instanceof ClipLeftOut) addNote(ctx.job, e.message)
+    else if (!(ctx.job.notes ?? []).some((n) => n.startsWith(CLIP_FAILED))) addNote(ctx.job, clipFailedNote(e.message))
+  }
+
+  /**
+   * Removes a clip from ComfyUI's output folder. `lane`: its prompt was given up (a cancel, a lost connection), so ComfyUI may
+   * still be writing the file; it is removed once the server no longer works on that prompt or is gone.
+   */
+  private async dropServerClip(c: ServerClip, lane?: Lane): Promise<void> {
+    const promptId = lane?.promptId ?? null
+    let silent = 0
+    for (let look = 0; look < 200; look++) {
+      if (look > 0) await Promise.race([sleep(this.d.pollMs ?? 3000), this.closed])
+      // clipsIdle does it, after the servers were stopped.
+      if (this.closing) return
+      if (lane && promptId) {
+        try {
+          const q = await lane.client.queue()
+          silent = 0
+          if (q.running.includes(promptId) || q.pending.includes(promptId)) continue
+        } catch {
+          if (++silent < 3) continue
+        }
+      }
+      if (await removeServerClip(c)) {
+        // The server did not say that it is done with it: a file it still writes goes when the app closes.
+        if (silent < 3) this.serverClips.delete(c)
+        return
+      }
+    }
+  }
+
+  /** Before one more prompt for the same cell: false when the sweep was stopped. */
+  private async mayGoOn(lane: Lane): Promise<boolean> {
+    while (lane.cancelRequested && !lane.cancelled) await sleep(5)
+    if (lane.cancelled || this.closing) return false
+    lane.promptId = null
+    return true
+  }
+
+  private render(ctx: Ctx, lane: Lane, prompt: Record<string, unknown>, extras?: Set<string>): Promise<RenderOutcome> {
+    lane.lastPrompt = prompt
+    return renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${ctx.job.id}`, { pollMs: this.d.pollMs, historyRetryMs: this.d.historyRetryMs }, extras)
+  }
+
+  /** Makes a cell's image together with its clip. `plain`: the prompt of the image alone. */
+  private async renderWithClip(ctx: Ctx, lane: Lane, cell: GridCell, plain: Record<string, unknown>, sound: boolean): Promise<ClipTry> {
+    const { server, folders, fpsLink } = ctx.clips as ClipPlan
+    const clip = newServerClip(lane.index === 0 ? folders : secondFolders(folders))
+    const prompt = this.cellPrompt(ctx.job.request, ctx, cell, { ...server, prefix: clip.prefix, fpsLink, sound })
+    this.serverClips.add(clip)
+    let rendered: RenderOutcome | null = null
+    try {
+      rendered = await this.render(ctx, lane, prompt, new Set(Object.keys(prompt).filter((id) => !(id in plain))))
+      return { clip, rendered }
+    } finally {
+      // Given up, or lost: nobody waits for this clip any more.
+      if (!rendered || rendered.status === 'cancelled' || lane.cancelled) void this.clipJob(this.dropServerClip(clip, lane))
+      else if (rendered.status === 'error') void this.clipJob(this.dropServerClip(clip))
+    }
+  }
+
+  /**
+   * A clip with sound failed because of `why`. That may be all about the sound (a video without a sound track, say), so it is made
+   * once more without. When that works the rest of the sweep goes without sound; when not, no later cell tries it. Null: not tried.
+   */
+  private async renderSilent(ctx: Ctx, lane: Lane, cell: GridCell, plain: Record<string, unknown>, why: string): Promise<ClipTry | null> {
+    const clips = ctx.clips as NonNullable<Ctx['clips']>
+    // The other card may have found out about the sound while this clip was made with it.
+    if (clips.sound && clips.silentFailed) return null
+    if (!(await this.mayGoOn(lane))) return null
+    const made = await this.renderWithClip(ctx, lane, cell, plain, false)
+    const { rendered } = made
+    if (lane.cancelled || rendered.status === 'cancelled') return made
+    // An error may be about the image just as well: the caller finds out.
+    if (rendered.status === 'error') return made
+    if (rendered.extraError !== undefined) clips.silentFailed = true
+    else if (clips.sound) {
+      clips.sound = false
+      addNote(ctx.job, clipsMutedNote(why))
+    }
+    return made
+  }
+
+  /** Copies the clip of a finished cell into the sweep's folder. `silent`: makes it once more without its sound. Never rejects, and
+   *  never changes the cell's image. */
+  private async keepClip(ctx: Ctx, lane: Lane, cell: GridCell, from: ServerClip, extraError: string | undefined, silent: ((why: string) => Promise<ClipTry | null>) | null): Promise<void> {
+    const clips = ctx.clips as NonNullable<Ctx['clips']>
+    const stopped = (): boolean => lane.cancelled || this.closing
+    let taken = 0
+    try {
+      if (extraError !== undefined) {
+        // A quit does not wait for a server that has stopped.
+        const again = stopped() ? null : await Promise.race([silent?.(extraError), this.closed])
+        if (stopped()) return
+        if (again?.rendered.status !== 'ok' || again.rendered.extraError !== undefined) {
+          // The same image was made before, so an error is about the clip.
+          if (again?.rendered.status === 'error' && again.rendered.extra) clips.silentFailed = true
+          // What it saved of the clip before it failed.
+          if (again?.rendered.status === 'ok') void this.clipJob(this.dropServerClip(again.clip))
+          throw new Error(extraError)
+        }
+        // Its image is the one that is kept already.
+        void this.clipJob(this.dropServerClip(from))
+        from = again.clip
+      }
+      if (stopped()) return
+      const bytes = await fetchServerClip(from, CLIPS_MAX_BYTES - clips.bytes)
+      // Counted before anything else is awaited: the other card keeps clips too.
+      if (clips.bytes + bytes.length > CLIPS_MAX_BYTES) throw new ClipLeftOut(CLIPS_TOO_MANY)
+      taken = bytes.length
+      clips.bytes += taken
+      const file = gridClipName(cell)
+      if (!(await storeClip(ctx.dir, file, bytes, stopped))) return
+      cell.clip = { file, bytes: bytes.length, ...(hasSound(bytes) ? { sound: true } : {}) }
+    } catch (e) {
+      if (!stopped()) this.noteClip(ctx, e as Error)
+      // The server may only be silent: what it was sent should not hold up the next image.
+      if (e instanceof ConnectionLost) this.dropPrompt(lane)
+    } finally {
+      if (!cell.clip) clips.bytes -= taken
+      void this.clipJob(this.dropServerClip(from))
+    }
+  }
+
+  // ---------------------------------------------------------------- one cell
+
+  /** Makes one image. Returns what is left to do for its clip, once the image is recorded. */
+  private async runCell(ctx: Ctx, lane: Lane, cell: GridCell): Promise<(() => Promise<void>) | null> {
     const job = ctx.job
     const started = this.now()
     lane.promptId = null
@@ -1615,19 +2155,42 @@ export class GridService extends EventEmitter {
       prompt = this.cellPrompt(job.request, ctx, cell)
     } catch (e) {
       fail((e as Error).message)
-      return
+      return null
     }
     lane.lastPrompt = prompt
-    if (lane.cancelled) return
-    const rendered = await renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${job.id}`, {
-      pollMs: this.d.pollMs,
-      historyRetryMs: this.d.historyRetryMs
-    })
+    if (lane.cancelled) return null
+    let rendered: RenderOutcome
+    let clip: ServerClip | null = null
+    let silent: ((why: string) => Promise<ClipTry | null>) | null = null
+    if (ctx.clips && !lane.noClips) {
+      if (ctx.clips.sound) silent = (why) => this.renderSilent(ctx, lane, cell, prompt, why)
+      let made = await this.renderWithClip(ctx, lane, cell, prompt, ctx.clips.sound)
+      if (made.rendered.status === 'error' && made.rendered.extra && !lane.cancelled) {
+        // The clip's part may be all that is wrong: first only its sound is left out, then all of it.
+        const why = made.rendered.message
+        const quiet = (await silent?.(why)) ?? null
+        made = quiet ?? made
+        silent = null
+        if (made.rendered.status === 'error' && !lane.cancelled) {
+          const refused = lane.promptId === null
+          if (!(await this.mayGoOn(lane))) return null
+          const plain = await this.render(ctx, lane, prompt)
+          if (plain.status === 'ok') {
+            lane.noClips = refused
+            if (quiet?.rendered.status === 'error' && quiet.rendered.extra) ctx.clips.silentFailed = true
+            this.noteClip(ctx, new Error(why))
+          }
+          made = { ...made, rendered: plain }
+          clip = null
+        } else clip = made.clip
+      } else if (made.rendered.status === 'ok') clip = made.clip
+      rendered = made.rendered
+    } else rendered = await this.render(ctx, lane, prompt)
     // A lane that was stopped meanwhile: the end of the sweep has recorded this cell already, so nothing about it may change.
-    if (rendered.status === 'cancelled' || lane.cancelled) return
+    if (rendered.status === 'cancelled' || lane.cancelled) return null
     if (rendered.status === 'error') {
       fail(rendered.message)
-      return
+      return null
     }
     const bytes = rendered.bytes
     const file = `c${cell.col}-r${cell.row}.${rendered.ext}`
@@ -1640,7 +2203,8 @@ export class GridService extends EventEmitter {
     if (failed || lane.cancelled) {
       await quietly(() => unlinkWithRetry(join(ctx.dir, file)))
       if (failed && !lane.cancelled) fail(`The image could not be saved: ${failed.message}`)
-      return
+      if (clip) void this.clipJob(this.dropServerClip(clip))
+      return null
     }
     cell.status = 'done'
     cell.file = file
@@ -1651,7 +2215,16 @@ export class GridService extends EventEmitter {
       // Only once an image was really made that way.
       if (ctx.later.note) addNote(job, ctx.later.note)
     }
+    if (ctx.firstNote) addNote(job, ctx.firstNote)
     this.putProgress(ctx, lane, null)
+    // The clip of a lost image, when this one replaces it.
+    if (ctx.later) await quietly(() => unlink(join(ctx.dir, gridClipName(cell))))
+    if (!clip) return null
+    const [from, { frames, extraError }] = [clip, rendered]
+    if (frames > 1) return () => this.keepClip(ctx, lane, cell, from, extraError, silent)
+    // A single frame is no video: the image is all of it.
+    void this.clipJob(this.dropServerClip(from))
+    return null
   }
 
   // ---------------------------------------------------------------- cancel
@@ -1768,12 +2341,14 @@ export class GridService extends EventEmitter {
   /**
    * Fields decide, not the version. A grid with a second setting must have what the pages rely on (known settings with 2 to 8
    * values, a pair that works, one cell for every column and row); one without it only needs block names where a block ratio is.
+   * A sweep over LoRA files is always checked in full: a wrong file or slot would put another LoRA in a column.
    */
   private settingsReadable(request: Record<string, unknown>, cells: unknown[]): boolean {
     const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string' && k !== ''))
     const x = recOf(request.axis)
     if (!blockKeysOk(x)) return false
-    if (request.axisY === undefined) return true
+    const loraFile = x.kind === 'loraFile'
+    if (request.axisY === undefined && !loraFile) return true
     const KINDS = ['ratio', 'multiplier', 'loraStrength', 'blockRatio']
     const sound = (a: Record<string, unknown>): boolean =>
       typeof a.kind === 'string' &&
@@ -1783,14 +2358,20 @@ export class GridService extends EventEmitter {
       a.values.length <= GRID_MAX_VALUES &&
       a.values.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
       blockKeysOk(a)
+    if (loraFile) {
+      const loras = recOf(request.recipe).loras
+      const number = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v)
+      if (!Array.isArray(loras) || !loras.map(recOf).every((l) => typeof l.name === 'string' && number(l.strength) && number(l.clipStrength))) return false
+      if (loraFileProblems(x as unknown as GridAxis, request.recipe as MergeRecipe).length > 0) return false
+    } else if (!sound(x)) return false
     const y = recOf(request.axisY)
-    if (!sound(x) || !sound(y)) return false
+    if (request.axisY !== undefined && !sound(y)) return false
     // A LoRA strength down the page needs a LoRA of the recipe to act on (the first setting is not checked: older records stay listed).
     if (y.kind === 'loraStrength') {
       const loras = recOf(request.recipe).loras
       if (typeof y.loraIndex !== 'number' || !Number.isInteger(y.loraIndex) || y.loraIndex < 0 || !Array.isArray(loras) || y.loraIndex >= loras.length) return false
     }
-    if (axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
+    if (request.axisY !== undefined && axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
     const cols = (x.values as unknown[]).length
     const rows = gridRowCount(request as unknown as GridRequest)
     if (cells.length !== cols * rows) return false
@@ -1831,7 +2412,7 @@ export class GridService extends EventEmitter {
       if (this.finishing?.id === folder && this.finishing.before) return structuredClone(this.finishing.before)
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
-      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
+      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION || version === GRID_LORA_FILE_VERSION))) return null
       const job = recOf(recOf(raw).job) as unknown as GridJob
       if (typeof job.id !== 'string' || job.id !== folder || !Array.isArray(job.cells) || typeof job.status !== 'string') return null
       // The shape the pages rely on; a record that lacks it is skipped rather than shown broken.
@@ -1848,12 +2429,17 @@ export class GridService extends EventEmitter {
       ) {
         return null
       }
+      // Version 4 and LoRA files as columns belong together: one without the other is damaged.
+      if ((version === GRID_LORA_FILE_VERSION) !== (recOf(request.axis).kind === 'loraFile')) return null
       if (!this.settingsReadable(request, job.cells)) return null
-      // Version 3 means two cards: its cards and pages must be sound, or scores could mix images of different cards.
-      const twoCards = (typeof version === 'number' && version > GRID_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
+      // Version 3 means two cards, and a sweep over LoRA files (version 4) says so itself: its cards and pages must be sound, or
+      // scores could mix images of different cards.
+      const twoCards = (typeof version === 'number' && version > GRID_VERSION && version !== GRID_LORA_FILE_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
       if (twoCards && !twoCardRecordReadable(request, job)) return null
       // Only a hint where it came from: a damaged one is dropped, not the sweep.
       if (job.sourceId !== undefined && !(typeof job.sourceId === 'string' && ID_PATTERN.test(job.sourceId))) delete job.sourceId
+      dropDamagedReuse(job, (id) => ID_PATTERN.test(id))
+      dropDamagedClips(job)
       if (job.status === 'running') {
         job.status = 'cancelled'
         cancelUnfinished(job)
@@ -1864,6 +2450,7 @@ export class GridService extends EventEmitter {
         }
         if (job.finishedAt === null) job.finishedAt = resumedAtOf(job) || job.createdAt
         if (job.lanes) await this.removeCutOffReferences(folder)
+        await removeClipParts(join(this.d.gridsDir, folder))
       }
       return job
     } catch {
@@ -1889,6 +2476,14 @@ export class GridService extends EventEmitter {
     const bytes = await readFile(join(dir, file))
     const ext = file.slice(file.lastIndexOf('.') + 1).toLowerCase()
     return `data:${MIME[ext] ?? 'image/png'};base64,${bytes.toString('base64')}`
+  }
+
+  /** The clip of one cell, for the window to play. Throws a plain message when it is missing or damaged. */
+  async clip(id: string, file: string): Promise<Uint8Array> {
+    if (typeof file !== 'string' || !CLIP_NAME.test(file)) throw new Error('That is not the name of a clip.')
+    const bytes = await readClip(await this.knownFolder(id), file)
+    if (!bytes) throw new Error(CLIP_GONE)
+    return bytes
   }
 
   async saveImage(dataUrl: string, suggestedName: string): Promise<string | null> {
@@ -1989,6 +2584,7 @@ export class GridService extends EventEmitter {
   async delete(id: string): Promise<void> {
     if (id === this.startingId) throw new Error('This sweep is starting. Wait for it, or cancel it first.')
     if (id === this.finishing?.id) throw new Error('The missing images of this sweep are about to be made, so it cannot be deleted now. Try again in a moment.')
+    if (id === this.adding?.id) throw new Error('The images of this sweep are being copied into a new one, so it cannot be deleted now. Try again in a moment.')
     // The end of a second delete would lift the guard of the first one.
     if (this.deleting.has(id)) throw new Error('This sweep is being deleted.')
     this.deleting.add(id)

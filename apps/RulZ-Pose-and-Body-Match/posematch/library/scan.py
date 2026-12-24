@@ -7,6 +7,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Iterable
 
 from .datadir import HANDOVER_NAME, INPUTS_NAME, THUMBS_NAME
 from .files import map_files
@@ -33,9 +34,12 @@ def _own_folders(data_dir: str | Path) -> frozenset[str]:
     )
 
 
-def list_source(source: SourceInfo, skip: frozenset[str] = frozenset()) -> Listing:
+def list_source(
+    source: SourceInfo, skip: frozenset[str] = frozenset(), tick: Callable[[], None] | None = None
+) -> Listing:
     """Supported image files of one source, as absolute paths in disk spelling. Folders in `skip`
-    (normcased real paths) are left out."""
+    (normcased real paths) are left out. `tick` is called now and then while a folder source is
+    walked; an exception of it (not an OSError) ends the listing."""
     if source.kind == "file":
         if not os.path.lexists(source.path):
             return Listing(complete=False, missing=True, problems=["missing"])
@@ -45,11 +49,12 @@ def list_source(source: SourceInfo, skip: frozenset[str] = frozenset()) -> Listi
     if not os.path.isdir(source.path):
         return Listing(complete=False, missing=True, problems=["missing"])
     problems: list[str] = []
-    found = _walk(source.path, source.recursive, problems, skip)
+    found = _walk(source.path, source.recursive, problems, skip, tick)
     return Listing(found=sorted(found), complete=not problems, problems=problems)
 
 
 _REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT (junctions, mount points)
+_TICK = 256  # entries of one folder between two calls of `tick`
 
 
 def _is_reparse_dir(entry: os.DirEntry) -> bool:
@@ -68,7 +73,8 @@ def _is_reparse_dir(entry: os.DirEntry) -> bool:
 
 
 def _walk(
-    root: str, recursive: bool, problems: list[str], skip: frozenset[str] = frozenset()
+    root: str, recursive: bool, problems: list[str], skip: frozenset[str] = frozenset(),
+    tick: Callable[[], None] | None = None,
 ) -> list[str]:
     """Walk with os.scandir so that every listing error is seen. Symlinked folders are not
     entered, and a folder reached twice (a junction loop) is listed once.
@@ -95,7 +101,9 @@ def _walk(
                 # Only now: Windows denies listing the junction "My Documents", but not the real
                 # folder it leads to, which must still be listed.
                 seen.add(key)
-                for entry in entries:
+                for number, entry in enumerate(entries):
+                    if tick is not None and number % _TICK == 0:
+                        tick()
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if recursive:
@@ -126,6 +134,18 @@ def _stat(path: str) -> tuple[int | None, int | None]:
     return st.st_size, storable_mtime(st.st_mtime_ns)
 
 
+def _source_dropped(source: SourceInfo, sizes: Iterable[int | None]) -> bool:
+    """True when a file could not be stat-ed and the source itself is gone by now (a drive that
+    dropped): the source then counts as missing."""
+    return any(size is None for size in sizes) and not os.path.lexists(source.path)
+
+
+def _keeps_saved_stat(size: int | None, saved_size: int | None) -> bool:
+    """True for a known file that cannot be stat-ed now: its saved size and time stay, and it is
+    not one of the files found this run."""
+    return size is None and saved_size is not None
+
+
 def scan_library(
     conn: sqlite3.Connection, library_id: int, data_dir: str | Path | None = None
 ) -> ScanResult:
@@ -152,7 +172,7 @@ def scan_library(
         for path in listing.found:
             (usable if storable_text(path) else result.unusable_names).append(path)
         found = [(path, *stat) for path, stat in zip(usable, map_files(_stat, usable), strict=True)]
-        if any(size is None for _path, size, _mtime in found) and not os.path.lexists(source.path):
+        if _source_dropped(source, (size for _path, size, _mtime in found)):
             result.missing.append(source.path)
             continue
         if not listing.complete:
@@ -174,7 +194,7 @@ def scan_library(
                     continue
                 file_id = int(row["id"])
                 ids.add(file_id)
-                if size is None and row["size"] is not None:
+                if _keeps_saved_stat(size, row["size"]):
                     kept.add(file_id)
                 elif (row["path"], row["size"], row["mtime_ns"]) != (path, size, mtime_ns):
                     conn.execute(
