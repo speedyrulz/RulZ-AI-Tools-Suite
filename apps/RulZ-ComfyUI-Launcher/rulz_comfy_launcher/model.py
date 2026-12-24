@@ -243,6 +243,7 @@ class Settings:
     control_http_enabled: bool = False   # the HTTP control service on 127.0.0.1 (off by default)
     control_http_port: int = 8799        # its port (1024..65535)
     autostart_checked: bool = False      # a start at sign-in (Startup shortcut) also starts the checked ones
+    keep_awake: bool = True              # the PC does not go to sleep while a server's queue is running
 
     def to_dict(self) -> dict:
         return {
@@ -261,6 +262,7 @@ class Settings:
             "control_http_enabled": self.control_http_enabled,
             "control_http_port": self.control_http_port,
             "autostart_checked": self.autostart_checked,
+            "keep_awake": self.keep_awake,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -297,6 +299,7 @@ class Settings:
         s.control_http_enabled = _flag(data, "control_http_enabled", False)
         s.control_http_port = _clamped_int(data, "control_http_port", 8799, 1024, 65535)
         s.autostart_checked = _flag(data, "autostart_checked", False)
+        s.keep_awake = _flag(data, "keep_awake", True)
         s.last_profile = str(data.get("last_profile") or "")
         s.geometry = str(data.get("geometry") or "")
         splitter = data.get("splitter") or []

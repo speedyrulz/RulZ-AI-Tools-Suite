@@ -21,6 +21,9 @@ options, environment), then start one or several with a click and watch their lo
   missing values and two configurations on the same GPU (a warning you can accept).
 - **Clean stop:** **Stop** sends Ctrl+C to ComfyUI and forces it only after the waiting time in **Preferences**.
   **Force stop**, shown while it is stopping, skips the wait, and a server stopped before ComfyUI has started ends at once.
+- **Asks before a render is stopped:** **Stop**, **Restart** and **Stop all** ask first when a server is rendering, and
+  can wait until its queue is done. New in 2.3.0.
+- **Keeps the PC awake** while a queue is running (can be switched off in **Preferences**). New in 2.3.0.
 - **Crash restart:** a configuration can restart by itself after a crash, a set number of times.
 - **Notifications:** Windows messages when a server is ready, crashes, is restarted or stops, and when WSL runs low on RAM.
 - **RAM:** how much RAM WSL has left (Windows RAM while only Windows servers run), next to the GPU readings, and a
@@ -66,6 +69,7 @@ options, environment), then start one or several with a click and watch their lo
 
 | Version | Highlights |
 | --- | --- |
+| **2.3.0** | **Asks before a render is stopped.** **Stop**, **Restart** and **Stop all** ask first when a server is rendering: now, **When the queue is done**, or **Cancel**. **Stop when the queue is done** is also in the small menu next to **Stop**. What waits is shown in the list and the header, with a **Cancel** button. A waiting restart uses the settings of the moment you clicked, and if it cannot be done, the old server keeps running. The question on closing the launcher names the servers that would lose their job. **Keep the PC awake while a queue is running** (**Preferences**, on by default): Windows does not go to sleep by itself during a render. `rcl` and the control service still stop at once, without asking. The notice about changed settings and the server's status now stand under the header, so the buttons fit in a small window. |
 | **2.2.6** | Small fixes. **Import from ~/.bashrc** keeps replaced variables where they are (rows that use them still come after). A start that fails on an option a new ComfyUI no longer has says so in the log, reads the option list again and is not crash-restarted. `rcl --stop` and `POST /stop` also stop a running server whose configuration was deleted. Windows configurations show a Windows example path, and a few texts no longer mention only WSL. |
 | **2.2.5** | Less memory. With a very long log (**Log lines kept per instance** at 200,000), searching or saving it no longer needs 60 to 190 MB extra for a moment. Commands from **rcl** and the control service no longer leave a little memory behind each time. |
 | **2.2.4** | A server that keeps running is shown as stopped about a second sooner after it ended, and the check on it starts no new process in WSL while it waits. |

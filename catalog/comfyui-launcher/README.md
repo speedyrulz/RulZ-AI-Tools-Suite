@@ -83,6 +83,11 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   (a warning you can accept).
 - **Clean stop.** Stop sends Ctrl+C to ComfyUI. If it has not stopped after the waiting
   time, the launcher forces it.
+- **Asks before a render is stopped.** Stop, Restart and Stop all ask first when a server is rendering: now, when
+  the queue is done, or not at all. **Stop when the queue is done** is also in the small menu next to Stop. What
+  waits is shown in the list and in the header, with **Cancel**. See "Stopping when the queue is done" below.
+- **Keeps the PC awake.** While a server renders or has jobs waiting, Windows does not go to sleep by itself. On by
+  default; it can be switched off in Preferences.
 - **RulZFlow page.** A configuration can open the RulZFlow page of its server instead of
   ComfyUI's own page. This needs the RulZFlow extension on that ComfyUI; see the settings table.
 - **Dark and light theme.** Black and red by default, or white and red, like the other RulZ
@@ -157,6 +162,7 @@ The **Command** box always shows what will run.
 | Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
+| Keep the PC awake while a queue is running | Windows does not go to sleep by itself while a server renders or has jobs waiting. The screen can still turn off, and it works only while the launcher runs. After 2 hours without an answer from a server that was rendering, that server no longer keeps the PC awake. Applies at once. On by default. |
 | Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
 | Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
 | Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL when a ticked configuration runs in WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
@@ -180,7 +186,9 @@ rcl --config <file> ...            talks to the launcher that was started with -
 
 `--start` and `--status` start a launcher in the tray when none is running; `--stop` and `--stop-all`
 do not: they end with 0 when nothing runs, and with 5 when the launcher left a server running that may still
-be up (**Keep running when the launcher closes**); start the launcher, then stop it again. Exit codes:
+be up (**Keep running when the launcher closes**); start the launcher, then stop it again. A stop from `rcl`
+or the control service is carried out at once: it never asks, also when the server is rendering, and it drops a stop
+or restart that waits for the queue. Exit codes:
 
 | Code | Meaning |
 | --- | --- |
@@ -285,6 +293,27 @@ name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
   If it uses a configuration's port, the launcher shows "Port in use (not started here)"
   and refuses to start a second server on that port.
 
+### Stopping when the queue is done
+
+- **When it asks.** Stop, Restart and Stop all ask when a server is rendering or has jobs waiting. A server that was
+  rendering and does not answer now counts as rendering. When the last reading was idle, the launcher takes one
+  quick look (about a second at most) before it stops the server. A server that is still starting is stopped at once,
+  and Force stop never asks. While a question about a server is open, nothing that waits for its queue is carried
+  out, and neither is an idle stop.
+- **When the queue counts as done.** After at least two readings in a row with an empty queue, at least 15 seconds
+  apart, and one more look right before. A new job, or a reading without an answer, starts the wait again.
+- **Restart when the queue is done** uses the settings of the moment you clicked, not later edits; the header says from
+  what time they are. Click Restart again to use newer ones. The checks of a restart are made again when it is due. If
+  one fails (a changed port is looked at again), or there is a warning you have not accepted, the old server keeps
+  running; the log, the status bar and a tray message say why.
+- **Stop all, When the queue is done** stops the servers that are not rendering, drops the starts that have not
+  begun, and lets the others finish.
+- **What drops it.** **Cancel**, a Stop or Restart now, a stop from `rcl` or the control service, closing the launcher,
+  and signing out of Windows. If the server crashes, a waiting stop also prevents the crash restart. A waiting restart
+  is dropped, and a crash restart uses the old settings.
+- Waiting needs the launcher. The question on closing it names the servers that would lose their job, and the waiting
+  stops and restarts that would be dropped.
+
 ## ComfyUI on Windows
 
 A configuration with **Runs in** set to **Windows** starts ComfyUI directly on Windows, with no `wsl.exe`. Two kinds of
@@ -345,6 +374,9 @@ differently:
 - Stop or Force stop pressed while it is "Checking" is carried out once the check says it runs;
   Force stop also sends SIGKILL at once (the process is checked first, as for every signal). If
   the launcher closes before that, the server keeps its entry and its log says so.
+- Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
+  ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
+  at once.
 - A server whose configuration was deleted while the launcher was closed has no line in the list,
   but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
   deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
@@ -360,7 +392,8 @@ differently:
   checks again later, each time a little later; Force stop stays possible.
 - Closing the window asks as before and says how many servers keep running. **Exit** leaves them
   running (from that moment on: no crash restart or idle stop while the others stop) and still
-  waits for one you asked to stop; **Stop all and exit** stops them too. **Stop all**, `rcl --stop-all` and
+  waits for one you asked to stop; **Stop all and exit** stops them too. A stop or restart that waits for
+  a server's queue is dropped then, and the question says so. **Stop all**, `rcl --stop-all` and
   `POST /stop-all` stop them as well, and so does signing out or shutting down Windows (Windows
   would end them anyway).
 - Not tested: a distro in which no other WSL session is open. WSL may stop such a distro after a
@@ -392,10 +425,11 @@ differently:
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
 | `rulz_comfy_launcher/comfyapi.py`, `idle.py` | Reads a running server's queue and GPU memory over its HTTP API and notices a server that stops answering; the idle-time logic. |
+| `rulz_comfy_launcher/afterqueue.py`, `awake.py` | Which servers are rendering, what waits for their queue and when the queue counts as done; keeping the PC awake. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
-| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`). |
+| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
 | `rulz_comfy_launcher/scripts/introspect_args.py` | Runs inside WSL and lists ComfyUI's options. |
 | `tests/` | Unit tests: `python -m pytest -q tests`. |

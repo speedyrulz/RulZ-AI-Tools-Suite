@@ -354,6 +354,10 @@ class InstanceManager(QObject):
         # profile's automatic restarts were scheduled (for the retry cap).
         self._auto_ids: set[str] = set()
         self._auto_times: dict[str, list[float]] = {}
+        # Servers that stop when their queue is done (the window decides when): a crash meanwhile does not
+        # start them again. Kept here because state_changed, on which the window drops its waiting stop, comes
+        # before the crash is handled. Forgotten when the run ends.
+        self._stop_when_done: set[str] = set()
         # Queued starts nobody is watching: each is checked again right before it really starts.
         self._unattended_ids: set[str] = set()
         self._unattended_check: Callable[[Profile], str | None] | None = None
@@ -569,6 +573,23 @@ class InstanceManager(QObject):
             if include_detached or not getattr(inst, "detached", False):
                 inst.stop()
 
+    def stop_all_except(self, keep: set[str]) -> None:
+        """Stop everything but the servers in ``keep`` (they are rendering and stop later). Nothing that has
+        not started yet starts any more: the queue is emptied before the first server is stopped."""
+        self._clear_waiting()
+        for profile_id, inst in list(self._instances.items()):
+            if profile_id not in keep:
+                inst.stop()
+
+    def set_stop_when_done(self, profile_id: str, on: bool) -> None:
+        """Whether this server, running now, is going to be stopped when its queue is done: it is not started
+        again if it crashes before that."""
+        inst = self._instances.get(profile_id)
+        if on and inst is not None and inst.active:
+            self._stop_when_done.add(profile_id)
+        else:
+            self._stop_when_done.discard(profile_id)
+
     def force_stop_all(self, include_detached: bool = True) -> None:
         self._clear_waiting()
         for inst in list(self._instances.values()):
@@ -688,6 +709,9 @@ class InstanceManager(QObject):
         started_with = inst.profile
         if started_with is None or inst.catalog is None or not started_with.restart_on_crash:
             return
+        if profile_id in self._stop_when_done:
+            self._log(profile_id, "Not restarted: it was going to stop when its queue is done.")
+            return
         if not restart:
             self._log(profile_id, "Not restarted: it would fail the same way again.")
             return
@@ -755,6 +779,8 @@ class InstanceManager(QObject):
                 and profile_id not in self._restart
                 and is_crash(inst.exit_code, bool(getattr(inst, "detached", False)))):
             self._handle_crash(inst, restart=not unknown)
+        if inst is None or not inst.active:
+            self._stop_when_done.discard(profile_id)   # that run has ended
 
 
 class PortWatcher(QObject):

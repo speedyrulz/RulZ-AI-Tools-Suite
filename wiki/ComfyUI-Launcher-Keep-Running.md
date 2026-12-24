@@ -34,6 +34,9 @@ differently:
 - Stop or Force stop pressed while it is "Checking" is carried out once the check says it runs;
   Force stop also sends SIGKILL at once (the process is checked first, as for every signal). If
   the launcher closes before that, the server keeps its entry and its log says so.
+- Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
+  ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
+  at once.
 - A server whose configuration was deleted while the launcher was closed has no line in the list,
   but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
   deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
@@ -49,7 +52,8 @@ differently:
   checks again later, each time a little later; Force stop stays possible.
 - Closing the window asks as before and says how many servers keep running. **Exit** leaves them
   running (from that moment on: no crash restart or idle stop while the others stop) and still
-  waits for one you asked to stop; **Stop all and exit** stops them too. **Stop all**, `rcl --stop-all` and
+  waits for one you asked to stop; **Stop all and exit** stops them too. A stop or restart that waits for
+  a server's queue is dropped then, and the question says so. **Stop all**, `rcl --stop-all` and
   `POST /stop-all` stop them as well, and so does signing out or shutting down Windows (Windows
   would end them anyway).
 - Not tested: a distro in which no other WSL session is open. WSL may stop such a distro after a
