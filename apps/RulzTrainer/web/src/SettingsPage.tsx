@@ -20,7 +20,7 @@ interface SettingsData {
   notify: { configured: boolean; channels: number }
   after: AfterInfo | null
   autostop: QueueInfo['autostop']
-  pc?: { keep_awake: boolean; gpu_busy_warn_gb: number; windows: boolean }
+  pc?: { keep_awake: boolean; gpu_busy_warn_gb: number; windows: boolean; auto_test?: boolean | null; auto_test_last?: { note: string; state: string } }
   native_dialog?: boolean
 }
 
@@ -59,6 +59,9 @@ const LOCAL_ONLY = 'Only from a browser on this PC'
 export const AFTER_LABEL: Record<string, string> = {
   nothing: 'Do nothing', sleep: 'Sleep the PC', hibernate: 'Hibernate the PC', shutdown: 'Shut the PC down', command: 'Run a command'
 }
+
+/** The icon beside the last automatic test's line (the words say the same). */
+const AUTO_TEST_ICON: Record<string, keyof typeof I> = { waiting: 'Clock', testing: 'Clock', done: 'Check', failed: 'Warn' }
 
 function Card(props: { title: string; icon: keyof typeof I; note?: string; children: React.ReactNode; off?: boolean }) {
   const Icon = I[props.icon] as typeof I.Info
@@ -329,6 +332,11 @@ export function SettingsPage() {
     toast(on ? 'Saved: this PC stays awake while it works.' : 'Saved: this PC can go to sleep while it works.')
     load()
   })
+  const autoTest = (on: boolean) => guard(async () => {
+    await sendJson('PUT', '/api/v1/settings/pc', { auto_test: on })
+    toast(on ? 'Saved: the LoRAs are tested when a run ends.' : 'Saved: the LoRAs are not tested when a run ends.')
+    load()
+  })
   const saveWarn = (gb: number) => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/pc', { gpu_busy_warn_gb: gb })
     toast(gb ? `Saved: you are warned when other programs hold ${gb} GB of a GPU.` : 'Saved: the warning about a GPU in use is off.')
@@ -347,6 +355,7 @@ export function SettingsPage() {
   const a = data.after
   const stop = data.autostop
   const pc = data.pc
+  const AutoTestIcon = I[AUTO_TEST_ICON[pc?.auto_test_last?.state ?? ''] ?? 'Info'] as typeof I.Info
   const warnText = warn ?? String(pc?.gpu_busy_warn_gb ?? '')
   // (an empty box reads as 0 in Number(), which would switch the warning off unasked)
   const warnOk = warnText.trim() !== '' && Number(warnText) >= 0 && Number(warnText) <= 64
@@ -398,6 +407,14 @@ export function SettingsPage() {
               <>
                 <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
                 <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
+              </>
+            )}
+            {pc.auto_test != null && (
+              <>
+                <div className="rz-check"><CheckBox checked={pc.auto_test} onChange={() => { if (local && !busy) autoTest(!pc.auto_test) }} label="Test the LoRAs when a run ends" /><span className="rz-check__label">Test the LoRAs when a run ends</span></div>
+                <p className="cv-hint">When a run on this PC finishes, its best, final and 2 newest saves are tested at strengths 0.8, 1.0 and 1.2, and once without a LoRA, before the next queued run starts (up to 52 pictures, about 17 to 52 min). Sleep or shutdown waits for it.</p>
+                <p className="cv-hint">Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation and per-person runs, and runs with block swap but no Sampling model. For a message with the winner, tick the two automatic test events under Notifications.</p>
+                {pc.auto_test_last?.note && <p className="st-note" role="status"><AutoTestIcon className="rz-icon" aria-hidden />{pc.auto_test_last.note}</p>}
               </>
             )}
             <label className="mv-f"><span className="rz-faint">Warn when a GPU is already in use (GB)</span>

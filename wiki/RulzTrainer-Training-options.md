@@ -1588,6 +1588,11 @@ most useful of the region settings so far.
 each with its file name and how much of its own starting error (face, hair and skin) is gone at its last sweep. Click
 one to see it large.
 
+**On a run's page in the new UI** (since 5.24.0): the **Held-out identity** tile on the **Overview** shows the held-out
+photos' score for the person (face, hair and skin together) at the last sweep, with the best and its step. 0% is before
+training; higher is better. The tile is there only when the run holds photos out. In a race it shows the highest
+configuration still in it.
+
 <details><summary>What it is, and why hold photos out</summary>
 
 **Experimental** (v2.51.0). Off by default, on the Train tab below region steering.

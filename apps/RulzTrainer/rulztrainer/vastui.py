@@ -23,7 +23,7 @@ from pathlib import Path
 
 from nicegui import background_tasks, run, ui
 
-from rulztrainer import ledger as spend_ledger
+from rulztrainer import ignoremask, ledger as spend_ledger
 
 VAST_DIR = Path(__file__).resolve().parents[1] / "scripts" / "vast"
 MANAGE_KEYS_URL = "https://cloud.vast.ai/manage-keys/"
@@ -2750,6 +2750,7 @@ class SendDialog:
         self.config, self.job, self.root, self.warnings = config, job, root, warnings
         self.plan = None
         self.plan_gpus = 1
+        self.painted: list[str] = []  # the datasets with ignored areas (ignoremask.py)
         self.instances: list = []
         self.target = None  # {"kind": "instance", "row": row} | {"kind": "rent", "pick": {...}}
         self.picks: dict = {}
@@ -2877,6 +2878,10 @@ class SendDialog:
         else:
             self.plan = plan
             self.picks = {e["path"]: default_choice(e) for e in plan.files}
+            self.painted = await run.io_bound(ignoremask.painted_datasets, getattr(plan, "datasets", None),
+                                              (self.config or {}).get("reg_dir"))
+            if not self.live():
+                return
             self.paint_up()
         if isinstance(insts, BaseException):
             self.where_note.text = sentence(insts, "Your instances could not be listed.")
@@ -3216,6 +3221,9 @@ class SendDialog:
             self.boot_box = ui.column().classes("w-full gap-1")  # the machine's own start-up timer (paint_boot)
             self.paint_boot()
             row = self.target["row"] if self.target and self.target["kind"] == "instance" else None
+            painted = ignoremask.send_warning(self.painted, row)
+            if painted:
+                ui.label(painted).classes("rz-banner warning")
             if row and row.get("version") and row["version"] != getattr(self.kit, "version", row["version"]):
                 self.update_sw = ui.switch(f"Update RulZ AI Trainer on the instance first ({row['version']} there, "
                                            f"{self.kit.version} here)", value=False)

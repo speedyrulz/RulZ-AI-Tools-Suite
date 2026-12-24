@@ -39,6 +39,8 @@ It lists `.safetensors`, `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin` and `.o
 <details>
 <summary>More details</summary>
 
+Backup folders (`RulZ-Model-Backup`) are never listed, and cannot be added as a folder (since 0.16.0).
+
 Found by themselves (see **Settings > Folders to scan**):
 
 | Folder | Where it is found |
@@ -216,6 +218,7 @@ models no workflow uses, and what a workflow needs that you do not have.
   - **In Holding:** **Restore** puts it back after the usual confirm dialog.
   - **In your Downloads inbox:** **Open the Inbox**.
   - **In another folder:** a file with that name is somewhere else in your library. **Show in Library**.
+  - **In your backup:** the file was not found, but you have a backup of it. **Copy back** (since 0.16.0).
   - **Not found** in the scanned folders: the same download or search links as **Check a workflow**.
 
   A banner says when the list may be incomplete: a folder that was not read, a folder that is turned off, a running
@@ -404,6 +407,77 @@ Only files at the top level of the folder are listed.
 
 </details>
 
+## Backup (since 0.16.0)
+
+Keep checked copies of chosen models in a folder on another drive, and copy them back when you need them. It is not
+scheduled, and it has not yet been tried on a real USB drive or with a real WSL disk.
+
+1. **Choose a folder.** Open **Backup** (a tab; in the new look a view of **Clean up**), type a folder on another
+   drive, for example a USB drive, and press **Use this folder**. The app makes a folder called `RulZ-Model-Backup` in
+   it. There is no folder picker.
+2. **Back up.** Tick the files and press **Back up ticked**. Read the plan and confirm. Each file is copied, read back,
+   compared with its SHA-256, flushed and seen again under its final name before it counts as **Backed up**. Your own
+   files are only read.
+3. **Check** reads a backup again and compares it with its SHA-256 (**Check the backups** does all of them). It writes
+   nothing to the drive.
+4. **Copy back** puts a copy into a folder of one of your sources: the folder it came from when a source still holds
+   that place, or another one you choose, under its own or a new name. It never overwrites. Rescan afterwards to list
+   the file.
+
+<details>
+<summary>What it protects against, and what not</summary>
+
+- It helps when a model is deleted or damaged, or the drive it is on fails, and the backup drive is still good.
+- Two partitions of one physical disk look like two drives to the app. Such a backup is lost with the disk.
+- WSL's own disk is a file on a Windows drive. A backup on that drive does not protect WSL files. The app refuses it
+  when it can tell which drive that is.
+- Nothing is scheduled. A backup is made only when you press the button, and a file that changes later is not backed
+  up again by itself.
+- No network drives, network paths, CD or DVD drives.
+- The app never deletes or overwrites an old backup, and has no button to remove one. Delete folders in File Explorer
+  yourself; the next **Check** then says **Missing** for them.
+- It has not yet been tried on a real USB drive or with a real WSL disk.
+
+</details>
+
+<details>
+<summary>More details</summary>
+
+**The list**
+
+- One row per file content (SHA-256). The first view shows files you trained, favourites, files not found on Civitai
+  and files that have a backup; **Show all files** shows the rest.
+- Files you trained and favourites are ticked when they have no good backup.
+- A file needs a current hash first. Files that are only in a Hugging Face cache, damaged files, links without a model
+  file name and Downloads inbox files are not backed up.
+- Status: **Not backed up**, **Backed up**, **Not confirmed**, **Not checked**, **Missing**, **Changed**, **Could not be
+  read**.
+
+**Backing up**
+
+- The side files (previews, notes) go with the model, except when two models share them.
+- Refused, each with its reason: a file on the same drive as the backup folder, a file of 4 GB or more on FAT32, a date
+  outside 1980 to 2107 on FAT or exFAT, and no room left (the files plus 1 GiB).
+- **Cancel** stops the copy, also in the middle of a file; finished backups stay. Rescans and other file actions are
+  off until it ends.
+- A backup that changed on the drive is left as it is: backing up again makes a new copy next to it.
+- **Not confirmed** means the copy was read back but the last steps did not finish. **Check** does not change that:
+  back the file up again, and the copy is read and recorded.
+- Use **Safely remove** in Windows before you unplug the drive. While it is unplugged, the list keeps the last results.
+- A note "could not be read back directly" means the drive did not allow reading past the cache. Unplug it, plug it in
+  and run **Check**. On a drive that never allows it, the note stays.
+- Unfinished copies on the drive are listed, never deleted by the app.
+
+**Missing view:** when a workflow needs a file that is not found and you have a backup with that name, it says **In your
+backup** and offers **Copy back**.
+
+**Turn off** only forgets the folder. Nothing on the drive is deleted.
+
+**Copy back into WSL:** WSL must see the drive. If it does not, run `wsl --shutdown` with the drive plugged in and try
+again, or copy back to a Windows folder.
+
+</details>
+
 ## Civitai and Hugging Face names
 
 **Look up on Civitai** in the detail panel asks civitai.com which model and version the file is. Only the file's
@@ -449,7 +523,7 @@ selected file; scans, hashing and file actions carry on.
 ![The new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Model-Library/docs/screenshots/07-new-look.png)
 
 - **The left rail** has five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (the
-  Duplicates and Problems views, each with a count, Missing and Runs), **Space** and **Holding**. Its foot has **Help**, the theme and
+  Duplicates and Problems views, each with a count, Missing, Runs and Backup), **Space** and **Holding**. Its foot has **Help**, the theme and
   **Settings**. On a window under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a
   bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
@@ -488,6 +562,7 @@ library).
 - `notes.json` and `notes.json.bak` (notes, tags and favourites, since 0.3.0). If `notes.json` cannot be read, the app
   leaves it untouched, notes become read-only and a message offers **Use the backup** when the backup is good.
 - `previews`: downloaded Civitai pictures (since 0.3.0).
+- `backups.json` and `backups.json.bak`: the list of your backups and their last results (since 0.16.0).
 - `app.lock`: an empty file that lets the app tell it is already running (since 0.2.1).
 
 </details>
@@ -563,6 +638,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.16.0:** **Verified backup.** The new **Backup** tab (a view of **Clean up** in the new look) copies chosen models
+  to a folder on another drive, reads every copy back and compares it, checks backups later and copies them back
+  without overwriting. **Missing** offers **Copy back** for a file you have a backup of. Not yet tried on a real USB drive
+  or with a real WSL disk. See *Backup* above.
 - **0.15.0:** **True free space for WSL.** The **Space** tab has a **WSL disk** card and the new look's WSL meter shows
   the free space of the Windows drive holding WSL's disk file. A move into WSL warns when that drive is too full.
   The **Space** page also fits narrow windows now, and a drive scanned only through `/mnt/` in WSL has its own meter.

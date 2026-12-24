@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from . import attributes, config
+from . import attributes, config, dates
 from .undo import UndoMixin, _chunks
 
 if TYPE_CHECKING:
@@ -49,7 +49,16 @@ CREATE TABLE IF NOT EXISTS photos(
     lat REAL, lon REAL,                      -- where it was taken, from its EXIF
     meta_done INTEGER NOT NULL DEFAULT 0,    -- 0: the four above weren't read from this file yet
     kind INTEGER NOT NULL DEFAULT 0,         -- 1: a video (video.py). Its meta_done: picture, date and length are read
-    duration_ms INTEGER                      -- how long a video is; NULL: a picture, or not known
+    duration_ms INTEGER,                     -- how long a video is; NULL: a picture, or not known
+    -- The date the user gave, local, as text whose length says how much is known (dates.py): '1987', '1987-06',
+    -- '1987-06-14', '1987-06-14T15:30:00'. taken_at is always worked out: from date_user, else date_file, else mtime.
+    date_user TEXT,
+    -- The date in the file itself, unix seconds; NULL: none in it. date_fp: the fp it was read from ('' for a photo
+    -- without one). While that isn't the photo's fp, date_file isn't known: it may be an older file's.
+    date_file REAL, date_fp TEXT,
+    -- Only with a date_user: what taken_at would be without it, for when it is taken back. The file alone can't always
+    -- say so: one without a date in it keeps its first mtime as taken_at when it is copied or touched later.
+    date_before REAL
 );
 CREATE TABLE IF NOT EXISTS people(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,7 +66,8 @@ CREATE TABLE IF NOT EXISTS people(
     cover_face_id INTEGER,
     hidden INTEGER NOT NULL DEFAULT 0,
     created_at REAL,
-    merged INTEGER NOT NULL DEFAULT 0        -- 1: the user merged someone into it, so a regroup leaves it together
+    merged INTEGER NOT NULL DEFAULT 0,       -- 1: the user merged someone into it, so a regroup leaves it together
+    born TEXT                                -- '1990', '1990-05' or '1990-05-14'; only someone with a name has one
 );
 CREATE TABLE IF NOT EXISTS faces(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,6 +95,15 @@ CREATE TABLE IF NOT EXISTS rejections(
 );
 -- Deleting a person deletes its rejections: without this index each delete scanned every rejection.
 CREATE INDEX IF NOT EXISTS ix_rejections_person ON rejections(person_id);
+-- "These two are not the same person": pairs of faces (a < b), some of each of the two. Of faces, because regrouping
+-- makes the unnamed people anew: two people aren't the same when any pair has one end in each.
+CREATE TABLE IF NOT EXISTS not_same(
+    a INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    b INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    PRIMARY KEY(a, b),
+    CHECK(a < b)
+);
+CREATE INDEX IF NOT EXISTS ix_not_same_b ON not_same(b);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS ix_photos_folder ON photos(folder_id);
 CREATE INDEX IF NOT EXISTS ix_photos_taken ON photos(taken_at);
@@ -218,6 +237,9 @@ COLUMN_MIGRATIONS = [
     ("photos", "meta_done", "INTEGER NOT NULL DEFAULT 0"),  # 0 for existing photos: read once by backfill_meta
     ("photos", "kind", "INTEGER NOT NULL DEFAULT 0"), ("photos", "duration_ms", "INTEGER"),
     ("faces", "frame_ms", "INTEGER"), ("faces", "from_ms", "INTEGER"), ("faces", "to_ms", "INTEGER"),
+    ("photos", "date_user", "TEXT"), ("photos", "date_file", "REAL"), ("photos", "date_fp", "TEXT"),
+    ("photos", "date_before", "REAL"),
+    ("people", "born", "TEXT"),
     ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
     ("undo_changes", "pdone", ""),
 ]
@@ -225,6 +247,8 @@ COLUMN_MIGRATIONS = [
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
 AFTER_MIGRATIONS = """
 CREATE INDEX IF NOT EXISTS ix_photos_favorite ON photos(favorite) WHERE favorite=1;
+-- The dates the user gave, for date searches and the check when a library is opened (_repair_dates).
+CREATE INDEX IF NOT EXISTS ix_photos_date_user ON photos(date_user, taken_at) WHERE date_user IS NOT NULL;
 -- Both only hold what is about videos: a library without any pays nothing for them.
 CREATE INDEX IF NOT EXISTS ix_photos_video ON photos(faces_done) WHERE kind=1;
 CREATE INDEX IF NOT EXISTS ix_faces_video ON faces(photo_id, person_id, ignored, from_ms, to_ms)
@@ -243,6 +267,8 @@ class Photo:
     favorite: bool = False
     kind: int = 0                    # 1: a video
     duration_ms: int | None = None   # of a video; None: not known
+    date_user: str | None = None     # the date the user gave (dates.py): ``taken_at`` only says where it sorts then
+    dated: bool = False              # the user gave a date, or the file has one; False: only the file's date on disk
 
     @property
     def is_video(self) -> bool:
@@ -285,6 +311,7 @@ class Person:
     hidden: bool
     photo_count: int
     face_count: int
+    born: str | None = None   # "1990", "1990-05" or "1990-05-14" (dates.py)
 
     @property
     def display_name(self) -> str:
@@ -294,6 +321,24 @@ class Person:
 class NamedPerson(NamedTuple):
     id: int
     name: str
+
+
+class Shifted(NamedTuple):
+    """What ``Database.shift_dates`` did: how many photos got another date, and how many couldn't."""
+    done: int
+    skipped: int
+
+
+class BirthdaysDiffer(Exception):
+    """The people to merge have different birthdays, so nothing was merged. ``choices``: the birthdays, the one of the
+    person who is kept first. ``Database.merge_people`` with ``born=`` one of them, or None, does it."""
+
+    def __init__(self, choices: list[str]):
+        super().__init__(choices)
+        self.choices = choices
+
+
+ASK = object()  # merge_people's ``born`` when the caller has no answer
 
 
 class RebuildRefused(Exception):
@@ -349,6 +394,10 @@ def from_blob(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
+# library -> what _repair_dates found to be right: how many dates there are, the sum of their taken_at, the time zone
+_dates_right: dict[str, tuple] = {}
+
+
 class Database(UndoMixin):
     def __init__(self, path: Path | str | None = None, timeout: float = 30):
         # The UI passes a short timeout: a click should fail with a message, not freeze the window.
@@ -383,6 +432,7 @@ class Database(UndoMixin):
                     raise
         self.conn.executescript(AFTER_MIGRATIONS)
         self._forget_old_sidecar_state()
+        self._repair_dates()
 
     def _forget_old_sidecar_state(self) -> None:
         """1.11.0 test builds kept an ``xmp_state`` table and an on/off setting for automatic sidecars: neither is
@@ -392,6 +442,36 @@ class Database(UndoMixin):
                 self.conn.execute("DROP TABLE IF EXISTS xmp_state")
             if self.conn.execute("SELECT 1 FROM settings WHERE key='xmp_sidecars'").fetchone():
                 self.conn.execute("DELETE FROM settings WHERE key='xmp_sidecars'")
+        except sqlite3.Error:
+            pass
+
+    def _repair_dates(self) -> None:
+        """Work out taken_at again for the photos the user gave a date, where it differs: RulZ 2.9.0 or older, which
+        doesn't know those dates, writes the file's when it analyzes a photo, and the PC's time zone can have changed.
+        It also keeps the birthday of someone whose name it removes. Best effort: a busy library waits for the next
+        time. Every query of the window's background thread opens the library, so what was found to be right is only
+        checked again when something about it changed."""
+        sums = "SELECT COUNT(*), TOTAL(taken_at) FROM photos WHERE date_user IS NOT NULL"
+        try:
+            now = (*self.one(sums), time.timezone, time.altzone, time.tzname)
+            if now[0] and _dates_right.get(self.path) != now:
+                wrong = []
+                for date_user, taken_at in self.q("SELECT DISTINCT date_user, taken_at FROM photos "
+                                                  "WHERE date_user IS NOT NULL"):
+                    try:
+                        right = dates.sort_time(date_user)
+                    except ValueError:  # not a date this version knows
+                        continue
+                    if right != taken_at:
+                        wrong.append((right, date_user, right))
+                if wrong:
+                    with self.transaction():
+                        self.conn.executemany("UPDATE photos SET taken_at=? WHERE date_user=? AND taken_at IS NOT ?",
+                                              wrong)
+                else:
+                    _dates_right[self.path] = now
+            if self.one("SELECT 1 FROM people WHERE born IS NOT NULL AND name IS NULL"):
+                self.x("UPDATE people SET born=NULL WHERE name IS NULL")
         except sqlite3.Error:
             pass
 
@@ -661,7 +741,7 @@ class Database(UndoMixin):
 
     def photos(self, person_ids: list[int] | None = None) -> list[Photo]:
         """All photos newest first; optionally only photos containing *all* given people."""
-        sql = f"SELECT {_PHOTO_COLS} FROM photos"
+        sql = f"SELECT {PHOTO_COLS} FROM photos"
         params: list = []
         if person_ids:
             # IN-subqueries walk only that person's faces (ix_faces_person_photo). A correlated EXISTS let
@@ -671,11 +751,11 @@ class Database(UndoMixin):
             params += list(person_ids)
         sql += " ORDER BY taken_at DESC, id DESC"
         # The columns by their place: asking each row for them by name is slow for a whole library.
-        return [Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms)
-                for i, path, taken, w, h, size, fav, kind, ms in self.q(sql, params)]
+        return [Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms, user, bool(dated))
+                for i, path, taken, w, h, size, fav, kind, ms, user, dated in self.q(sql, params)]
 
     def photo(self, photo_id: int) -> Photo | None:
-        r = self.one(f"SELECT {_PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
+        r = self.one(f"SELECT {PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
         return _photo(r) if r else None
 
     def can_send_out(self, photo_ids: list[int]) -> list[int]:
@@ -831,21 +911,24 @@ class Database(UndoMixin):
 
     def people(self, include_hidden: bool = False) -> list[Person]:
         rows = self.q("""
-            SELECT p.id, p.name, p.cover_face_id, p.hidden,
+            SELECT p.id, p.name, p.cover_face_id, p.hidden, p.born,
                    COUNT(DISTINCT f.photo_id) AS photos, COUNT(f.id) AS faces
             FROM people p CROSS JOIN faces f ON f.person_id=p.id AND f.ignored=0
             """ + ("" if include_hidden else "WHERE p.hidden=0 ") + """
             GROUP BY p.id
             ORDER BY (p.name IS NULL), photos DESC, p.name COLLATE NOCASE""")
-        return [Person(r["id"], r["name"], r["cover_face_id"], bool(r["hidden"]), r["photos"], r["faces"])
-                for r in rows]
+        return [self._person(r) for r in rows]
+
+    @staticmethod
+    def _person(r) -> Person:
+        return Person(r["id"], r["name"], r["cover_face_id"], bool(r["hidden"]), r["photos"], r["faces"], r["born"])
 
     def person(self, person_id: int) -> Person | None:
-        r = self.one("""SELECT p.id, p.name, p.cover_face_id, p.hidden, c.photos, c.faces
+        r = self.one("""SELECT p.id, p.name, p.cover_face_id, p.hidden, p.born, c.photos, c.faces
                    FROM people p, (SELECT COUNT(DISTINCT photo_id) AS photos, COUNT(*) AS faces
                                    FROM faces WHERE person_id=? AND ignored=0) c
                    WHERE p.id=?""", (person_id, person_id))
-        return Person(r["id"], r["name"], r["cover_face_id"], bool(r["hidden"]), r["photos"], r["faces"]) if r else None
+        return self._person(r) if r else None
 
     def person_by_name(self, name: str) -> Person | None:
         """The person with this name, ignoring upper and lower case (any language, not just ASCII). Of several, the one
@@ -865,9 +948,28 @@ class Database(UndoMixin):
 
     # PersonGone when a scan or regroup removed the person since the screen was drawn: the user hears it wasn't saved.
     def rename_person(self, person_id: int, name: str | None) -> None:
-        name = name.strip() if name else None
-        if not self.x("UPDATE people SET name=? WHERE id=?", (name or None, person_id)).rowcount:
+        """Name someone, or with None take the name away, and their birthday with it."""
+        name = (name.strip() if name else None) or None
+        if not self.x("UPDATE people SET name=?1, born=CASE WHEN ?1 IS NULL THEN NULL ELSE born END WHERE id=?2",
+                      (name, person_id)).rowcount:
             raise PersonGone(person_id)
+
+    def set_born(self, person_id: int, born: str | None) -> None:
+        """Set someone's birthday ("1990", "1990-05" or "1990-05-14", from 1800 up to today), or remove it (None).
+        ValueError, and nothing changed, for another date or someone without a name. PersonGone if they are gone."""
+        if born is not None:
+            dates.check_born(born)
+        with self.transaction():
+            row = self.one("SELECT name FROM people WHERE id=?", (person_id,))
+            if row is None:
+                raise PersonGone(person_id)
+            if born is not None and not row["name"]:
+                raise ValueError("Only someone with a name can have a birthday.")
+            self.x("UPDATE people SET born=? WHERE id=? AND born IS NOT ?", (born, person_id, born))
+
+    def birthdays(self) -> dict[int, str]:
+        """Everyone's birthday, by person id."""
+        return dict(self.q("SELECT id, born FROM people WHERE born IS NOT NULL AND name IS NOT NULL"))
 
     def set_hidden(self, person_id: int, hidden: bool) -> None:
         if not self.x("UPDATE people SET hidden=? WHERE id=?", (int(hidden), person_id)).rowcount:
@@ -880,11 +982,31 @@ class Database(UndoMixin):
                       (face_id, person_id, face_id)).rowcount:
             raise Gone(person_id, face_id)
 
-    def merge_people(self, source_ids: list[int], target_id: int) -> None:
+    def merge_people(self, source_ids: list[int], target_id: int, born: str | None | object = ASK) -> None:
+        """Make these people one: ``target_id``, who keeps their name and gets the faces of all.
+
+        Birthdays that fit together ("1990" and "1990-05-14") become the one that says most, also when only a source has
+        one. Different ones raise BirthdaysDiffer (its ``choices``), and nothing is changed; the caller then asks the
+        user and passes the answer as ``born`` (None: no birthday). A target without a name has no birthday
+        afterwards. ValueError if ``born`` is no birthday, PersonGone if anyone is gone; nothing is changed then
+        either."""
+        if born is not ASK and born is not None:
+            dates.check_born(born)
         with self.transaction():
-            for pid in (*source_ids, target_id):
-                if self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+            had: dict[int, sqlite3.Row] = {}
+            for pid in (target_id, *source_ids):
+                had[pid] = self.one("SELECT name, born FROM people WHERE id=?", (pid,))
+                if had[pid] is None:
                     raise PersonGone(pid)
+            if len(had) > 1:
+                if not had[target_id]["name"]:
+                    born = None
+                elif born is ASK:
+                    choices = dates.birthdays(r["born"] for r in had.values())
+                    if len(choices) > 1:
+                        raise BirthdaysDiffer(choices)
+                    born = choices[0] if choices else None
+                self.x("UPDATE people SET born=? WHERE id=? AND born IS NOT ?", (born, target_id, born))
             for sid in source_ids:
                 if sid == target_id:
                     continue
@@ -897,6 +1019,7 @@ class Database(UndoMixin):
                 self.x("DELETE FROM rejections WHERE person_id=? AND face_id IN "
                        "(SELECT id FROM faces WHERE person_id=?)", (target_id, target_id))
                 self.x("UPDATE people SET merged=1 WHERE id=?", (target_id,))
+                self._drop_pairs_within(target_id)
             self._repair_covers({target_id})  # a named person who had no faces left has no profile photo yet
 
     def ungroup_person(self, person_id: int) -> None:
@@ -904,38 +1027,47 @@ class Database(UndoMixin):
         with self.transaction():
             if self.one("SELECT 1 FROM people WHERE id=?", (person_id,)) is None:
                 raise PersonGone(person_id)
+            self.drop_pairs([r[0] for r in self.q("SELECT id FROM faces WHERE person_id=?", (person_id,))])
             self.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE person_id=?", (person_id,))
             self.x("DELETE FROM people WHERE id=?", (person_id,))
 
     # The correction methods below run as one transaction each (cleanup included), so a click that hits a
     # busy library saves all of it or none of it. Faces deleted by a rescan since the screen was drawn are
     # skipped rather than failing the whole batch.
+    # A face taken away from its person loses its "not the same person" pairs: they spoke for that person.
     def assign_faces(self, face_ids: list[int], person_id: int) -> None:
         """User correction: these faces belong to ``person_id``."""
         with self.transaction():
             if self.one("SELECT 1 FROM people WHERE id=?", (person_id,)) is None:
                 raise PersonGone(person_id)
+            taken = []
             for fid in face_ids:
                 row = self.one("SELECT person_id FROM faces WHERE id=?", (fid,))
                 if row is None:
                     continue
                 old = row[0]
                 if old is not None and old != person_id:
+                    taken.append(fid)
                     self.x("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)", (fid, old))
                 self.x("DELETE FROM rejections WHERE face_id=? AND person_id=?", (fid, person_id))
                 self.x("UPDATE faces SET person_id=?, assigned_by='user', ignored=0 WHERE id=?", (person_id, fid))
+            self.drop_pairs(taken)
+            self._drop_pairs_within(person_id)
             self.cleanup_people()
 
     def unassign_faces(self, face_ids: list[int]) -> None:
         """User correction: these faces are *not* the person they are currently assigned to."""
         with self.transaction():
+            taken = []
             for fid in face_ids:
                 row = self.one("SELECT person_id FROM faces WHERE id=?", (fid,))
                 if row is None:
                     continue
                 if row[0] is not None:
+                    taken.append(fid)
                     self.x("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)", (fid, row[0]))
                 self.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE id=?", (fid,))
+            self.drop_pairs(taken)
             self.cleanup_people()
 
     def reject_faces(self, face_ids: list[int], person_id: int) -> None:
@@ -951,7 +1083,15 @@ class Database(UndoMixin):
         with self.transaction():
             for fid in face_ids:
                 self.x("UPDATE faces SET ignored=1, person_id=NULL, assigned_by='user' WHERE id=?", (fid,))
+            self.drop_pairs(face_ids)
             self.cleanup_people()
+
+    def unignore_faces(self, face_ids: list[int]) -> None:
+        """User said that these are faces after all ("not a face" was a mistake). They have no person: who it was
+        before isn't known any more, and grouping may place them again."""
+        with self.transaction():
+            self.conn.executemany("UPDATE faces SET ignored=0, person_id=NULL, assigned_by=NULL "
+                                  "WHERE id=? AND ignored=1", [(fid,) for fid in face_ids])
 
     def cleanup_people(self) -> None:
         """Delete unnamed people with no faces and fix stale cover faces."""
@@ -961,6 +1101,143 @@ class Database(UndoMixin):
 
     def rejected_pairs(self) -> set[tuple[int, int]]:
         return {(r[0], r[1]) for r in self.q("SELECT face_id, person_id FROM rejections")}
+
+    def split_person(self, person_id: int, face_ids: list[int], target_id: int | None = None,
+                     name: str | None = None) -> int:
+        """User said that these faces of ``person_id`` are someone else: ``target_id``, or a new person (called
+        ``name``, or unnamed). Returns who has them now. They are moved as by ``assign_faces``, and the two are
+        remembered as not the same person. Who stays is kept together from now on (merged=1): a regroup would
+        otherwise dissolve an unnamed one, and its faces would go to the new person, who looks a lot like them.
+
+        Faces that aren't theirs any more are left out. ValueError, and nothing changed, when that leaves none, when
+        it would take all their faces (that is a rename or a merge), or when both are the same person. PersonGone if
+        either one is gone."""
+        with self.transaction():
+            for pid in (person_id, target_id):
+                if pid is not None and self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+                    raise PersonGone(pid)
+            if target_id == person_id:
+                raise ValueError("These faces are already this person's.")
+            theirs = {r[0] for r in self.q("SELECT id FROM faces WHERE person_id=? AND ignored=0", (person_id,))}
+            moving = [f for f in dict.fromkeys(face_ids) if f in theirs]
+            if not moving:
+                raise ValueError("None of these faces are this person's any more.")
+            if len(moving) == len(theirs):
+                raise ValueError("Some faces must stay with this person.")
+            target = target_id if target_id is not None else self.create_person(name)
+            self.assign_faces(moving, target)
+            self.x("UPDATE people SET merged=1 WHERE id=?", (person_id,))
+            self.say_not_same(person_id, target)
+        return target
+
+    # ---- "not the same person" -----------------------------------------------
+    SPOKESFACES = 8  # how many faces of each of the two an answer is about
+
+    def say_not_same(self, person_a: int, person_b: int) -> None:
+        """User said that these two are not the same person: neither grouping nor a merge suggestion brings them
+        together again. Kept as pairs of up to 8 faces of each (see ``not_same`` in SCHEMA), so it also holds after a
+        regroup. PersonGone if one of them is gone; saying it again is harmless."""
+        if person_a == person_b:
+            raise ValueError("That is one person.")
+        with self.transaction():
+            for pid in (person_a, person_b):
+                if self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+                    raise PersonGone(pid)
+            a, b = self._spokesfaces(person_a), self._spokesfaces(person_b)
+            self._add_pairs((x, y) for x in a for y in b)
+
+    def _spokesfaces(self, person_id: int) -> list[int]:
+        """The faces that say best who this is: the ones the user put there, photos before videos, no odd ones out
+        (they may be someone else's), the clearest, and from different photos where there are any."""
+        rows = self.q("SELECT id, photo_id, assigned_by, from_ms, score * w * h AS quality, embedding FROM faces "
+                      "WHERE person_id=? AND ignored=0 ORDER BY id", (person_id,))
+        known = [r for r in rows if r["embedding"] is not None]
+        odd: dict[int, float] = {}  # 0 for the half that looks most like them, among which the clearest are taken
+        if known:
+            vecs = np.stack([from_blob(r["embedding"]) for r in known])
+            sure = np.array([r["assigned_by"] == "user" for r in known])
+            sims = vecs @ (vecs[sure] if sure.any() else vecs).sum(0)
+            odd = {r["id"]: max(0.0, float(m)) for r, m in zip(known, np.median(sims) - sims)}
+        rows.sort(key=lambda r: (r["embedding"] is None, r["assigned_by"] != "user", r["from_ms"] is not None,
+                                 odd.get(r["id"], 0.0), -(r["quality"] or 0), r["id"]))
+        seen: set[int] = set()
+        first, more = [], []
+        for r in rows:
+            (more if r["photo_id"] in seen else first).append(r["id"])
+            seen.add(r["photo_id"])
+        return (first + more)[:self.SPOKESFACES]
+
+    def not_same_pairs(self) -> list[tuple[int, int]]:
+        """Every pair of faces (the lower id first) that are of two people the user told apart."""
+        return [(r[0], r[1]) for r in self.q("SELECT a, b FROM not_same ORDER BY a, b")]
+
+    def not_same_people(self) -> set[tuple[int, int]]:
+        """The people (the lower id first) who were told apart, as they are now."""
+        return {(r[0], r[1]) for r in self.q(
+            "SELECT DISTINCT MIN(x.person_id, y.person_id), MAX(x.person_id, y.person_id) FROM not_same n "
+            "CROSS JOIN faces x ON x.id=n.a CROSS JOIN faces y ON y.id=n.b WHERE x.person_id<>y.person_id")}
+
+    def _add_pairs(self, pairs) -> None:
+        self.conn.executemany("INSERT OR IGNORE INTO not_same(a, b) VALUES(?,?)",
+                              [(min(p), max(p)) for p in pairs if p[0] != p[1]])
+
+    def paired_faces(self, photo_id: int) -> set[int]:
+        """The faces of a photo that speak for a person in a "not the same person" answer."""
+        return {r[0] for col in ("a", "b") for r in self.q(
+            f"SELECT f.id FROM faces f JOIN not_same n ON n.{col}=f.id WHERE f.photo_id=?", (photo_id,))}
+
+    def drop_pairs(self, face_ids: list[int]) -> None:
+        """Forget the pairs of faces the user took away from their person."""
+        self.conn.executemany("DELETE FROM not_same WHERE a=?", [(f,) for f in face_ids])
+        self.conn.executemany("DELETE FROM not_same WHERE b=?", [(f,) for f in face_ids])
+
+    def _drop_pairs_within(self, person_id: int) -> None:
+        """The user put both ends of these in one person: that is the newer answer."""
+        self.x("DELETE FROM not_same WHERE rowid IN (SELECT n.rowid FROM not_same n CROSS JOIN faces x ON x.id=n.a "
+               "CROSS JOIN faces y ON y.id=n.b WHERE x.person_id=?1 AND y.person_id=?1)", (person_id,))
+
+    def hand_on_pairs(self, goes_to: dict[int, int], doubt_guesses: bool = False) -> None:
+        """Faces are about to be replaced (old id -> the face that takes over): their "not the same person" pairs go
+        to the new ones. Runs inside the caller's transaction, once the new faces have their person.
+
+        Both ends can be replaced, and two faces can become one: that one has no pair with itself. A pair whose ends
+        would be in one person now isn't kept, for what is said about a face itself counts more. With
+        ``doubt_guesses`` a new face that RulZ put there by itself leaves that person instead, and the pair stays."""
+        pairs = {(r[0], r[1]) for chunk in _chunks(list(goes_to), 400) for col in ("a", "b") for r in self.q(
+            f"SELECT a, b FROM not_same WHERE {col} IN ({','.join('?' * len(chunk))})", chunk)}
+        self._add_pairs((goes_to.get(a, a), goes_to.get(b, b)) for a, b in sorted(pairs))
+        # Also when there was nothing to hand on: a face that takes over may have pairs of its own, and a person now.
+        for f in sorted(set(goes_to.values())):
+            inside = ("(SELECT n.rowid FROM not_same n JOIN faces x ON x.id=n.a JOIN faces y ON y.id=n.b "
+                      "WHERE (n.a=?1 OR n.b=?1) AND x.person_id=y.person_id)")
+            if doubt_guesses:
+                self.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE id=?1 AND assigned_by='auto' "
+                       f"AND EXISTS {inside}", (f,))
+            self.x(f"DELETE FROM not_same WHERE rowid IN {inside}", (f,))
+
+    # ---- unsorted faces ------------------------------------------------------
+    @staticmethod
+    def unsorted_where(videos: bool = False, small: bool = False) -> str:
+        """Which faces ``f`` (of photos ``p``) count as unsorted: nobody's, and not marked "not a face". ``videos``:
+        also the ones in videos. ``small``: also those of fewer pixels than config.SMALL_FACE_PX."""
+        sql = "f.person_id IS NULL AND f.ignored=0"
+        if not videos:
+            sql += " AND f.from_ms IS NULL"
+        if not small:  # one on a photo whose size isn't known counts as large enough
+            px = config.SMALL_FACE_PX
+            sql += f" AND COALESCE(MIN(f.w * NULLIF(p.width, 0), f.h * NULLIF(p.height, 0)), {px}) >= {px}"
+        return sql
+
+    def unsorted_count(self, videos: bool = False, small: bool = False) -> int:
+        """How many faces ``clustering.unsorted_faces`` would show."""
+        return self.one("SELECT COUNT(*) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE "
+                        + self.unsorted_where(videos, small))[0]
+
+    def ignored_faces(self) -> list[Face]:
+        """The faces marked "not a face", those on the newest photos first."""
+        return [self._face(r) for r in self.q(
+            f"SELECT {self._FACE_COLS} FROM faces f JOIN photos ph ON ph.id=f.photo_id "
+            "LEFT JOIN people p ON p.id=f.person_id WHERE f.ignored=1 ORDER BY ph.taken_at DESC, f.id DESC")]
 
     # ---- AI tags and look-for searches ---------------------------------------
     # A result counts only while the photo's fingerprint is the one it was made from ("x.fp IS p.fp").
@@ -1118,7 +1395,8 @@ class Database(UndoMixin):
 
     # ---- dates ---------------------------------------------------------------
     # A photo's taken_at is unix seconds; every date search reads it as local time. Photos without a date
-    # (taken_at 0 or NULL) match no date.
+    # (taken_at 0 or NULL) match no date. Of a photo the user gave a date only that text counts: taken_at is a made-up
+    # moment when a part of the date isn't known.
     @staticmethod
     def _taken(fmt: str) -> str:
         return f"CAST(strftime('{fmt}', taken_at, 'unixepoch', 'localtime') AS INTEGER)"
@@ -1127,34 +1405,154 @@ class Database(UndoMixin):
                      days: tuple[int, ...] | None = None, before_year: int | None = None) -> set[int]:
         """Ids of the photos taken in ``years`` (first, last, inclusive), in ``month`` (1-12), on one of ``days``
         of the month, and in a year before ``before_year``. Every given condition must hold."""
-        sql = "SELECT id FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0"
-        params: list = []
-        if years is not None:
-            sql += f" AND {self._taken('%Y')} BETWEEN ? AND ?"
-            params += [min(years), max(years)]
-        if month is not None:
-            sql += f" AND {self._taken('%m')}=?"
-            params.append(month)
-        if days:
-            sql += f" AND {self._taken('%d')} IN ({','.join('?' * len(days))})"
-            params += list(days)
-        if before_year is not None:
-            sql += f" AND {self._taken('%Y')} < ?"
-            params.append(before_year)
-        return {r[0] for r in self.q(sql, params)}
+        def where(part) -> tuple[str, list]:
+            sql, params = "", []
+            if years is not None:
+                sql += f" AND {part('%Y')} BETWEEN ? AND ?"
+                params += [min(years), max(years)]
+            if month is not None:
+                sql += f" AND {part('%m')}=?"
+                params.append(month)
+            if days:
+                sql += f" AND {part('%d')} IN ({','.join('?' * len(days))})"
+                params += list(days)
+            if before_year is not None:
+                sql += f" AND {part('%Y')} < ?"
+                params.append(before_year)
+            return sql, params
+
+        sql, params = where(self._taken)
+        found = {r[0] for r in self.q(
+            "SELECT id FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0" + sql, params)}
+        given = self._with_given_date()
+        if given:
+            sql, params = where(self._given)
+            found = (found - given) | {r[0] for r in self.q(
+                "SELECT id FROM photos WHERE date_user IS NOT NULL" + sql, params)}
+        return found
+
+    def _with_given_date(self) -> set[int]:
+        """The photos the user gave a date. Taken out afterwards: asking for it in the query itself makes a search of
+        the others read every photo's row, or take a fifth longer."""
+        return {r[0] for r in self.q("SELECT id FROM photos WHERE date_user IS NOT NULL")}
+
+    @staticmethod
+    def _given(fmt: str) -> str:
+        """The same part of ``date_user``; 0 when it isn't known."""
+        return f"CAST(substr(date_user, {dict(zip(('%Y', '%m', '%d'), ('1, 4', '6, 2', '9, 2')))[fmt]}) AS INTEGER)"
 
     def on_this_day(self, today: date) -> list[tuple[int, list[tuple[int, str]]]]:
         """Photos taken on today's month and day in an earlier year: [(year, [(photo id, path)])], the latest year
-        first and each year's photos newest first. A Feb 29 photo counts for Feb 28 in a year without a Feb 29."""
+        first and each year's photos newest first. A Feb 29 photo counts for Feb 28 in a year without a Feb 29. A photo
+        of which only the year or month is known is never one of them."""
         days = on_this_day_days(today)
-        rows = self.q(f"SELECT id, path, {self._taken('%Y')} AS y FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0 AND "
-                      f"{self._taken('%m')}=? AND {self._taken('%d')} IN ({','.join('?' * len(days))}) AND "
-                      f"{self._taken('%Y')} < ? ORDER BY taken_at DESC, id DESC",
-                      [today.month, *days, today.year])
+
+        def rows(which: str, part) -> list:
+            return self.q(f"SELECT id, path, taken_at, {part('%Y')} AS y FROM photos WHERE {which} AND "
+                          f"{part('%m')}=? AND {part('%d')} IN ({','.join('?' * len(days))}) AND {part('%Y')} < ?",
+                          [today.month, *days, today.year])
+
+        found, given = rows("taken_at IS NOT NULL AND taken_at != 0", self._taken), self._with_given_date()
+        if given:
+            found = [r for r in found if r["id"] not in given] + rows("date_user IS NOT NULL", self._given)
+        found.sort(key=lambda r: (r["taken_at"], r["id"]), reverse=True)
         out: dict[int, list[tuple[int, str]]] = {}
-        for r in rows:
+        for r in found:
             out.setdefault(r["y"], []).append((r["id"], r["path"]))
         return sorted(out.items(), reverse=True)
+
+    def set_dates(self, photo_ids: list[int], date_user: str | None, keep_time: bool = False) -> int:
+        """Give photos (and videos) a date: "1987", "1987-06", "1987-06-14" or "1987-06-14T15:30:00", from 1800 up to
+        tomorrow. None takes it back, and the file's date counts again. The files are not changed. Returns how many
+        photos have another date now. ValueError, with the reason for the user, and nothing changed, for anything else.
+
+        ``keep_time``, with a day without a time: each photo that has a real time of day keeps it (the one in the date
+        the user gave it before, or without such a date the one in its file, see OWN_TAKEN); the others get the day
+        only."""
+        ids = list(dict.fromkeys(photo_ids))
+        if date_user is None:
+            with self.transaction():
+                return self.conn.executemany(
+                    f"UPDATE photos SET date_user=NULL, taken_at={TAKEN_BACK}, date_before=NULL WHERE id=? AND "
+                    "date_user IS NOT NULL", [(i,) for i in ids]).rowcount if ids else 0
+        dates.check(date_user)
+        with self.transaction():
+            if not keep_time or len(date_user) != 10:
+                return self.write_dates([(i, date_user) for i in ids])
+            new = []
+            for r in self._rows_of(ids, f"id, date_user, {OWN_TAKEN} AS own"):
+                own = dates.date_of(r["date_user"], r["own"]) or ""
+                new.append((r["id"], date_user + own[10:]))
+            return self.write_dates(new)
+
+    def shift_dates(self, photo_ids: list[int], seconds: int) -> Shifted:
+        """Move each photo's own date by this many seconds on the clock (negative: earlier) and give it that as the
+        user's date: the one the user gave, else the local time of ``taken_at``. Of a photo with only a day, whole days
+        move the day. Skipped are photos with only a month or year, or only a day when it isn't whole days, those
+        without any date, and those whose date would be before 1800 or after tomorrow. Nothing changes for 0."""
+        seconds, skipped = int(seconds), 0
+        if not seconds:
+            return Shifted(0, 0)
+        new = []
+        with self.transaction():
+            for r in self._rows_of(list(dict.fromkeys(photo_ids)), "id, date_user, taken_at"):
+                own = dates.date_of(r["date_user"], r["taken_at"])
+                moved = dates.shifted(own, seconds) if own else None
+                if moved is None:
+                    skipped += 1
+                else:
+                    new.append((r["id"], moved))
+            return Shifted(self.write_dates(new), skipped)
+
+    def write_dates(self, given: list[tuple[int, str]]) -> int:
+        """Save (photo id, the user's date) pairs that were checked; returns how many are new. Runs in the caller's
+        transaction, if there is one."""
+        if not given:
+            return 0
+        at = {d: dates.sort_time(d) for d in {d for _, d in given}}
+        with self.transaction():
+            return self.conn.executemany(
+                "UPDATE photos SET date_before=CASE WHEN date_user IS NULL THEN COALESCE(taken_at, mtime, 0) "
+                "ELSE date_before END, date_user=?1, taken_at=?2 WHERE id=?3 AND date_user IS NOT ?1",
+                [(d, at[d], i) for i, d in given]).rowcount
+
+    def _rows_of(self, photo_ids: list[int], cols: str) -> list[sqlite3.Row]:
+        return [r for chunk in _chunks(photo_ids, 500) for r in self.q(
+            f"SELECT {cols} FROM photos WHERE id IN ({','.join('?' * len(chunk))})", chunk)]
+
+    # ---- ages ----------------------------------------------------------------
+    def photos_at_age(self, person_ids: list[int], low: int, high: int,
+                      conditions: list[str] | None = None) -> set[int]:
+        """Photos with a face (not ignored) of one of these people on which that person can be ``low`` to ``high``
+        years old, each by their own birthday; someone without one is on none. Only photos that are ``dated``: the
+        file's date on disk says nothing. ``conditions``: what that same face must be like too (``search_faces``)."""
+        born = self.birthdays()
+        out: set[int] = set()
+        for chunk in _chunks([p for p in dict.fromkeys(person_ids) if p in born], 500):
+            spans: list = []
+            for p in chunk:
+                a, b = dates.age_window(born[p], max(0, min(low, high)), max(low, high))
+                spans += [p, dates.day_start(a), dates.day_start(b), a.isoformat(), b.isoformat()]
+            out |= {r[0] for r in self.q(
+                f"WITH span(person, a, b, day_a, day_b) AS (VALUES {','.join(['(?,?,?,?,?)'] * len(chunk))}) "
+                "SELECT f.photo_id FROM span CROSS JOIN faces f ON f.person_id=span.person AND f.ignored=0 "
+                f"CROSS JOIN photos p ON p.id=f.photo_id WHERE CASE WHEN date_user IS NOT NULL "
+                f"THEN {_LAST_DAY} >= day_a AND {_FIRST_DAY} < day_b "
+                f"ELSE {FILE_DATED} AND p.taken_at >= a AND p.taken_at < b END"
+                + "".join(f" AND ({c})" for c in conditions or ()), spans)}
+        return out
+
+    def before_born(self, person_id: int) -> list[int]:
+        """The photos of someone that are ``dated`` before the first day they can have been born on, newest first: one
+        of the two dates is wrong, or it is someone else. None without a birthday."""
+        born = self.birthdays().get(person_id)
+        if born is None:
+            return []
+        day = dates.first_day(born)
+        return [r[0] for r in self.q(
+            "SELECT p.id FROM photos p WHERE p.id IN (SELECT photo_id FROM faces WHERE person_id=? AND ignored=0) AND "
+            f"CASE WHEN date_user IS NOT NULL THEN {_LAST_DAY} < ? ELSE {FILE_DATED} AND taken_at < ? END "
+            "ORDER BY p.taken_at DESC, p.id DESC", (person_id, day.isoformat(), dates.day_start(day)))]
 
     # ---- people together -----------------------------------------------------
     def companions(self, person_id: int, limit: int = 12) -> list[Companion]:
@@ -1293,9 +1691,8 @@ class Database(UndoMixin):
     def album_photos(self, album_id: int) -> list[Photo]:
         """The photos in an album, newest first."""
         return [_photo(r) for r in self.q(
-            "SELECT p.id, p.path, p.taken_at, p.width, p.height, p.size, p.favorite, p.kind, p.duration_ms "
-            "FROM album_photos ap "
-            "JOIN photos p ON p.id=ap.photo_id WHERE ap.album_id=? ORDER BY p.taken_at DESC, p.id DESC",
+            f"SELECT {PHOTO_COLS} FROM album_photos ap "
+            "JOIN photos ON photos.id=ap.photo_id WHERE ap.album_id=? ORDER BY taken_at DESC, photos.id DESC",
             (album_id,))]
 
     def album_photo_ids(self, album_id: int) -> set[int]:
@@ -1330,12 +1727,26 @@ class Database(UndoMixin):
                (photo_id, album_id, album_id, photo_id))
 
 
-_PHOTO_COLS = "id, path, taken_at, width, height, size, favorite, kind, duration_ms"
+# The date in the file is known, and there is one.
+FILE_DATED = "(date_file IS NOT NULL AND date_fp IS COALESCE(fp, ''))"
+# taken_at of a photo with a date_user when the user takes that date back.
+TAKEN_BACK = f"COALESCE(CASE WHEN {FILE_DATED} THEN date_file END, date_before, mtime)"
+# The moment a photo without a date_user has from its file, NULL: none that is known. Until the file's date is read
+# (after an update, or on a drive that is away) that is taken_at, when it isn't just the file's date on disk. Not of a
+# file that changed and wasn't read again: that is still the old one's.
+OWN_TAKEN = (f"CASE WHEN {FILE_DATED} THEN date_file WHEN date_fp IS NOT COALESCE(fp, '') AND taken_at IS NOT mtime "
+             "AND (faces_done=1 OR meta_done=1) THEN taken_at END")
+# What a Photo is made of; no other table these queries join has columns of these names, except "id".
+PHOTO_COLS = ("photos.id, path, taken_at, width, height, size, favorite, kind, duration_ms, date_user, "
+               f"(date_user IS NOT NULL OR {FILE_DATED}) AS dated")
+# The first and last day a date_user can be. June 31 will do: it is only compared with real days.
+_FIRST_DAY = "substr(date_user || '-01-01', 1, 10)"
+_LAST_DAY = "substr(date_user || CASE length(date_user) WHEN 4 THEN '-12-31' ELSE '-31' END, 1, 10)"
 
 
 def _photo(r) -> Photo:
     return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0,
-                 bool(r["favorite"]), r["kind"], r["duration_ms"])
+                 bool(r["favorite"]), r["kind"], r["duration_ms"], r["date_user"], bool(r["dated"]))
 
 
 class _Tx:
@@ -1392,7 +1803,7 @@ _ID_REFERENCES = {
                ("ai_tags", "photo_id"), ("ai_answers", "photo_id"), ("dup_dismissed", "a"), ("dup_dismissed", "b"),
                ("recycle_guards", "photo_id"), ("recycle_guards", "keeper_id"), ("video_state", "photo_id")),
     "people": (("faces", "person_id"), ("rejections", "person_id")),
-    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id"), ("not_same", "a"), ("not_same", "b")),
     "albums": (("album_photos", "album_id"),),
 }
 

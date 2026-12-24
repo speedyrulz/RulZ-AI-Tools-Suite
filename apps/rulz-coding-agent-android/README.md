@@ -165,6 +165,14 @@ Notifications).
   while a task runs, the phone also stays awake so messages arrive right away. If they stop after the phone has been
   locked a while, use **Battery settings** to let the app run without battery limits. Settings explains why
   notifications can't show, if Android blocks them, and shows the last one sent.
+- **Remind me again** (0.27.0; on by default): a waiting notification you don't react to sounds again after 5 and 15
+  minutes, then stays quiet. Answering it, tapping it or swiping it away ends the reminders. While that computer is open
+  in the app nothing sounds; leave without answering and a reminder you missed sounds once. For one
+  second after the notification appears or sounds again, a tap on Allow or Keep going is ignored.
+- **Queue and practice batches** (0.27.0): one notification when a queue is finished or pauses because of a problem (with
+  the reason), and one when a practice batch ends (with the score). None when you paused or stopped it yourself. The
+  tasks of a batch no longer notify one by one; queued tasks still do. Follows **When a task is finished**. The queue
+  needs RulZ Coding Agent 0.29.0, a batch 0.22.0.
 - **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting
   notification has buttons, so you can answer without opening the app. Without it, the notification only opens the
   app when tapped.

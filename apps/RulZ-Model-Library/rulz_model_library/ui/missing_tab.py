@@ -14,7 +14,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import in_slot, notify_error, show_links
+from .common import fmt_date, in_slot, notify_error, show_links
 
 PAGE_SIZE = 100  # cards drawn at first, and added by each Show more
 WORKFLOWS_SHOWN = 10
@@ -32,6 +32,7 @@ STATUS: dict[str, tuple[str, str, str]] = {
               'The file is in your Downloads folder, not yet in a model folder.'),
     'elsewhere': ('In another folder', 'rz-warn',
                   'A file with this name is in a different folder from the one the workflows name.'),
+    'backup': ('In your backup', 'rz-warn', 'The file was not found, but you have a backup of it.'),
     'holding_elsewhere': ('In Holding, from another folder', 'rz-warn',
                           'A file with this name is in Holding, but it came from a different folder. Restore puts it '
                           'back where it was, so it may still need to be moved.'),
@@ -262,6 +263,11 @@ class MissingTab:
         rest = max(int(item.get('files_total') or 0), len(files)) - FILES_SHOWN
         if rest > 0:
             ui.label(f'and {rest:,} more file{"" if rest == 1 else "s"}').classes('text-xs rulz-muted')
+        backup = item.get('backup') or {}
+        if backup.get('copied_at'):
+            ui.label(f'Backed up {fmt_date(backup["copied_at"])}').classes('text-xs rulz-muted missing-backup')
+        if backup and not backup.get('connected'):
+            ui.label('Connect the backup drive to copy it back.').classes('text-xs rz-warn missing-not-connected')
         entry = item.get('entry') or {}
         held = entry.get('files') or []
         if held and held[0].get('orig_path'):
@@ -294,6 +300,16 @@ class MissingTab:
         elif reason == 'inbox' and self.on_goto is not None:
             ui.button('Open the Inbox', icon='download', on_click=lambda _=None: self.on_goto('inbox'),
                       color=None).props('outline dense no-caps size=sm')
+        elif reason == 'backup' and item.get('backup') and self.actions is not None:
+            btn = ui.button('Copy back', icon='settings_backup_restore', color=None,
+                            on_click=lambda _=None, i=item: self.actions.open_copy_back_missing(i)) \
+                .props('outline dense no-caps size=sm')
+            if not item['backup'].get('connected'):
+                btn.disable()
+                return
+            self._restore_btns.append(btn)
+            if self.busy:
+                btn.disable()
         elif reason in ('holding', 'holding_elsewhere') and entry and self.actions is not None:
             btn = ui.button('Restore', icon='restore', on_click=lambda _=None, e=entry: self.actions.open_restore(e),
                             color=None).props('outline dense no-caps size=sm')

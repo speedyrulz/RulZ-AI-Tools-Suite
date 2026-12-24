@@ -117,6 +117,8 @@ export interface AfterInfo {
 
 export interface QueueInfo {
   paused: boolean
+  /** What the next queued run waits for besides the run going now (an automatic LoRA test); "" for nothing. */
+  hold?: string
   waiting: QueueRow[]
   recent: { job: string; started?: number; error?: string }[]
   after: AfterInfo | null

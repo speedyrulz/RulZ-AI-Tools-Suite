@@ -428,7 +428,10 @@ def _claim_exact(dest_dir: str, name: str, write: Callable[[str], None], taken: 
 CSV_HEADER = ["File", "Date taken", "Original path", "Other people", "Albums"]
 
 
-def _date_part(taken_at) -> str:
+def _date_part(taken_at, date_user: str | None = None) -> str:
+    """For a file name. The user's date comes first, with only what is known of it."""
+    if date_user:
+        return date_user[:10]
     if not taken_at:
         return "undated"
     try:
@@ -437,7 +440,9 @@ def _date_part(taken_at) -> str:
         return "undated"
 
 
-def _date_full(taken_at) -> str:
+def _date_full(taken_at, date_user: str | None = None) -> str:
+    if date_user:
+        return date_user.replace("T", " ")
     if not taken_at:
         return ""
     try:
@@ -475,7 +480,7 @@ def _family_snapshot(db: Database, person_id: int) -> _Snapshot | None:
         if person is None:
             return None
         mine = "SELECT photo_id FROM faces WHERE person_id=? AND ignored=0"
-        photos = db.q("SELECT p.id, p.path, p.size, p.mtime, p.faces_done, p.error, p.kind FROM photos p "
+        photos = db.q("SELECT p.id, p.path, p.size, p.mtime, p.faces_done, p.error, p.kind, p.date_user FROM photos p "
                       f"WHERE p.id IN ({mine}) ORDER BY p.taken_at, p.id", (person_id,))
         others: dict[int, list[str]] = {}
         for pid, name in db.q("SELECT f.photo_id, pe.name FROM faces f JOIN people pe ON pe.id=f.person_id "
@@ -500,8 +505,8 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
     """Copy the person's photos and videos (the originals stay where they are) to ``dest_dir`` as
     ``<Person>_<YYYY-MM-DD>_<original name>``, plus ``portrait.jpg`` (their profile-photo face, face and shoulders,
     up to 1024 px) and ``photos.csv`` (UTF-8 with a BOM, for Excel): file, date taken, original path, the other
-    named people in the photo, albums. The date is the one in the photo's EXIF (read from the file now); a photo
-    without one is "undated"."""
+    named people in the photo, albums. The date is the one the user gave, with only what is known of it ("1987",
+    "1987-06"), else the one in the photo's EXIF (read from the file now); a photo without one is "undated"."""
     res = ExportResult(dest=os.path.abspath(dest_dir), kind="family")
     should_stop = should_stop or (lambda: False)
     snap = _family_snapshot(db, person_id)
@@ -538,7 +543,8 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             continue
         taken_at = (video if ph["kind"] else imaging).read_taken_at(src)
         stem, ext = os.path.splitext(os.path.basename(src))
-        name = transfer._fit_name(f"{who}_{_date_part(taken_at)}_{stem}", ext)  # a long name still fits
+        when = _date_part(taken_at, ph["date_user"])
+        name = transfer._fit_name(f"{who}_{when}_{stem}", ext)  # a long name still fits
         try:
             final = transfer._copy_in(src, res.dest, name, taken, should_stop=should_stop if ph["kind"] else None)
         except transfer.Stopped:
@@ -550,7 +556,7 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             continue
         res.written += 1
         res.videos += ph["kind"]
-        rows.append([os.path.basename(final), _date_full(taken_at), src,
+        rows.append([os.path.basename(final), _date_full(taken_at, ph["date_user"]), src,
                      "; ".join(dict.fromkeys(snap.others.get(ph["id"], []))),
                      "; ".join(snap.albums.get(ph["id"], []))])
     if not res.stopped and should_stop():  # cancelled while the last photo was copied

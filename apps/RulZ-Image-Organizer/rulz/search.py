@@ -1,4 +1,4 @@
-"""Photo search by people, facial expression, head direction, AI tags and look-for searches, dates and places.
+"""Photo search by people, facial expression, head direction, AI tags and look-for searches, dates, ages and places.
 
 Syntax: comma-separated groups; words in one group describe ONE face.
     "smiling"                 -> photos with anyone smiling
@@ -16,9 +16,18 @@ Words that filter the photo, not a person, work inside any group:
     "june", "june 2019"                   -> that month (of any year, or of that year)
     "on this day"                         -> today's date in earlier years
     "Mom 2010-2014"                       -> Mom, in those years
+    A photo of which only the year or month is known is found by that, never by more than is known.
     "favourites"                          -> the photos marked as favourites (a group of its own)
     "videos", "Mom videos 2019"           -> only the videos
     "album:Wedding", 'album:"Mom\'s 90th"' -> the photos in that album
+
+Ages, from the birthdays of people and the dates of photos (rulz/dates.py):
+    "Emma age 3", "Emma aged 3 to 5"      -> photos on which Emma can be that old (her birthday or the photo's date may
+                                             only be known by the year); "age 0-2" is a range too, up to 130
+    "Emma smiling age 3"                  -> Emma smiling at 3: with other words about a face it is that same face
+    "age 3", "smiling age 3"              -> anyone with a birthday
+Everyone counts by their own birthday, also two people of one name. A photo without a real date (only the file's date on
+disk is known) has no ages.
 
 Places, from the GPS position in the photos (rulz/places.py), only those the library has photos from:
     "Paris", "France", "Texas"            -> a town, a state or a country, as a whole name, ignoring case and accents
@@ -26,11 +35,11 @@ Places, from the GPS position in the photos (rulz/places.py), only those the lib
     "usa", "america", "uk", "holland"     -> United States, United Kingdom, the Netherlands ("us" is not one)
     "place:Paris", 'place:"New York"'     -> always the place, never a person or an AI tag
 
-When one text could mean several things, the first of these wins: text in quotes; someone's full name; a date
-word; favourites and albums; a named person who has this whole word in their name; a place; an AI tag or Look
-for search; part of a name. Expression words keep meaning expressions. A place that loses to a person is said so in
-``SearchResult.note``. Where no place is involved the order is the one it always was (an AI tag for the whole group,
-then a person with the whole word, then the AI again for the name).
+When one text could mean several things, the first of these wins: text in quotes; someone's full name; an age (unless
+the whole group is a saved Look for search); a date word; favourites and albums; a named person who has this whole word
+in their name; a place; an AI tag or Look for search; part of a name. Expression words keep meaning expressions. A
+place that loses to a person is said so in ``SearchResult.note``. Where no place is involved the order is the one it
+always was (an AI tag for the whole group, then a person with the whole word, then the AI again for the name).
 """
 from __future__ import annotations
 
@@ -39,7 +48,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
-from . import attributes, places
+from . import attributes, dates, places
 from .db import Database, on_this_day_days
 
 
@@ -114,6 +123,8 @@ _DATE_RE = re.compile(
     rf"|(?P<my>\b(?P<m1>{_MONTH})\s+(?P<y3>{_YEAR})\b)"
     rf"|(?P<year>\b{_YEAR}\b)"
     rf"|(?P<month>\b(?:{_MONTH})\b)", re.IGNORECASE)
+# "age 3", "aged 3 to 5", "ages 0-2"
+_AGE_RE = re.compile(r"\bage[ds]?\s+(\d{1,3})(?:(?:\s*[-\u2013\u2014]\s*|\s+to\s+)(\d{1,3}))?\b", re.IGNORECASE)
 _QUOTED_RE = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d")
 _ALBUM_RE = re.compile(r"\balbum:\s*(?:\"([^\"]*)\"|\u201c([^\u201d]*)\u201d|([^,;]+))", re.IGNORECASE)
 _PLACE_RE = re.compile(r"\bplace:\s*(?:\"([^\"]*)\"|\u201c([^\u201d]*)\u201d|([^,;]+))", re.IGNORECASE)
@@ -199,12 +210,33 @@ def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
         cuts.append(m.span())
     if not cuts:
         return group, []
-    # Someone can be called "?": punctuation that is a whole name isn't left over from the date.
-    protected += [m.span() for m in re.finditer(r"\S+", group) if _punct(m[0]) and _norm(m[0]) in names]
+    return _without_filter(group, cuts, protected, names), terms
+
+
+def _take_ages(group: str, names) -> tuple[str, list[tuple[int, int]]]:
+    """The ages asked for in a group, as (from, to), and the group without them. As with dates, one inside someone's
+    full name or inside quotes isn't an age; nor is one nobody reaches."""
+    protected = _name_spans(group, names) + [m.span() for m in _QUOTED_RE.finditer(group)]
+    ages, cuts = [], []
+    for m in _AGE_RE.finditer(group):
+        low, high = sorted((int(m[1]), int(m[2] or m[1])))
+        if high <= dates.MAX_AGE and not any(a < m.end() and b > m.start() for a, b in protected):
+            ages.append((low, high))
+            cuts.append(m.span())
+    if not cuts:
+        return group, []
+    return _without_filter(group, cuts, protected, names), ages
+
+
+def _without_filter(group: str, cuts, protected: list[tuple[int, int]], names) -> str:
+    """The group without dates or ages. "photos from 2019" is every photo of that year then, not an AI tag with
+    "photos" in it."""
+    # Someone can be called "?": punctuation that is a whole name isn't left over from what is cut.
+    protected = protected + [m.span() for m in re.finditer(r"\S+", group) if _punct(m[0]) and _norm(m[0]) in names]
     left, linked = _without(group, cuts, protected)
     if linked and _norm(left) not in names and not any(attributes.parse_group(left)[:2]):
-        left = ""  # "photos from 2019" is every photo of that year, not an AI tag with "photos" in it
-    return left, terms
+        return ""
+    return left
 
 
 def _take_videos(group: str, names) -> tuple[str, bool]:
@@ -327,10 +359,21 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         exact = by_name.get(name)
         return exact or [p.id for p in people if name in _norm(p.name)]
 
-    queries: list[tuple[list[int] | None, list[str]]] = []
+    queries: list[tuple[list[int] | None, list[str], tuple]] = []  # who (None: anyone), what their face is like, ages
+    ages: list[tuple[int, int]] = []  # of the group that is being read
     photo_sets: list[set[int]] = []  # AI matches: whole photos, not one face
-    kinds: set[str] = set()          # what filtered whole photos: "dates", "favourites", "videos", "albums", "places"
+    kinds: set[str] = set()          # what filtered: "dates", "ages", "favourites", "videos", "albums", "places"
     notes: list[str] = []
+
+    def ask(ids: list[int] | None, conds: list[str]) -> None:
+        """One face: of any of these people (None: anyone), like this, at the ages the group names."""
+        queries.append((ids, conds, tuple(ages)))
+
+    def show(photos: set[int], conds: list[str]) -> None:
+        """These photos, where someone's face is like this, and of the age the group names."""
+        photo_sets.append(_with_faces(db, photos, conds))
+        if ages:
+            ask(None, conds)
 
     def add_note(shown: str) -> None:
         note = f"“{shown.strip()}” is taken as a person. For the place, search {place_term(shown.strip())}."
@@ -380,7 +423,7 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
             # (the written order: a person with the whole word, places, AI tags).
             ids = persons[id(spans[0])] if exact else whole_words_n(name)
             if ids:
-                queries.append((ids, allc))
+                ask(ids, allc)
                 note_persons()
                 return True
             if _ai_photos(db, g) is None:
@@ -391,11 +434,11 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         left = _cut(g, place_spans)
         if not attributes.parse_group(left)[0]:  # nothing but the places (and expression words)
             for sp in place_spans:
-                photo_sets.append(_with_faces(db, sp.photos, allc))
+                show(sp.photos, allc)
             kinds.add("places")
             return True
         for sp in place_spans:
-            photo_sets.append(_with_faces(db, sp.photos, extra))
+            show(sp.photos, extra)
         kinds.add("places")
         # The rest holds the words a person won: that person comes before an AI result for it, and the note is only
         # given when the person is what is searched.
@@ -413,7 +456,8 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         left = _cut(g, spans)
         if attributes.parse_group(left)[0] and one(left, nested=True) is not None:
             return False
-        queries.extend((ids, conds) for ids in owners)
+        for ids in owners:
+            ask(ids, conds)
         for sp in spans:
             add_note(g[sp.start:sp.end])
         return True
@@ -426,36 +470,42 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
             ai = _ai_photos(db, literal)
             if ai is None:
                 return SearchResult(set(), f"No AI tag or Look for search matches “{literal}”.")
-            photo_sets.append(_with_faces(db, ai, extra))
+            show(ai, extra)
             return None
         whole = by_name.get(_norm(g))
         if whole:  # someone is called exactly this ("Happy", "Sad Sam"): it's them, not an expression
-            queries.append((whole, extra))
+            ask(whole, extra)
             person_note(g)
             return None
         if not nested:
+            if db.ai_search_id(g) is None:  # "kids age 3" can be a Look for search as well
+                g, found = _take_ages(g, by_name)
+                ages.extend(found)
+                if ages:
+                    kinds.add("ages")
             videos = False
             if _VIDEOS_RE.search(g) and (_norm(g) == "videos" or _ai_photos(db, g) is None):
                 g, videos = _take_videos(g, by_name)  # (not from an AI search like "kids watching videos")
             if videos:
                 photo_sets.append(_with_faces(db, db.video_ids(), extra))
                 kinds.add("videos")
-                if not g:
-                    return None
             keep = finder.multiword_spans(g) if finder is not None and _DATE_RE.search(g) else []
             g, dates = _take_dates(g, by_name, keep)  # years and months filter the photo, whoever else the group names
             for term in dates:
                 photo_sets.append(_with_faces(db, term.photos(db, today), extra))
                 kinds.add("dates")
-            if dates and not g:
+            if not g and (dates or videos or ages):
+                if ages:
+                    ask(None, extra)
                 return None
-            whole = by_name.get(_norm(g)) if dates or videos else None  # "Mom 2010-2014": what is left is Mom
+            # "Mom 2010-2014": what is left is Mom
+            whole = by_name.get(_norm(g)) if dates or videos or ages else None
             if whole:
-                queries.append((whole, extra))
+                ask(whole, extra)
                 person_note(g)
                 return None
             if _norm(g) in FAVOURITE_WORDS:  # before AI tags: a tag called "favourites" doesn't hide the real ones
-                photo_sets.append(_with_faces(db, db.favorite_ids(), extra))
+                show(db.favorite_ids(), extra)
                 kinds.add("favourites")
                 return None
         # (An AI search or tag with the name in it comes first, as for any whole group.)
@@ -464,13 +514,13 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
             for a, b in _name_spans(g, [full]):  # "Mad Max smiling": the "mad" is his name, not an expression
                 rest, conds, _ = attributes.parse_group(g[:a] + " " + g[b:])
                 if not rest:
-                    queries.append((by_name[full], conds + [c for c in extra if c not in conds]))
+                    ask(by_name[full], conds + [c for c in extra if c not in conds])
                     name_note(g)
                     return None
         name, conds, _ = attributes.parse_group(g)
         conds = conds + [c for c in extra if c not in conds]
         if not name and conds:  # only expressions, directions or poses: the face models answer those
-            queries.append((None, conds))
+            ask(None, conds)
             return None
         if finder is not None and not nested and name:
             done = places_in(g, name, conds)
@@ -479,29 +529,29 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         if hook is not None and name:  # what is left of a group whose person won a place name: the person first
             ids = whole_words_n(name) or whole_words(name)
             if ids:
-                queries.append((ids, conds))
+                ask(ids, conds)
                 hook()
                 return None
         # The whole group as the AI saw it: a Look for search or a tag ("woman in red dress", "smiling woman").
         # Taken before parse_group's leftovers, which lose words like "in" and "with".
         ai = _ai_photos(db, g)
         if ai is not None:
-            photo_sets.append(_with_faces(db, ai, extra))
+            show(ai, extra)
             return None
         if not name:
             return None
         ids = whole_words(name)
         if ids:
-            queries.append((ids, conds))
+            ask(ids, conds)
             name_note(g)
             return None
         ai = _ai_photos(db, name)
         if ai is not None:
-            photo_sets.append(_with_faces(db, ai, conds))
+            show(ai, conds)
             return None
         ids = matching(name)  # part of a name ("Mo" while typing "Mom") comes after the AI's words
         if ids:
-            queries.append((ids, conds))
+            ask(ids, conds)
             if hook is not None:
                 hook()
             return None
@@ -509,7 +559,8 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         words = name.split()
         per_word = [matching(w) for w in words]
         if len(words) > 1 and all(per_word):
-            queries.extend((ids, conds) for ids in per_word)
+            for ids in per_word:
+                ask(ids, conds)
             if hook is not None:
                 hook()
             return None
@@ -522,6 +573,7 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         return SearchResult(set(), problem)
 
     for g in groups or [""]:
+        ages.clear()
         failed = one(g)
         if failed is not None:
             return failed
@@ -545,8 +597,16 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         kinds.add("places")
 
     result: set[int] | None = None
-    for ids, conds in queries:
-        found = db.search_faces(ids, conds)
+    born = db.birthdays() if "ages" in kinds else {}
+    no_birthday: list[str] = []  # who the search asks the age of, and nobody can tell
+    for ids, conds, wanted in queries:
+        if wanted and not any(i in born for i in (born if ids is None else ids)):
+            names = {p.name for p in people if ids and p.id in ids}
+            who = (f"“{names.pop()}” has no birthday" if len(names) == 1 else
+                   "None of these people has a birthday" if ids else "Nobody has a birthday")
+            no_birthday.append(f"{who} in RulZ yet, so it can't tell how old they are. Add it on the person's page.")
+        found = db.search_faces(ids, conds) if not wanted else set.intersection(*(
+            db.photos_at_age(list(born) if ids is None else ids, *w, conds) for w in wanted))
         result = found if result is None else result & found
     for found in photo_sets:
         result = found if result is None else result & found
@@ -555,10 +615,15 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
         hint = "No photos match all of these. Check the dates, or the album, you searched for."
         if "places" in kinds:
             hint = "No photos match all of these. Check the dates, the album and the place you searched for."
+        if "ages" in kinds:
+            hint = ("No photos match all of these. Ages come from the birthday and the date of each photo; photos "
+                    "without a date of their own don't count.")
         if kinds == {"favourites"} and not db.one("SELECT 1 FROM photos WHERE favorite=1 LIMIT 1"):
             hint = "You haven't marked any favourites yet. Open a photo and press H, or click its heart."
         if "videos" in kinds and not db.video_ids():
             hint = "There are no videos in your library."
+        if no_birthday:
+            hint = " ".join(dict.fromkeys(no_birthday))
     return SearchResult(result, hint=hint, note=" ".join(notes) or None)
 
 

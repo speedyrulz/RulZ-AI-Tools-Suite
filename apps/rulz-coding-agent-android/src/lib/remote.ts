@@ -36,10 +36,10 @@ const CHECK_TIMEOUT_MS = 10_000
 /** The same while a big request (a piece of a PDF) is still going out: over a slow connection the check waits behind it. */
 const BUSY_CHECK_TIMEOUT_MS = 60_000
 /**
- * Channels whose answer can be megabytes (a whole project, a picture of the app's page): the check's own answer waits
- * behind it.
+ * Channels whose answer can be megabytes (a whole project, a picture of the app's page, 200 saved batch runs): the
+ * check's own answer waits behind it.
  */
-const BIG_ANSWER_CHANNELS: ReadonlySet<string> = new Set(['projects:current', 'projects:open', 'projects:create', 'run:screenshot'])
+const BIG_ANSWER_CHANNELS: ReadonlySet<string> = new Set(['projects:current', 'projects:open', 'projects:create', 'run:screenshot', 'batch:state'])
 /** How long after such a request the connection may stay silent, and how long when the owner has just come back to the app. */
 const BIG_ANSWER_MS = 30_000
 const BIG_ANSWER_RESUME_MS = 15_000

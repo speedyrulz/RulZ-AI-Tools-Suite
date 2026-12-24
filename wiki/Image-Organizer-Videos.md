@@ -6,7 +6,7 @@ Everything runs on your own PC's processor. Nothing is sent anywhere, and your v
 
 ## Where you see them
 - Videos are on the **Photos** page between your photos, each with a picture, a play mark and its length. `.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.mts` and the other usual types count.
-- The date is the one saved in the file, or the file date if there is none.
+- The date is the one saved in the file, or the file date if there is none. [[Change date...|Image-Organizer-Photo-Viewer#change-the-date]] works for videos too.
 - Favourites, albums, dates, [[Places|Image-Organizer-Places]] and **Copy to folder...** work as they do for photos.
 - On a person's page, a face from a video has a play mark. Click it to open the video at that moment.
 
@@ -19,9 +19,12 @@ Click a video to open it. It shows its picture first and never starts by itself.
 | `←` / `→`, `Page Up` / `Page Down` | Previous or next photo or video |
 | `,` and `.` | 5 seconds back or forward |
 | `M` | Mute or unmute |
+| `F11` | Full screen and back |
 | `Esc` | Close the viewer |
 
 If a video can't be played, RulZ says why and offers **Open with default app**.
+
+A [[slideshow|Image-Organizer-Photo-Viewer#slideshow]] skips videos unless you switch **Videos** on. Zoom in the viewer is for photos only.
 
 ## People in videos
 RulZ looks at one picture every 2 seconds and groups the faces with the people it knows from your photos.

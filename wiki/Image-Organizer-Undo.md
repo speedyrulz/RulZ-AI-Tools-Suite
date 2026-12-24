@@ -1,15 +1,18 @@
 # Undo
 
-Since 1.10.0, RulZ Image Organizer can undo your own changes to people, faces, favourites and albums.
+Since 1.10.0, RulZ Image Organizer can undo your own changes to people, faces, favourites, dates, birthdays and albums.
 
 ## What you can undo
 
 Press **Ctrl+Z** to undo your last change:
 
 - naming or renaming a person, merging people, ungrouping a group, hiding or unhiding someone, and picking a profile photo
-- a face you moved to someone, confirmed, said no to, marked "not a face", tagged by hand or removed
+- a face you moved to someone, confirmed, said no to, marked "not a face" (or took back with **This is a face**), tagged by hand or removed
+- an answer on the **Same person?** card, and a move in **Split...**
 - a favourite you set or cleared
+- a date you changed (several photos at once are one step), and a birthday you set, changed or removed
 - albums you made, renamed, deleted, filled or emptied, or gave a cover
+- [[names you imported|Image-Organizer-Exports-and-Sidecars#import-names]] from other photo programs: the whole import is one step, and people it made are removed again
 
 A text box you are typing in keeps Ctrl+Z for its own text.
 
@@ -23,7 +26,12 @@ A text box you are typing in keeps Ctrl+Z for its own text.
 ## What is not undone
 
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and **Look for**, **Copy to folder**, [[removing duplicates|Image-Organizer-Duplicates]], **Move to Recycle Bin**, and [[exports and sidecars|Image-Organizer-Exports-and-Sidecars]] are not undone.
+- **Remove them** for [missing photos](Image-Organizer-Library-and-Scanning#many-photos-are-missing) is not undone.
+- [[Restoring a backup|Image-Organizer-Backup-and-Restore]] replaces the library. The undo list is empty afterwards.
+- **Find folder...** is not undone either, but it keeps the list: earlier changes can still be undone after it.
 - **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear the list, because older changes can no longer be undone safely after them. Undo waits while they run.
+
+**Every update of RulZ clears the undo list.**
 
 ## Undo never overwrites newer changes
 

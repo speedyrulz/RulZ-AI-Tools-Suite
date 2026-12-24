@@ -133,14 +133,6 @@ def copy_command(info: VideoInfo, e: ClipEntry, s: ExportSettings, partial: str)
     return dataset_command([*cmd[:i], "-map", "0:v:0", *sound, *cmd[i + 2:-1], *tag, ""], partial)
 
 
-def without_hidden_start(info: VideoInfo) -> VideoInfo:
-    """The video as an encode takes it. In a video whose edit list hides the frames before its start (trimmed on a
-    phone) the first keyframe is one of those, and a clip from its first seconds would be counted from there: it
-    would begin that much late."""
-    keys = [k for k in info.keyframes if k > info.start_time - info.frame_duration / 2]
-    return info if len(keys) == len(info.keyframes) else replace(info, keyframes=keys)
-
-
 def copy_is_clean(path: str, info: VideoInfo, e: ClipEntry) -> bool:
     """Whether a finished copy holds the clip's frames and nothing else: it starts with the In keyframe, ends with
     the last frame before Out, and hides nothing. Its sound starts with the picture: a copy from a TS can bring some
@@ -212,7 +204,7 @@ class DatasetRun(FilesRun):
             job = ExportJob(copy_command(info, e, s, self._partial), e.end - e.start, self)
         else:
             s.repair, self._repair_reuse = shared_repair(self._repair_reuse, info, e, s.repair)
-            job = make_export_job(without_hidden_start(info), e.start, e.end, self._partial, s, self)
+            job = make_export_job(info, e.start, e.end, self._partial, s, self)
             if isinstance(job, ExportJob):
                 job.cmds = [dataset_command(c, self._partial) for c in job.cmds]
                 job.cmd = job.cmds[0]

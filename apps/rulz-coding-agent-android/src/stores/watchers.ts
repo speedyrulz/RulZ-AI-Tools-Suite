@@ -3,6 +3,7 @@ import type { Computer } from '../lib/computers'
 import type { Observation } from '../lib/notifier'
 import { runningTask } from '../lib/projectState'
 import { link, type RemoteLink } from '../lib/remote'
+import type { RunSeen } from '../lib/runWatch'
 import { Watcher, WatcherSet, type WatchSummary } from '../lib/watchers'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
@@ -21,9 +22,10 @@ interface WatchersState {
 
 export const useWatchers = create<WatchersState>(() => ({ summaries: {} }))
 
-/** Where the watchers report to: their states, and tasks a stopped watcher saw running but couldn't report. */
+/** Where the watchers report to: their states, what their queues and practice batches do, and tasks a stopped watcher saw running but couldn't report. */
 export interface WatchObserver {
   observe: (computer: Computer, o: Observation) => void
+  runs: (computer: Computer, seen: RunSeen) => void
   carry: (computerId: string, taskIds: string[]) => void
 }
 
@@ -46,6 +48,12 @@ const hooks = {
     if (watchers.watchers.get(w.computer.id) !== w) return true
     if (!observer) return false
     observer.observe(w.computer, o)
+    return true
+  },
+  runs: (w: Watcher, seen: RunSeen): boolean => {
+    if (watchers.watchers.get(w.computer.id) !== w) return true
+    if (!observer) return false
+    observer.runs(w.computer, seen)
     return true
   },
   denied: (w: Watcher, reason: string): void => {
@@ -86,6 +94,7 @@ export function setWatchObserver(o: WatchObserver): void {
   observer = o
   for (const [id, ids] of pendingCarry) o.carry(id, ids)
   pendingCarry.clear()
+  watchers.replayRuns((w, seen) => o.runs(w.computer, seen))
   watchers.replay((w, obs) => o.observe(w.computer, obs))
 }
 

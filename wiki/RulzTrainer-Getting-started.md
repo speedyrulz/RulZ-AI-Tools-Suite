@@ -217,6 +217,10 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
   60 s countdown you can cancel. When the countdown ends it looks again and does nothing while a run, a queued run, a LoRA
   test or a vast.ai run is still going.
   - A download from vast.ai is waited for instead: a new countdown starts when it has finished.
+- **Test the LoRAs when a run ends** (off by default; the *Queue* section, or *Settings* > *This PC* in the new UI) tests
+  the best, final and 2 newest saves of every finished run on this PC before the next queued run starts, and sends you
+  the winner. Sleep or shutdown waits for it. See *Automatic test when a run ends* under
+  [Test LoRAs](RulzTrainer-Previous-runs#test-loras). Not yet tried on a real GPU.
 
 </details>
 
