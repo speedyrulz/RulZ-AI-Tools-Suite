@@ -126,6 +126,17 @@ SIGNED_IN_JS = """(() => {
   try { window.SharedWorker = function SharedWorker() { return blocked(true); }; } catch (e) {}
 })();"""
 
+# Not signed in: only the popups are off, as a browser's popup blocker does (Chromium run by Playwright has none).
+# window.open(url, "_self") is no popup: it moves the page itself on, which some start pages do.
+NO_POPUPS_JS = r"""(() => {
+  try {
+    const native = window.open;
+    window.open = function open(url, target) {
+      return /^_(self|top|parent)$/i.test(target) ? native.apply(window, arguments) : null;
+    };
+  } catch (e) {}
+})();"""
+
 
 
 def _linked_alone(cand: ImageCandidate, seen: set[str]) -> ImageCandidate | None:
@@ -144,6 +155,9 @@ def _unwatched(e: BaseException) -> str:
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
+
+
+BROWSER_PROBE_S = 5.0  # how long a new search waits to hear whether the browser still works
 
 
 async def close_quietly(what: str, closer: Callable[[], Awaitable[Any]]) -> None:
@@ -362,7 +376,7 @@ class Run:
         # Respect robots.txt: asked about each address a picture download is redirected to (set by _crawl).
         self._redirect_allowed: Callable[[str], Awaitable[bool]] | None = None
         self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
-        self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
+        self._own_pages: set[Any] = set()  # the pages the crawler opened (any other one is closed)
         self._expect_own_page = False  # load_page is opening the crawler's next page
         self._closing_pages: set[asyncio.Task] = set()  # signed in: pages being closed in the background
 
@@ -624,6 +638,9 @@ class Run:
         self._signed_in = storage_state is not None
         if self._signed_in:
             await self._install_guard()
+        else:  # popups would stay open, and running, until the search ends
+            await self._context.add_init_script(NO_POPUPS_JS)
+            self._context.on("page", self._on_context_page)
         self._mark_running()
 
         fetch_q = FetchLine(200, self._gate)
@@ -756,9 +773,11 @@ class Run:
         request (load_page calls goto only after this; a new page is about:blank and asks for nothing). Fails closed:
         when they cannot be set up, the page is not loaded. Only once all is set up does the page become the crawler's
         own, and the only one: every other page (a popup, or the last page when its close hung) loses that and is
-        closed, so its requests are aborted by _guard_net from then on."""
+        closed, so its requests are aborted by _guard_net from then on. Not signed in, no request is watched: only the
+        page is made the crawler's own and the others are closed."""
         try:
-            await self._watch_page(page)
+            if self._signed_in:
+                await self._watch_page(page)
             page.on("close", lambda p: self._own_pages.discard(p))
             stale = [p for p in self._context.pages if p is not page]
             self._own_pages.clear()
@@ -1049,10 +1068,10 @@ class Run:
                 self.current_page = url
                 self._dirty = True
                 try:
-                    self._expect_own_page = self._signed_in
+                    self._expect_own_page = True
                     page = await load_page(
                         self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
-                        on_page=self._guard_page if self._signed_in else None,
+                        on_page=self._guard_page,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
@@ -1566,15 +1585,30 @@ class RunManager:
     async def ensure_browser(self) -> None:
         """Starts Chromium again if it has stopped (crashed, or closed by hand), so the next run
         works instead of every run failing until the app is restarted. Runs already going keep the
-        browser they have."""
+        browser they have. is_connected() stays True when Playwright's own driver process has died, so the browser is
+        also asked to do something."""
         if self._relaunch is None:
             return
         async with self._relaunch_lock:
             connected = getattr(self.browser, "is_connected", None)
-            if connected is None or connected():
+            if connected is None or (connected() and await self._browser_answers()):
                 return
             log.warning("Chromium has stopped; starting it again")
             self.browser = await self._relaunch()
+
+    async def _browser_answers(self) -> bool:
+        """False only when the browser refuses at once, as it does when the driver is gone. One that is merely slow
+        (another search is using it) counts as working: starting it again would end that search."""
+        try:
+            async with asyncio.timeout(BROWSER_PROBE_S):
+                context = await self.browser.new_context()
+        except TimeoutError:
+            return True
+        except Exception as e:  # noqa: BLE001 - Playwright raises a plain Exception when its driver is gone
+            log.warning("the browser does not answer: %s", str(e).splitlines()[0] if str(e) else type(e).__name__)
+            return False
+        await close_quietly("test context", context.close)
+        return True
 
     def _prune(self) -> None:
         finished = [r for r in self.runs.values() if r.finished]  # oldest first

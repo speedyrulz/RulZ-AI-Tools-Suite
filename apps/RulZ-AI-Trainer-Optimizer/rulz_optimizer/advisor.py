@@ -109,6 +109,50 @@ def _fmt_value(value: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+# settings that name folders or files on this PC (a Hugging Face id among them stays as it is)
+_LOCAL_KEYS = {"datasets", "dataset_dir", "path", "face_refs", "body_refs", "control_dir", "reg_dir", "output_dir",
+               "cache_dir", "models_dir"}
+_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|[\\/]|~")
+
+
+# the endings that make the last part of a path a file; anything else is taken for a folder
+_FILE_NAME = re.compile(r"\.(?:safetensors|sft|gguf|pt|pth|bin|ckpt|ya?ml|jsonl?|txt|caption|log|py|csv|png|jpe?g|webp|bmp|gif"
+                        r"|tiff?|avif|heic|mp4|mov|mkv|webm|avi|m4v)(?!\w)", re.I)
+
+
+def _last_part(path: str) -> str:
+    """A path as an AI may see it: the file's name, or "(local folder)"."""
+    name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+    return name if _FILE_NAME.search(name) else "(local folder)"
+
+
+def _scan_warning(text: str, folders: list[str]) -> str:
+    """A dataset scan's warning without folder names. Most are "<path>: <reason>", and the reason may repeat the path; a
+    relative path has nothing scrub_paths could know it by."""
+    path, colon, reason = text.partition(": ")
+    if colon and (path in folders or re.search(r"[\\/]", path)):
+        name = _last_part(path)
+        for form in (repr(path)[1:-1], path):
+            reason = reason.replace(form, name)
+        text = f"{name}: {reason}"
+    return scrub_paths(text)
+
+
+def _without_folders(value: Any, local: bool = False) -> Any:
+    """A setting's value as an AI may see it: a path on this PC becomes its file name, or "(local folder)" when it is a
+    folder (its name is often a person's). local: a value that is always a path here, also when it is a relative one."""
+    if isinstance(value, dict):
+        return {k: _without_folders(v, k in _LOCAL_KEYS) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_folders(v, local) for v in value]
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        return value
+    text = str(value).strip()
+    if not local and not _ABSOLUTE.match(text):
+        return value
+    return _last_part(text)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Privacy: what the context says about the user's own data holds no local path and no name of the person
 # ---------------------------------------------------------------------------------------------------------------------
@@ -117,10 +161,8 @@ TRIGGER_PLACEHOLDER = "<trigger>"
 TRIGGER_LINE = ("In the dataset, recommendation and run sections, <trigger> stands for the trigger word or the "
                 "person's name (as in the dataset folder name), left out for privacy.")
 _FOLDER_KEYS = ("datasets", "dataset_dir", "face_refs", "body_refs")
-_LOCAL_PATH = re.compile(r"\s*(?:[A-Za-z]:[\\/]|\\\\|/|~[\\/]|\.{1,2}[\\/]|[^\s\\]+\\[^\\])")
 _REPO_ID = re.compile(r"[\w.\-]+(?:/[\w.\-]+)?(?:#[\w\-]+)?")  # a Hugging Face model id: public, sent as it is
 _FILE_KEYS = ("cache_dir", "merge_loras", "resume_state", "finetune_resume")
-_MODEL_FILE = re.compile(r"\.(?:safetensors|ckpt|pth?|bin|gguf|sft)$", re.I)
 # words of folder names and captions that name nobody
 _NOT_NAMES = frozenset((
     "subject character lora data dataset datasets set train training photo photos pic pics picture pictures image "
@@ -201,22 +243,21 @@ class _Private:
         return self.pattern.sub(TRIGGER_PLACEHOLDER, text) if self.pattern else text
 
     def value(self, key: str, value: Any) -> Any:
-        """A setting's value as it may be sent: folders and local paths as a count."""
+        """A setting's value as it may be sent: a path as its file name or "(local folder)", names as <trigger>."""
         paths = _paths_in(value)
-        if key in _FOLDER_KEYS and (paths or isinstance(value, (list, tuple))):
-            return f"{len(paths)} folder{'' if len(paths) == 1 else 's'}"
         files = key in MODEL_KEYS or key in _FILE_KEYS or key.endswith(("_path", "_file", "_dir"))
-        if files and paths and all(_REPO_ID.fullmatch(p) and not _MODEL_FILE.search(p) for p in paths) \
-                and key not in _FILE_KEYS:
+        repo = key not in _FILE_KEYS and all(_REPO_ID.fullmatch(p) and not _FILE_NAME.search(p) for p in paths)
+        if files and paths and repo:
             return value
-        if local := [p for p in paths if files or _LOCAL_PATH.match(p)]:
-            return f"{len(local)} local path{'' if len(local) == 1 else 's'}"
-        if isinstance(value, str):
+        return self._texts(_without_folders(value, key in _LOCAL_KEYS or key in _FOLDER_KEYS or files))
+
+    def _texts(self, value: Any) -> Any:
+        if isinstance(value, (str, Path)):
             return self.text(value)
         if isinstance(value, dict):
-            return {k: self.value(k, v) for k, v in value.items()}
+            return {k: self._texts(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
-            return [self.value(key, v) for v in value]
+            return [self._texts(v) for v in value]
         return value
 
 
@@ -287,7 +328,7 @@ def _sampled(probes: list, most: int) -> list:
 def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, run: Any = None,
                   findings: list[Any] | None = None, proposals: list[Any] | None = None, question: str = "") -> str:
     """Markdown for the AI: the model's knowledge, the dataset summary, the recommendation, the run analysis.
-    The user's own data is sent without local paths and with <trigger> in place of the trigger word and the dataset
+    The user's own data is sent without folder paths (a path is cut to its file name) and with <trigger> in place of the trigger word and the dataset
     folder names (the knowledge text and the typed question are sent as they are)."""
     private = _Private(scan, rec, run)
     out: list[str] = ["# RulZ AI Trainer Optimizer: context", "",
@@ -334,7 +375,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 f"- near-duplicate pairs: {len(_g(scan, 'duplicates', []) or [])}, "
                 f"images under 512 px: {len(_g(scan, 'small', []) or [])}",
                 f"- trigger word found in captions: {private.value('', _g(scan, 'trigger_found', None))}"]
-        out += [f"- warning: {private.text(scrub_paths(private.text(w)))}"
+        out += [f"- warning: {private.text(_scan_warning(str(w), [str(f) for f in (_g(scan, 'folders', []) or [])]))}"
                 for w in (_g(scan, "warnings", []) or [])] + [""]
 
     if rec is not None:
@@ -344,7 +385,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 f"vram_gb: {_g(goals, 'vram_gb')}, steps: {_g(rec, 'steps')}", "",
                 "| key | value | confidence | why |", "| --- | --- | --- | --- |"]
         for key, c in (_g(rec, "choices", {}) or {}).items():
-            why, conf = str(c.why or ""), _choice_confidence(c)  # from the knowledge, but for a run's own
+            why, conf = scrub_paths(str(c.why or "")), _choice_confidence(c)  # from the knowledge, but for a run's own
             if _g(c, "origin") == "your_run":
                 why, conf = private.text(why), private.text(conf)
             elif _g(c, "origin") == "other_run":
@@ -353,9 +394,8 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 why, conf = "Chosen by the user.", ""  # nothing from races.json is sent
             why = why.replace("|", "/").replace("\n", " ")
             out.append(f"| {key} | {_fmt_value(private.value(key, c.value))} | {conf} | {why} |")
-        out += [""] + [f"- warning: {private.text(scrub_paths(private.text(w)))}"
-                       for w in (_g(rec, "warnings", []) or [])]
-        out += [f"- note: {n}" for n in (_g(rec, "notes", []) or [])] + [""]
+        out += [""] + [f"- warning: {private.text(scrub_paths(str(w)))}" for w in (_g(rec, "warnings", []) or [])]
+        out += [f"- note: {scrub_paths(str(n))}" for n in (_g(rec, "notes", []) or [])] + [""]
 
     if run is not None:
         out += ["## Run analysis", "", f"- job: {private.text(_g(run, 'job'))}, arch: {_g(run, 'arch')}, "
@@ -384,40 +424,42 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
             out += ["", "### Proposed fixes", ""]
             for pr in proposals:
                 fix = pr.fix
-                parts = [f"{key}={_fmt_value(s.value)}" + (f" ({s.op})" if s.op else "")
+                parts = [f"{key}={_fmt_value(private.value(key, s.value))}"
+                         + (f" ({s.op})" if s.op else "")
                          for key, s in (fix.set or {}).items()]
                 out.append(f"- for {pr.symptom}: " + "; ".join(parts + ([fix.action] if fix.action else []))
                            + f" [{fix.confidence}]")
         out.append("")
 
-    # the question goes as typed
-    return scrub_home("\n".join(out)) + "\n" + "\n".join(["## Question", "", question.strip() or "(none given)", ""])
+    # the question goes as typed, but for the home folder
+    return scrub_home("\n".join(out)) + "\n" + "\n".join(["## Question", "", scrub_home(question.strip()) or "(none given)", ""])
 
 
-_WIN_PATH = re.compile(r"[A-Za-z]:[\\/](?:(?!: |['\"`|]).)*")
-_POSIX_PATH = re.compile(r"/(?:home|Users|root|mnt|media|tmp|var)/(?:(?!: |['\"`|]).)*")
-
-
-_UNC_PATH = re.compile(r"\\\\(?:(?!: |['\"`|]).)*")
-# any other absolute path with at least one folder
-_OTHER_PATH = re.compile(r"(?<![\w.<>~/:\\\-])/(?=[^/\s'\"`|]+/)(?:(?!: |['\"`|]).)*")
+# the rest of a path: up to ": ", a quote or a table line; an apostrophe between two letters belongs to a name (O'Brien)
+_REST = r"(?:(?!: |[\"`|]|'(?!(?<=\w')\w)).)*"
+_WIN_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]" + _REST)
+_UNC_PATH = re.compile(r"(?<!\\)\\\\+[^\s\\/'\"`|]+[\\/]" + _REST)  # a network share or a WSL folder; doubled backslashes too
+# any absolute path of two parts or more, where a word would start: not "3/4", "face / body", "org/model" or a web address
+_POSIX_PATH = re.compile(r"(?<![^\s'\"`(\[{=,])/[^\s\\/'\"`|]+[\\/]" + _REST)
+# the usual roots also right after a sign (file:///home/..., dir:/home/...), but not inside a web address
+_ROOT_PATH = re.compile(r"(?<![\w.~%-])/(?:home|Users|root|mnt|media|tmp|var)/" + _REST)
 
 
 def scrub_paths(text: str) -> str:
-    """Cut every file path in a text down to its file name, and hide the user's home folder."""
-    def short(match: re.Match) -> str:
-        return re.split(r"[\\/]", match.group(0).rstrip("\\/"))[-1]
-    text = _WIN_PATH.sub(short, text)
-    text = _POSIX_PATH.sub(short, text)
-    text = _UNC_PATH.sub(short, text)
-    text = _OTHER_PATH.sub(short, text)
-    home = str(Path.home())
-    return text.replace(home, "~") if home else text
+    """Cut every file path in a text down to its file name (a folder to "(local folder)"), and hide the home folder."""
+    for pattern in (_WIN_PATH, _UNC_PATH, _POSIX_PATH, _ROOT_PATH):
+        text = pattern.sub(lambda match: _last_part(match.group(0)), text)
+    return scrub_home(text)
 
 
 def scrub_home(text: str) -> str:
-    home = str(Path.home())
-    return text.replace(home, "~") if home else text
+    """The user's home folder as ~, also with doubled backslashes (Python's repr of a path) or forward slashes."""
+    parts = [p for p in re.split(r"[\\/]+", str(Path.home())) if p]
+    if not parts:
+        return text
+    windows = re.fullmatch(r"[A-Za-z]:", parts[0]) is not None
+    pattern = ("" if windows else r"(?<![\\/])[\\/]+") + r"[\\/]+".join(re.escape(p) for p in parts) + r"(?!\w)"
+    return re.sub(pattern, "~", text, flags=re.I if windows else 0)
 
 
 def _num(v: Any) -> str:
@@ -492,7 +534,7 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
         command = build_command(provider, exe, model, [Path(p).name for p in images or []])
     except ValueError as e:
         return AdvisorResult(provider, False, str(e), [], 0.0)
-    q = question.strip()
+    q = scrub_home(question.strip())  # as build_context does: what is sent is what the preview showed
     # build_context already ends with the question when it was given there; add it only when it is not.
     full = context if (not q or context.rstrip().endswith(q)) else context.rstrip() + "\n\n## Question\n\n" + q + "\n"
     env = dict(os.environ, PYTHONUTF8="1")

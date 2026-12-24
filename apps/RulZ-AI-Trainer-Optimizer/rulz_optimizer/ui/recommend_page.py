@@ -519,7 +519,7 @@ def build(state: AppState) -> None:
                             with ui.row().classes("items-center gap-2 no-wrap"):
                                 ui.icon("warning").classes("rz-warn")
                                 ui.label(issue.detail).classes("text-sm rz-warn")
-                            names = [p.name for p in issue.files]
+                            names = [common.shown(p.name) for p in issue.files]
                             with ui.expansion("Show files", icon="folder_open").classes("w-full text-sm"):
                                 for name in names[:CAPTION_FILES_SHOWN]:
                                     ui.label(name).classes("text-xs rulz-muted rulz-mono")

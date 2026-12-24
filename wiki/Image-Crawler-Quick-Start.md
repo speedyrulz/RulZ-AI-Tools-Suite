@@ -2,12 +2,21 @@
 
 ## 1. Start it
 
-Click **Launch** in the launcher (or the *RulZ Image Crawler* shortcut). An icon appears in the system tray (notification area) and the app loads the
-AI model onto your graphics card (10 to 20 seconds). Then the app opens in your web
-browser at <http://127.0.0.1:8000>. **Model ready** under the title (or **Model ready on 2 of 2 GPUs** with two
-cards) means it's ready to go. The button at the top right switches between dark and light mode.
+1. Click **Launch** in the launcher (or the *RulZ Image Crawler* shortcut). An icon appears in the system tray
+   (notification area).
+2. Wait while the app loads the AI model onto your graphics card (10 to 20 seconds). Then the app opens in your web
+   browser at <http://127.0.0.1:8000>.
+3. Look for **Model ready** under the title (or **Model ready on 2 of 2 GPUs** with two cards): it's ready to go.
 
-**Keep the app running while you use it.** To stop it, right-click the tray icon and choose **Quit**: it asks first while a search or folder scan is still going, then stops the app and the model servers it started and frees your graphics card. Starting the app again while it runs just opens the browser. To see the output in a console window instead, turn on **Show console window** in the launcher, or start it with `--console`.
+The button at the top right switches between dark and light mode.
+
+**Keep the app running while you use it.**
+
+- **To stop it:** right-click the tray icon and choose **Quit**. It asks first while a search or folder scan is still
+  going. Then it stops the app and the model servers it started, and frees your graphics card.
+- **Starting it again** while it runs just opens the browser.
+- **Console window:** to see the output in a console window instead, turn on **Show console window** in the launcher,
+  or start the app with `--console`.
 
 ## 2. Say what to look for
 
