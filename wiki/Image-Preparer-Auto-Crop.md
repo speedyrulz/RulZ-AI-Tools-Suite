@@ -80,7 +80,7 @@ selected. The note under the tick box shows the global values and how many pictu
 
 | Setting | What it does |
 | --- | --- |
-| **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. It is the same setting as beside **Save all…** on the main screen. |
+| **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. With either, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. It is the same setting as beside **Save all…** on the main screen. |
 
 Everything on this screen is remembered for next time.
 

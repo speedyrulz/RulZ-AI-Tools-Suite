@@ -27,6 +27,7 @@ from ..crop import ASPECT_LIMITS, CropSettings, crop_box
 from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
+from .naming import saved_as_png
 from .saving import FileTypesBox, confirm_replace, left_out_text
 from .theme import C
 from .workers import ImageItem, make_emitter, output_paths, plan_captions, problem_list, without_traceback
@@ -126,6 +127,7 @@ class CropAll(QThread):
         self.captions = captions or batch.Captions()
         self.jobs = jobs  # (item, destination, clean-up settings or None, mask already found or None)
         self.find, self.crop, self.mode = find, crop, mode
+        self.as_png: set[Path] | None = None  # as in SaveAll
         self._cancel = False
         self.release_after = False  # as in FindAll
         self.masks: dict[int, Found] = {}  # id(item) -> what was found for the jobs that came without a mask
@@ -145,7 +147,8 @@ class CropAll(QThread):
                 # can let the bytes go when it is done with them.
                 if batch.crop_one(imageio.read(it.path), it.path.name, dst, self.find, self.crop, self.mode, cleanup,
                                   it.shadow_edit(), found, lambda: self._cancel,
-                                  lambda f, key=id(it): self.masks.__setitem__(key, f)):
+                                  lambda f, key=id(it): self.masks.__setitem__(key, f),
+                                  None if self.as_png is None else dst in self.as_png):
                     saved += 1
                     if problem := self.captions.carry(dst):
                         errors.append((it.path.name, problem))
@@ -712,7 +715,10 @@ class AutoCropDialog(QDialog):
             return
         config.settings().setValue(DIR_KEY, out)
         out_dir = Path(out)
-        dests = output_paths(self.items, out_dir, self.library, self.file_types.value())
+        as_png = saved_as_png(self, "Auto crop", self.items)
+        if as_png is None or not self._open:
+            return
+        dests = output_paths(self.items, out_dir, self.library, self.file_types.value(), as_png)
         # The folder of one that isn't there now isn't listed (its drive may be dead); output_paths keeps its name free
         captions = plan_captions(self.items, dests, out_dir, [it.path for it in self.library if not it.absent])
         if not confirm_replace(self, dests, captions):
@@ -729,6 +735,7 @@ class AutoCropDialog(QDialog):
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
         worker = CropAll(jobs, f, self.crop_settings(), self.mode, captions)
+        worker.as_png = {d for it, d in zip(self.items, dests) if it in as_png}
         worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Cropping {name}…") if name else None))
         dlg.canceled.connect(worker.cancel)
         # Cancel closes the progress window at once, while the picture it's on is still being worked on

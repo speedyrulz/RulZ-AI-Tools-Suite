@@ -136,7 +136,8 @@ ComfyUI node exactly.
 - **Save all…** writes every image with its own settings to a folder you pick. Pictures keep their names, and
   their types as **File types** says. A file is never written over any picture in the list (`_prepared` is added
   instead). Pictures with nothing to change are copied as they are, so they lose nothing to re-compression
-  (except a TIFF that is saved as PNG, which is written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
+  (except a TIFF that is saved as PNG, and HEIC and AVIF
+  pictures, which are written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
   restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
   WebP and TIFF files, so it looks the same in other apps.
 - **Save selected…** (right-click a card) does the same for the selected pictures only. The files of the others in the
@@ -146,6 +147,8 @@ ComfyUI node exactly.
     `.jpg`, because RulZ Trainer skips those types. Other types stay. 16-bit stays 16-bit, and transparency and
     the color profile are kept. Only the first page of a multi-page TIFF is kept when it is saved as PNG.
   - **Keep each picture's type**: every picture keeps its own type.
+  - With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency (see
+    [HEIC and AVIF](#heic-and-avif)).
 - Names: no two saved pictures share a name, even with different types (`a.jpg` and `a.png` become `a.jpg` and
   `a_prepared.png`), so each can have its own caption. `_prepared` is also added when the output folder already
   holds another picture or video of that name.
@@ -161,12 +164,25 @@ ComfyUI node exactly.
   profile are not read).
   Pictures **Save all** copies unchanged keep everything, GPS location included.
 
-Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF). Limits:
+Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF), HEIC, HEIF and AVIF.
+Limits:
 
 - A gray TIFF with transparency loses it when it's cleaned up, cropped or saved as PNG, and a 16-bit one
   is then saved as 8-bit.
 - Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved, or turned into a PNG.
 - A floating-point TIFF is read only when its values are about 0 to 1.
+
+### HEIC and AVIF
+
+Phone photos (`.heic`, `.heif`) and `.avif` pictures open like any other picture. Your originals are never changed.
+
+- They are always saved as a new file: a JPG at quality 97, or a PNG when the picture really has see-through parts.
+- The app goes by what is in the file, not by its name: a HEIC named `.jpg` is saved as a real JPG, or as PNG.
+  One without transparency that is named like another type, such as `.webp`, is saved as that type.
+- Of a burst, a live photo or another file with several pictures, only the main one is used.
+- HDR photos become normal (sRGB) colors. An HDR gain map is ignored, and so is a crop stored in an AVIF file.
+- 10- and 12-bit pictures are saved as 8-bit. A color profile such as Display P3 is kept.
+- The saved picture keeps the camera details, without the GPS location.
 
 ## Sizes, filters and look-alikes
 
@@ -208,7 +224,7 @@ go on to the Training Captioner. Nothing is moved or copied by either.
 - **Receiving:** the Image Crawler, Image Organizer and Image Tournament can send pictures, and the Image Organizer a
   folder (its pictures and its subfolders'). They arrive in the list with a note in the status bar such as "Added 12
   pictures from RulZ Image Crawler"; the window comes forward. The note also counts what was already in the list, what
-  was not found, and pictures of a type this app cannot open (GIF, HEIC, AVIF, JPEG XL). While a save runs or a dialog
+  was not found, and pictures of a type this app cannot open (GIF, JPEG XL). While a save runs or a dialog
   is open, they wait and are added when it is over.
 - **Sending:** after **Save all**, the box that says where the pictures were saved has a **Send to Training Captioner**
   button beside **Open folder**. It sends the whole output folder, also files that were already in it, and it shows only
@@ -223,6 +239,12 @@ go on to the Training Captioner. Nothing is moved or copied by either.
 Double-click `Launch RulZ Image Preparer.bat`. The first run creates a `.venv` and installs the
 requirements (Python 3.10+ needed).
 
+HEIC and AVIF pictures need the packages `pillow` and `pillow-heif`. An existing install gets them like this:
+
+- **Installed with the launcher:** **Update** installs them. If they are still missing, use **⋯ ▸ Repair**.
+- **Run from source:** the start file installs what is missing. If that fails, the app starts without them, and the
+  start file tries again a day later, or at the next start after you added such a picture.
+
 Or manually:
 
 ```bash
@@ -236,10 +258,12 @@ python -m venv .venv
 `torchvision` from the same CUDA index, then `requirements-crop.txt` from PyPI, in two separate installs:
 with both indexes in one install, pip takes PyPI's CPU-only PyTorch.)
 
-Tests (they also need `pillow`): `.venv\Scripts\python -m unittest discover tests`
+Tests: `.venv\Scripts\python -m unittest discover tests`
 
 ## License
 
 MIT for the code — see `LICENSE`. The RulZ name and logo are not covered; see `LOGO-NOTICE.md`.
 FBCNN's network design and weights are by their authors under Apache-2.0. SAM 3.1 is by Meta under the
 SAM License, which comes with the model download.
+HEIC is read by [pillow-heif](https://github.com/bigcat88/pillow_heif), installed from PyPI. Its ready-made packages
+include x265 (GPL), which matters only if the app is ever shipped as an `.exe` with them inside.

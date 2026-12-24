@@ -709,9 +709,11 @@ class Workflow(unittest.TestCase):
         solid = np.dstack([_smooth(), np.full((65, 97), 255, np.uint8)])
         placed, left = self.run_job({"1.HEIC": _heic(_smooth()).tobytes(), "2.heif": _heic(rgba, "RGBA").tobytes(),
                                      "3.jpg": _heic(_smooth()).tobytes(), "4.heic": b"nothing",
-                                     "5.heic": _heic(solid, "RGBA").tobytes(), "6.jpg": _heic(rgba, "RGBA").tobytes()})
+                                     "5.heic": _heic(solid, "RGBA").tobytes(), "6.jpg": _heic(rgba, "RGBA").tobytes(),
+                                     "7.avif": cv2.imencode(".png", _bgr(rgba))[1].tobytes()})
         self.assertEqual({n: batch._content_family(_bytes(b)) for n, b in placed.items()},
-                         {"1.jpg": ".jpg", "2.png": ".png", "3.jpg": ".jpg", "5.jpg": ".jpg", "6.png": ".png"})
+                         {"1.jpg": ".jpg", "2.png": ".png", "3.jpg": ".jpg", "5.jpg": ".jpg", "6.png": ".png",
+                          "7.png": ".png"})
         self.assertEqual(left, {"4": "This picture cannot be read."})
 
     @need_heic
