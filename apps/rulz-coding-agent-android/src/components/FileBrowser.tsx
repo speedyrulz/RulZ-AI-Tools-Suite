@@ -8,6 +8,7 @@ import { htmlBlocks } from '../lib/textBlocks'
 import { useBrowse } from '../stores/browse'
 import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
+import { AskAboutFile } from './AskAboutFile'
 import { useGrowing } from './TextBlocks'
 import { Button } from './ui'
 
@@ -100,6 +101,7 @@ export function FileBrowser() {
           </button>
           <span className="min-w-0 flex-1 break-all text-[13px]">{file.path}</span>
           {file.state === 'ready' && <span className="shrink-0 text-[12px] text-faint">{formatBytes(file.content.size)}</span>}
+          <AskAboutFile path={file.path} />
         </div>
         {file.state === 'loading' && <p className="px-4 py-4 text-sm text-faint">Loading…</p>}
         {file.state === 'error' && (

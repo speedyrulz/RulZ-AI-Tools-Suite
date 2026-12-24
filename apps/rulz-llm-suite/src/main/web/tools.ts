@@ -42,6 +42,8 @@ export const WEB_TOOL_DEFS = [
 
 const MAX_BYTES = 3 * 1024 * 1024
 const TIMEOUT_MS = 20_000
+/** The longest one page may take in all: the limit above starts again with every byte a page sends. */
+const PAGE_MS = 60_000
 const MAX_REDIRECTS = 5
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) RulZ-LLM-Suite'
 
@@ -79,6 +81,8 @@ export interface WebToolDeps {
   lookup?: Lookup
   /** For fetch_url (tests point it at a local server). */
   request?: typeof http.request
+  /** Instead of PAGE_MS (tests lower it). */
+  pageMs?: number
 }
 
 export interface FetchedPage {
@@ -86,9 +90,13 @@ export interface FetchedPage {
   status: number
   contentType: string
   body: string
+  /** The page was still sending when its time was up: `body` is what had come. */
+  cut?: boolean
 }
 
 class WebError extends Error {}
+
+const seconds = (ms: number): string => `${Math.round(ms / 1000)} seconds`
 
 /** The character set a page names in its header, or in a <meta> tag at its start; undefined when neither does. */
 function pageCharset(contentType: string, body: Buffer): string | undefined {
@@ -102,7 +110,7 @@ function pageCharset(contentType: string, body: Buffer): string | undefined {
 }
 
 /** One GET with redirects followed, every address checked unless local ones are allowed. */
-export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, redirects = 0): Promise<FetchedPage> {
+export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, redirects = 0, until = Date.now() + (deps.pageMs ?? PAGE_MS)): Promise<FetchedPage> {
   let u: URL
   try {
     u = new URL(url)
@@ -132,6 +140,10 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
   }
   const request = deps.request ?? (u.protocol === 'https:' ? https.request : http.request)
   return new Promise<FetchedPage>((resolve, reject) => {
+    const noAnswer = new WebError(`The page did not answer in ${seconds(deps.pageMs ?? PAGE_MS)}.`)
+    let timeUp = (): void => {
+      req.destroy(noAnswer)
+    }
     const req = request(
       u,
       { method: 'GET', lookup: guarded as never, headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5' }, signal, timeout: TIMEOUT_MS },
@@ -147,11 +159,18 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
           } catch {
             return reject(new WebError('The page redirected to an address that is not valid.'))
           }
-          fetchPage(next, deps, signal, redirects + 1).then(resolve, reject)
+          fetchPage(next, deps, signal, redirects + 1, until).then(resolve, reject)
           return
         }
         const chunks: Buffer[] = []
         let size = 0
+        let cut = false
+        timeUp = () => {
+          cut = true
+          // Keep what came, as for a huge page.
+          if (!size) reject(noAnswer)
+          res.destroy()
+        }
         res.on('data', (c: Buffer) => {
           size += c.length
           if (size > MAX_BYTES) {
@@ -171,13 +190,15 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
           } catch {
             body = buf.toString('utf8')
           }
-          resolve({ url: u.toString(), status, contentType, body })
+          resolve({ url: u.toString(), status, contentType, body, ...(cut ? { cut } : {}) })
         })
         res.on('error', reject)
       }
     )
     req.on('timeout', () => req.destroy(new WebError('The page did not answer in 20 seconds.')))
     req.on('error', reject)
+    const timer = setTimeout(() => timeUp(), Math.max(0, until - Date.now()))
+    req.on('close', () => clearTimeout(timer))
     req.end()
   })
 }
@@ -188,6 +209,7 @@ interface PageText {
   title: string
   text: string
   at: number
+  cut?: boolean
 }
 
 /** The last long pages of each user of the tool, so their next parts need no new download. */
@@ -231,7 +253,7 @@ export async function fetchUrlTool(args: Record<string, unknown>, deps: WebToolD
     const ct = got.contentType.toLowerCase()
     if (ct && !/text\/|json|xml|javascript/.test(ct)) return { text: `${got.url} is ${got.contentType.split(';')[0]}, not text, so it was not read.`, isError: true }
     const isHtml = /html/.test(ct) || (!ct && /<html|<body/i.test(got.body.slice(0, 2000)))
-    page = { url: got.url, status: got.status, title: isHtml ? htmlTitle(got.body) : '', text: isHtml ? htmlToText(got.body) : got.body, at: Date.now() }
+    page = { url: got.url, status: got.status, title: isHtml ? htmlTitle(got.body) : '', text: isHtml ? htmlToText(got.body) : got.body, at: Date.now(), cut: got.cut }
   }
   const { title, text } = page
   const offset = cutAt(text, clampInt(args.offset, 0, 0, Math.max(0, text.length)))
@@ -240,7 +262,7 @@ export async function fetchUrlTool(args: Record<string, unknown>, deps: WebToolD
   const end = offset + part.length
   if (page !== kept && page.status < 400 && part.length < text.length) keepPage(pages, key, page)
   const head = [`${title ? `${title}\n` : ''}${page.url}${page.status >= 400 ? ` (HTTP ${page.status})` : ''}`, `Characters ${offset.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')}.`]
-  const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : ''
+  const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : page.cut ? `\n\n[The page was still sending after ${seconds(deps.pageMs ?? PAGE_MS)}, so it was cut off here.]` : ''
   return { text: `${head.join('\n')}\n\n${part || '(no text)'}${tail}`, isError: page.status >= 400 }
 }
 

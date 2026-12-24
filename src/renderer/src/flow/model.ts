@@ -2,7 +2,7 @@
 // words. The rules for which buttons a run offers are not here: they are `offersOf` in src/shared/flow/view.ts.
 import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type Workflow } from '@shared/flow/run'
 import { unsureStep } from '@shared/flow/view'
-import type { ItemView, RunRow, RunView, Shown, StepStateV } from '@shared/flow/window'
+import type { ItemView, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
 import { appName } from './workflow'
 
 /**
@@ -576,3 +576,31 @@ export function dropOldDrafts(store: Pick<Storage, 'length' | 'key' | 'getItem' 
 
 /** Whether the selection must be started again: only when the review itself is another one, never on a refresh of the same. */
 export const shouldReset = (shownKey: string | null, key: string): boolean => shownKey !== key
+
+// ---------- why a step stopped ----------
+
+export interface ReportParts {
+  /** The workflow's name. */
+  name: string
+  number: number
+  step: string
+  app: string
+}
+
+/** The text of Copy report. The report's strings are already cleaned in main; the run folder is not named. */
+export function reportText(parts: ReportParts, report: StepReport): string {
+  const log = report.logState === 'unreadable' ? ['The log cannot be read.'] : report.log.length ? report.log : ['No log for this step.']
+  return [
+    `Workflow: ${parts.name}`,
+    `Step ${parts.number}: ${parts.step}`,
+    `App: ${parts.app}`,
+    `Attempt: ${report.attempt}`,
+    '',
+    'Error',
+    report.error ?? 'No error was written down.',
+    '',
+    report.logCut ? "End of the step's log (earlier lines left out)" : "The step's log",
+    ...log,
+    ...(report.runner.length ? ['', "The runner's own lines", ...report.runner] : [])
+  ].join('\n')
+}

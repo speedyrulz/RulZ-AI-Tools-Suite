@@ -781,6 +781,20 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
 # MT: removed cmd_test_start (LoRA tests)
 
 
+def song_lists_in(folder: Path) -> bool:
+    """MT 0.29.0: whether a dataset folder's .rulz_dataset.json names excluded or trimmed songs. A file that cannot be
+    read counts when it speaks of them: the trainer refuses it too."""
+    try:
+        text = (folder / ".rulz_dataset.json").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return '"exclude"' in text or '"trim"' in text
+    return isinstance(data, dict) and bool(data.get("exclude") or data.get("trim"))
+
+
 def cmd_push(args) -> int:
     """Copy a local file or folder to a folder on the instance, relative to the install: a dataset, say. Hidden files
     and folders inside it (its .rulz_cache) stay here unless --with-cache."""
@@ -790,6 +804,10 @@ def cmd_push(args) -> int:
         return 1
     send(args.remote, [(source, source.resolve().name)], args.target, hidden=args.with_cache)
     print(f"{source} -> {args.target}/{source.resolve().name}")
+    if not args.with_cache and song_lists_in(source):  # MT 0.29.0
+        print("Note: this folder's excluded and trimmed songs are saved in .rulz_dataset.json, which stays here. start "
+              "--config sends a config as it is: write exclude and trim into it, or queue the run with rulz_fleet.py "
+              "queue add --push, which does that.", file=sys.stderr)
     return 0
 
 

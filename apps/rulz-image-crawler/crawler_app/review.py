@@ -15,6 +15,7 @@ open, list and zip exactly as before.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -26,7 +27,8 @@ from image_detection.prompts import REFINE_EVIDENCE_MAX, REFINE_EXAMPLES_BUDGET,
 from .fetcher import FetchedImage
 from .folder import LOCAL_IMAGE_EXTS
 from .storage import (
-    _plain_name, _unlink_quietly, _ZipStream, contained, entry_tags, json_bytes, move_aside, replace_retrying, run_tags,
+    _plain_name, _unlink_quietly, _ZipStream, contained, entry_tags, is_visible, json_bytes, move_aside, read_removed,
+    removed_closure, replace_retrying, run_tags,
 )
 from .urls import file_stem
 
@@ -338,19 +340,101 @@ def wrong_examples(
     return out
 
 
+# ---- the suggested confidence (1.19.0) --------------------------------------------------------------
+
+MEASURE_MIN = 3  # at least this many marked Right, and as many marked Wrong, before any figure is shown
+
+
+def _judged(result: Any) -> tuple[bool, float] | None:
+    """(the model said yes?, its confidence) of one description's result; None for one without a usable number."""
+    if not isinstance(result, dict):
+        return None
+    conf = result.get("confidence")
+    if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not 0 <= conf <= 1:  # (NaN is refused here too)
+        return None
+    return bool(result.get("match")), float(conf)
+
+
+def _step_below(conf: float) -> float:
+    """The highest step of the page's confidence slider (0.01) that still keeps a picture with this confidence. Not just
+    floor(conf * 100) / 100: 0.57 * 100 is 56.99... in floating point."""
+    n = math.floor(conf * 100)
+    if (n + 1) / 100 <= conf:
+        n += 1
+    return (n if n / 100 <= conf else n - 1) / 100
+
+
+def measure_marks(
+    tag_id: str, labels: dict[str, dict[str, bool]], meta: dict[str, Any], matches: list[dict[str, Any]],
+    near_misses: list[dict[str, Any]], removed: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """How well a confidence separates the pictures marked Right from those marked Wrong, for one description:
+    {right, wrong, removed, ready, current, suggested}. right / wrong: how many are marked; removed: how many of them the
+    user removed from the search (they still count here: a mark says what the picture is, not whether it is wanted).
+    `current` is measured at the confidence the search used, `suggested` at the one with the best balance of the two
+    figures (F1); each is {threshold, kept_right, kept_wrong, precision, recall} or None.
+
+    A picture is kept at a confidence as the run keeps it: the model said yes, and at least that surely. A "no" is never
+    kept, so one marked Right counts against recall at every confidence. Pictures hidden behind a larger copy cannot be
+    marked on the page and are left out, as are marks whose picture is not in the search any more."""
+    marks = labels.get(tag_id, {})
+    found: dict[str, tuple[bool, float]] = {}  # by key: a picture counts once
+    gone = 0
+    for m in matches:
+        key = m.get("file")
+        if key in marks and key not in found and is_visible(m):
+            if (r := _judged(entry_tags(m, meta).get(tag_id))) is not None:
+                found[key] = r
+                gone += key in removed
+    for nm in near_misses:
+        if nm["key"] in marks and (r := _judged(nm["tags"].get(tag_id))) is not None:
+            found[nm["key"]] = r
+    right = sum(1 for k in found if marks[k])
+    wrong = len(found) - right
+    out: dict[str, Any] = {"right": right, "wrong": wrong, "removed": gone,
+                           "ready": right >= MEASURE_MIN and wrong >= MEASURE_MIN, "current": None, "suggested": None}
+    if not out["ready"]:
+        return out
+    yes = [(conf, marks[k]) for k, (match, conf) in found.items() if match]
+
+    def at(threshold: float) -> dict[str, Any]:
+        kept = [good for conf, good in yes if conf >= threshold]
+        kept_right = sum(kept)
+        return {"threshold": threshold, "kept_right": kept_right, "kept_wrong": len(kept) - kept_right,
+                "precision": kept_right / len(kept) if kept else None, "recall": kept_right / right}
+
+    def rank(m: dict[str, Any]) -> tuple[float, float, float]:
+        """Best F1 first, then fewer wrong ones among the kept, then the higher confidence."""
+        f1 = 2 * m["kept_right"] / (m["kept_right"] + m["kept_wrong"] + right)
+        return f1, m["precision"] or 0.0, m["threshold"]
+
+    tag = next((t for t in run_tags(meta) if t["id"] == tag_id), {})
+    for thr in (tag.get("threshold"), meta.get("threshold")):
+        if isinstance(thr, (int, float)) and not isinstance(thr, bool) and 0 <= thr <= 1:
+            out["current"] = at(thr)
+            break
+    if any(good for _, good in yes):  # else no confidence keeps a single right one: there is nothing to suggest
+        # Between two marked pictures the figures do not change, so the steps just below each one are all there is to try.
+        out["suggested"] = max((at(t) for t in {_step_below(conf) for conf, _ in yes}), key=rank)
+    return out
+
+
 # ---- re-check ---------------------------------------------------------------------------------------
 
 
 def recheck_items(folder: Path) -> list[dict[str, Any]]:
     """The pictures of a finished run, to be judged again: every match in matches.json (the ones hidden behind a
-    larger copy too) and every near-miss. [{path, url, page, name}]; `path` is where the file should be (it may be
-    missing: the run reports it), or None when the entry points outside where it may (the run reads nothing then). Raises OSError / ValueError when matches.json cannot be read."""
+    larger copy too) and every near-miss, without the matches the user removed and their smaller copies.
+    [{path, url, page, name}]; `path` is where the file should be (it may be missing: the run reports it), or None when
+    the entry points outside where it may (the run reads nothing then). Raises OSError / ValueError when matches.json
+    cannot be read, RemovedError when the list of removed pictures cannot."""
     doc = json.loads((folder / "matches.json").read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
         raise ValueError("matches.json is not an object")
     items: list[dict[str, Any]] = []
+    left_out = removed_closure(doc.get("matches") or [], read_removed(folder).usable())
     for e in doc.get("matches") or []:
-        if isinstance(e, dict) and _plain_name(e.get("file")):
+        if isinstance(e, dict) and _plain_name(e.get("file")) and e["file"] not in left_out:
             items.append({"path": contained(folder / e["file"], folder), "url": str(e.get("url") or ""),
                           "page": str(e.get("page") or ""), "name": e["file"]})
     near, _ = read_near_misses(folder)
