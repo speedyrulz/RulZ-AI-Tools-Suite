@@ -522,11 +522,14 @@ def second_refusal(path, s):
     return ""
 
 
+_SENTENCE_ENDED = re.compile(r"[.!?…][\"'”’)\]]*$")
+
+
 def join_replies(first, second):
     """Two cleaned replies as one line: ". " between them when the second starts with a capital, else ", " (tags),
     or just a space when the first already ends its sentence."""
-    first, second = " ".join(first.split()).rstrip(" ,"), " ".join(second.split())
-    if first.endswith((".", "!", "?")):
+    first, second = " ".join(first.split()).rstrip(" ,;:"), " ".join(second.split())
+    if _SENTENCE_ENDED.search(first):
         return f"{first} {second}"
     return f"{first}{'. ' if second[:1].isupper() else ', '}{second}"
 
@@ -869,8 +872,10 @@ class CaptionEngine(QObject):
         def reply(system, user, **fill):
             raw, finish, s_p = self._ask(ep, b64, path, system, user, s, session, **fill)
             text = clean_reply(raw, s_p)
-            if join and not text.strip(" ,"):  # nothing left of it once joined
+            if join and not text.strip(" ,;:"):  # nothing left of it once joined
                 raise RuntimeError("Model returned an empty caption")
+            if join and check.unusable(text):
+                raise RuntimeError(check.unusable(text))
             return text, finish == "length", s_p
 
         with _named("First"):
