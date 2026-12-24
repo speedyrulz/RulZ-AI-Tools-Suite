@@ -21,7 +21,7 @@ from urllib.parse import unquote
 from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import alerts, config, hub, space, transfers, unfinished, vast
+from .. import alerts, config, hub, safetensors_info, space, transfers, unfinished, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
@@ -30,6 +30,7 @@ from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_d
                      warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
+from .tensors import show_tensors
 from .vast_page import add_to_basket, send_dialog
 
 
@@ -667,7 +668,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     <q-td :props="props" auto-width>
                       <q-btn v-if="!props.row.is_dir && props.row.previewable" flat dense round size="sm" icon="visibility"
                              @click.stop="$parent.$emit('row_action', {action: 'preview', row: props.row})">
-                        <q-tooltip>Preview / edit</q-tooltip></q-btn>
+                        <q-tooltip>{{ props.row.name.toLowerCase().endsWith('.safetensors') ? 'Look inside'
+                                     : 'Preview / edit' }}</q-tooltip></q-btn>
                       <q-btn flat dense round size="sm" icon="drive_file_rename_outline"
                              @click.stop="$parent.$emit('row_action', {action: 'rename', row: props.row})">
                         <q-tooltip>Rename</q-tooltip></q-btn>
@@ -744,7 +746,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             'path': e.path, 'name': e.name, 'is_dir': e.is_dir, 'size': e.size, 'icon': file_icon(e.name, e.is_dir),
             'modified': fmt_date(modified), 'modified_ago': fmt_ago(modified),
             'uploaded': fmt_date(e.uploaded), 'uploaded_ago': fmt_ago(e.uploaded), 'storage': storage,
-            'virtual': virtual, 'previewable': is_text_file(e.name) or _suffix(e.name) in IMAGE_EXT,
+            'virtual': virtual,
+            'previewable': is_text_file(e.name) or _suffix(e.name) in IMAGE_EXT | {'.safetensors'},
         }
 
     early: dict = {}  # what was asked as soon as the page was made: name -> (what, when, task)
@@ -1784,6 +1787,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         suffix = _suffix(entry.name)
         image = suffix in IMAGE_EXT
         text = is_text_file(entry.name)
+        # Only headers are read, however large the file is. A large model's index (DeepSeek-V3: 9 MB) is too large
+        # for the text preview: it goes straight to the sum of its parts.
+        if suffix == '.safetensors' or (safetensors_info.is_index(entry.name) and (entry.size or 0) > PREVIEW_LIMIT):
+            async def download_weights() -> None:
+                await start_download([entry], False)
+            show_tensors(fs, entry.path, entry.size, release_with=release_with, download=download_weights)
+            return
         if not image and not text:
             with ui.dialog() as d, ui.card().classes('rulz-card gap-3'):
                 ui.label(entry.name).classes('text-lg font-semibold')
@@ -1825,6 +1835,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 edit_btn = ui.button('Edit', icon='edit').props('flat no-caps')
                 save_btn = ui.button('Save', icon='save').props('unelevated no-caps')
                 save_btn.set_visibility(False)
+                if safetensors_info.is_index(entry.name):
+                    whole_btn = ui.button(icon='functions', on_click=lambda: show_tensors(
+                        fs, entry.path, entry.size, release_with=release_with)).props('flat no-caps')
+                    whole_btn.props['aria-label'] = 'Whole model'
+                    with whole_btn:  # a narrow window has room for the icon only
+                        ui.label('Whole model').classes('gt-xs q-ml-sm')
+                        ui.tooltip('Add up all parts of this model')
                 ui.button(icon='download', on_click=lambda: start_download([entry], True)) \
                     .props('flat round').tooltip('Download through the browser')
                 ui.button(icon='close', on_click=dialog.close).props('flat round')

@@ -42,6 +42,13 @@ class FakeHub:
         self.auth: set[str | None] = set()  # the Authorization headers that came
         self.users: dict[str, str] = {}  # token -> user name; any other token is refused
         self.private: set[str] = set()  # repo ids
+        self.ranges: list[tuple[str, str | None]] = []  # (file, its Range header) of the file requests
+        self.ignore_range = ''  # 'all', or 'later' (only for ranges that do not start at 0): the whole file is sent
+        self.padding: dict[str, int] = {}  # file -> zero bytes behind its content, sent while the reader takes them
+        self.sent: dict[str, int] = {}  # a padded file -> the bytes that could be sent
+        self.cdn = ''  # file requests are redirected to this other server
+        self.status: dict[str, int] = {}  # file -> the error its requests get
+        self.encoding = ''  # the Content-Encoding the file answers claim
         self.hold: dict[str, threading.Event] = {}  # a file (half of it is sent) or 'preupload' / 'commit': waits here
         self.held = threading.Event()  # an answer waits now
         self.now = self.most = 0
@@ -151,10 +158,22 @@ class FakeHub:
                         fake.refused += over
                     if over:
                         return self.answer(b'', 429, {'RateLimit': '"resolvers";r=0;t=1'})
+                if parts[0] in ('datasets', 'spaces', 'buckets'):  # /buckets/u/b/resolve/<path>: no revision
+                    parts = parts[1:] if parts[0] != 'buckets' else [*parts[1:4], '', *parts[4:]]
                 repo, name = '/'.join(parts[0:2]), '/'.join(parts[4:])
+                asked = self.headers.get('Range')
+                with lock:
+                    fake.ranges.append((name, asked))
+                if fake.cdn:
+                    return self.answer(b'', 302, {'Location': fake.cdn + self.path})
+                if name in fake.status:
+                    code = fake.status[name]  # the Hub's 401 says that the repo is not there
+                    return self.answer(b'', code, {'X-Error-Code': 'RepoNotFound'} if code == 401 else None)
                 data = fake.files.get(repo, {}).get(name)
                 if data is None:
                     return self.answer(b'', 404, {'X-Error-Code': 'EntryNotFound'})
+                if name in fake.padding:
+                    return self.send_padded(name, data)
                 if name in fake.cut:
                     fake.cut.discard(name)
                     self.send_response(200)
@@ -173,8 +192,35 @@ class FakeHub:
                     self.wait_for(name)
                     self.wfile.write(data[len(data) // 2:])
                     return None
-                self.answer(b'other' if name in fake.wrong else data, headers={
-                    'ETag': f'"{blob_id(data)}"', 'X-Repo-Commit': COMMIT})
+                data = b'other' if name in fake.wrong else data
+                headers = {'ETag': f'"{blob_id(data)}"', 'X-Repo-Commit': COMMIT}
+                if fake.encoding:
+                    headers['Content-Encoding'] = fake.encoding
+                if asked and self.command == 'GET' and fake.ignore_range != 'all' and not (
+                        fake.ignore_range == 'later' and not asked.startswith('bytes=0-')):
+                    start, end = (int(x) for x in asked.removeprefix('bytes=').split('-'))
+                    if start >= len(data):
+                        return self.answer(b'', 416)
+                    end = min(end, len(data) - 1)
+                    headers['Content-Range'] = f'bytes {start}-{end}/{len(data)}'
+                    return self.answer(data[start:end + 1], 206, headers)
+                self.answer(data, headers=headers)
+
+            def send_padded(self, name: str, data: bytes) -> None:
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(data) + fake.padding[name]))
+                self.end_headers()
+                self.close_connection = True
+                fake.sent[name] = 0
+                try:
+                    self.wfile.write(data)
+                    left, zeros = fake.padding[name], bytes(65536)
+                    while left > 0:
+                        self.wfile.write(zeros[:left])
+                        fake.sent[name] += min(left, len(zeros))
+                        left -= len(zeros)
+                except OSError:  # the reader hung up
+                    pass
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True

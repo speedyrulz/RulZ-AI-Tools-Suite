@@ -194,6 +194,10 @@ commit (or a pull request); a bucket keeps no earlier version.
 - **Preview and edit** text files (README, JSON, YAML, Python...) with syntax highlighting, and preview images.
   Saving creates a commit (or PR). A previewed README stays in its place: it cannot cover or restyle the app, or show
   a form.
+- **Look inside a `.safetensors` file**: click it, or its eye button, to see its precision, the number of parameters,
+  its tensors and the training info saved in it (a LoRA's base model, learning rate, tags...). Only the start of the
+  file is read, not the weights. For a model split over several files, **Whole model** adds them all up and says when a
+  part is missing or could not be read.
 - **New folder**: create (nested) folders, then upload into them.
 - Repos: switch **branches**, create branches, see the **commit history** (the newest 200 commits).
 - Copy the `hf://` path of any folder for use with the `hf` CLI or Python.
@@ -467,6 +471,7 @@ rulz_hf_manager/
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
   unfinished.py      the list of unfinished transfers, for Retry after a restart
+  safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

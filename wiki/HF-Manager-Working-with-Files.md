@@ -154,6 +154,25 @@ size and a **Download** button.
 
 ![Previewing a README](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/hf-manager/screenshots/03-preview.png)
 
+## Look inside a safetensors file
+
+Click a `.safetensors` file, or its eye button, to see what is in it without downloading it.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.21.0, in repos and buckets. Only the start of the file is read (up to 25 MB, mostly far less).
+
+- **Precision:** how many parameters are stored as `BF16`, `F16`, `F32`..., and how much room they take.
+- **Training info:** what the trainer saved in the file, such as the base model, the learning rate or the tags of a LoRA.
+  **Show** opens a long value in full, the copy button copies it. Many files carry none.
+- **Tensors:** name, type, shape and size. The first 1,000 are listed; type in the search box to find others.
+- **Whole model:** for a model split over several files (`model-00001-of-00004.safetensors`), this adds up all parts. It is
+  also a button on the model's `.safetensors.index.json`. When a part is missing, cannot be read, or does not match the
+  index, the page says so and marks the totals.
+
+</details>
+
 ## Branches and history (repos)
 
 Switch branches with the **Branch** picker. The gear menu's **Create branch** starts one from the branch you're
