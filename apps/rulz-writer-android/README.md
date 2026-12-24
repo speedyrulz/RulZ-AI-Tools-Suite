@@ -80,6 +80,9 @@ choose a path or type an action, and use the map to return to earlier passages. 
   in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
   scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
   replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
+  Since 0.23.0 search looks through the story bible too, and works without the computer in the texts on this phone; it
+  names what it could not search. Replace changes scenes only. Replace and Undo need the computer, and stay off until it
+  has opened the project (also just after a reconnect).
 - **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
   keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
   a lost connection, pauses while the computer is busy (Resume), and Stop ends it. You get one summary at the end.
@@ -88,7 +91,9 @@ choose a path or type an action, and use the map to return to earlier passages. 
   them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
   redoing one later, or undoing a deletion, counts like typing. Counted on the phone only.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
-  project's trash on the computer; **Trash** restores them), edit a scene's beats.
+  project's trash on the computer; **Trash** restores them), edit a scene's beats. Since 0.23.0 it opens at the scene you
+  are writing, finds scenes by text or status (also offline), and **Move to chapter** puts a scene at the end of
+  another chapter; in a Guided story it warns you first.
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,
   show don't tell, your own way), with a note and one to four alternatives. Expand, Condense and Rewrite work on the
   passage you select. A job card shows the progress and the text as it is written, with **Stop**. A result shows the
@@ -114,7 +119,8 @@ choose a path or type an action, and use the map to return to earlier passages. 
   loaded on the computer only.
 - **OpenRouter models** (0.4.0; needs RulZ LLM Suite 0.36.0) ticked **Allow other apps** on the computer are marked
   **OpenRouter** with **Free** or **Paid**; your text goes to OpenRouter when you choose one.
-- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
+- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background
+  (writing jobs, and since 0.23.0 adventure passages started on this phone and Guided chapter plans and scenes),
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
   size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
 
@@ -136,7 +142,7 @@ you can open one, read every scene and entry, and write in them. The save badge 
 computer doesn't have yet.
 
 **What needs the computer.** New projects, Adventures, new scenes, chapters and entries, deleting, changing the
-outline, Write with AI, Guided, State, Check, Interview, Search, Earlier versions and choosing the model. Each says
+outline, Write with AI, Guided, State, Check, Interview, Replace, Earlier versions and choosing the model. Each says
 "This needs your computer" instead of failing.
 
 **How the text is sent.** What you write is kept on the phone within two seconds, and it is sent when the computer
@@ -233,6 +239,13 @@ npm run typecheck
 ```
 
 In a browser, saved computers go to `localStorage`, and a pairing link can be given as `?pair=<link>`.
+
+## While a job runs
+
+The phone stays awake while a job runs, so its end is not missed. If the connection drops, it stays awake for at most
+10 minutes after the first drop. Each job is told once. Guided jobs are followed only while their project is open: the
+result of one you left is shown when you open the project again. If the connection drops at the moment you start an
+adventure passage, that passage may not notify. The list of running jobs is not kept when Android ends the app.
 
 ## Later
 

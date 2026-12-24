@@ -266,6 +266,8 @@ export interface SearchStore {
   clearOutcomes: () => void
   /** The last replace of the open project on this computer. */
   record: ReplaceRecord | null
+  /** A replace of another project that was in this folder can still be undone there; a new one here ends that. */
+  otherRecord: boolean
   loadRecord: () => Promise<void>
   replace: () => Promise<void>
   /** Stops after the scene being changed now. */
@@ -592,7 +594,8 @@ export const useSearch = create<SearchStore>((set, get) => {
     const id = currentComputer()?.id
     // Only the record of the open project on this computer is shown.
     if (rec && (!s || s.folder !== rec.folder || id !== rec.computerId)) return
-    set({ record: rec && !otherProject(rec.projectId, s?.project?.id) ? copy(rec) : null })
+    const other = !!rec && otherProject(rec.projectId, s?.project?.id)
+    set({ record: rec && !other ? copy(rec) : null, otherRecord: other && !!undoOffer(rec) })
   }
   /** Keeps `usable` (what the screen shows Replace and Undo by) up to date. */
   const look = (): void => {
@@ -1088,7 +1091,7 @@ export const useSearch = create<SearchStore>((set, get) => {
     dropCache()
     searchSeq++
     previewSeq++
-    set({ result: null, preview: null, searching: false, previewing: false, error: '', record: null, ...(active ? {} : { outcomes: null }) })
+    set({ result: null, preview: null, searching: false, previewing: false, error: '', record: null, otherRecord: false, ...(active ? {} : { outcomes: null }) })
     void get().loadRecord()
   })
 
@@ -1110,6 +1113,7 @@ export const useSearch = create<SearchStore>((set, get) => {
     run: null,
     outcomes: null,
     record: null,
+    otherRecord: false,
 
     search: async () => {
       const project = useProject.getState().state

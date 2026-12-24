@@ -256,6 +256,7 @@ describe('after a reconnect', () => {
     h.answers['writing:job'] = () => writing('done')
     h.answers['adventure:jobs'] = () => [adv('done')]
     linkState('connected')
+    await s.useJobWatch.getState().catchUpProject()
     await tick()
     expect(titles().sort()).toEqual([expect.stringContaining('Continue is ready'), expect.stringContaining('New passage is ready')])
     emit('writing:job', writing('done'))
@@ -274,6 +275,7 @@ describe('after a reconnect', () => {
     h.answers['writing:job'] = () => null
     h.answers['adventure:jobs'] = () => []
     linkState('connected')
+    await s.useJobWatch.getState().catchUpProject()
     await tick()
     expect(titles().sort()).toEqual([expect.stringContaining('Continue ended'), expect.stringContaining('New passage ended')])
     expect(h.notified[0].body).toContain('Open the app to see')
@@ -382,6 +384,25 @@ describe('Guided jobs', () => {
     expect(s.watchBusy()).toBe(false)
   })
 
+  it('a chain whose next job is heard of before the end of the first notifies once', async () => {
+    const s = await start()
+    s.open()
+    background()
+    vi.useFakeTimers()
+    const first = { id: 'k1', kind: 'continuity', then: { kind: 'questions', sceneId: 's2' } }
+    const next = { id: 'q2', kind: 'questions', sceneId: 's2', startedAt: 2 }
+    emit('guided:sceneJob', scene('writing', first))
+    linkState('connecting')
+    linkState('connected')
+    emit('guided:sceneJob', scene('writing', next))
+    emit('guided:sceneJob', scene('done', first))
+    await vi.advanceTimersByTimeAsync(s.CHAIN_WAIT_MS * 3)
+    expect(h.notified).toHaveLength(0)
+    emit('guided:sceneJob', scene('done', next))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(titles()).toEqual(['Questions are ready · The Ferry'])
+  })
+
   it('continuity that runs inside another scene job says nothing of its own', async () => {
     const s = await start()
     s.open()
@@ -465,16 +486,29 @@ describe('the phone is let go', () => {
   })
 
   it('every drop and return of a flapping connection is told to the phone, which counts the ten minutes', async () => {
-    await start()
+    const s = await start()
+    s.open()
     emit('writing:job', writing('writing'))
-    h.answers['writing:job'] = () => writing('writing')
+    // As the computer does: a new connection holds no project, and is refused its jobs until it has opened it again.
+    let reopened = false
+    h.answers['writing:job'] = () => {
+      if (!reopened) throw new RemoteError('That job belongs to another phone.')
+      return writing('writing')
+    }
+    const { RemoteError } = await import('../src/lib/remote')
     h.busy.length = 0
     for (let i = 0; i < 3; i++) {
       linkState('connecting')
       linkState('connecting')
+      reopened = false
       linkState('connected')
       await tick()
+      expect(s.watchBusy()).toBe(true)
+      reopened = true
+      await s.useJobWatch.getState().catchUpProject()
+      await tick()
     }
+    expect(h.busy.every((b) => b.busy)).toBe(true)
     // (The same state may be told twice: the service is also told after it is started again.)
     const changes = h.busy.filter((b, i) => i === 0 || b.connected !== h.busy[i - 1].connected)
     expect(changes).toEqual([1, 2, 3].flatMap(() => [{ busy: true, connected: false }, { busy: true, connected: true }]))

@@ -312,6 +312,9 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
         {offer && preview.scenes.length > 0 && (
           <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}
+        {s.otherRecord && preview.scenes.length > 0 && (
+          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Another project was in this folder before. Once this replace has changed a scene, the last replace of that project can no longer be undone.</p>
+        )}
         {byChapter(preview.scenes).map((g) => (
           <ChapterGroup key={g.title} title={g.title}>
             {g.scenes.map((scene) => (
