@@ -21,9 +21,9 @@ is set, `writing` when the folder is a Writing export (a `pairs.jsonl` beside th
 does not make a folder a Writing export.
 
 `detect` (data.detect) is how far `auto` looks for a task id. "head": the first DETECT_ROWS rows only, the rule of every
-run made before the setting existed. "all": a file those rows make `chat` is searched to its end and is `re` when any
-row has a task id, so an RE export merged behind other chats keeps its ids. Its rows are still read as `chat` reads
-them, so nothing but the kind and the task ids changes.
+run made before the setting existed. "all": a file those rows make `chat` or `writing` is searched to its end and is `re`
+when any row has a task id, so an RE export merged behind other chats keeps its ids. Its rows are still read as `chat`
+reads them, so nothing but the kind and the task ids changes.
 
 Rows are never trusted: a line that is not JSON, a row without the format's keys or a tool call whose arguments are
 not a JSON object is refused with its reason and counted; nothing here raises for one bad row. A missing source or a
@@ -41,6 +41,7 @@ from pathlib import Path
 log = logging.getLogger("rulzllm")
 
 KINDS = ("re", "chat", "sharegpt", "alpaca", "writing", "text")
+SEARCHED = ("chat", "writing")  # formats whose rows may hide an RE export further down (data.detect: all)
 TEXT_SUFFIXES = (".txt", ".md")
 JSON_SUFFIXES = (".jsonl", ".json")
 DETECT_ROWS = 50  # rows looked at by `kind: auto`
@@ -101,7 +102,7 @@ class SourceRead:
     refused: Counter = field(default_factory=Counter)
     extra: dict = field(default_factory=dict)   # writing: pairs / manifest counts
     refused_rows: list[tuple[int | str, str]] = field(default_factory=list)  # (Row.index or TextDoc.name, reason)
-    first_task_row: int | None = None  # the row with the first task id, when the first DETECT_ROWS rows said `chat`
+    first_task_row: int | None = None  # the row with the first task id, when the first DETECT_ROWS rows had none
 
     def refuse(self, where: int | str, reason: str) -> None:
         self.refused[reason] += 1
@@ -152,9 +153,9 @@ def _resolve(path: str | Path, kind: str, detect: str) -> tuple[str, Path, int |
 
 def _detect(file: Path, detect: str) -> tuple[str, int | None]:
     """(the format of a JSONL / JSON file under a data.detect rule, the row of its first task id when the first rows
-    said `chat` and the search of the whole file made it `re`)."""
+    said SEARCHED and the search of the whole file made it `re`)."""
     kind = detect_rows(file)
-    row = first_task_row(file) if detect == "all" and kind == "chat" else None
+    row = first_task_row(file) if detect == "all" and kind in SEARCHED else None
     return ("re", row) if row is not None else (kind, None)
 
 
@@ -352,7 +353,7 @@ def read_source(path: str | Path, kind: str = "auto", detect: str = "head") -> S
     # `re` found by the search alone is a mixed file: each row by its own keys, as when it was taken for chat
     convert = any_chat_row if task_row is not None else {
         "sharegpt": sharegpt_row, "alpaca": alpaca_row, "chat": any_chat_row}.get(resolved, chat_row)
-    missed = src.detected and resolved == "chat"  # under "head" these rows' task ids are lost: the report says so
+    missed = src.detected and resolved in SEARCHED  # under "head" these rows' task ids are lost: the report says so
     for index, obj, err in iter_json_rows(file):
         src.read += 1
         if err:

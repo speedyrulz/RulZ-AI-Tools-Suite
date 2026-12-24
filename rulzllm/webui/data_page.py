@@ -110,8 +110,11 @@ def task_row_lines(report: dict | None) -> list[str]:
 
 
 def _data_part(raw: dict) -> tuple:
-    model = raw.get("model") or {}
-    return model.get("path"), model.get("revision"), raw.get("data")
+    """What a check depends on; not data.detect, which is no form field: a check from before it was written is not one
+    whose settings the user changed."""
+    model, data = raw.get("model") or {}, dict(raw.get("data") or {})
+    data.pop("detect", None)
+    return model.get("path"), model.get("revision"), data
 
 
 def data_settings_changed(form: dict, checked: dict) -> bool:

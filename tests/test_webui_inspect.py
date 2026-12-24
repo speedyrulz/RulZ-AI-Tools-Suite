@@ -298,6 +298,16 @@ def test_names_places_and_pieces():
     assert inspect_view.reason_text("bad_tool_call_arguments") == "Tool-call arguments are not a JSON object"
 
 
+def test_a_check_from_before_the_whole_file_search_is_not_marked_as_changed():
+    from rulzllm.webui import data_page, runconfig
+
+    form = runconfig.form_defaults("")
+    checked = runconfig.to_raw(form, ".")
+    assert checked["data"].pop("detect") == "all"
+    assert not data_page.data_settings_changed(form, checked)
+    assert data_page.data_settings_changed({**form, "max_tokens": 999}, checked)
+
+
 async def test_changed_data_settings_mark_the_samples_and_a_reload_brings_them_back(env, made):
     folder, _ = made
     use(env, folder)

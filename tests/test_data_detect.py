@@ -64,18 +64,33 @@ def test_a_task_id_after_the_first_rows(tmp_path, array):
         [(r.index, r.messages, r.content_hash) for r in new.rows]
 
 
-def test_only_chat_can_become_re(tmp_path):
+def test_only_chat_and_writing_can_become_re(tmp_path):
     from rulzllm.data import formats
 
     late = [{"messages": chat()["messages"], "meta": {"task": "t1"}}]
     share = [{"conversations": [{"from": "human", "value": "hi"}, {"from": "gpt", "value": "hello"}]}] * 55
     alpaca = [{"instruction": "Add.", "input": "", "output": "3"}] * 55
     writing = [{**chat(i), "meta": {"action": "continue"}} for i in range(55)]
-    for name, rows, want in (("s", share, "sharegpt"), ("a", alpaca, "alpaca"), ("w", writing, "writing"),
-                             ("r", late + [chat()], "re"), ("c", [chat(i) for i in range(70)], "chat")):
-        path = write_jsonl(tmp_path / f"{name}.jsonl", rows + (late if name in "saw" else []))
+    for name, rows, want in (("s", share, "sharegpt"), ("a", alpaca, "alpaca"),
+                             ("w", writing, "writing"), ("r", late + [chat()], "re"), ("c", [chat(i) for i in range(70)], "chat")):
+        path = write_jsonl(tmp_path / f"{name}.jsonl", rows + (late if name in "sa" else []))
         src = formats.read_source(path, "auto", "all")
         assert src.kind == want == formats.read_source(path).kind and src.first_task_row is None
+    path = write_jsonl(tmp_path / "merged.jsonl", writing + late)
+    old, new = formats.read_source(path), formats.read_source(path, "auto", "all")
+    assert (old.kind, new.kind) == ("writing", "re") and old.first_task_row == new.first_task_row == 56
+    assert new.rows[-1].task_id == "t1" and [r.messages for r in old.rows] == [r.messages for r in new.rows]
+
+
+def test_a_run_whose_config_misses_the_task_ids_is_warned(merged, tokenizer):
+    from rulzllm import config
+    from rulzllm.data import build_dataset
+
+    for data, warned in (({}, True), ({"detect": "all"}, False)):
+        cfg = config_of(merged, **data)
+        report = build_dataset(cfg.data, tokenizer, max_tokens=900).report
+        text = config.task_ids_warning(cfg, report["sources"])
+        assert bool(text) == warned and (not warned or "merged.jsonl (from row 61)" in text)
 
 
 def test_the_search_numbers_and_skips_lines_as_reading_does(tmp_path):
