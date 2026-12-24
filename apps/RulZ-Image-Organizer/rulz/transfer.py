@@ -12,6 +12,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -182,8 +183,15 @@ def _new_temp(dest: str, name: str) -> str:
 
 
 def _remove_quietly(path: str) -> None:
+    """Remove a file this job made. A copy of a read-only file is read-only too, and Windows doesn't delete those."""
     try:
         os.remove(path)
+    except PermissionError:
+        try:
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            os.remove(path)
+        except OSError:
+            pass
     except OSError:
         pass
 

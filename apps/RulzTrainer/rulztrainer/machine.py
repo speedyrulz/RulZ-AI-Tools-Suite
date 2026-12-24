@@ -283,8 +283,11 @@ class AutoStop:
             return None
         return max(0.0, self.grace - ((time.time() if now is None else now) - since))
 
-    def tick(self, running: bool, waiting: int, now: float | None = None) -> tuple[bool, str] | None:
-        """One look at the queue. Returns stop()'s (ok, message) at the moment it stops the instance, else None."""
+    def tick(self, running: bool, waiting: int, now: float | None = None,
+             testing: bool = False) -> tuple[bool, str] | None:
+        """One look at the queue. Returns stop()'s (ok, message) at the moment it stops the instance, else None.
+        testing: a LoRA test or a Score sample folders run is on. It holds the stop off, as a waiting run does, but
+        is no run of its own: a test alone never makes an armed instance stop."""
         if not self.armed:
             return None
         now = time.time() if now is None else now
@@ -293,7 +296,7 @@ class AutoStop:
                 self.state.update(seen_running=True, idle_since=None)
                 self._save()
             return None
-        if waiting or not self.state["seen_running"]:
+        if waiting or testing or not self.state["seen_running"]:
             if self.state["idle_since"] is not None:
                 self.state["idle_since"] = None
             return None

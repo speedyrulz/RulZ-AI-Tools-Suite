@@ -309,9 +309,14 @@ try:
     HTTP_TIMEOUTS: tuple[type[BaseException], ...] = (httpx2.TimeoutException, _httpx.TimeoutException)
     # The request never got an answer: refused, cut off, a proxy in the way (timeouts are among them).
     HTTP_TRANSPORT: tuple[type[BaseException], ...] = (httpx2.TransportError, _httpx.TransportError)
+    _HTTP_CONNECT: tuple[type[BaseException], ...] = (httpx2.ConnectError, _httpx.ConnectError)
+    _HTTP_NETWORK: tuple[type[BaseException], ...] = (httpx2.NetworkError, httpx2.RemoteProtocolError,
+                                                      _httpx.NetworkError, _httpx.RemoteProtocolError)
 except ImportError:
     HTTP_TIMEOUTS = (httpx2.TimeoutException,)
     HTTP_TRANSPORT = (httpx2.TransportError,)
+    _HTTP_CONNECT = (httpx2.ConnectError,)
+    _HTTP_NETWORK = (httpx2.NetworkError, httpx2.RemoteProtocolError)
 
 
 def is_gone(e: BaseException) -> bool:
@@ -377,8 +382,12 @@ def friendly_error(e: BaseException) -> str:
         return f'Hub error {status or ""}: {first}'.strip()
     if isinstance(e, HTTP_TIMEOUTS):  # its own text is only "timed out"
         return 'The Hugging Face Hub did not answer in time. Check your connection and try again.'
-    if isinstance(e, (ConnectionError, TimeoutError)):
-        return f'Network problem: {e}'
+    if isinstance(e, _HTTP_CONNECT):  # offline, no DNS, a proxy or a certificate: the detail says which
+        detail = str(e).strip()
+        return ('Could not reach the Hugging Face Hub. Check your connection and try again.'
+                + (f' ({detail[:200]})' if detail else ''))
+    if isinstance(e, (ConnectionError, TimeoutError, *_HTTP_NETWORK)):  # not ConnectionErrors, and often without text
+        return f'Network problem: {str(e).strip() or type(e).__name__}'
     text = str(e).strip() or type(e).__name__
     # Up to three lines: a failed transfer says "Stopped after 2/5 files." first and names the file on the next line.
     text = ' '.join([ln.strip() for ln in text.splitlines() if ln.strip()][:3])
@@ -893,6 +902,19 @@ def full_path(path: str | Path) -> str:
 _SYSTEM_DIRS = {'system volume information', '$recycle.bin', 'lost+found'}
 
 
+def _left_out_of_sync(rel: str, include: list[str] | None, exclude: list[str] | None) -> bool:
+    """Whether a bucket sync's patterns leave out everything in the folder ``rel``, whatever is in it (matched like
+    huggingface_hub does: ``*`` matches "/" too, and "logs/" means "logs/*"). False when that is not certain."""
+    folder = f'{rel}/'
+
+    def patterns(given: list[str] | None) -> list[str]:
+        return [f'{p}*' if p.endswith('/') else p for p in (g.replace('\\', '/') for g in given or [])]
+    if any(p.endswith('*') and fnmatch.fnmatchcase(folder, p) for p in patterns(exclude)):
+        return True
+    starts = [re.split(r'[*?[]', p, maxsplit=1)[0] for p in patterns(include)]
+    return bool(starts) and not any(folder.startswith(s) or s.startswith(folder) for s in starts)
+
+
 def _unreadable_folder(e: OSError) -> None:
     """For os.walk(onerror=...), which otherwise leaves out a folder it cannot list without a word: a Mirror push then
     deleted its files from the repo as "gone", and an upload reported success without them."""
@@ -1163,14 +1185,16 @@ def staged_card_helpers(files: list[Path]) -> set[Path]:
     return cards | {f for f in files if f.name.lower() == 'civitai.txt'}
 
 
-def card_helper_patterns(folder: Path, skip_ignored: bool = True) -> list[str]:
+def card_helper_patterns(folder: Path, skip_ignored: bool = True,
+                         onerror: Callable[[OSError], None] | None = None) -> list[str]:
     """The helper files under ``folder`` as exact, glob-escaped relative paths, for ignore / exclude patterns.
-    ``skip_ignored``: do not look into the folders a folder push leaves out anyway (.git, .cache/huggingface)."""
+    ``skip_ignored``: do not look into the folders a folder push leaves out anyway (.git, .cache/huggingface).
+    ``onerror``: for a caller that has no checked walk of its own, what to do about a folder that cannot be read."""
     folder = Path(full_path(folder))
     if not folder.is_dir():
         return []
     candidates: list[Path] = []
-    for root, dirs, files in os.walk(folder):
+    for root, dirs, files in os.walk(folder, onerror=onerror):
         if skip_ignored:
             dirs[:] = [d for d in dirs if d != '.git'
                        and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
@@ -1538,6 +1562,8 @@ class RemoteFS:
         dest_folder = dest_folder.strip('/')
         if dest_kind == 'bucket' and self.kind == 'bucket':
             files = self.expand(entries)
+            if not files:
+                raise ValueError(NOTHING_TO_COPY)
             missing = [f.path for f in files if not f.xet_hash]
             if missing:  # same refusal as BucketFS._server_copy
                 raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
@@ -1579,11 +1605,13 @@ class RemoteFS:
                         raise
         elif self.kind == 'bucket':
             # The Hub cannot copy bucket -> repo server-side: download to a temp folder then commit.
+            files = self.expand(entries)
+            if not files:
+                raise ValueError(NOTHING_TO_COPY)
             with contextlib.nullcontext(tmp) if tmp else \
                     tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
                 if job:
                     job.set(message='Downloading from bucket...')
-                files = self.expand(entries)
                 refuse_same_names([f.path for f in files])
                 # Paths, not the BucketFile from the listing: huggingface_hub 2.5 applies
                 # raise_on_missing_files only to string paths, and a saved object is downloaded by its old hash.
@@ -1654,7 +1682,8 @@ class RemoteFS:
             with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=1) as zf:
                 for f in root.rglob('*'):
                     rel = f.relative_to(root).as_posix()
-                    if f.is_file() and not rel.startswith('.cache/huggingface/'):  # the download's notes
+                    # .cache/huggingface: a repo download's notes. A bucket download writes none: there it is the user's.
+                    if f.is_file() and (self.kind == 'bucket' or not rel.startswith('.cache/huggingface/')):
                         arc = rel[len(base) + 1:] if base and rel.startswith(base + '/') else rel
                         zf.write(f, arc, compress_type=zip_method(f))
             shutil.rmtree(root, ignore_errors=True)  # only the zip is served: the files would double the space it takes
@@ -1664,6 +1693,26 @@ class RemoteFS:
             # records: the app only cleans the folders of downloads that came back.
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+
+
+NOTHING_TO_COPY = 'Nothing to copy: the selection holds no files. Refresh the list and try again.'
+
+
+def copy_to_conflicts(fs: RemoteFS, entries: list[Entry], dest_kind: str, dest_id: str, dest_folder: str,
+                      dest_revision: str | None = None) -> list[str]:
+    """The files ``fs.copy_to`` would overwrite at the destination. Empty also when the destination does not exist: the
+    copy itself says that. Raises when the Hub could not be asked."""
+    entries = [e for e in entries if e.raw is not None or not e.is_dir]  # a "New folder" is not on the Hub yet
+    files = fs.expand(entries) if entries else []
+    paths = [join(dest_folder.strip('/'), rel) for f, rel in zip(files, _rel_to_selection(files, entries))
+             # git's own metadata never goes from a repo to a bucket (see copy_to)
+             if not (dest_kind == 'bucket' and fs.kind != 'bucket' and f.name == '.gitattributes')]
+    if not paths:
+        return []
+    try:
+        return sorted(open_fs(dest_kind, dest_id, None if dest_kind == 'bucket' else dest_revision).existing(paths))
+    except (hf_errors.RepositoryNotFoundError, hf_errors.BucketNotFoundError, hf_errors.RevisionNotFoundError):
+        return []
 
 
 # Already compressed, or model weights that deflate barely shrinks: stored as they are. Deflating a 10 GB checkpoint
@@ -2398,8 +2447,16 @@ class BucketFS(RemoteFS):
         local_dir = full_path(local_dir)
         exclude = [*(exclude or []), PART_FILES]
         if direction == 'up':
-            # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files
-            exclude += card_helper_patterns(Path(local_dir), skip_ignored=False)
+            # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files. It leaves
+            # out a folder it cannot read without a word, and with delete planned to delete that folder's files from
+            # the bucket, which has no history: so this walk stops there, as a push does.
+            # A folder that the patterns leave out anyway is neither uploaded nor deleted: that one may be unreadable.
+            def unreadable(e: OSError) -> None:
+                rel = os.path.relpath(str(e.filename or local_dir), local_dir).replace(os.sep, '/')
+                if rel == '.' or not _left_out_of_sync(rel, include, exclude):
+                    _unreadable_folder(e)
+            helpers = card_helper_patterns(Path(local_dir), skip_ignored=False, onerror=unreadable)
+            exclude += helpers
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
         plan = self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
@@ -2407,6 +2464,12 @@ class BucketFS(RemoteFS):
         if direction == 'down':
             # What stays or is deleted here counts too: a download would write over the one, and go with the other.
             refuse_same_names([op.path for op in plan.operations])
+        if direction == 'down' and _on_windows():  # the plan, not the bucket's list: an excluded name does no harm
+            paths = [op.path for op in getattr(plan, 'operations', None) or [] if op.action == 'download']
+            bad = [(p, problem) for p in paths if (problem := windows_name_problem(p))]
+            if bad:
+                raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(paths)} have names Windows cannot '
+                                 f'store. First: "{bad[0][0]}": {bad[0][1]}. Exclude them to sync the rest.')
         return plan
 
 

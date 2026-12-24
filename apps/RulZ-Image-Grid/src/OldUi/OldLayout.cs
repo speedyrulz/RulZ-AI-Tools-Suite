@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -16,6 +17,7 @@ namespace RulZImageGrid
         readonly Image hintLogo = new Image { Height = 40, Opacity = 0.9, Margin = new Thickness(0, 0, 0, 18), HorizontalAlignment = HorizontalAlignment.Center };
         readonly TextBlock infoText = Ui.Dim(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
         CheckBox lightCheck;
+        Button gridButton;
         FrameworkElement emptyHint;
 
         public OldLayout(MainWindow w) : base(w) { }
@@ -32,18 +34,24 @@ namespace RulZImageGrid
             logoImage.Source = Theme.LoadLogo(Theme.Current);
             RenderOptions.SetBitmapScalingMode(logoImage, BitmapScalingMode.HighQuality);
             left.Children.Add(logoImage);
-            left.Children.Add(Ui.Dim(new TextBlock
+            var appName = Ui.Dim(new TextBlock
             {
                 Text = "I M A G E   G R I D",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
-            }));
+            });
+            left.Children.Add(appName);
             left.Children.Add(Ui.Divider());
             left.Children.Add(Ui.Button("Add Images…", (s, e) => W.BrowseForImages(), true));
             left.Children.Add(Ui.Button("Remove", (s, e) => W.RemoveSelected()));
             left.Children.Add(Ui.Button("Sort A–Z", (s, e) => W.SortByName()));
             left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
+            gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
+            gridButton.MinWidth = 0;
+            gridButton.ToolTip = "Undo and redo";
+            AutomationProperties.SetName(gridButton, "Grid");
+            left.Children.Add(gridButton);
             left.Children.Add(Ui.Divider());
             left.Children.Add(Ui.Button("Export Image…", (s, e) => W.ShowExport(), true));
             toolbar.Children.Add(left);
@@ -53,8 +61,11 @@ namespace RulZImageGrid
             right.Children.Add(W.zoomSlider);
             right.Children.Add(new Border { Width = 8 });
             right.Children.Add(W.zoomText);
-            right.Children.Add(Ui.Button("Fit", (s, e) => W.FitNow()));
-            right.Children.Add(Ui.Button("100%", (s, e) => W.ZoomActualSize()));
+            var fit = Ui.Button("Fit", (s, e) => W.FitNow());
+            var actual = Ui.Button("100%", (s, e) => W.ZoomActualSize());
+            fit.MinWidth = actual.MinWidth = 48; // as wide as their words: the toolbar is full at the window's default width
+            right.Children.Add(fit);
+            right.Children.Add(actual);
             right.Children.Add(Ui.Divider());
             lightCheck = MainWindow.Check("Light mode", Theme.IsLight, W.SetLightMode);
             lightCheck.ToolTip = "Switch between the dark and light look";
@@ -63,6 +74,17 @@ namespace RulZImageGrid
             toolbar.Children.Add(right);
             var toolbarBar = Ui.Res(new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = toolbar }, Border.BackgroundProperty, "Panel");
             toolbarBar.SetResourceReference(Border.BorderBrushProperty, "Border");
+            // Where the buttons still don't all fit, the app's name makes room: the title bar says it too.
+            double nameWidth = 0;
+            toolbarBar.SizeChanged += (s, e) =>
+            {
+                if (appName.Visibility == Visibility.Visible) nameWidth = appName.DesiredSize.Width;
+                double rest = 0;
+                foreach (UIElement c in left.Children) if (c != appName) rest += c.DesiredSize.Width;
+                foreach (UIElement c in right.Children) rest += c.DesiredSize.Width;
+                double room = toolbarBar.ActualWidth - toolbar.Margin.Left - toolbar.Margin.Right;
+                appName.Visibility = rest + nameWidth <= room ? Visibility.Visible : Visibility.Collapsed;
+            };
             DockPanel.SetDock(toolbarBar, Dock.Top);
             root.Children.Add(toolbarBar);
 
@@ -141,6 +163,9 @@ namespace RulZImageGrid
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
             p.Children.Add(Ui.Row("File name size (px)", W.captionFontBox));
+            p.Children.Add(Ui.Row("Lines of text", W.captionLinesBox));
+            AutomationProperties.SetName(W.captionLinesBox.Box, "Lines of text");
+            W.captionLinesBox.ToolTip = "Longer text wraps onto up to this many lines, then ends in \"…\".";
 
             p.Children.Add(Ui.Section("Row & column labels"));
             p.Children.Add(W.colLabelsCheck);
@@ -153,7 +178,7 @@ namespace RulZImageGrid
             p.Children.Add(W.rowLabelsBox);
             p.Children.Add(Ui.Dim(new TextBlock
             {
-                Text = "Tip: double-click a label on the grid to edit it. Labels left empty take no space in the saved image.",
+                Text = "Tip: double-click a label or a file name on the grid to edit it. Labels left empty take no space in the saved image.",
                 FontSize = 12,
                 Margin = new Thickness(0, 4, 0, 0),
                 TextWrapping = TextWrapping.Wrap,
