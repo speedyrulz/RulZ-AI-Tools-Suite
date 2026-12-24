@@ -35,6 +35,7 @@ A shorter version of this list is shown under **Settings → Keyboard shortcuts*
 | **Enter** | Send the message; while a reply is being written, stop it and send your note now |
 | **Ctrl+Enter** | While a reply is being written, send your note after the reply finishes |
 | **Shift+Enter** | New line in the message box |
+| **Ctrl+F** | Find in the open chat; **Enter** and **Shift+Enter** go to the next and previous match, **Esc** closes the bar (0.99.0+) |
 | **↑ / ↓**, **Enter** or **Tab** | In the list of saved prompts that `/` opens: move through the prompts; Enter or Tab uses the selected one (0.72.0+) |
 | **Ctrl+Shift+Space** | Start or stop dictation in the chat box or Writing's scene editor (0.81.0+) |
 | **Ctrl+Enter** | In a [Compare](LLM-Suite-Chat#compare-two-models-side-by-side) session: send the prompt to both candidates (0.67.0+) |
@@ -65,4 +66,4 @@ A shorter version of this list is shown under **Settings → Keyboard shortcuts*
 - **Chat:** the reply in the chat on screen. It also cancels a running tool call and skips pending ones.
 - **Writing (0.70.0+):** the running Writing action, also from the scene editor.
 - **Adventure (0.70.0+):** the passage being written.
-- **First in line:** an open dialog or menu, or a field you are editing, takes Esc first. In the tool approval question, Esc denies that call.
+- **First in line:** an open dialog or menu, or a field you are editing, takes Esc first, and so does the chat's find bar (0.99.0+). In the tool approval question, Esc denies that call.
