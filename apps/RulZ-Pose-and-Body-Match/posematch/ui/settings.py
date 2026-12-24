@@ -27,7 +27,7 @@ PAGE_SIZE_DEFAULT = 90
 _OMIT_WHEN = {
     "ui": "old", "page_size": PAGE_SIZE_DEFAULT, "facing_wanted": None, "ignore_parts": [],
     "show_facings": [], "legs_in_frame": False, "arms_in_frame": False, "min_limbs": 0,
-    "check_new_files": True,
+    "check_new_files": True, "check_everyone": False,
 }
 
 
@@ -54,6 +54,7 @@ class Settings:
     arms_in_frame: bool = False
     min_limbs: int = 0
     check_new_files: bool = True  # count new and changed images of the chosen library
+    check_everyone: bool = False  # rank a picture by the best matching person in it, not the main one
     # Fields of a newer app, kept as they were read. Not a setting.
     extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -153,6 +154,7 @@ _CHECKS = {
     "arms_in_frame": _bool,
     "min_limbs": _int_in(0, 10),
     "check_new_files": _bool,
+    "check_everyone": _bool,
 }
 
 _KNOWN = tuple(f.name for f in fields(Settings) if f.name != "extra")
