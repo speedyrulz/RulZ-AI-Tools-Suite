@@ -133,20 +133,12 @@ def test_without_a_trigger_function_the_box_is_off(tmp_path):
 
 
 def test_the_repeats_box_fits_its_row(tmp_path):
-    from PySide6.QtWidgets import QApplication
-    app, before = QApplication.instance(), QApplication.instance().styleSheet()
-    app.setStyleSheet("QSpinBox { min-height: 44px; }")
-    try:
-        img = tmp_path / "a" / "x.png"
-        img.parent.mkdir()
-        img.write_bytes(b"x")
-        d = _dialog(tmp_path, [(str(img), "a cat", False)])
-        d.show()
-        QApplication.processEvents()
-        assert d.table.rowHeight(0) >= d.rows[0][1].height() >= 44
-        d.close()
-    finally:
-        app.setStyleSheet(before)
+    d = _dialog(tmp_path, [(_img(tmp_path / "a", "x.png"), "a cat", False)])
+    d.setStyleSheet("QSpinBox { min-height: 44px; }")  # as the new look has it
+    d.show()
+    QApplication.processEvents()
+    assert d.table.rowHeight(0) >= d.rows[0][1].height() >= 44
+    d.close()
 
 
 def test_a_trigger_changed_behind_the_window_is_shown_before_exporting(tmp_path):
