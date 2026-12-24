@@ -255,8 +255,8 @@ def test_a_bucket_download_that_is_cut_off_leaves_no_unfinished_file(monkeypatch
     entries = [hub.Entry('a.bin', False, size=4, raw=True), hub.Entry('slow.bin', False, size=2 * 1024 ** 3, raw=True)]
     r = Running(transfers.make('download', 'bucket', 'u/b', None, entries=entries, target=folder))
     part = drive / f'real.bin.rulz-{r.job.mark}.part'  # the job's own mark, and beside the real file
-    until(part.exists)
-    assert r.job.files_done == 1 and r.job.unfinished == [str(part)] and part.match(hub.PART_FILES)
+    until(lambda: part.exists() and r.job.files_done == 1)  # the child's word for it comes a moment later
+    assert r.job.unfinished == [str(part)] and part.match(hub.PART_FILES)
     if killed:
         os.kill(r.pid(), signal.SIGKILL)
         assert 'ended unexpectedly' in str(r.end().error)
