@@ -1,6 +1,8 @@
 # Per-person likeness checks for LoRA Isolation (plan)
 
-Status: plan, not built. 2026-12-02. Reviewed by the Fable advisor (principal engineer); its seven fixes are folded in.
+Status: built since (`rulztrainer/personlikeness.py`, the setting `likeness_per_person`,
+`tests/test_person_likeness.py`). The rest of this file is the plan as written on 2026-12-02. Reviewed by
+the Fable advisor (principal engineer); its seven fixes are folded in.
 
 ## Goal
 
@@ -54,35 +56,40 @@ with no face reference and no body reference, is a start error that names the pe
 
 `DatasetSpec` gets two optional fields, `probe_face_prompt` and `probe_body_prompt` (empty = derived). Datasets of one
 person must not set different ones (start error). Derived: the run's probe prompt is first fused with the rules of the
-person it names (as today, `iso.fuse`), then that person's fused word is swapped for this person's fused word. Working
-on the fused form keeps the class right ("gweltman" -> "fyxowoman", never "a man" left in a woman's prompt). If the
-run's prompt names no person and this person has no own prompt, start error.
+person it names (as today, `iso.fuse`), then that person's fused word is swapped for this person's fused word.
+
+Working on the fused form keeps the class right ("gweltman" -> "fyxowoman", never "a man" left in a woman's prompt).
+If the run's prompt names no person and this person has no own prompt, start error.
 
 ## How the scores are kept (the core)
 
 - **Scorers**: one model per scorer kind, as today. Each person gets a shallow copy of the face scorer and of the body
   scorer with `set_references(that person's refs)`, so the InsightFace / AdaFace / DINOv2 / SAM models load once.
-  Checks for the builder: each body scorer class's `set_references` must rebind its reference attributes, never
-  mutate a container shared with the original; the buffalo_l face scorer is also the dataset face detector (identity
-  comparison at `trainer.py:1920`), and nothing may free its model while the copies use it; `_controller_ceilings`
-  and `_setup_gold` run per person. In per-person mode the base `self.face_scorer.score()` / body `score()` must fail
-  loudly, so a call site that was not converted cannot silently score against the mixed pool.
+  - Checks for the builder: each body scorer class's `set_references` must rebind its reference attributes, never
+    mutate a container shared with the original; the buffalo_l face scorer is also the dataset face detector (identity
+    comparison at `trainer.py:1920`), and nothing may free its model while the copies use it; `_controller_ceilings`
+    and `_setup_gold` run per person.
+  - In per-person mode the base `self.face_scorer.score()` / body `score()` must fail loudly, so a call site that was
+    not converted cannot silently score against the mixed pool.
 - **One `LikenessController` per person**, built from that person's config view (`dataclasses.replace` of the run
-  config; `__post_init__` does not validate) with that person's probe prompts, `probe_subject` and `probe_checks`,
-  and the run-wide actions turned off: `likeness_patience 0`, `resolution_step_up False`, `likeness_lr_control False`,
-  `likeness_curriculum False`, `id_loss_weight 0`. Each keeps its own floors, ceilings, EMAs, gold, framing baseline
-  and prompt-check baseline. Its `save_best` / `save_best_face` / `save_best_body` actions save that person's
-  checkpoints; every other action it returns is ignored.
+  config; `__post_init__` does not validate) with that person's probe prompts, `probe_subject` and `probe_checks`, and
+  the run-wide actions turned off: `likeness_patience 0`, `resolution_step_up False`, `likeness_lr_control False`,
+  `likeness_curriculum False`, `id_loss_weight 0`.
+  - Each keeps its own floors, ceilings, EMAs, gold, framing baseline and prompt-check baseline. Its `save_best` /
+    `save_best_face` / `save_best_body` actions save that person's checkpoints; every other action it returns is
+    ignored.
 - **One aggregate `LikenessController`** that makes the run's decisions, built from a config view with
   `likeness_normalize False`, `probe_ema 0`, `likeness_framing False`, `likeness_track_best_face False`,
   `likeness_track_best_body False` (its face and body bests would jump whenever the weakest person changes; the
-  per-person files cover them). After every probe round it is fed the **weakest person's** (lowest per-person
-  `combined_ema`) already-smoothed, already-normalized ArcFace face and body, and that person's gold as `seeds["gold"]`
-  when it has gold. Its `combined_ema` therefore equals the weakest person's combined score, and the existing code runs
-  best, patience, lr control (on ArcFace, as today), curriculum (the weakest person's gap), step-up and Keel lookahead
-  on it. `likeness_best_min_kept`: the aggregate update is told to hold a new best when any person's prompt check is
-  under the limit (a small optional `hold` argument on `update`). On step-up every person controller enters the same
-  stage.
+  per-person files cover them).
+  - After every probe round it is fed the **weakest person's** (lowest per-person `combined_ema`) already-smoothed,
+    already-normalized ArcFace face and body, and that person's gold as `seeds["gold"]` when it has gold.
+  - Its `combined_ema` therefore equals the weakest person's combined score, and the existing code runs best,
+    patience, lr control (on ArcFace, as today), curriculum (the weakest person's gap), step-up and Keel lookahead on
+    it.
+  - `likeness_best_min_kept`: the aggregate update is told to hold a new best when any person's prompt check is under
+    the limit (a small optional `hold` argument on `update`). On step-up every person controller enters the same
+    stage.
 - The trainer's `self.controller` stays the aggregate, so every existing reader of it (actions, status, Fleet ranking,
   Keel lookahead) keeps working; person controllers live in `self.person_likeness = {person: ...}` and are saved in the
   training state next to the aggregate's.
@@ -98,11 +105,14 @@ Cost: probe time grows with the number of people (two people: about twice the pr
 
 ## Records and status (backward compatible)
 
-`likeness.jsonl` keeps **one row per probe**. Its flat fields are the weakest person's measured fields (raw and
-normalized scores, per-seed lists, `scale`) with the run's decision fields (best, best_step, since_improve,
-combined_ema, lr_factor, face_bias, stage) from the aggregate controller, so readers that branch on `scale` or the
-seed lists (`history.py:202`, `runstats.py:127`, `likeness_export.py:78`, `runreport.py:371`, `webui.py:1790`) still
-see a normal normalized row. Added: `people: {person: <that person's full record>}`, `weakest: <person>` and
+`likeness.jsonl` keeps **one row per probe**.
+
+Its flat fields are the weakest person's measured fields (raw and normalized scores, per-seed lists, `scale`) with the
+run's decision fields (best, best_step, since_improve, combined_ema, lr_factor, face_bias, stage) from the aggregate
+controller, so readers that branch on `scale` or the seed lists (`history.py:202`, `runstats.py:127`,
+`likeness_export.py:78`, `runreport.py:371`, `webui.py:1790`) still see a normal normalized row.
+
+Added: `people: {person: <that person's full record>}`, `weakest: <person>` and
 `bleed: {"A>B": {"raw": pct, "step0": pct}}`. Rows without `people` are old single-person rows. `status["likeness"]`
 gets a `people` map in the same way. Every reader Codex listed (run report, history, web UI, Fleet, runstats, export,
 `loratest` scale pick, `rulz_agent`) is checked against a two-person row in tests.

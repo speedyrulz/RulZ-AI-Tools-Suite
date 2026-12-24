@@ -301,6 +301,12 @@ QLabel#lookHeading {{ font-family: "{display_family()}"; font-size: 20px; font-w
 """
 
 
+def show_own_tooltips(menu):
+    """Tooltips for the entries of a menu that have one. (Qt gives every other entry its own label as the
+    tooltip, which would pop up over the menu and say nothing new.)"""
+    menu.hovered.connect(lambda a: menu.setToolTipsVisible(a.toolTip() != a.text().replace("&", "").rstrip(".…")))
+
+
 def apply_mode(app, m: str):
     """Switch the running app to theme m: palette, stylesheet, and a repaint of every window."""
     set_mode(m)

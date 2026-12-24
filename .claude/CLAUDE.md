@@ -17,6 +17,16 @@ approval and the exact steps (`approval.default: "auto"`):
    own line endings (`wiki/** -text`), stage pages by name only, no `git add -A` / `commit -a`. Never edit the wiki on
    github.com: the next sync of that page overwrites it.
 
+**A version-only renumber does not need the full checks again.** CI skips an app's tests when the same code, its
+version number aside, already passed them (`.github/scripts/tested_before.py`; skipped checks count as green). So:
+
+- If checks are running and only the version number has to change, let them finish, then push the renumber: a push to
+  a pull request cancels its running checks, and an app whose checks did not finish leaves nothing to reuse.
+- Renumber last, just before merging.
+- Merging `main` in when it changed the same app's code is a real change and is tested again.
+- A pass is remembered for 7 days. An app whose tests name its current version is always tested again.
+- To force the tests, re-run all jobs ("Re-run failed jobs" keeps the skips).
+
 ## Cloud sessions
 
 A cloud session's GitHub access may only allow pushing its own branch. That is enough now: tags and the wiki are

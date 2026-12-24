@@ -23,7 +23,8 @@ export function WbenchView({ onBack }: { onBack: () => void }) {
   if (open?.ok) {
     return (
       <div className="h-full overflow-y-auto">
-        <RunView run={open.run} />
+        {/* Keyed: a clicked notification can switch the run under an open Judge dialog. */}
+        <RunView key={open.run.id} run={open.run} />
       </div>
     )
   }

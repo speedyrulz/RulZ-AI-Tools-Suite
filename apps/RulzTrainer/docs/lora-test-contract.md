@@ -7,7 +7,8 @@ How a LoRA test is described, run, saved and reached from another computer. `rul
 ## 1. Words
 
 - **test**: one comparison, kept in `output/_tests/<test_id>/`. `test_id` = `t` + UTC `YYYYMMDD-HHMMSS` + `-` + 4
-  lowercase hex characters (e.g. `t20261122-153012-a3f9`). Only `[a-z0-9-]`; anything else is refused.
+  lowercase hex characters (e.g. `t20261122-153012-a3f9`). Only `[a-z0-9-]`, at most 64
+  characters, the first a letter or a digit; anything else is refused.
 - **contestant**: one LoRA file from one run (or a soup made in this test). Each has an `id` (`c1`, `c2`, ...; a soup
   `s1`, `s2`, ...), a `label` shown in the grid, and the run's config.
 - **cell**: one picture: (prompt index, seed, contestant id, strength).
@@ -47,6 +48,8 @@ keys as below; unknown keys are kept and ignored.
 - `lora` and `config` paths: relative to the install folder (the folder holding `webui.py`), or absolute. A relative
   path must not climb out of it (`..`).
 - `run_id`: the Previous Runs record it came from, or `null`.
+- `contestants[].scale_dir` (optional): the run folder whose `likeness.jsonl` is the scale, when the config file is not
+  in it (a race configuration's settings, written beside the tests). Left out: the config's own folder.
 - `soups[].weights`: `null` = equal weights; else one number per `of` entry. A soup's `of` names only file contestants
   (no soup of soups) of the same base model.
 - `prompt_kinds[i]`: `"face"`, `"body"` or `"both"`: which likeness score the picture gets (as `score_folders.py`'s
@@ -68,22 +71,31 @@ keys as below; unknown keys are kept and ignored.
   `rulz_remote.py test-start` refuse it for an instance, where the files would not be found.
 
 **Refusals before any GPU work** (the run writes `status.json` with `state: "refused"` and a `reason`, exit status 1):
-a missing LoRA or config file (named); contestants whose configs differ in base model (`model_type` / `arch`,
-`model_source` / model path, `sample_model_path`, quant, `network_type`); a soup of different base models; empty
-`prompts`, `seeds` or `strengths`; a strength outside 0..2; more than 2000 cells; a bad `test_id`.
+
+- a missing LoRA or config file (named);
+- contestants whose configs differ in base model (`model_arch`, `model_source`, `model_path`, `transformer_file`,
+  `transformer_quant`, `model_file_quant`, `sample_model_path`, `sample_model_quant`, `network_type`, `dora`; a
+  DeLoRA, PSOFT or HRA run's file counts as a plain LoRA);
+- contestants with different `merge_loras`, or a merged LoRA whose file is not on this machine;
+- a soup of different base models;
+- empty `prompts`, `seeds` or `strengths`;
+- a strength outside 0..2;
+- more than 2000 cells;
+- a bad `test_id`.
 
 ## 3. Running: `python -m rulztrainer.loratest run <test_dir>`
 
 - Runs from the install folder. One process per test; it owns the GPUs in `devices` until it ends.
 - Order: refusals → cook soups (`soup.make_soup`, saved as `<test_dir>/soups/<id>.safetensors`) → cache the prompts'
-  text embeds (`prepare_prompts`: the Renderer has no text encoder and reads each prompt and the negative from the text
-  cache; missing ones are encoded with the first contestant's config, then the encoder is unloaded) → load the
+  text embeds (`prepare_prompts`: the Renderer has no text encoder and reads each prompt and the negative from the
+  text cache; missing ones are encoded with the first contestant's config, then the encoder is unloaded) → load the
   Renderer (`renderhelper.load_renderer` with the first contestant's config) → for each contestant: put its file in
-  the Renderer's slots (plain LoRA / LoKr files and soups as a state built from the file, which `mirror_lora` copies in
-  and resizes where the rank differs; OFT / DoRA through `lora.load_lora_weights`; layers a file lacks are zeroed),
-  then for each strength: `set_multiplier`, render every prompt x seed → score every picture → measure framing,
-  clarity and copies of training photos (section 4) → write `results.json` → `state: "done"`. With two or more devices the strength is folded into each layer's scale in the state sent to the
-  pool workers (plain LoRA / LoKr only), and a STOP waits for the round (one contestant at one strength) in hand.
+  the Renderer's slots (plain LoRA / LoKr files and soups as a state built from the file, which `mirror_lora` copies
+  in and resizes where the rank differs; OFT / DoRA through `lora.load_lora_weights`; layers a file lacks are zeroed),
+  then for each strength: `set_multiplier`, render every prompt x seed → score every picture → measure framing, clarity
+  and copies of training photos (section 4) → write `results.json` → `state: "done"`.
+  - With two or more devices the strength is folded into each layer's scale in the state sent to the pool workers
+    (plain LoRA, LoKr and LoHa only), and a STOP waits for the round (one contestant at one strength) in hand.
 - Companions: right after the Renderer is loaded, each file is checked (`arch.check_lora_file`) and attached with
   `lora.attach_extra_lora` (with the architecture's key rename and converter), as turbo and sample LoRAs are, then
   `set_extras_enabled(True)`. `set_multiplier` and the contestants' files never touch them. A file the model refuses,
@@ -91,32 +103,39 @@ a missing LoRA or config file (named); contestants whose configs differ in base 
   only part, has entries of a kind the loader cannot apply, or is also the run's turbo or sample LoRA warns: the text is
   in the log, `status.json`'s `notes` and `results.json`. The attach is a method of the one-GPU runner; a runner without
   it refuses the test, so companions are never dropped silently.
-- More refusals (before any GPU work), beyond section 2's: contestants whose configs differ in LoRA layout
-  (`lora_targets`, `lora_blocks`, `lora_rank`, `lokr_factor`, `oft_block_size`); a duplicate seed, or two strengths equal
-  at two decimals (their pictures would overwrite each other); a soup with a kohya (`lora_unet_*`), OFT or DoRA
-  ingredient; two or more devices with a kohya file (kohya files load on one device only, through
-  `lora.load_lora_weights` after the slots are restored to the config's rank); a config with `probe_frames` above 1 (clip models: a
-  test renders single pictures only); two or more devices with an OFT or DoRA config.
+- More refusals (before any GPU work), beyond section 2's:
+  - contestants whose configs differ in LoRA layout (`lora_targets`, `lora_blocks`, `lora_rank`, `lokr_factor`,
+    `oft_block_size`, `boft_stages`);
+  - a duplicate seed, or two strengths equal at two decimals (their pictures would overwrite each other);
+  - a soup with a kohya (`lora_unet_*`), GLoRA, OFT, BOFT, combined-kind or DoRA ingredient, or of runs whose config
+    has `dora`;
+  - two or more devices with a kohya file (kohya files load on one device only, through `lora.load_lora_weights` after
+    the slots are restored to the config's rank);
+  - a config with `probe_frames` above 1 (clip models: a test renders single pictures only);
+  - two or more devices with a GLoRA, OFT, BOFT, combined-kind or DoRA config.
+- A note, not a refusal: a file that records other merged LoRAs than the ones this test renders on is named in the notes.
 - The `"run"` scale (section 4) also needs the `likeness.jsonl` of `from_contestant`'s run next to that contestant's
-  config, readable (`core.job_scale`), with its recorded face model, body score and gold recognizer matching the
+  config (or in its `scale_dir`), readable (`core.job_scale`), with its recorded face model, body score and gold recognizer matching the
   config (`face_gold: auto` follows the recorded one); otherwise the scale is `"references"` with a note, never a failure.
 - Two or more devices also need every contestant and soup to cover the same layers (the workers keep their previous
   weights in a layer a state lacks), else the test is refused (`state: "refused"`, found after the soups are cooked,
-  before any GPU work). `dora` is one of the base-model keys compared. A STOP that arrives during the last batch still
-  ends the test as stopped. Scores are aggregated and ranked at full precision; only the written numbers are rounded
-  (two decimals).
+  before any GPU work).
+  - `dora` is one of the base-model keys compared. A STOP that arrives during the last batch still ends the test as
+    stopped. Scores are aggregated and ranked at full precision; only the written numbers are rounded (two decimals).
 - Pictures: `<test_dir>/images/<contestant_id>/s<strength>_p<prompt_index>_seed<seed>.png`, strength written with two
   decimals (`s1.00`).
 - Stop: a file named `STOP` in `<test_dir>`; the run finishes the picture in hand, scores what it has, writes
   `results.json` with `"complete": false` and ends `state: "stopped"`.
 - `run <test_dir> --keep-done` (a workflow's Resume): every picture is also listed in `<test_dir>/done_cells.json`
-  (`{"version", "cells": [{"contestant", "strength", "prompt", "seed", "image", "sha256"}]}`, `sha256` the contestant's
-  file) as soon as it is made, and a second run of the same folder renders only what is missing: a picture of an earlier
-  run counts when it is listed there or in `results.json`, its image is still there and its contestant's file has the
-  same SHA-256, and the companions of that run (their SHA-256 and strengths, listed in both files) are the same as
-  now. A run that renders removes first (keep or not) a `results.json` or `done_cells.json` made with other companions,
-  so that pictures it overwrites are never taken for that run's. Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be
-  removed before the second run. Without the flag a run renders everything, as before.
+  (`{"version", "cells": [{"contestant", "strength", "prompt", "seed", "image", "sha256"}]}`, `sha256` the
+  contestant's file) as soon as it is made, and a second run of the same folder renders only what is missing: a
+  picture of an earlier run counts when it is listed there or in `results.json`, its image is still there and its
+  contestant's file has the same SHA-256, and the companions of that run (their SHA-256 and strengths, listed in both
+  files) are the same as now.
+  - A run that renders removes first (keep or not) a `results.json` or `done_cells.json` made with other companions, so
+    that pictures it overwrites are never taken for that run's.
+  - Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be removed
+    before the second run. Without the flag a run renders everything, as before.
 - Other commands: `python -m rulztrainer.loratest new --spec <file>` (validates, creates the folder, prints the
   `test_id`; `spec.json`'s `test_id` is filled when missing) and `python -m rulztrainer.loratest list` (one JSON line per
   test folder: id, name, state, created).
@@ -217,12 +236,13 @@ measure that did not run has `ok: false` and says why in `note`.
 
 Read only `spec.json`, `results.json` and the pictures; need no GPU and no model.
 
-- `grid.jpg`: rows = prompt x seed, columns = contestant x strength, a header row with labels and strengths, each cell's
-  combined score under it, the winner's column outlined, a left gutter naming each row (`p<index> <kind>, seed <seed>`).
-  Pictures scaled to a cell size (default 256 px). A grid larger than 8 x 8 cells is split into pages of at most 8
-  columns and 8 rows, each with its own header and gutter, written as `grid_01.jpg`, `grid_02.jpg`, ... instead
-  (earlier `grid*.jpg` files are removed first). A cell's `image` must resolve inside the test folder, else it is drawn
-  as missing.
+- `grid.jpg`: rows = prompt x seed, columns = contestant x strength, a header row with labels and strengths, each
+  cell's combined score under it, the winner's column outlined, a left gutter naming each row
+  (`p<index> <kind>, seed <seed>`).
+  - Pictures scaled to a cell size (default 256 px).
+  - A grid larger than 8 x 8 cells is split into pages of at most 8 columns and 8 rows, each with its own header and
+    gutter, written as `grid_01.jpg`, `grid_02.jpg`, ... instead (earlier `grid*.jpg` files are removed first). A
+    cell's `image` must resolve inside the test folder, else it is drawn as missing.
 - `scores.xlsx`: sheet `Cells` (one row per cell), sheet `Columns` (one row per column, winner bold), sheet `Test`
   (the spec's settings).
 - With the extra measures (section 4): `grid.jpg` headers add the framing count, `soft` and `copy`, and cells their
@@ -243,7 +263,7 @@ The PC never starts processes on the instance directly; it pipes `rulz_agent.py`
 
 | Command | Does | Prints (JSON) |
 | --- | --- | --- |
-| `test-start` (spec JSON on stdin) | refuses when a training job is running on a GPU in `devices` or another test is running; else writes the folder (via `loratest new`) and starts `loratest run` detached (`nohup`, own process group), logs to `<test_dir>/run.log` | `{"test_id": ..., "state": "queued"}` |
+| `test-start` (spec JSON on stdin) | refuses when any training job is running (its GPU use cannot be known safely) or another test is running; the same test again answers its state; else writes the folder (via `loratest new`) and starts `loratest run` detached (`nohup`, own process group), logs to `<test_dir>/run.log` | `{"test_id": ..., "state": "queued"}` |
 | `test-status [<test_id>]` | `status.json` of one test, or of all (newest first) | the status, or `{"tests": [...]}` |
 | `test-stop <test_id>` | writes `STOP` | `{"test_id": ..., "stopping": true}` |
 | `files --tests <test_id>` | lists `output/_tests/<test_id>/` for `rulz_remote.py pull`, as the existing `files` listing does | as `files` |

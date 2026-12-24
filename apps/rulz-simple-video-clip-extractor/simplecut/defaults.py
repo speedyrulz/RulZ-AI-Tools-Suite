@@ -218,6 +218,16 @@ def save_frame_model(key: str, frames: int, custom_fps: str):
     st.setValue("frame_model/custom_fps", custom_fps)
 
 
+def load_keep_setup() -> bool:
+    """Settings > Keep crop and length for the next video."""
+    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
+    return settings().value("keep_setup", "", type=str).lower() == "true"
+
+
+def save_keep_setup(on: bool):
+    settings().setValue("keep_setup", bool(on))
+
+
 # ------------------------------------------------------------------ widgets
 class EncodeForm(QWidget):
     """Codec / CQ / preset / audio / frame rate editor, shared by both export tabs."""

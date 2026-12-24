@@ -15,6 +15,7 @@ import { baseDirOf, comfyDirOf } from '../server/launch'
 import type { SecondServerFiles } from '../server/secondServer'
 import { relativeNameParts } from '../win/paths'
 import { renameWithRetry } from '../win/retry'
+import { loraNamesOf } from './twoGpu'
 
 /** The folders of the own server that runs. */
 export interface OwnFolders {
@@ -270,7 +271,7 @@ export async function modelRecords(files: SecondServerFiles, folders: OwnFolders
   const path = folders.path ?? win32
   const wanted = [
     ...files.models.map((m) => ({ kind: 'model' as const, sub: subfolderOf(m.kind), name: m.name.replace(/\\/g, '/') })),
-    ...files.loras.map((name) => ({ kind: 'lora' as const, sub: subfolderOf('lora'), name: name.replace(/\\/g, '/') }))
+    ...loraNamesOf(files).map((name) => ({ kind: 'lora' as const, sub: subfolderOf('lora'), name: name.replace(/\\/g, '/') }))
   ]
   const unique = new Map(wanted.map((w) => [`${w.sub}/${w.name}`, w]))
   const read = await Promise.all(

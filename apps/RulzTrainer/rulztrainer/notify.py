@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from rulztrainer.train_queue import QueueLock  # standard library only
+from rulztrainer.train_queue import QueueLock, read_for_write, read_object, replace_file  # standard library only
 
 CHANNEL_KINDS = {"ntfy": "ntfy", "discord": "Discord webhook", "webhook": "Generic JSON webhook"}
 
@@ -52,6 +52,7 @@ DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_fai
 
 DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
+_settings_lock = threading.RLock()  # held while the settings file is read, changed and written
 DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
 
 
@@ -115,29 +116,30 @@ def normalize(data) -> dict:
 def read_key(path, key: str):
     """One key of the settings file; None when the file is missing, broken or has no such key."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return read_object(Path(path)).get(key)
     except (OSError, ValueError):
         return None
-    return data.get(key) if isinstance(data, dict) else None
+
+
+def update_settings(path, changes: dict) -> None:
+    """Set these keys of the settings file and keep every other key. Written whole or not at all (temporary file, then
+    a rename). A file whose text cannot be used is kept beside it as .rulz_settings.unreadable-<time>.json. Raises
+    OSError on failure, also when the file cannot be read now: writing then would lose the other keys."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with _settings_lock:
+        payload = {**read_for_write(path)[0], **changes}
+        try:
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            replace_file(tmp, path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
 
 
 def write_key(path, key: str, value) -> None:
-    """Set one key of the settings file and keep every other key. Written whole or not at all (temporary file, then
-    os.replace). Raises OSError on failure."""
-    path = Path(path)
-    try:
-        existing = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        existing = {}
-    payload = dict(existing) if isinstance(existing, dict) else {}
-    payload[key] = value
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+    """Set one key of the settings file (update_settings)."""
+    update_settings(path, {key: value})
 
 
 def load(path) -> dict:

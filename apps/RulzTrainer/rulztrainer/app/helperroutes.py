@@ -29,10 +29,11 @@ from typing import Any, Callable
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import promptcheck
 
+from .answers import JSONResponse
 from . import configfiles
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 
@@ -680,7 +681,11 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         template = promptcheck.templatize(prompt, trigger, subject)
         save = need("save_probe_presets", "The probe presets")
         with PRESET_LOCK:  # (load, change and write as one step: two saves at once keep both)
-            presets = preset_file_load()
+            load = cl("load_probe_presets_strict") or preset_file_load
+            try:
+                presets = list(load())
+            except ValueError as e:  # (saving over a file that cannot be read would lose the other presets)
+                raise ApiError(409, "save", str(e)) from None
             replaced = any(p["kind"] == kind and p["name"] == name for p in presets)
             presets = [p for p in presets if not (p["kind"] == kind and p["name"] == name)]
             presets.append({"name": name, "kind": kind, "template": template,

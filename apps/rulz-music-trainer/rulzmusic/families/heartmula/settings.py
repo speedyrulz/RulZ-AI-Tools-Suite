@@ -1,6 +1,7 @@
 """Settings and constants, without torch: the WebUI, race_plan and --check read them."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -45,6 +46,10 @@ class HeartMuLaSettings:
             raise ValueError(f"rank must be a whole number of at least 1, not {self.rank!r}")
         if float(self.alpha) <= 0 or float(self.max_seconds) <= 0 or float(self.cache_max_seconds) <= 0:
             raise ValueError("alpha, max_seconds and cache_max_seconds must be above 0")
+        if not all(math.isfinite(float(v)) for v in (self.alpha, self.max_seconds, self.cache_max_seconds)):
+            raise ValueError("alpha, max_seconds and cache_max_seconds must be ordinary numbers")
+        if not 0.0 <= float(self.dropout) < 1.0:
+            raise ValueError(f"dropout must be within [0, 1), not {self.dropout!r}")
         if float(self.max_seconds) > 600:
             raise ValueError("max_seconds must be at most 600 (the backbone holds 8192 positions)")
         # a crop needs that much of the song in the cache; a shorter cut would also pass for the song's end

@@ -361,7 +361,8 @@ def build_gemma4(state: dict, config, quant: str = "none", work_device=None):
                      work_device=work_device)
     # what the model computes for itself, built on the meta device: the rotary tables and the token scale (a
     # non-persistent buffer no file holds) are made again for real
-    model.rotary_emb = type(model.rotary_emb)(config=config, device="cpu")
+    with torch.device("cpu"):  # (its constructor takes no `device` in a newer transformers)
+        model.rotary_emb = type(model.rotary_emb)(config=config)
     scale = getattr(model.embed_tokens, "embed_scale", None)
     if isinstance(scale, torch.Tensor) and scale.device.type == "meta":
         model.embed_tokens.embed_scale = torch.tensor(float(getattr(model.embed_tokens, "scalar_embed_scale",

@@ -188,6 +188,10 @@ describe('reasoning block after thinking ends', () => {
     expect(openAfterThinking(true, { defaultOpen: false, keepOpen: true })).toBe(true)
     expect(openAfterThinking(true, { defaultOpen: true, keepOpen: false })).toBe(true)
   })
+  it('stays open when a search jumped to it', () => {
+    expect(openAfterThinking(true, { defaultOpen: false, keepOpen: false, revealed: true })).toBe(true)
+    expect(openAfterThinking(false, { defaultOpen: false, keepOpen: false, revealed: true })).toBe(false)
+  })
   it('stays folded when the user closed it by hand', () => {
     expect(openAfterThinking(false, { defaultOpen: false, keepOpen: true })).toBe(false)
   })
