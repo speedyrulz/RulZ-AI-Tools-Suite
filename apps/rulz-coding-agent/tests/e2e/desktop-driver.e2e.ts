@@ -28,7 +28,7 @@ const target = (name: string, more: Partial<DesktopTarget> = {}): DesktopTarget 
 const run = (name: string, actions: PageAction[] = [], opts: CheckDesktopOptions = {}, waitMs = 200): Promise<DesktopReport> => checkDesktopApp(target(name), waitMs, undefined, actions, { ...opts, forTests })
 const click = (t: string): PageAction => ({ do: 'click', target: t })
 const pids = (name: string): number[] => notedPids(join(dirs[name], 'pids'))
-const left = (name: string): number[] => stillRunning(join(dirs[name], 'pids'))
+const left = (name: string): (number | string)[] => stillRunning(join(dirs[name], 'pids'))
 /** Reads only the size, so this needs no Electron. */
 const decoder: ImageDecoder = {
   decode: async (bytes, format) => {
@@ -42,7 +42,11 @@ beforeAll(() => {
   for (const [name, files] of Object.entries(APPS)) dirs[name] = writeApp(base, name, files)
 })
 afterEach(() => {
-  for (const name of Object.keys(dirs)) expect(left(name), name).toEqual([])
+  for (const name of Object.keys(dirs)) {
+    expect(left(name), name).toEqual([])
+    // All gone: the next test has only its own to look for.
+    rmSync(join(dirs[name], 'pids'), { force: true })
+  }
   expect(readdirSync(realpathSync.native(tmpdir())).filter((f) => /^rulz-app-check-[0-9a-f]{32}$/.test(f))).toEqual([])
 })
 afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }))

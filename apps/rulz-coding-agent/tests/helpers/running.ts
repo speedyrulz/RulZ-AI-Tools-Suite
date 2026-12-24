@@ -16,15 +16,19 @@ export const notedPids = (file: string): number[] => (existsSync(file) ? readFil
 
 /**
  * Those of them that still run. Windows soon gives the number of a program that ended to another one. A program writes
- * its number down after it started, so one that started later than the last line was written is another program.
+ * its number down after it started, so one that started later than the last line was written is another program. (So a
+ * test begins with an empty file: with older lines in it, a line that is added makes them all look new.)
+ * On Windows each comes with its name, start and command line, so that a failure shows what it is.
  */
-export function stillRunning(file: string): number[] {
-  return notedPids(file).filter((pid) => {
-    if (!alive(pid)) return false
-    if (process.platform !== 'win32') return true
-    const script = `Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop | ForEach-Object { 'found:' + $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }) }`
-    const started = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }).trim()
+export function stillRunning(file: string): (number | string)[] {
+  return notedPids(file).flatMap((pid): (number | string)[] => {
+    if (!alive(pid)) return []
+    if (process.platform !== 'win32') return [pid]
+    const script = `Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop | ForEach-Object { 'found:' + $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }) + ' ' + $_.Name + ' ' + $_.CommandLine }`
+    const found = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }).trim()
     // Nothing: it ended just now. No time after "found:": that can't be read, so it counts as still running.
-    return started !== '' && !(Number(started.replace('found:', '')) > statSync(file).mtimeMs)
+    const started = Number(/^found:(\d*)/.exec(found)?.[1])
+    const noted = statSync(file).mtimeMs
+    return found === '' || started > noted ? [] : [`${pid}, noted by ${Math.round(noted)}, ${found}`]
   })
 }
