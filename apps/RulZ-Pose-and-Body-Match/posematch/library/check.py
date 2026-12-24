@@ -12,6 +12,7 @@ from .files import map_files
 from .scan import _keeps_saved_stat, _own_folders, _source_dropped, _stat, list_source
 from .store import connect_readonly, file_key, get_library_id, library_sources, storable_text
 
+_TICK_ROWS = 2048  # database rows read between two calls of `cancelled`
 _ASK_EVERY = 32  # files the calling thread stats between two calls of `cancelled`
 
 
@@ -38,7 +39,7 @@ def check_library(
 
     The database is only read, and is closed while the folders are listed. LibraryError when there
     is no such library, also when it was removed during the check. `cancelled()` is called on this
-    thread, between sources and every few hundred files; True gives a result with `cancelled`.
+    thread, between sources and every few hundred files or rows; True gives a result with `cancelled`.
     """
 
     def tick() -> None:
@@ -55,7 +56,10 @@ def check_library(
         tick()
     except _Cancelled:
         return CheckResult(0, 0, (), cancelled=True)
-    new, changed = _compare(data_dir, name, engine_id, found)
+    try:
+        new, changed = _compare(data_dir, name, engine_id, found, tick)
+    except _Cancelled:
+        return CheckResult(0, 0, (), cancelled=True)
     return CheckResult(new, changed, unchecked)
 
 
@@ -96,7 +100,8 @@ def _look(sources, skip: frozenset[str], tick: Callable[[], None]):
 
 
 def _compare(
-    data_dir: str | Path, name: str, engine_id: str, found: dict[str, tuple[int | None, int | None]]
+    data_dir: str | Path, name: str, engine_id: str, found: dict[str, tuple[int | None, int | None]],
+    tick: Callable[[], None],
 ) -> tuple[int, int]:
     """(new, changed) among the files in `found`, which is used up. The saved rows of every library
     count: a file is analysed once. They are read one by one, never held together."""
@@ -104,10 +109,12 @@ def _compare(
     conn = connect_readonly(data_dir)
     try:
         get_library_id(conn, name)  # removed meanwhile: LibraryNotFound
-        for key, saved_size, status, size, mtime_ns in conn.execute(
+        for number, (key, saved_size, status, size, mtime_ns) in enumerate(conn.execute(
             "SELECT f.key, f.size, a.status, a.size, a.mtime_ns FROM files f "
             "LEFT JOIN analyses a ON a.file_id = f.id AND a.engine_id = ?", (engine_id,),
-        ):
+        )):
+            if number % _TICK_ROWS == 0:
+                tick()
             now = found.pop(key, None)
             if now is None or _keeps_saved_stat(now[0], saved_size):
                 continue
