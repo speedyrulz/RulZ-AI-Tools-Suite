@@ -10,7 +10,8 @@ Added in RulZ Image Preparer 0.3.0.
 ## How to use it
 
 1. Click a picture to open it on its own (side by side or slider view).
-2. Below the sliders, find the **Shadow areas** row and click **Paint** (or press `B`).
+2. Below the sliders, check that the brush is **Shadow** (not [Remove](Image-Preparer-Remove-Brush); `R` switches) and
+   click **Paint** (or press `B`).
 3. Drag over the shadow on the picture. A circle shows the brush; what you paint is tinted red on the
    **Original** side. Paint the whole shadow. Running a little past its edge is fine, because lit parts are
    left alone.
@@ -39,8 +40,8 @@ Paint (`B`) to mark a shadow, Erase (`E`) to rub out, and more.
 | **Brush** (`[` / `]`) | The brush size (1–100, default 40; each key press changes it by 5). It's remembered between sessions. |
 | **Show areas** | Keeps the red tint visible when you're not painting. It's remembered between sessions. |
 | **Keep lit spots** | Leaves lit spots inside the painted shadow lit, such as sun through leaves (see [Tips](#tips)). Off at first. |
-| **Undo** (`Ctrl+Z`) | Takes back the last stroke. |
-| **Clear** | Removes everything painted on this picture. |
+| **Undo** (`Ctrl+Z`) | Takes back the last shadow stroke. |
+| **Clear** | Removes all shadow strokes on this picture. |
 | **Shadow lift** (0–100, default 70) | How far the shadow is brightened. 100 matches the light around it; lower leaves some of the shadow, which often looks more natural. |
 | **Edge blend** (0–100, default 40) | How softly the brightened area fades into the rest of the picture. Raise it if you see an edge. |
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QMessageBox
 
-from .. import ai_jpeg, batch, imageio
+from .. import ai_jpeg, batch, imageio, remove
 from ..crop import CropSettings
 from ..handbox import HandBox
 from ..matches import _base, all_leftovers, number_names
@@ -154,11 +154,11 @@ class CropEach(QThread):
                 if job.box is not None:  # as with the other Matches choices, but for the name
                     dst = job.targets[0][0]
                     batch.crop_one(imageio.read(it.path), it.path.name, dst, batch.FindSettings(""), self.crop, *args,
-                                   cancel=stop, as_png=job.as_png, box=job.box)
+                                   cancel=stop, as_png=job.as_png, box=job.box, removed=it.remove_edit())
                     self._written(dst)
                 else:
                     batch.crop_each(imageio.read(it.path), it.path.name, job.targets, *args, stop, self._written,
-                                    job.as_png, job.size)
+                                    job.as_png, job.size, it.remove_edit())
             except ai_jpeg.Cancelled:  # not a problem to list; the files before it stay
                 pass
             except Exception as e:  # noqa: BLE001
@@ -168,6 +168,7 @@ class CropEach(QThread):
             pictures += self.files > before
         if self.release_after:
             ai_jpeg.release()
+            remove.release()
         self.finished_all.emit(self.files, pictures, errors)
 
 

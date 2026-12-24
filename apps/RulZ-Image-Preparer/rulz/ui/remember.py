@@ -134,8 +134,8 @@ class Remember(QObject):
 
     def _restore(self, entries: list[session.Entry]) -> None:
         """All of them at once, in their order, and nothing asked of any disk: the checks do that."""
-        items = [ImageItem(Path(e.path), custom=dict(e.custom), shadow=e.shadow, box=e.box, key=e.key,
-                           stamp=e.stamp, state=CHECKING) for e in entries]
+        items = [ImageItem(Path(e.path), custom=dict(e.custom), shadow=e.shadow, remove=e.remove, box=e.box,
+                           key=e.key, stamp=e.stamp, state=CHECKING) for e in entries]
         items = [it for it in items if self.win.add_item(it)]
         if items:
             self.untouched = True
@@ -160,7 +160,7 @@ class Remember(QObject):
     def _entries(self, waiting=()) -> list[session.Entry]:
         """The list as it is now; `waiting`: paths that were still to be added to it."""
         entries = [session.Entry(session.full_path(it.path), it.key or session.plain_key(it.path),
-                                 it.stamp or it.read_stamp, tuple(it.custom.items()), it.shadow, it.box)
+                                 it.stamp or it.read_stamp, tuple(it.custom.items()), it.shadow, it.box, it.remove)
                    for it in self.win.items]
         if waiting:
             seen = {e.key for e in entries} | {session.plain_key(e.path) for e in entries}
