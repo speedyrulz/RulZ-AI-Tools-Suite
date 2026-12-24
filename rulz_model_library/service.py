@@ -43,6 +43,7 @@ __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
 FLAG_ORDER = ('damaged?', 'changed on disk', 'copies differ', 'hash mismatch', 'unsafe pickle', 'duplicate')
 SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
+MISSING_FILES = 5  # missing_models() names at most this many files per model, and says how many there are
 SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
 DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro is resolved
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
@@ -210,6 +211,8 @@ class Library:
         rebuilt = getattr(self._index, 'rebuilt', None)
         if rebuilt:
             log.warning('the index was damaged and was rebuilt; the damaged file was kept as %s', rebuilt.get('kept'))
+        if not self._inert:
+            self._index.mark_old_roots(self._settings.roots)
         # _lock guards the small in-memory state and is never held while waiting for SQLite (the scan thread holds
         # SQLite's write lock while it takes _lock in emit).
         self._lock = threading.RLock()
@@ -253,6 +256,10 @@ class Library:
         # derived from the records of _assemble() on demand: (the records, the result), valid while those are current
         self._dup_cache: tuple | None = None
         self._real_cache: tuple | None = None
+        self._unmet_cache: tuple | None = None  # (signature, _unmet())
+        self._files_rev = 0  # finished scans, file actions and inbox reads (part of missing_version)
+        # (side, path) -> source id of the model files restored from Holding that no scan has listed yet
+        self._restored: dict[tuple, str] = {}
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
         # 0.8.0: the Civitai update check (see updates.py): its own status, thread and daily schedule
         self._upd = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
@@ -930,6 +937,7 @@ class Library:
         # is deleted here).
         with self._write_lock:
             self._index.delete_root(root_id)
+        self._forget_restored(root_id=root_id)
 
     def _first_start(self) -> None:
         if not self._may_first_start():  # never started then; kept as a second guard
@@ -1135,6 +1143,12 @@ class Library:
                         log.info('scan of %s: the source was removed meanwhile; nothing kept', root.id)
                 else:
                     log.warning('scan of %s was not complete; rows kept', root.id)
+                with self._write_lock:
+                    listed = self._still_listed(root)
+                    if listed:
+                        self._index.set_root_read(root.id, root.side, root.path, complete)
+                if listed and complete:
+                    self._forget_restored(root_id=root.id)  # their rows are in the index now
             if not root_ids and not self._scan_cancel.is_set():  # a scan of all folders reads the workflow folders too
                 try:
                     self._scan_workflow_folders(None)
@@ -1163,6 +1177,7 @@ class Library:
                 self._scan.update(running=False, root='')
                 if finished:
                     self._scan['finished_at'] = time.time()
+            self._files_changed()
             self._start_pickle_check()
             self._release_index()
 
@@ -1176,6 +1191,7 @@ class Library:
         finally:
             with self._lock:
                 self._scan.update(running=False, root='')
+            self._files_changed()
             self._release_index()
 
     def _scan_workflow_folders(self, only: list[str] | None) -> None:
@@ -3306,6 +3322,7 @@ class Library:
                 end['batch'] = batch
             self._log_action(end)
             self._current_aid = None
+            self._files_changed()
             (log.info if ok else log.warning)('file action %s %s: %s', info['op'], 'done' if ok else 'failed',
                                               message)
         return ok, message, code, result
@@ -3315,6 +3332,7 @@ class Library:
         res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['root'], row, res.get('real_path'))
         self._index.move_row(row['key'], fields)
+        self._forget_restored(row['side'], row['path'])
         return {'path': res['path'], 'key': fields['key']}, \
             'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
 
@@ -3323,6 +3341,7 @@ class Library:
         res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['dest'], row, res.get('real_path'))
         self._index.move_row(row['key'], fields)
+        self._forget_restored(row['side'], row['path'])
         return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
     def _do_hold(self, info: dict) -> tuple:
@@ -3336,6 +3355,7 @@ class Library:
         info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._remember_holdings(info['side'], [res.get('holding')])
         self._index.delete_key(row['key'])
+        self._forget_restored(info['side'], row['path'])
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
         if res.get('warning'):
@@ -3453,6 +3473,7 @@ class Library:
             self._index.move_row(row['key'], fields, keep_old=True)
             raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
                                    '(%s). Both copies are there now.' % e.message)
+        self._forget_restored(side, row['path'])
         self._index.move_row(row['key'], fields, carry_verify=False)
         result = {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}
         msg = 'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
@@ -3495,6 +3516,12 @@ class Library:
     def _do_restore(self, info: dict) -> tuple:
         res = self._op(info['side'], self._bound(info, key='from'))
         self._held_seen.pop(info['entry']['entry'], None)
+        root_id = info['entry'].get('root_id') or ''
+        if root_id and root_id != inbox.ROOT_ID:
+            with self._lock:
+                for f in res['files']:
+                    if f['path'].lower().endswith(workflows.MODEL_EXTENSIONS):  # not the side files
+                        self._restored[(info['side'], f['path'])] = root_id
         msg = 'Restored %s. Rescan to list it again.' % ', '.join(
             (posixpath if info['side'] == 'wsl' else ntpath).basename(f['path']) for f in res['files'])
         if res.get('warning'):
@@ -3718,22 +3745,35 @@ class Library:
 
     def held(self) -> list[dict]:
         """Every holding entry on both sides. Blocks for WSL (one agent run): call it off the UI loop."""
-        out, seen = [], {}
+        return self._held_listing()[0]
+
+    def _held_listing(self) -> tuple[list[dict], list[str]]:
+        """(held(), the sides 'win' / 'wsl' whose holding folders could not be read: the listing failed, or WSL does not
+        answer). The entries returned are the ones restore and empty accept until the next listing."""
+        out, seen, unread = [], {}, []
+        unsafe: dict[str, str] = {}  # Windows holding folder -> why Restore refuses it
         # a settings problem: the real number of days is not known, and the default of 30 would be a false date
         days = 0 if self._inert else self._settings.holding_days
         for side in ('win', 'wsl'):
             if side == 'wsl' and not self._wsl_distro():
+                unread.append(side)
                 continue
             try:
                 entries = self._list_held(side)
             except OpFailed as e:
                 log.warning('listing the %s holding folders failed: %s', side, e.message)
+                unread.append(side)
                 continue
             for e in entries:
                 ent = '%s|%s|%s' % (side, e['holding'], e['id'])
                 e = dict(e, entry=ent, side=side)
                 seen[ent] = e
                 held_at = e.get('held_at')
+                restorable = e.get('state') not in ('damaged', 'orphan') and not e.get('unsafe_holding')
+                if restorable and side == 'win' and e.get('problem'):
+                    if e['holding'] not in unsafe:
+                        unsafe[e['holding']] = fsops.holding_problem(e['holding'])
+                    restorable = not unsafe[e['holding']]
                 note = ''
                 rid = e.get('root_id') or ''
                 if rid and e.get('state') not in ('damaged', 'orphan'):
@@ -3744,6 +3784,7 @@ class Library:
                 out.append({'entry': ent, 'side': side, 'id': e['id'], 'reason': e.get('reason') or '',
                             'note': note,
                             'state': e.get('state') or '',
+                            'restorable': restorable,  # False: Restore refuses it, whatever the sources are
                             # the rules of _entry_usable and _entry_finished, which Empty and Empty all apply (the
                             # Holding tab adds up the size of the entries Empty all would remove)
                             'emptiable': self._entry_finished(e) and not e.get('unsafe_holding'),
@@ -3757,7 +3798,7 @@ class Library:
                             'check_pending': bool(e.get('check_pending'))})
         out.sort(key=lambda x: -(x['held_at'] or 0))
         self._held_seen = seen
-        return out
+        return out, unread
 
     def _auto_empty(self) -> None:
         """Once per start, after the startup thread: held entries older than holding_days are removed for good.
@@ -3816,6 +3857,7 @@ class Library:
         finally:
             with self._lock:
                 self._act.update(running=False, phase='')
+            self._files_changed()
             self._start_pickle_check()  # it does not start a file while this ran
 
     # ---- the action log
@@ -4135,11 +4177,210 @@ class Library:
         the UI loop. Answer: {'ok', 'name', 'kind', 'error', 'items': workflows.check_refs(...), 'have', 'missing'}."""
         records, _ = self._assemble()
         parsed = workflows.parse(data, name)
-        sides = {r.side for r in self._settings.roots if r.kind == 'comfyui' and r.enabled}
-        items = workflows.check_refs(parsed['refs'], records, sides)
+        items = workflows.check_refs(parsed['refs'], records, self._comfy_sides())
         return {'ok': not parsed['error'], 'name': name, 'kind': parsed['kind'], 'error': parsed['error'],
                 'items': items, 'have': sum(1 for i in items if i['status'] != 'missing'),
                 'missing': sum(1 for i in items if i['status'] == 'missing')}
+
+    # ------------------------------------------------------------------ missing models (0.14.0)
+
+    def _comfy_sides(self) -> tuple:
+        """The sides ('win', 'wsl') with a ComfyUI folder turned on."""
+        return tuple(sorted({r.side for r in self._settings.roots if r.kind == 'comfyui' and r.enabled}))
+
+    @staticmethod
+    def _file_ref(rec: dict) -> dict:
+        return {k: rec[k] for k in ('key', 'name', 'side', 'path', 'root_label')}
+
+    def _files_changed(self) -> None:
+        with self._lock:
+            self._files_rev += 1
+
+    def _forget_restored(self, side: str = '', path: str = '', root_id: str = '') -> None:
+        """Stop counting a restored file (side and path), or all of one source (root_id), as present."""
+        with self._lock:
+            for key, rid in list(self._restored.items()):
+                if key == (side, path) or (root_id and rid == root_id):
+                    del self._restored[key]
+
+    def _restored_records(self) -> list[dict]:
+        """The restored files no scan has listed yet, as small records. A Windows file that is gone again is
+        forgotten (a WSL one is not looked at: the next scan of its source settles it)."""
+        with self._lock:
+            restored = sorted(self._restored.items())
+        out = []
+        for (side, path), root_id in restored:
+            if side == 'win' and not os.path.exists(path):
+                self._forget_restored(side, path)
+                continue
+            root = self._root_by_id(root_id)
+            if root is not None and root.enabled:
+                pm = posixpath if side == 'wsl' else ntpath
+                out.append({'key': '%s:%s' % (side, path), 'name': pm.basename(path), 'side': side, 'path': path,
+                            'root_id': root_id, 'root_label': root.label, 'restored': True})
+        return out
+
+    def _unmet(self) -> list[dict]:
+        """workflows.unmet_refs over the turned-on workflow folders and the library without the Downloads inbox and the
+        links whose target is gone, the files as small dicts (the records themselves are not kept: one library view at a
+        time). A restored file counts as present before a scan lists it. Cached until the index, the sources, the
+        workflow folders or the restored files change: inbox_list asks every few seconds. Shared: read only."""
+        return self._unmet_state()[0]
+
+    def _unmet_state(self) -> tuple[list[dict], int]:
+        """(_unmet(), how many restored files change that answer)."""
+        restored = self._restored_records()
+        sig = (self._index.revision, self._enabled_ids(), self._active,
+               tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._comfy_sides(),
+               tuple((r['key'], r['root_id']) for r in restored))
+        cached = self._unmet_cache
+        if cached is not None and cached[0] == sig:
+            return cached[1], cached[2]
+        wf_on = set(sig[4])
+        rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
+        out: list[dict] = []
+        used = 0
+        if rows:
+            records = [r for r in self._assemble()[0] if r['root_id'] != inbox.ROOT_ID and not _broken_link(r)]
+            comfy = {r.id for r in self._settings.roots if r.kind == 'comfyui' and r.enabled}
+            listed = {r['key'] for r in records}
+            restored = [r for r in restored if r['key'] not in listed]
+            out = workflows.unmet_refs(rows, records + restored, sig[5], comfy)
+            if restored:  # one matters when it meets a model, or is a file the list shows for one
+                left = {(g['name'], g['directory']) for g in out}
+                index = workflows.RecordIndex(restored)
+                met: set = set()
+                for g in workflows.unmet_refs(rows, records, sig[5], comfy):
+                    if (g['name'], g['directory']) not in left:
+                        exact, loose = index.find(g)
+                        met.update(r['key'] for r in exact + loose + index.under(g, comfy))
+                met.update(r['key'] for g in out for r in g['exact'] + g['loose'] if r.get('restored'))
+                used = len(met)
+            small: dict = {}  # one dict per file, shared: many models can have the same many files of one name
+            for group in out:
+                for how in ('exact', 'loose'):
+                    group[how + '_total'] = len(group[how])
+                    group[how] = group[how][:MISSING_FILES]
+                    for i, r in enumerate(group[how]):
+                        if r['key'] not in small:
+                            small[r['key']] = dict(self._file_ref(r), **({'restored': True} if r.get('restored') else {}))
+                        group[how][i] = small[r['key']]
+        self._unmet_cache = (sig, out, used)
+        return out, used
+
+    def missing_version(self) -> tuple:
+        """Cheap: changes whenever missing_models() may answer differently because of the sources, the workflow folders,
+        the WSL distro, a scan or a finished file action. Hashing does not change it."""
+        return (self._files_rev, self._active, self._ready.is_set(), self._scan['running'], self._scan['finished_at'],
+                tuple((r.id, r.side, r.kind, r.path, r.label, r.enabled) for r in self._roots_all()),
+                tuple((f.id, f.side, f.path, f.label, f.enabled) for f in self._settings.workflow_folders))
+
+    def missing_models(self) -> dict:
+        """The models the workflows of the turned-on workflow folders name and ComfyUI cannot load, each with one reason
+        (the first that fits of 'other_side', 'holding', 'inbox', 'elsewhere', 'holding_elsewhere', 'not_found'), and
+        'notes' saying what makes the list incomplete. Blocks (lists the holding folders, one WSL agent run): call it
+        off the UI loop. Changes nothing."""
+        self._wsl_distro()  # waits for the startup: until then WSL reads as not there
+        groups, restored = self._unmet_state()
+        comfy = self._comfy_sides()
+        held, unread_holding = self._held_listing() if groups else ([], [])
+        stored = []  # the held files, as records at the places they came from
+        for e in held:
+            if e['restorable'] and e['state'] in ('held', 'moving'):
+                stored.extend({'side': e['side'], 'path': f['orig_path'], 'root_id': e['root_id'], 'entry': e}
+                              for f in e['files'] if f['present'])
+        holding = workflows.RecordIndex(stored)
+        comfy_roots = {r.id for r in self._settings.roots if r.kind == 'comfyui' and r.enabled}
+        downloads: dict[str, list] = {}
+        poller = self._inbox_poller
+        if poller is not None and groups:
+            ready = [r for r in inbox._rows(self)
+                     if r['header_ok'] and poller.is_ready(r['path'], r['size'], r['mtime'])]
+            have = {r['sha256'] for r in self._assemble()[0] if r['root_id'] != inbox.ROOT_ID
+                    and r['sha256'] and r['hash_state'] == 'done'} if ready else set()
+            for r in ready:
+                if not (self._hash_ok(r) and r['sha256'] in have):  # a copy of a library file is not what is missing
+                    downloads.setdefault(r['name'].lower(), []).append(self._file_ref(r))
+        folders = self._settings.workflow_folders
+        labels = {f.id: f.label for f in folders}
+        items = []
+        for g in groups:
+            base = workflows.clean_name(g['name']).rsplit('/', 1)[-1]
+            exact, loose = holding.find(g)
+            exact = exact + holding.under(g, comfy_roots)
+            files, total, entry, links = [], 0, None, []
+            if g['exact']:
+                reason, files, total = 'other_side', g['exact'], g['exact_total']
+            elif exact:
+                reason = 'holding'
+            elif base.lower() in downloads:
+                reason, files = 'inbox', downloads[base.lower()]
+                total = len(files)
+            elif g['loose']:
+                reason, files, total = 'elsewhere', g['loose'], g['loose_total']
+            elif loose:
+                reason = 'holding_elsewhere'
+            else:
+                reason, links = 'not_found', workflows.missing_links(g)
+            if reason in ('holding', 'holding_elsewhere'):
+                # one Restore can put back now, then one from the side ComfyUI is on, then the one held last
+                entry = min(exact or loose, key=lambda s: (bool(s['entry']['note']),
+                                                           len(comfy) == 1 and s['side'] not in comfy,
+                                                           -(s['entry']['held_at'] or 0)))['entry']
+            items.append({'name': g['name'], 'directory': g['directory'], 'reason': reason,
+                          'workflows': [dict(w, folder_label=labels.get(w['folder_id'], '')) for w in g['workflows']],
+                          'files': [dict(f) for f in files], 'files_total': total, 'entry': entry, 'links': links})
+        items.sort(key=lambda i: (i['name'].lower(), i['name'], i['directory']))
+        on = {f.id: f.label for f in folders if f.enabled}
+        rows = [w for w in self._index.workflow_rows() if w['folder_id'] in on] if on else []
+        notes_ = self._missing_notes(on, rows, unread_holding)
+        listed = {workflows.clean_name(i['name']).rsplit('/', 1)[-1].lower() for i in items}
+        unusable = [e for e in held if not e['restorable'] and any(f['name'].lower() in listed for f in e['files'])]
+        if unusable:
+            notes_.append('%d Holding entr%s could not be used.'
+                          % (len(unusable), 'y' if len(unusable) == 1 else 'ies'))
+        if restored:
+            notes_.append('%d restored file%s present: rescan to list %s.'
+                          % (restored, ' counts as' if restored == 1 else 's count as',
+                             'it' if restored == 1 else 'them'))
+        return {'items': items, 'workflow_folders': len(on),
+                'workflows_read': sum(1 for w in rows if not w['error']),
+                'notes': notes_}
+
+    def _missing_notes(self, on: dict, rows: list[dict], unread_holding: list[str]) -> list[str]:
+        """The sentences of missing_models()['notes']. on: {id: label} of the turned-on workflow folders, rows: their
+        stored files."""
+        notes_ = []
+        if not on:
+            notes_.append('No workflow folder is turned on: add or turn on one in Settings.')
+        scanned = self._index.workflow_scanned_ids()
+        partial = [label for fid, label in on.items() if fid not in scanned]
+        if partial:
+            notes_.append('Not completely read: %s.' % ', '.join(partial))
+        bad = sum(1 for w in rows if w['error'] and w['error'] != workflows.NOT_A_WORKFLOW)
+        if bad:
+            notes_.append('%d workflow file%s could not be read.' % (bad, '' if bad == 1 else 's'))
+        scan_now = self.scan_status()
+        if scan_now['running']:
+            notes_.append('A scan is running: the list may change when it ends.')
+        else:
+            unread = [r.label for r in self._settings.roots
+                      if r.enabled and not self._index.root_read(r.id, r.side, r.path)]
+            if unread:
+                notes_.append('Model folders not completely read: %s. Rescan them.' % ', '.join(unread))
+        off = sum(1 for r in self._settings.roots if not r.enabled)
+        if off:
+            notes_.append('%d model folder%s turned off: the files there are not counted.'
+                          % (off, ' is' if off == 1 else 's are'))
+        wsl_used = any(r.side == 'wsl' for r in self._settings.roots) or bool(self._known_holdings().get('wsl'))
+        for side in unread_holding:
+            if side == 'win' or wsl_used:  # a PC without WSL has nothing held there
+                notes_.append('Holding could not be read on %s.' % ('Windows' if side == 'win' else 'WSL'))
+        listed = [x for x in list(self._settings.roots) + list(self._settings.workflow_folders) if x.enabled]
+        if not self._active and any(x.side == 'wsl' for x in listed):
+            notes_.append('%s, so what is in the WSL folders may be out of date.'
+                          % ('WSL did not answer' if self._unanswered else 'WSL is not available'))
+        return notes_
 
     # ------------------------------------------------------------------ helpers for the UI
 

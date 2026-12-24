@@ -12,11 +12,12 @@ import logging
 import ntpath
 import os
 import posixpath
+import re
 import stat
 import threading
 import time
 
-from . import fsops, headers, scan
+from . import fsops, headers, scan, workflows
 from .config import INBOX_KIND, Root
 from .fileops import OpFailed
 
@@ -37,6 +38,9 @@ CIVITAI_KINDS = {'lora': 'loras', 'locon': 'loras', 'dora': 'loras', 'lycoris': 
 HEADER_KINDS = {'lora': 'loras', 'checkpoint': 'checkpoints', 'vae': 'vae', 'text_encoder': 'text_encoders',
                 'diffusion_model': 'diffusion_models', 'clip_vision': 'clip_vision', 'controlnet': 'controlnet',
                 'upscaler': 'upscale_models', 'embedding': 'embeddings'}
+
+MAX_SUBFOLDERS = 4  # a workflow's model name with more folders than this is not used as a destination
+NEEDED_SHOWN = 10  # an inbox row names at most this many workflows per list
 
 WAIT_WHY = {
     'changing': 'Still changing: it is listed once it has been unchanged for a minute.',
@@ -680,6 +684,7 @@ def apply(lib, root: Root, snap: dict) -> bool:
         need = [r['key'] for r in recs if r['header_ok']
                 and not lib._hash_ok(lib._index.get(r['key']) or {'size': None, 'mtime': None})]
         lib._inbox_applied = (frozenset(snap.items()), _rows_sig(lib))
+        lib._files_changed()
         if need and not lib._closed:
             lib._hash.start(need)  # a move needs the hash, whatever hash_auto says; Civitai follows civitai_auto
         log.info('Downloads inbox: %d ready file(s) listed, %d to hash', len(recs), len(need))
@@ -753,6 +758,79 @@ def suggest_kind(lib, rec: dict) -> tuple:
     return kind, src
 
 
+def ref_folder(name, directory):
+    """The folder, as parts, that a workflow's model name asks for below a ComfyUI models folder: `directory` (only
+    when it is one of ComfyUI's, workflows.MODEL_DIRS) and the name's own subfolders. None when the name, as written
+    (before workflows.clean_name drops a leading slash), could lead out of that folder, into one the scan skips, or is
+    not a name both Windows and Linux take: the folder is then not used."""
+    if not isinstance(name, str) or name.startswith(('/', '\\')) or re.match(r'[A-Za-z]:', name):
+        return None
+    parts = re.split(r'[\\/]', name)
+    while len(parts) > 1 and parts[0] == '.':
+        parts.pop(0)
+    if len(parts) - 1 > MAX_SUBFOLDERS:
+        return None
+    try:
+        for p in parts:
+            p.encode('utf-8')  # a lone surrogate from the JSON
+            fsops.check_segment(p)  # also refuses '', '.' and '..'
+    except (fsops.OpError, ValueError):  # ValueError: UnicodeEncodeError too
+        return None
+    subs = parts[:-1]
+    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') for p in subs):
+        return None
+    return ([directory] if directory in workflows.MODEL_DIRS else []) + subs
+
+
+def _titles(flows: dict) -> list:
+    """The workflow titles of {(side, path): title}, sorted."""
+    return sorted(flows.values(), key=lambda t: (t.lower(), t))
+
+
+def _needed(groups: list, file_name: str, kind: str, side: str) -> tuple:
+    """What the workflows that miss a model of this file name (Library._unmet entries) ask for: (the row's needed_*
+    fields, the folder parts to suggest or None). kind: the suggested kind folder of the file ('' = not known), used
+    for a ref that gives no folder; side: of the target folder ('' = none), Windows folders differ not by case. A
+    folder is returned only when all of them agree and at least one of them said something about it."""
+    flows: dict = {}
+    folders: dict = {}  # what makes two folders the same -> [parts, {(side, path): title}, said by a workflow]
+    unsafe = False
+    spellings: set = set()  # how the workflows write the file's name
+    for g in groups:
+        mine = {(w['side'], w['path']): w['workflow'] for w in g['workflows']}
+        flows.update(mine)
+        spellings.add(workflows.clean_name(g['name']).rsplit('/', 1)[-1])
+        parts = ref_folder(g['name'], g['directory'])
+        if parts is None:
+            unsafe = True
+            continue
+        said = bool(parts)
+        if g['directory'] not in workflows.MODEL_DIRS:
+            if not kind:
+                continue
+            parts = [kind] + parts
+        rest = tuple(p.lower() if side == 'win' else p for p in parts[1:])
+        got = folders.setdefault((headers.FOLDER_KINDS.get(parts[0], parts[0]), rest), [parts, {}, False])
+        if got[0][0] in workflows.LEGACY_DIRS:
+            got[0] = parts
+        got[1].update(mine)
+        got[2] = got[2] or said
+    note = ''
+    if unsafe:
+        note = 'A workflow that needs it gives a folder name that could not be used.'
+    elif side == 'wsl' and spellings - {file_name}:  # WSL tells names apart by their case
+        if len(spellings) == 1:
+            note = "On WSL, ComfyUI will only find it under the workflow's spelling: %s." % next(iter(spellings))
+        else:
+            note = 'The workflows spell the name differently: %s.' % ', '.join(sorted(spellings)[:NEEDED_SHOWN])
+    differ = [{'folder': '/'.join(parts), 'workflows': _titles(who)[:NEEDED_SHOWN]}
+              for parts, who, _said in folders.values()] if len(folders) > 1 else []
+    differ.sort(key=lambda d: d['folder'].lower())
+    one = next(iter(folders.values())) if len(folders) == 1 else None
+    return ({'needed_by': _titles(flows)[:NEEDED_SHOWN], 'needed_total': len(flows), 'needed_folders': differ,
+             'needed_note': note}, one[0] if one is not None and one[2] else None)
+
+
 def _records(lib) -> tuple:
     records, by_key = lib._assemble()
     return records, by_key
@@ -762,6 +840,10 @@ def inbox_list(lib) -> list[dict]:
     root, poller = lib._inbox_root_obj, lib._inbox_poller
     if root is None or poller is None:
         return []
+    needed: dict = {}  # file name (lower case) -> the missing models of that name
+    # asked first: it may build the records, and then the call below gets the same ones (one view at a time)
+    for g in lib._unmet():
+        needed.setdefault(workflows.clean_name(g['name']).rsplit('/', 1)[-1].lower(), []).append(g)
     records, _ = _records(lib)
     queued, current = lib._hash.queued_keys(), lib._hash.current_key()
     wanted = {r['sha256'] for r in records if r['root_id'] == ROOT_ID and r['sha256']}
@@ -791,6 +873,9 @@ def inbox_list(lib) -> list[dict]:
             side, shared = [], ''
         unfinished = not rec['header_ok']
         civ = rec.get('civitai')
+        need, parts = _needed(needed.get(rec['name'].lower(), []), rec['name'], kind,
+                              target.side if target is not None else '')
+        folder_kind = parts[0] if parts else kind
         why = ''
         if unfinished:
             why = 'It may be an unfinished download (%s).' % (rec['error'] or 'the header cannot be read')
@@ -799,20 +884,28 @@ def inbox_list(lib) -> list[dict]:
         elif not done:
             why = 'Not hashed yet.' if rec['hash_state'] in ('none', 'queued', 'hashing') else \
                 'It could not be hashed: %s' % (rec.get('hash_error') or rec['hash_state'])
-        elif not kind:
+        elif need['needed_folders'] and target is not None:
+            why = 'The workflows that need it name different folders: choose one.'
+        elif not folder_kind:
             why = 'The kind of model is not known: choose the folder.'
         elif target is None:
             why = target_why
+        elif parts and not kind:
+            why = 'Neither the file nor Civitai says what kind of model it is: check the folder.'
+        elif parts and headers.FOLDER_KINDS.get(parts[0], parts[0]) != headers.FOLDER_KINDS.get(kind, kind):
+            why = 'The workflows put it in %s, but %s says it belongs in %s: check the folder.' \
+                  % ('/'.join(parts), 'Civitai' if src == 'civitai' else 'the file', kind)
         out.append({
             'key': rec['key'], 'name': rec['name'], 'path': rec['path'], 'size': rec['size'], 'mtime': rec['mtime'],
             'kind': rec['kind'], 'format': rec['format'],
             'base_model': rec['base_model'] or ((civ or {}).get('base_model') or ''),
             'civitai': ({k: civ.get(k) for k in ('model', 'version', 'type', 'base_model', 'url')} if civ else None),
             'hash_state': rec['hash_state'], 'sha256': rec['sha256'] or '',
-            'suggest_kind': kind, 'suggest_from': src,
-            'suggest_root_id': target.id if (target is not None and kind) else '',
-            'suggest_root_label': target.label if (target is not None and kind) else '',
-            'suggest_folder': kind if target is not None else '',
+            'suggest_kind': folder_kind, 'suggest_from': 'workflow' if parts else src,
+            'suggest_root_id': target.id if (target is not None and folder_kind) else '',
+            'suggest_root_label': target.label if (target is not None and folder_kind) else '',
+            'suggest_folder': ('/'.join(parts) if parts else kind) if target is not None else '',
+            **need,
             'side_files': side, 'shared': shared,
             'already_have': have, 'maybe_unfinished': unfinished,
             'ticked_by_default': not why, 'why_not_ticked': why,

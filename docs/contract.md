@@ -2527,3 +2527,30 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - `missing_links` accepts a ref's `url` only when its raw text starts with `https://`, one of `LINK_HOSTS` or a subdomain of
   it, and then `/`, `?`, `#`, `:443` or the end, with no backslash or control character anywhere. Do not go back to
   `urlsplit` for this: it and a browser can name different hosts for one address. Anything else gets the search links.
+
+# 0.14.0: missing models and "Needed by"
+
+- **`workflows.unmet_refs(rows, records, comfy_sides, comfy_roots)`** is pure: the models the workflows name and ComfyUI
+  cannot load, one entry per cleaned name and folder kind. Met means an exact `RecordIndex.find` match, unless ComfyUI is
+  on one side only and every match is on the other. `RecordIndex.under` adds the ComfyUI folders that are not in
+  `MODEL_DIRS`: a file in the folder the ref names (`frame_interpolation`), in `t2i_adapter` for `controlnet`, or, for a
+  ref that gives no folder, in any such folder (`animatediff_models`). Names keep their case (WSL). No text it, `check_refs` or `missing_links` returns holds a lone surrogate: NiceGUI cannot send one.
+- **`Library._unmet()`** runs it over the turned-on workflow folders and the library, without the Downloads inbox and
+  without links whose target is gone. It is cached (the inbox asks every few seconds) and keeps small dicts, at most
+  `MISSING_FILES` per model and shared between models, never the records.
+- **`Library.missing_models()`** gives each entry one reason, first match wins: `other_side`, `holding` (held from that
+  exact place), `inbox` (a complete download that is not a copy of a library file), `elsewhere`, `holding_elsewhere`,
+  `not_found`. The page never says a file is deleted. `notes` say what makes the list incomplete. It lists the holding
+  folders, so it runs off the UI loop. `missing_version()` is cheap and does not change with hash progress: the page
+  reads again only when it changed, on opening and on **Refresh**.
+- **`held()`** entries have `restorable`: whether Restore accepts them.
+- **Restored files:** Restore adds no index row, so the restored model paths are kept in memory and count as present until
+  a complete scan of their source, or until they are held, moved or removed.
+- **Read marks:** the index's `meta` table has one mark per source, tied to its side and path, set by a complete scan and
+  cleared by one that failed or was cancelled. An index of an older version marks, once, the sources its finished scans
+  listed.
+- **Inbox rows** have `needed_by`, `needed_total`, `needed_folders` and `needed_note`, and `suggest_from` can be
+  `workflow`. `inbox.ref_folder` checks the raw name before `clean_name`: a leading slash, a drive letter, `..`, a skipped
+  folder, more than 4 folders or a name `fsops.check_segment` refuses gives no suggestion. A row is not ticked when the
+  workflows disagree, when the folder does not fit the header or Civitai kind, or when neither knows the kind. The move
+  plan, its fingerprint and the move are unchanged.
