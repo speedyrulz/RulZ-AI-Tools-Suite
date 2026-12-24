@@ -6,7 +6,7 @@ import { COMBINE_MAX_TUNES, type CombineMethod, type CombineRecipe } from '@shar
 import type { ExtractRecipe } from '@shared/extract'
 import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_PROMPT_MAX, type GridAxis, type GridAxisKind, type GridCard, type GridRequest, type GridRowKind, type GridTwoGpus } from '@shared/grid'
 import type { LoraMergeDtype, LoraMergeMode, LoraMergeRecipe } from '@shared/loraMerge'
-import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
+import { MAX_LORA_MERGE_INPUTS, loraBlocksField, loraBlocksProblem } from '@shared/loraMerge'
 import { MAX_LORAS, type ClipChoice, type LoraEntry, type MergeMode, type MergeRecipe, type MergeSourceKind, type UnetDtype, type VaeChoice } from '@shared/merge'
 import { QUANT_QUEUE_NO_RENTAL, QUICK_QUANT_FORMATS, type QuantMixBuildRequest, type QuickQuantRecipe } from '@shared/quant'
 import type { QueuePlace, QueueTarget } from '@shared/queue'
@@ -100,7 +100,10 @@ export function validateLoraMergeRecipe(v: unknown): LoraMergeRecipe {
   return {
     inputs: array(r.inputs, 'The LoRA list', MAX_LORA_MERGE_INPUTS).map((i) => {
       const e = obj(i, 'A LoRA')
-      return { name: text(e.name, 'A LoRA name'), weight: finite(e.weight, 'A LoRA weight') }
+      const input = { name: text(e.name, 'A LoRA name'), weight: finite(e.weight, 'A LoRA weight') }
+      const blocks = loraBlocksProblem(e.blocks)
+      if (blocks !== null) fail(blocks)
+      return { ...input, ...loraBlocksField(e.blocks as Record<string, number> | null | undefined) }
     }),
     mode: oneOf(r.mode, LORA_MODES, 'The merge mode'),
     rank: finite(r.rank, 'The rank'),
