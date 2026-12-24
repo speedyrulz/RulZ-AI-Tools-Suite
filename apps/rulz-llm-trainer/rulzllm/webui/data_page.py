@@ -15,9 +15,10 @@ from typing import Any
 import yaml
 from nicegui import ui
 
+from rulzllm.data import history as hist
 from rulzllm.prepare import unmatched_ids
 
-from . import runconfig, state
+from . import runconfig, start_view, state
 from .frame import frame, notify_error, notify_ok
 from .inspect_view import InspectView, note, reason_text, source_labels
 from .jobs import check_dir, tail_lines
@@ -27,7 +28,8 @@ from .widgets import bound_fields, card, file_input, folder_input, page_title, s
 MAX_LOG_LINES = 12
 # the form fields a check's samples depend on: the model (its tokenizer) and the data settings
 DATA_FIELDS = ("model_path", "model_revision", "sources", "max_tokens", "long_sessions", "held_out_every",
-               "held_out_ids", "text_window", "text_overlap", "drop_duplicates", "held_out_stable")
+               "held_out_ids", "text_window", "text_overlap", "drop_duplicates", "held_out_stable",
+               "start_run", "start_step", "start_data", "start_unchecked")  # an earlier run's history splits its data
 PARTS_HINT = ("A session over the limit becomes several samples. The first is the same as with Cut. Each later one has "
               "the start of the session, the question being answered and the next turns, but not what came between. "
               "This means more steps and a longer epoch, so try 1 epoch first. The held-out loss uses first parts "
@@ -267,7 +269,7 @@ def _data_part(raw: dict) -> tuple:
     whose settings the user changed."""
     model, data = raw.get("model") or {}, dict(raw.get("data") or {})
     data.pop("detect", None)
-    return model.get("path"), model.get("revision"), data
+    return model.get("path"), model.get("revision"), data, raw.get("start")
 
 
 def data_settings_changed(form: dict, checked: dict) -> bool:
@@ -342,13 +344,19 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
     with box:
         with ui.row().classes("w-full gap-3"):
             metric("Rows read", fmt_int(n["read"]))
-            metric("Refused", fmt_int(n["refused_total"]))
+            earlier = any(key in (hist.OUT_TRAINED, hist.OUT_MIXED) for _text, _count, key in n["refused"])
+            metric("Refused", fmt_int(n["refused_total"]), "with rows left out for the earlier run" if earlier else "")
             metric("Kept", fmt_int(n["kept"]))
             metric("Cut", fmt_int(n["cut"]), "longer than the limit: split into parts" if split
                    else "ended at the last answer that fits")
             metric("Dropped", fmt_int(n["dropped"]), "too long to use")
             metric("Train", fmt_int(n["train"]))
             metric("Held out", fmt_int(n["held_out"]))
+        continued, nothing = start_view.data_lines(report)
+        for line in continued:
+            note(line, "history").mark("start-data")
+        if nothing:
+            note(nothing, "warning", "rz-warn").mark("start-nothing-held-out")
         for line in parts_lines(report):
             note(line, "call_split")
         for icon, line in duplicate_lines(report):
@@ -484,6 +492,10 @@ def build() -> None:
                 with ui.column().classes("w-56"):
                     number("Hold out one in", "held_out_every", minimum=0, integer=True,
                            hint="0 holds none out. RE sessions are held out by task, so a task is never split.")
+            if continued := str(form.get("start_run") or "").strip():
+                name = start_view.run_name(continued)
+                ui.label(f"This run continues from {name} (Train page): what {name} trained or held out stays on its "
+                         "side. These settings only split the new rows.").classes("rz-hint").mark("start-split")
             ui.label(PARTS_HINT).classes("rz-hint").mark("parts-hint") \
                 .bind_visibility_from(form, "long_sessions", backward=lambda v: v == "parts")
             text("Held-out ids (optional)", "held_out_ids", "Sample ids to hold out as well, separated by commas.",
@@ -548,7 +560,7 @@ def build() -> None:
                 stale.set_visibility(False)
                 status.set_text("Checking the data...")
                 log_box.set_visibility(True)
-                log_label.set_text(progress_lines(st.prep.tail(400)))
+                log_label.set_text(start_view.plain(progress_lines(st.prep.tail(400))))
                 return
             if work is None:
                 status.set_text("")
@@ -571,7 +583,7 @@ def build() -> None:
                 last = progress_lines(tail_lines(Path(work) / st.prep.log_name, 400))
                 status.set_text("The data check did not finish." if last else "")
                 log_box.set_visibility(bool(last))
-                log_label.set_text(last)
+                log_label.set_text(start_view.plain(last))
 
         def on_look(_light: bool) -> None:
             chart = holder.get("chart")

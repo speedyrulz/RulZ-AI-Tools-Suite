@@ -209,6 +209,19 @@ def test_only_the_settings_that_differ_with_missing_keys_at_their_defaults(tmp_p
     }
 
 
+def test_where_a_run_started_is_a_difference(tmp_path):
+    start = {"run": "D:\\out\\run-a", "step": 150}
+    for name, raw in (("a", config("a")), ("b", config("b", start=start)),
+                      ("c", config("c", start={"run": "D:/old/run-a", "step": 20, "data": "new", "unchecked": True}))):
+        make_run(tmp_path, name, cfg=raw)
+    a, b, c = (cr.read_config(tmp_path / n) for n in "abc")
+    assert cr.setting_differences([a, b]) == [("Starts from", ["Base model", "run-a"]), ("At step", ["not set", "150"])]
+    assert dict(cr.setting_differences([b, c])) == {
+        "Starts from": ["out/run-a", "old/run-a"], "At step": ["150", "20"],
+        "Rows to train": ["All rows", "Only new rows"], "Started without the data check": ["off", "on"]}
+    assert cr.setting_differences([a, a]) == []
+
+
 def test_other_data_under_the_same_file_name_is_a_difference():
     def of(path, probes="C:/p/probes.jsonl"):
         return {"data": {"sources": [{"path": path, "kind": "auto"}]}, "eval": {"probes": probes}}

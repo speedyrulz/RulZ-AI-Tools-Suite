@@ -13,7 +13,9 @@ writes the same id into the `train.jsonl` row it exported for that request; with
 chosen text identify the row). `split_by_training` looks that request up in the run's own split (`build.train` /
 `build.held_out`, the data layer's, by sample id): trained requests are left out, held-out ones are scored, and a request
 with no training sample at all (not exported, refused, or the file is not beside a data source) is scored and labelled
-evaluation-only (`unmatched`). This holds for every pairs file, wherever it sits.
+evaluation-only (`unmatched`). A run that continues from an earlier one also leaves out every request that run (or one
+before it) trained, by the ids and prompts in `build.history`; of a row that is in no data file any more, that is the
+prompt of its last answer. This holds for every pairs file, wherever it sits.
 
 Scoring a pair: the prompt is rendered with the chat template and the generation prompt, the completion is the
 assistant message rendered after it (the training rule: the span between the generation prompt and the message's end
@@ -26,7 +28,7 @@ penalised for being long).
 
 A step's result is `preference/step-<N>.json` (written whole): {step, accuracy, margin, n, accuracy_per_token,
 margin_per_token, seconds, errors, pairs: [{id, chosen_logp, rejected_logp, chosen_tokens, rejected_tokens, margin,
-correct}]}. Step 0 is the base model (the LoRA switched off).
+correct}]}. Step 0 is what the run started from: the base model (the LoRA switched off) or an earlier run's adapter.
 """
 from __future__ import annotations
 
@@ -175,7 +177,8 @@ def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str
     by_text: dict[str, set] = {}
     by_prompt: dict[str, set] = {}
     noted = (getattr(build, "rows", None) or {}).get("rows", ())
-    side = {(r[0], r[1]): "held" if r[7] == "held_out" else "train" for r in noted}  # (rows.COLUMNS)
+    side = {(r[0], r[1]): "held" if r[7] == "held_out" else "train" for r in noted  # (rows.COLUMNS)
+            if r[7] != rows.LEFT_OUT}  # (one an earlier run had on both sides: build.history knows it)
     for at, sc in enumerate(cfg.data.sources):
         if formats.resolve(sc.path, sc.kind)[0] == "text":  # (no rows to match: not read)
             continue
@@ -209,14 +212,18 @@ def split_by_training(pairs: list[Pair], cfg, build) -> tuple[list[Pair], dict]:
     ("unmatched"). The match is meta.id, the prompt messages and
     the chosen text, or the prompt (and tools) alone: a pair whose prompt a training sample has is "trained" whatever
     answer that sample holds. Returns (the scored pairs, {trained,
-    held_out, unmatched}). With train and held-out both matching one request, train wins."""
+    held_out, unmatched}). With train and held-out both matching one request, train wins. What an earlier run trained
+    (build.history) is "trained" as well."""
     by_id, by_text, by_prompt = training_index(cfg, build)
+    history = getattr(build, "history", None)
+    before = history.sides["trained"] if history is not None else {"id": (), "asked": ()}
     scored, counts = [], {"trained": 0, "held_out": 0, "unmatched": 0}
     for p in pairs:
         h = _prompt_hash(p.prompt)
+        asked = rows.key(h, p.tools or None)
         st = (set(by_id.get(p.id, ())) | set(by_text.get(rows.key(h, p.chosen), ()))
-              | set(by_prompt.get(rows.key(h, p.tools or None), ())))
-        if "train" in st:
+              | set(by_prompt.get(asked, ())))
+        if "train" in st or p.id in before["id"] or asked[:32] in before["asked"]:  # (as rows.content_keys cuts it)
             counts["trained"] += 1
         else:
             counts["held_out" if "held" in st else "unmatched"] += 1

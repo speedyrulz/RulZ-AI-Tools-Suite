@@ -13,9 +13,12 @@
   can collide or mean nothing in files from elsewhere.
 
 data_rows.json is a record of what a run trained and held out, one line per row that was kept or left out as a repeat of
-a kept one; refused rows are in neither set and not listed. It holds hashes, ids, task ids, file names and document
-names, never text, titles or folders. Nothing needs it for a resume. The keys are compared between runs: if formats.py
-ever reads a conversation differently, raise VERSION (tests/test_data_rows.py pins one key of each kind).
+a kept one; refused rows are in neither set and not listed. Its `split` is train or held_out; a run that continues from
+an earlier one (start.run, history.py) also lists the rows it left out for that: trained_before, or left_out when their
+group had been both trained and held out. It holds hashes, ids, task ids, file names and document names, never text,
+titles or folders. Nothing needs it for a resume, but a run that continues from this one reads it. The keys are
+compared between runs: if formats.py ever reads a conversation differently, raise VERSION (tests/test_data_rows.py
+pins one key of each kind).
 
 No torch here: the WebUI may read the file.
 """
@@ -24,6 +27,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,15 +36,19 @@ VERSION = 1
 FILE = "data_rows.json"
 COLUMNS = ("source", "at", "content", "asked", "id", "session", "task", "split")
 KEEP, DROP = "keep", "drop"  # data.duplicates, as rulzllm.config has them
+TRAIN, HELD_OUT, LEFT_OUT, TRAINED_BEFORE = "train", "held_out", "left_out", "trained_before"  # `split`
 EXAMPLES = 20  # of each kind in the report
 
 
 # ------------------------------------------------------------------------------------------------ keys
+def _bytes(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8", "surrogatepass") + b"\x00"
+
+
 def add(h, obj):
     """The sha256 `h` with one more JSON value in it (a NUL ends it: JSON text never holds one). A lone surrogate, which
     a tool call's arguments can hide until they are parsed, is hashed as it is; the tokenizer refuses such a row."""
-    h.update(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8", "surrogatepass")
-             + b"\x00")
+    h.update(_bytes(obj))
     return h
 
 
@@ -62,6 +70,28 @@ def content_keys(messages: list[dict], tools) -> tuple[str, str | None]:
 def text_key(text: str) -> str:
     """`content` of a document; never that of a conversation, whose hash begins with a JSON object."""
     return hashlib.sha256(b"text\x00" + text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def shorter_conversations(messages: list[dict], tools):
+    """`content` of the conversation as it was after each message before the last, the shortest first: a session that
+    went on had one of these."""
+    h, end = hashlib.sha256(), _bytes(tools or None)
+    for m in messages[:-1]:
+        add(h, m)
+        then = h.copy()
+        then.update(end)
+        yield then.hexdigest()[:32]
+
+
+def shorter_texts(text: str):
+    """`content` of a document as it was when it ended before or after any of its spaces and line ends."""
+    h, at = hashlib.sha256(b"text\x00"), 0
+    for space in re.finditer(r"\s", text):
+        for end in space.span():
+            if at < end < len(text):
+                h.update(text[at:end].encode("utf-8", "surrogatepass"))
+                at = end
+                yield h.hexdigest()[:32]
 
 
 def ids_of(meta: dict) -> tuple[str | None, str | None]:
@@ -94,6 +124,7 @@ class Entry:
     task: str | None = None
     samples: tuple[str, ...] = ()  # its sample (a document: its windows); for one left out, the kept one it repeats
     sample_id: str = ""         # the first of them that is its own, else the first: its side of the split is the row's
+    earlier: str | None = None  # start.run: the side a shorter version of it stood on (history.History.earlier)
 
 
 class Ledger:
@@ -165,6 +196,10 @@ class Ledger:
             seen.setdefault(e.content, e)
         return copy
 
+    def row_of(self, sample_id: str) -> Entry:
+        """The row a sample was made of, also when the sample was left out as a repeat."""
+        return self._of[sample_id]
+
     def stand_ins(self, documents) -> dict[str, str]:
         """{id of a sample or name of a document that was left out: id of a kept sample that stands for it}, for the
         ids `held_out.ids` names. `documents`: the names of those that are kept."""
@@ -178,20 +213,23 @@ class Ledger:
         if len(self._examples[what]) < EXAMPLES:
             self._examples[what].append([[a.source, a.at], [b.source, b.at]])
 
-    def report(self, held: set[str]) -> dict:
-        """The data report's `duplicates` block (report.py); `held`: the ids of the held-out samples."""
+    def report(self, held: set[str], gone=()) -> dict:
+        """The data report's `duplicates` block (report.py); `held`: the ids of the held-out samples, `gone`: those of
+        the rows a continued run left out."""
         sides: dict[str, set[bool]] = {}
         for e in self.entries:
-            if e.session:
+            if e.session and e.sample_id not in gone:
                 sides.setdefault(e.session, set()).add(e.sample_id in held)
         return {"rule": DROP if self.drop else KEEP, **self._counts, "rows_copied": len(self._copied),
                 "split_chats": sum(1 for s in sides.values() if len(s) == 2), "examples": self._examples}
 
-    def rows(self, held: set[str]) -> dict:
-        """What data_rows.json says of the data: the sources' names and one list per row, in the order of COLUMNS."""
+    def rows(self, held: set[str], gone: dict[str, str] | None = None) -> dict:
+        """What data_rows.json says of the data: the sources' names and one list per row, in the order of COLUMNS.
+        `gone`: Entry.sample_id -> the `split` of a row that a continued run left out."""
+        gone = gone or {}
         return {"sources": self.names,
                 "rows": [[e.source, e.at, e.content, e.asked, e.id, e.session, e.task,
-                          "held_out" if e.sample_id in held else "train"] for e in self.entries]}
+                          HELD_OUT if e.sample_id in held else gone.get(e.sample_id, TRAIN)] for e in self.entries]}
 
 
 # ------------------------------------------------------------------------------------------------ the file
