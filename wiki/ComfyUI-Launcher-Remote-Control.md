@@ -35,7 +35,8 @@ drops a stop or restart that waits for the queue. Exit codes:
 
 A start nobody is watching (rcl, the control service, the start at sign-in) never opens a question
 box. Anything a normal start would have warned or asked about refuses the start instead: low WSL RAM,
-two servers on one GPU, a port that something else uses, an option conflict. The reasons are printed
+two servers on one GPU, a port that something else uses, an option conflict, a folder on a drive that is not
+mounted. A missing folder or little free disk space does not: it is written in the log and the server starts. The reasons are printed
 (rcl), returned (control service) or written in the log of the configuration, and the log says who
 started the server ("Started by rcl."). When several start one after the other (at sign-in), each is
 checked again right before it really starts; one refused then gets "Not started: ..." in its log. A

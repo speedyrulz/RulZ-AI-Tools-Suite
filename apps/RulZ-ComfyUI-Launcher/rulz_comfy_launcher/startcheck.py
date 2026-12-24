@@ -14,6 +14,7 @@ import base64
 import binascii
 import ntpath
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -24,8 +25,10 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import wsl
+from . import folders, wsl
 from .command import quote_path
+from .model import Profile
+from .options import Catalog
 
 DRIVE_NOT_MOUNTED = "DRIVE_NOT_MOUNTED"
 FOLDER_MISSING = "FOLDER_MISSING"
@@ -35,10 +38,11 @@ DEFAULT_LOW_GB = 20
 TIMEOUT_SECONDS = 8.0          # one whole reading
 PATH_TIMEOUT_SECONDS = 3       # one path inside it
 
-# Kinds ComfyUI makes by itself: not "missing" while the folder above exists. It makes the temp folder at
-# each start and the output folder with the first saved file. An input folder given with --input-directory is
-# NOT made (LoadImage fails without it); only the default one is, and the caller says so with created=True.
-CREATED_KINDS = frozenset({"output", "temp"})
+# Kinds ComfyUI makes by itself: not "missing" while the folder above exists. It makes the temp and user
+# folders at each start and the output folder with the first saved file. An input folder given with
+# --input-directory is NOT made (LoadImage fails without it); only the default one is, and the caller says so
+# with created=True.
+CREATED_KINDS = frozenset({"output", "temp", "user"})
 # Kinds ComfyUI writes into: only these warn about free space.
 WRITTEN_KINDS = frozenset({"output", "temp", "input", "user", "comfy"})
 
@@ -101,6 +105,36 @@ class _Record:
     total: int | None
     device: str
     path: str
+
+
+_FOLDERS = ((folders.OUTPUT, "output folder"), (folders.INPUT, "input folder"), (folders.TEMP, "temp folder"),
+            (folders.USER, "user folder"), (folders.MODELS, "models folder"),
+            (folders.CUSTOM_NODES, "custom nodes folder"))
+
+
+def request_for(profile: Profile, catalog: Catalog) -> Request:
+    """What a start of this configuration depends on: its ComfyUI folder, and the folders ComfyUI will use
+    by its own rules (``folders.folder_rule``)."""
+    join = ntpath.join if profile.is_windows else posixpath.join
+
+    def literal(path: str) -> str:
+        # The launcher hands option values over as they are: "~" in one is a folder called "~".
+        return "./" + path if path.startswith("~") else path
+
+    targets = [Target("ComfyUI folder", ".", "comfy")]
+    base = folders.folder_rule(profile, catalog, "")[0]
+    if base:
+        targets.append(Target("base folder", literal(base), "base"))
+    for kind, label in _FOLDERS:
+        path, inside = folders.folder_rule(profile, catalog, kind)
+        full = literal(path)
+        if inside:
+            full = join(full, inside) if full else inside
+        # An input folder of its own (no "inside") is the one ComfyUI does not make.
+        created = bool(inside) if kind == folders.INPUT else None
+        targets.append(Target(label, full, kind, created=created))
+    return Request(profile.id, profile.comfy_dir, tuple(targets), profile.distro, profile.user,
+                   profile.pre_commands, profile.is_windows)
 
 
 def group(requests: list[Request]) -> list[list[Request]]:
@@ -459,6 +493,8 @@ def findings(requests: list[Request], raw: str, low_gb: float = DEFAULT_LOW_GB) 
     records = _parse(raw)
     result: dict[str, list[Finding]] = {request.key: [] for request in requests}
     seen: set[tuple[str, str]] = set()
+    # A missing ComfyUI or base folder is said once, not again for every folder inside it.
+    gone: dict[str, list[str]] = {request.key: [] for request in requests}
     mounted_by_command = {request.key: not request.windows and mounts_a_drive(request.pre_commands)
                           for request in requests}
 
@@ -485,7 +521,9 @@ def findings(requests: list[Request], raw: str, low_gb: float = DEFAULT_LOW_GB) 
                 problem = ""
             else:
                 problem = f"The {target.label} {path} does not exist."
-            if problem:
+            if problem and not any(path.startswith(folder) for folder in gone[request.key]):
+                if target.kind in ("comfy", "base"):
+                    gone[request.key].append(path + ("\\" if request.windows else "/"))
                 key = f"missing:{target.kind}:{path}"
                 add(request, key, Finding(key, FOLDER_MISSING, False, problem, path))
         if (low_gb > 0 and target.is_written and record.free is not None and record.total

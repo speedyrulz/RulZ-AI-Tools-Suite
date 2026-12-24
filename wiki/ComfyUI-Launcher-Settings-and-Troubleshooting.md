@@ -17,13 +17,14 @@
   1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
   a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
   Cancelled jobs do not count. Jobs from RulZ Render count too, so both apps may show a message.
+- **Warn when a drive has less free than** (20 GB by default, 0 is off): for the drives a server writes to.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
   in your Startup folder (one per config file) that opens the launcher in the tray; with the second box, it
   waits for WSL (up to 2 minutes, only when a ticked configuration runs in WSL) and starts the ticked configurations. One that would have needed a
-  question (low WSL RAM, two servers on one GPU, a port in use) is not started; a tray message and its log
-  say why.
+  question (low WSL RAM, two servers on one GPU, a port in use), or whose drive is not mounted, is not started; a
+  tray message and its log say why. A missing folder or little free disk space is only written in its log.
 - **Control service:** an HTTP service on 127.0.0.1 for scripts, off by default, with its port and token; see
   [Remote control](ComfyUI-Launcher-Remote-Control).
 - **Log files:** start a new file after a size (20 MB) and keep the last files of each configuration (10).
@@ -81,6 +82,11 @@
 | The normal page opens instead of RulZFlow | Read the status bar. "Not installed" means the extension is missing or ComfyUI was not restarted after installing it; "missing page files" means the extension's built page is not there. |
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
+| **Cannot start**: "Drive F: is not mounted in WSL" | Connect the drive. Then run `wsl --shutdown` in Windows (it stops everything in WSL) and start again. For a USB or network drive, run `sudo mkdir -p /mnt/f && sudo mount -t drvfs F: /mnt/f` in WSL. A configuration that mounts the drive in its bash commands only gets a warning. |
+| **Cannot start**: "Drive F: does not exist" | A Windows configuration uses a folder on a drive that is not there. Connect it, or change the folder. |
+| "The ... folder ... does not exist" or "is not a folder" | Check the path in the message and your folder options for a typing mistake, or make the folder. The server can still be started. |
+| "Only ... is free on ..." | Free some space on that drive, or lower the limit in **Preferences**. The server can still be started. |
+| A drive is missing but nothing was said | The check gives up after a few seconds, for example while WSL is still starting, and then says nothing. |
 | Custom nodes failed to load | Click the line under the server's name, or **Start-up report** beside the tabs: it shows ComfyUI's reason for each. The full error is in the **Log** tab, in red. |
 | There is no **Start-up report** button | ComfyUI printed no table of custom nodes (they are switched off, or there are none), the server has not reached that point yet, or it kept running while the launcher was closed. |
 | **Open folder** says the folder does not exist | It is not created for you. ComfyUI makes the output folder when it saves its first file. Check the path in the message and your folder options. |

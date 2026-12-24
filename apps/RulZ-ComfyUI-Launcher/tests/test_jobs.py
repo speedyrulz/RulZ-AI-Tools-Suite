@@ -977,7 +977,7 @@ def test_the_wheel_scrolls_preferences_and_changes_nothing(rig, qapp):   # noqa:
     dialog.resize(dialog.width(), 300)
     pump_for(0.1)
     fields = dialog.findChildren(QComboBox) + dialog.findChildren(QAbstractSpinBox)
-    assert len(fields) == 8
+    assert len(fields) == 9   # with the free-space limit of the drive check
     bar = dialog.scroll.verticalScrollBar()
 
     def value(f):
