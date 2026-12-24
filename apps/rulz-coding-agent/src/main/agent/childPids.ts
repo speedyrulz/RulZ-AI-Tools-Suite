@@ -1,7 +1,18 @@
 // Remembers the shells this app starts for background commands and "Run my app", so the ones left
 // behind when the app crashes (or is killed) are stopped the next time it starts.
 import { execFile, spawn, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
+
+/**
+ * Windows PowerShell by its full path: for a bare name Windows looks in the folder the command runs
+ * in first, so a powershell.exe in the project would be started instead.
+ */
+export function windowsPowerShell(): string {
+  const exe = join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return existsSync(exe) ? exe : 'powershell.exe'
+}
 
 /** Running PowerShell processes: PID → when the process started (ms since 1970). */
 export type ShellList = Map<number, number>
@@ -39,7 +50,7 @@ function runningShells(): Promise<ShellList> {
     `Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" | ` +
     `ForEach-Object { '{0} {1}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }`
   return new Promise((resolve) =>
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20_000 }, (_err, stdout) =>
+    execFile(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20_000 }, (_err, stdout) =>
       resolve(parseShellList(String(stdout ?? '')))
     )
   )

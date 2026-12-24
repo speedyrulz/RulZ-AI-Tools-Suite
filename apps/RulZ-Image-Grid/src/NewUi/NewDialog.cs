@@ -15,7 +15,7 @@ namespace RulZImageGrid
     {
         MessageBoxResult result;
 
-        NewDialog(Window owner, string title, string text, MessageBoxButton buttons, MessageBoxImage icon, string okText, bool danger)
+        NewDialog(Window owner, string title, string text, MessageBoxButton buttons, MessageBoxImage icon, string okText, bool danger, string noText, bool noFirst)
         {
             Theme.Attach(this);
             Title = "RulZ Image Grid";
@@ -85,7 +85,7 @@ namespace RulZImageGrid
                 var b = Ui.Button(label, (s, e) => { result = r; Close(); }, main && !danger);
                 if (main && danger) b.SetResourceReference(StyleProperty, "DangerButton");
                 b.Margin = new Thickness(row.Children.Count == 0 ? 0 : 10, 0, 0, 0);
-                if (main) { b.IsDefault = true; first = b; }
+                if (noFirst ? r == MessageBoxResult.No : main) { b.IsDefault = true; first = b; }
                 row.Children.Add(b);
             }
             switch (buttons)
@@ -95,12 +95,12 @@ namespace RulZImageGrid
                     Add(okText ?? "OK", MessageBoxResult.OK, true);
                     break;
                 case MessageBoxButton.YesNo:
-                    Add("No", MessageBoxResult.No, false);
+                    Add(noText ?? "No", MessageBoxResult.No, false);
                     Add(okText ?? "Yes", MessageBoxResult.Yes, true);
                     break;
                 case MessageBoxButton.YesNoCancel:
                     Add("Cancel", MessageBoxResult.Cancel, false);
-                    Add("No", MessageBoxResult.No, false);
+                    Add(noText ?? "No", MessageBoxResult.No, false);
                     Add(okText ?? "Yes", MessageBoxResult.Yes, true);
                     break;
                 default:
@@ -125,9 +125,9 @@ namespace RulZImageGrid
         }
 
         public static MessageBoxResult Show(Window owner, string title, string text, MessageBoxButton buttons,
-            MessageBoxImage icon, string okText = null, bool danger = false)
+            MessageBoxImage icon, string okText = null, bool danger = false, string noText = null, bool noFirst = false)
         {
-            var d = new NewDialog(owner, title, text, buttons, icon, okText, danger);
+            var d = new NewDialog(owner, title, text, buttons, icon, okText, danger, noText, noFirst);
             d.ShowDialog();
             return d.result;
         }

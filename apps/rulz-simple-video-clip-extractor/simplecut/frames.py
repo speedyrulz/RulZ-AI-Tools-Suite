@@ -200,7 +200,7 @@ class FramesRun(QObject):
             remove_written(folder, stem)
         else:
             remove_written(folder, stem)
-            self._fail(f"ffmpeg failed.\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}" if not ok
+            self._fail(f"{getattr(job, 'reason', '') or 'ffmpeg failed.'}\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}" if not ok
                        else "No frames were written for this range.")
         job.deleteLater()   # (a repair job holds the full-size remap tables)
         if cancelled:

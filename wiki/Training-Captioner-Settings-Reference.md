@@ -73,6 +73,7 @@ check finds.
 | **Flagged words** | empty | Comma-separated. A caption containing one as a whole word, in any case, is marked |
 | **Required words** | empty | Since 1.11.0. Comma-separated. A caption that lacks one (whole words, any case; the prefix counts) is marked *missing word*. Placeholders work: `{trigger}` checks every caption has the trigger word |
 | **Banned words** | empty | Since 1.11.0. Comma-separated. A caption containing one is marked *banned word*; **Edit ▸ Remove banned words** takes them out after a preview |
+| **Training for** | Off | Since 2.10.0. **SDXL (77 tokens)**, **MGIT (256 tokens)** or **Custom**: a caption estimated to be longer is marked *too long* |
 
 ## vast.ai machines tab
 
@@ -89,6 +90,7 @@ These live in the left panel and toolbar rather than the dialog:
 
 | Option | Where | Notes |
 | --- | --- | --- |
+| Second prompt, How | Left panel | Since 2.13.0. Off at first. See [Two prompts in one run](Training-Captioner-Prompts#two-prompts-in-one-run-2130) |
 | Trigger word | Left panel ▸ Output | Since 1.11.0. Fills `{trigger}`. See [Placeholders](Training-Captioner-Prompts#placeholders-1110) |
 | Caption prefix / suffix | Left panel ▸ Output | Added to every generated caption. See [Prompts](Training-Captioner-Prompts#prefix-and-suffix) |
 | Skip images that already have a caption | Left panel ▸ Output | Applies to **Caption All** only |
@@ -96,7 +98,7 @@ These live in the left panel and toolbar rather than the dialog:
 | Light mode | **View ▸ Light mode** | Dark is the default |
 | Log | **View ▸ Log** | llama-server output and any captioning errors |
 | Thumbnail size | Toolbar slider | Remembered |
-| Show / Search | Toolbar | Filters; not remembered |
+| Show / Search / Sort | Toolbar | Not remembered |
 | Look (2.4.0) | Toolbar ▸ **Try the new UI**; in the new look **Settings ▸ Look** | The new look is a preview. **Page size** 75 to 110 % (90 % at first). See [The new look](Training-Captioner-Using-the-Grid#the-new-look-240-preview) |
 
 ## Menus
@@ -104,8 +106,8 @@ These live in the left panel and toolbar rather than the dialog:
 | Menu | Items |
 | --- | --- |
 | **File** | Add Images, Add Folder, Add Folder (with subfolders), Export dataset, Send folder to RulZ AI Trainer (only with the launcher installed), Remove Selected, Clear List, Exit |
-| **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark Selected as Checked |
-| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop, Compare prompts (1.13.0), Folder settings (1.13.0) |
+| **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark as checked and Remove checked mark (2.11.0) |
+| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop, Review last run and Restore points (2.9.0), Compare prompts (1.13.0), Folder settings (1.13.0) |
 | **Server** | Start Servers, Stop Servers, Settings, then (since 1.8.0) Caption on vast.ai and vast.ai runs, and (since 1.9.0) Favorite this vast.ai machine and Ignore this vast.ai machine. See [Caption on vast.ai](Training-Captioner-vast.ai) |
 | **View** | Preview, Tags and words, Log, Light mode |
 

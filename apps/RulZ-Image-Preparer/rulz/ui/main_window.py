@@ -8,31 +8,34 @@ import time
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRectF, QRunnable, QSize, QThread, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRunnable, QSize, QThread, QThreadPool, QTimer, Qt
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QStackedWidget, QStyle,
-    QStyledItemDelegate, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, config, imageio, rulz_sendto
+from .. import ai_jpeg, ai_mask, config, heif, imageio, remove, rulz_sendto
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import receive, theme
-from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
+from .ai_setup import cpu_warning, ensure_ready, ensure_remove_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
+from .cards import CARD_H, CARD_W, ITEM_ROLE, PIC_H, PIC_W, SHORT, CardDelegate, CardGrid
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
-from .workers import ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key, problem_list
+from .filling import ThumbFills
+from .naming import saved_as_png
+from .remember import Remember, edited_text
+from .saving import (FileTypesBox, confirm_replace, hidden_too_text, left_out_text, say_none_there,
+                     stored_file_types)
+from .showing import FILTER_NOTE, Showing
+from .workers import (MISSING, ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key,
+                      plan_captions, problem_list)
 
-ITEM_ROLE = Qt.UserRole + 1
-CARD_W, CARD_H, PAD = 220, 250, 10
-PIC_W, PIC_H = CARD_W - 10 - 2 * PAD, CARD_H - 10 - 2 * PAD - 44  # a card's picture area (see CardDelegate.paint)
 JPEG_MODE_KEY = "jpeg_mode"
 OPEN_DIR_KEY = "last_open_dir"
 SAVE_DIR_KEY = "last_save_dir"
 FILE_FILTER = "Images (" + " ".join(f"*{e}" for e in sorted(imageio.IMAGE_EXTS)) + ")"
-SHORT = {"color": "Noise", "jpeg": "JPEG", "detail": "Detail"}
 
 
 def _thumb_side() -> int:
@@ -45,6 +48,7 @@ def _thumb_side() -> int:
 
 
 NEAR_SCREENS = 2  # cards this many screens above and below the visible ones keep their preview picture
+MANY_ROWS = 20  # removing more cards than this at once is sped up while a filter is on
 THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine detail (see _thumb_key)
 
 
@@ -100,8 +104,10 @@ def _images_in(folder: Path, stop=None) -> list[Path]:
 
 
 def _thumb_key(it: ImageItem, globals_: dict) -> tuple:
-    # Thumbnails are too small to show JPEG blocks or fine detail, so only color noise and shadows affect them.
-    return ("color", it.value("color", globals_), it.shadow_edit())
+    # Thumbnails are too small to show JPEG blocks or fine detail, so only color noise and painted areas affect them.
+    key = "color", it.value("color", globals_), it.shadow_edit()
+    edit = it.remove_edit()
+    return key if edit is None else (*key, edit, it.fill_pending())
 
 
 class RenderThumb(QRunnable):
@@ -112,7 +118,7 @@ class RenderThumb(QRunnable):
     def __init__(self, it: ImageItem, key: tuple, settings: dict, emitter):
         super().__init__()
         self.it, self.key, self.settings, self.emitter = it, key, settings, emitter
-        self.thumb, self.shadow = it.thumb, it.shadow_edit()
+        self.thumb, self.shadow = it.shown_thumb(), it.shadow_edit()
 
     def run(self):
         try:
@@ -126,72 +132,6 @@ class RenderThumb(QRunnable):
         self.emitter.done.emit((self.it, self.key), result)
         # PySide6 now and then never frees a job that ends quickly, and with it went the picture taken off the list
         self.it = self.key = self.settings = self.shadow = self.emitter = None
-
-
-class CardDelegate(QStyledItemDelegate):
-    def __init__(self, window: "MainWindow"):
-        super().__init__(window)
-        self.win = window
-
-    def sizeHint(self, *_):
-        return QSize(CARD_W, CARD_H)
-
-    def paint(self, p: QPainter, opt, index):
-        it: ImageItem = index.data(ITEM_ROLE)
-        r = QRectF(opt.rect).adjusted(5, 5, -5, -5)
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        selected = bool(opt.state & QStyle.State_Selected)
-        hover = bool(opt.state & QStyle.State_MouseOver)
-        card = QPainterPath()
-        card.addRoundedRect(r, 12, 12)
-        p.fillPath(card, QColor(theme.C["hover"] if hover else theme.C["card"]))
-        p.setPen(QColor(theme.C["accent"] if selected else theme.C["border"]))
-        p.drawPath(card)
-
-        img_r = QRectF(r.left() + PAD, r.top() + PAD, r.width() - 2 * PAD, r.height() - 2 * PAD - 44)
-        pm = it.preview
-        if pm is not None:
-            s = min(img_r.width() / pm.width(), img_r.height() / pm.height())
-            w, h = pm.width() * s, pm.height() * s
-            target = QRectF(img_r.center().x() - w / 2, img_r.center().y() - h / 2, w, h)
-            clip = QPainterPath()
-            clip.addRoundedRect(target, 6, 6)
-            p.setClipPath(clip)
-            p.drawPixmap(target, pm, QRectF(pm.rect()))
-            p.setClipping(False)
-        else:
-            p.setPen(QColor(theme.C["muted"]))
-            p.drawText(img_r, Qt.AlignCenter, it.error and "Can't read this file" or "Loading…")
-
-        f = QFont(opt.font)
-        f.setPixelSize(12)
-        p.setFont(f)
-        p.setPen(QColor(theme.C["text"]))
-        name_r = QRectF(r.left() + PAD, img_r.bottom() + 6, r.width() - 2 * PAD, 18)
-        p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(it.path.name, Qt.ElideMiddle, int(name_r.width())))
-
-        settings = it.settings(self.win.globals)
-        custom = bool(it.custom)
-        badge = "  ".join([f"{SHORT[k]} {v}" for k, v in settings.items() if v] +
-                          (["Shadows"] if it.shadow_edit() else [])) or "No changes"
-        custom = custom or it.shadow_edit() is not None
-        if custom:
-            badge = "Custom · " + badge
-        f.setBold(True)
-        f.setPixelSize(11)
-        p.setFont(f)
-        badge = p.fontMetrics().elidedText(badge, Qt.ElideRight, int(r.width() - 2 * PAD - 16))
-        bw = p.fontMetrics().horizontalAdvance(badge) + 16
-        b_r = QRectF(r.left() + PAD, name_r.bottom() + 3, bw, 18)
-        badge_path = QPainterPath()
-        badge_path.addRoundedRect(b_r, 9, 9)
-        p.fillPath(badge_path, QColor(theme.C["accent"] if custom else theme.C["placeholder"]))
-        p.setPen(QColor(theme.C["on_accent"] if custom else theme.C["muted"]))
-        p.drawText(b_r, Qt.AlignCenter, badge)
-        p.restore()
 
 
 class MainWindow(QMainWindow):
@@ -220,6 +160,7 @@ class MainWindow(QMainWindow):
         self._in_flight: dict[int, tuple] = {}  # id(item) -> the key its running job makes
         self._render_emitter = make_emitter(self)
         self._render_emitter.done.connect(self._on_rendered)
+        self.fills = ThumbFills(self)
         self._pool = QThreadPool(self)
         # Decoding is memory-bound: more threads than this mostly fight over memory and the disk.
         self._pool.setMaxThreadCount(max(1, min(4, QThread.idealThreadCount())))
@@ -227,6 +168,8 @@ class MainWindow(QMainWindow):
         self._emitter.done.connect(self._on_thumb)
         self._thumb_side = _thumb_side()
         self._saver: SaveAll | None = None
+        self._crop_screen: AutoCropDialog | None = None  # while Auto crop is open
+        self._copied: dict[str, int] | None = None  # the values Copy settings took, for Paste settings
         self._closing = False
         # Send to (see start_receiving): what other apps hand over is taken on a thread of its own, held here until
         # nothing is in the way, then added a few hundred pictures per turn of the event loop.
@@ -238,6 +181,7 @@ class MainWindow(QMainWindow):
         self._notes: list[str] = []
         self._add_timer = QTimer(self, interval=0, timeout=self._add_chunk)
         self._dialogs = 0  # system dialogs open: Qt does not always list those as modal windows
+        self.remember = Remember(self)  # the list from last time: nothing until open_session()
         self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
         # Only the cards on screen and a couple of screens either side keep their preview picture (3,000 of
         # them took ~300 MB); the others are made again when they come near. Scrolling starts this, at most
@@ -252,8 +196,10 @@ class MainWindow(QMainWindow):
         self.editor.navigate.connect(self._navigate)
         self.editor.itemChanged.connect(self._on_item_changed)
         self.editor.modeRequested.connect(self._request_mode)
+        self.editor.looked.connect(self.remember.looked)
+        self.editor.filled.connect(lambda it: self._queue_render([it]))  # also when it was left meanwhile
         self.stack.addWidget(self.editor)
-        self._update_counts()
+        self.filter_changed()  # the buttons and the counts as they start
         for b in self.findChildren(QPushButton):  # a click doesn't ring a button; Tab still reaches it
             b.setFocusPolicy(Qt.TabFocus)
         self.stack.currentWidget().setFocus()  # start on the content, not on the first button
@@ -264,9 +210,10 @@ class MainWindow(QMainWindow):
         page = QWidget(objectName="Page")
 
         top = QFrame(objectName="TopBar")
+        top.setProperty("compact", True)  # narrower buttons, so the bar fits a narrow window
         tl = QHBoxLayout(top)
-        tl.setContentsMargins(16, 10, 16, 10)
-        tl.setSpacing(10)
+        tl.setContentsMargins(16, 6, 16, 6)
+        tl.setSpacing(6)
         self.logo = QLabel()
         self._update_logo()
         tl.addWidget(self.logo)
@@ -285,11 +232,19 @@ class MainWindow(QMainWindow):
         self.save_btn = QPushButton(theme.icon("save", "#ffffff"), "  Save all…", clicked=self._save_all)
         self.save_btn.setProperty("primary", True)
         self.crop_btn = QPushButton(theme.icon("crop"), "  Auto crop…", clicked=self._auto_crop)
-        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, "
-                                 "and crop them to it.\nCtrl+click or Shift+click to select; with none "
-                                 "selected, every picture is used.")
+        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, and crop "
+                                 "them to it, or set the crop box yourself.\nCtrl+click or Shift+click to select; with "
+                                 "none selected, every picture shown is used.")
         tl.addWidget(add)
         tl.addWidget(self.clear_btn)
+        self.file_types = FileTypesBox()
+        label = QLabel("File types", objectName="FieldLabel")  # above the box: beside it, the bar got too wide
+        label.setBuddy(self.file_types)
+        choice = QVBoxLayout()
+        choice.setSpacing(1)
+        choice.addWidget(label)
+        choice.addWidget(self.file_types)
+        tl.addLayout(choice)
         tl.addWidget(self.crop_btn)
         tl.addWidget(self.save_btn)
 
@@ -311,8 +266,8 @@ class MainWindow(QMainWindow):
         self.mode_switch = ModeSwitch()
         self.mode_switch.set_mode(self.mode)
         self.mode_switch.requested.connect(self._request_mode)
-        self.reset_all = QPushButton(theme.icon("reset"), "  Reset all to global", clicked=self._reset_all)
-        self.reset_all.setToolTip("Clear every image's own settings so all follow the global sliders")
+        self.reset_all = QPushButton(theme.icon("reset"), "  Reset shown to global", clicked=self._reset_all)
+        self.reset_all.setMinimumWidth(self.reset_all.sizeHint().width())  # its longest text (see filter_changed)
         self.zero_all = QPushButton(theme.icon("reset"), "  Set all to 0", clicked=self._zero_globals)
         self.zero_all.setToolTip("Move every global slider back to 0")
         buttons = QHBoxLayout()
@@ -322,9 +277,11 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.count_label, 0, 1)
         grid.addWidget(self.mode_switch, list(ADJUSTMENTS).index("jpeg"), 1)
         grid.addLayout(buttons, len(ADJUSTMENTS) - 1, 1)
+        self.showing = Showing(self)
+        grid.addWidget(self.showing, len(ADJUSTMENTS), 0, 1, 2)
         grid.setColumnStretch(0, 1)
 
-        self.grid = QListWidget()
+        self.grid = CardGrid()
         self.grid.setViewMode(QListView.IconMode)
         self.grid.setResizeMode(QListView.Adjust)
         self.grid.setMovement(QListView.Static)
@@ -341,7 +298,9 @@ class MainWindow(QMainWindow):
         self.grid.itemClicked.connect(lambda li: self._open(self.grid.row(li)) if not self._modifiers() else None)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._grid_menu)
-        QShortcut(QKeySequence.Delete, self.grid, self._remove_selected, context=Qt.WidgetShortcut)
+        for keys, do in ((QKeySequence.Delete, self._remove_selected), (QKeySequence.Copy, self._copy_settings),
+                         (QKeySequence.Paste, self._paste_settings)):
+            QShortcut(keys, self.grid, do, context=Qt.WidgetShortcut)
 
         self.drop_hint = QLabel(
             "Drag photos or folders here\n\nor click  Add images", objectName="DropHint", alignment=Qt.AlignCenter
@@ -409,27 +368,88 @@ class MainWindow(QMainWindow):
         """Add pictures, and the pictures in folders, to the list; how many were new. `listed`: `paths` are picture
         files already checked and listed (what another app handed over), so they are neither expanded nor asked of
         the disk again."""
-        added = 0
+        added, known, again = 0, 0, []
         folders: dict = {}
         for path in (map(Path, paths) if listed else self._expand(paths)):
             key = path_key(path, folders)  # resolving each file would take ~2 ms a picture on Windows
-            if key in self._known:
+            it = ImageItem(path, key=key)
+            if not self.add_item(it):
+                known += 1
+                if self._known[key].absent:  # not found at the last look, and here it is given again
+                    again.append(self._known[key])
                 continue
-            it = ImageItem(path)
-            self.items.append(it)
-            self._known[key] = it
-            li = QListWidgetItem()
-            li.setData(ITEM_ROLE, it)
-            li.setToolTip(str(path))
-            self.grid.addItem(li)
-            self._cards[id(it)] = li
-            self._pool.start(ThumbLoad(it, self._emitter, self._thumb_side))
+            self.load_thumbs([it])
             added += 1
+        if again:
+            self.remember.look(again)
         if added:
-            self._update_counts()
-            if self.stack.currentWidget() is self.editor and self.editor.item is not None:
-                self.editor.set_position(self.grid.currentRow(), len(self.items))  # "i / total" and Next
+            self.list_changed()
+            self.remember.changed()
+        if not listed and (added or known):
+            self.remember.acted()
+            if added and self.showing.on:
+                self.statusBar().showMessage(f"Added {receive.plural(added, 'picture')}. {FILTER_NOTE}", 10000)
         return added
+
+    def add_item(self, it: ImageItem) -> bool:
+        """Put a picture at the end of the list; False when it is in there already. Asks no disk, loads nothing."""
+        if it.key in self._known:
+            return False
+        self.items.append(it)
+        self._known[it.key] = it
+        li = QListWidgetItem()
+        li.setData(ITEM_ROLE, it)
+        li.setToolTip(str(it.path))
+        self.grid.addItem(li)
+        self._cards[id(it)] = li
+        self.showing.added(len(self.items) - 1, it)
+        return True
+
+    def load_thumbs(self, items):
+        for it in items:
+            self._pool.start(ThumbLoad(it, self._emitter, self._thumb_side))
+
+    def list_changed(self):
+        """Pictures came or went, or turned out to be there or not: what the window says about them follows."""
+        self._update_counts()
+        self._update_position()
+        self.grid.viewport().update()
+
+    def _update_position(self):
+        """The editor's "i / total", and Next and Previous."""
+        if self.stack.currentWidget() is self.editor and self.editor.item is not None:
+            row = self.grid.currentRow()
+            self.editor.set_position(self.showing.place(row), self.showing.total())
+            self.editor.prev_btn.setEnabled(self._row_beside(row, -1) is not None)
+            self.editor.next_btn.setEnabled(self._row_beside(row, 1) is not None)
+
+    # ---- the remembered list (remember.py) ----------------------------------------------------------------
+    def open_session(self):
+        """Bring the list from last time back and remember this one from now on. Called by the app before anything is
+        added, never by the constructor: a window made by a test or a script reads and writes nothing."""
+        self.remember.open()
+
+    def item_of(self, key: str) -> ImageItem | None:
+        return self._known.get(key)
+
+    def set_key(self, it: ImageItem, key: str):
+        if self._known.get(it.key) is it:
+            del self._known[it.key]
+        it.key = key
+        self._known[key] = it
+
+    def set_tip(self, it: ImageItem, text: str):
+        li = self._cards.get(id(it))
+        if li is not None and li.toolTip() != text:
+            li.setToolTip(text)
+
+    def drop_items(self, items):
+        self._remove_rows(self.grid.row(self._cards[id(it)]) for it in items if id(it) in self._cards)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, "remember"):
+            self.remember.look_again()
 
     @staticmethod
     def _expand(paths):
@@ -458,11 +478,13 @@ class MainWindow(QMainWindow):
         if self._adding and not self._add_timer.isActive() and not self._busy():
             self._add_timer.start()  # paused by a dialog or a save: go on now
         self._apply_arrivals()
-        self._intake.look()  # takes what is there at once, busy or not, and never waits for a listing
+        if self.remember.may_receive():  # else the window that keeps the list takes them
+            self._intake.look()  # takes what is there at once, busy or not, and never waits for a listing
 
     def _on_listed(self, inc):
         if self._closing:
-            return  # taken, but the window is going: there is nobody to show it to
+            return  # taken, but the window is going: closeEvent has its pictures from unheard()
+        self._intake.heard(inc)
         self._arrived.append(inc)
         self._apply_arrivals()
 
@@ -476,13 +498,29 @@ class MainWindow(QMainWindow):
     def _apply_arrivals(self):
         if self._closing or not self._arrived or self._busy():
             return
+        forward = not all(inc.background for inc in self._arrived)  # all sent by apps an agent is testing: stay behind
+        if self.remember.must_ask(self._arrived):
+            self._bring_forward()
+            forward = False
+            self._dialogs += 1  # what comes in meanwhile waits, and goes the same way: one question for all
+            try:
+                fresh = self.remember.ask_start_fresh(self._arrived)
+            finally:
+                self._dialogs -= 1
+            if self._closing:
+                return
+            if fresh:
+                if self.stack.currentWidget() is self.editor:
+                    self._show_library()
+                self._adding.clear()  # what is left of an earlier one goes with the old list
+                self._clear_list()
         batch, self._arrived = self._arrived, []
         for inc in batch:
             if inc.problem:
                 self._notes.append(inc.problem)
             else:
                 self._adding.append([inc, list(inc.paths), 0])
-        if not all(inc.background for inc in batch):  # all sent by apps an agent is testing: stay behind
+        if forward:
             self._bring_forward()
         if self._adding:
             self._add_timer.start()
@@ -506,6 +544,8 @@ class MainWindow(QMainWindow):
 
     def _flush_notes(self):
         if self._notes:
+            if self.showing.on:
+                self._notes.append(FILTER_NOTE)
             self.statusBar().showMessage("  ".join(self._notes), 20000)
             self._notes = []
 
@@ -525,9 +565,20 @@ class MainWindow(QMainWindow):
     def _on_thumb(self, it: ImageItem, result):
         if isinstance(result, Exception):
             it.error = str(result)
+            it.why = result.why if isinstance(result, heif.Missing) else ""
         else:
-            it.thumb = result
+            it.thumb, it.error, it.why = result, None, ""
+            it.filled = it.unfilled = None  # that was of the file as it was
+            if it.remove is not None:
+                it.preview_key = None
             self._queue_render([it])
+            if it.drop_misfit():
+                self.remember.box_dropped()
+                self._update_counts()
+                if self._crop_screen is not None:
+                    self._crop_screen.box_gone(it)
+        self.remember.stamp_learnt(it)
+        self.showing.learnt(it)
         self._refresh_card(it)
 
     # ---- drag & drop -----------------------------------------------------
@@ -581,13 +632,17 @@ class MainWindow(QMainWindow):
 
     def _near_items(self) -> set[int] | None:
         """id()s of the cards that keep a preview picture: those on screen and NEAR_SCREENS screens either side,
-        and the picture open in the editor. None when the grid can't say yet (not laid out): every card then."""
+        and the picture open in the editor. None when the grid can't say yet (not laid out): every card then, or with
+        a filter on those it shows, never the hidden ones."""
         rows = self._visible_rows(self.grid.viewport().rect())
         if rows is None:
-            return None
-        lo, hi = rows
-        margin = (hi - lo + 1) * NEAR_SCREENS
-        near = {id(it) for it in self.items[max(0, lo - margin):hi + margin + 1]}
+            if not self.showing.on:
+                return None
+            near = set(map(id, self.showing.items()))
+        else:
+            lo, hi = rows
+            margin = (hi - lo + 1) * NEAR_SCREENS
+            near = set(map(id, self.showing.between(lo - margin, hi + margin)))
         if self.editor.item is not None:
             near.add(id(self.editor.item))
         return near
@@ -603,6 +658,8 @@ class MainWindow(QMainWindow):
             if id(it) in near:
                 if it.thumb is not None and it.preview_key != _thumb_key(it, self.globals):
                     due.append(it)
+                if it.remove is not None:
+                    self.fills.want(it)
             elif it.preview is not None:
                 it.preview = it.preview_key = None
         if due:
@@ -636,16 +693,16 @@ class MainWindow(QMainWindow):
             return [it for it in items if view.intersects(self.grid.visualItemRect(self._cards[id(it)]))]
         lo, hi = rows
         wanted = {id(it) for it in items}
-        on_screen = {id(it) for it in self.items[lo:hi + 1]
+        on_screen = {id(it) for it in self.showing.between(lo, hi)
                      if id(it) in wanted and view.intersects(self.grid.visualItemRect(self._cards[id(it)]))}
         return [it for it in items if id(it) in on_screen]
 
     def _visible_rows(self, view) -> tuple[int, int] | None:
-        """(first, last) item index that can show in the viewport, or None. The first card on screen is the
-        leftmost one in the top row, the last is at most a row's width after the leftmost card of the bottom
-        row; a point can fall below the last card (a short list, or the end of the list), so the bottom
-        probe moves up a card height at a time."""
-        grid, n = self.grid, len(self.items)
+        """(first, last) card that can show in the viewport, counted among the shown ones (Showing.between), or None.
+        The first card on screen is the leftmost one in the top row, the last is at most a row's width after the
+        leftmost card of the bottom row; a point can fall below the last card (a short list, or the end of the list),
+        so the bottom probe moves up a card height at a time."""
+        grid, n = self.grid, self.showing.total()
         top = grid.indexAt(view.topLeft())
         if not top.isValid():
             return None
@@ -658,7 +715,7 @@ class MainWindow(QMainWindow):
         else:
             return None
         per_row = view.width() // CARD_W + 1  # one more than fits: the margin only costs a few asks
-        return top.row(), min(n - 1, bottom.row() + per_row)
+        return self.showing.place(top.row()), min(n - 1, self.showing.place(bottom.row()) + per_row)
 
     def _render_some(self):
         """Hand the next cards in the queue to the worker threads, as many as there are free. A card stays in
@@ -674,8 +731,10 @@ class MainWindow(QMainWindow):
                 waiting.append(it)
                 continue
             key = _thumb_key(it, self.globals)
-            if it.removed or id(it) not in self._cards or it.preview_key == key \
-                    or (near is not None and id(it) not in near):
+            gone = it.removed or id(it) not in self._cards or near is not None and id(it) not in near
+            if it.remove is not None and not gone:
+                self.fills.want(it)
+            if gone or it.preview_key == key:
                 self._queued.discard(id(it))  # gone, showing the right picture already, or far from the view
                 continue
             self._in_flight[id(it)] = key
@@ -727,6 +786,7 @@ class MainWindow(QMainWindow):
     def _on_global(self, key: str, v: int):
         self.globals[key] = v
         config.settings().setValue(f"global/{key}", v)
+        self.remember.acted()
         if key in THUMB_KEYS:  # the others only change the cards' badges
             self._queue_render([it for it in self.items if key not in it.custom])
         self.grid.viewport().update()
@@ -740,6 +800,7 @@ class MainWindow(QMainWindow):
             self.globals[key] = 0
             self.global_rows[key].set_value(0)
             config.settings().setValue(f"global/{key}", 0)
+        self.remember.acted()
         changed = [k for k in changed if k in THUMB_KEYS]
         self._queue_render([it for it in self.items if any(k not in it.custom for k in changed)])
         self.grid.viewport().update()
@@ -762,68 +823,178 @@ class MainWindow(QMainWindow):
         self._queue_render([it])
         self._refresh_card(it)
         self._update_counts()
+        self._edited()
+
+    def _edited(self):
+        """The user changed pictures or the list: it is written down, and it is theirs again (see Remember)."""
+        self.remember.changed()
+        self.remember.acted()
 
     def _reset_all(self):
-        for it in self.items:
+        """Every picture that shows: what a filter hides is never changed unseen."""
+        items = list(self.showing.items())
+        for it in items:
             it.custom.clear()
-        self._queue_render(self.items)
+        self._edited()
+        self._queue_render(items)
         self.grid.viewport().update()
         self._update_counts()
 
     def _update_counts(self):
         n = len(self.items)
         custom = sum(1 for it in self.items if it.custom)
+        gone = sum(1 for it in self.items if it.state == MISSING)
         self.body.setCurrentIndex(1 if n else 0)
-        self.count_label.setText(f"{n} image{'s' * (n != 1)}" + (f"  ·  {custom} custom" if custom else ""))
+        self.count_label.setText(f"{n} image{'s' * (n != 1)}" + (f"  ·  {custom} custom" if custom else "")
+                                 + (f"  ·  {gone} not found" if gone else ""))
         self.save_btn.setEnabled(n > 0)
         self.crop_btn.setEnabled(n > 0)
         self.clear_btn.setEnabled(n > 0)
-        self.reset_all.setEnabled(custom > 0)
+        self.showing.update_count()
+        self.showing.soon()  # after any change of the list or of a value: something may match its filter now
 
-    # ---- removing --------------------------------------------------------
+    def filter_changed(self):
+        """Another filter was chosen: the buttons that go by it say so."""
+        on = self.showing.on
+        self.reset_all.setText("  Reset shown to global" if on else "  Reset all to global")
+        self.reset_all.setToolTip("Clear the own settings of the images shown, so they follow the global sliders. The "
+                                  "hidden ones keep theirs." if on else
+                                  "Clear every image's own settings so all follow the global sliders")
+        self._update_counts()
+
+    def shown_changed(self):
+        """Cards were hidden or shown: the previews and the editor's "i / total" follow."""
+        self._near_changed()
+        self._update_position()
+
+    def editing(self) -> bool:
+        return self.stack.currentWidget() is self.editor
+
+    # ---- the cards' menu -------------------------------------------------
+    def _selected(self) -> list[ImageItem]:
+        """The selected pictures that show, in the list's order."""
+        rows = sorted(i.row() for i in self.grid.selectionModel().selectedIndexes())
+        return [self.items[row] for row in rows if not self.items[row].hidden]
+
     def _grid_menu(self, pos):
         li = self.grid.itemAt(pos)
         if li is None:
             return
         if not li.isSelected():
             self.grid.setCurrentItem(li)
-        m = QMenu(self)
-        m.addAction("Open", lambda: self._open(self.grid.row(li)))
-        rows = self.grid.selectedItems()
-        m.addAction(theme.icon("crop"), f"Auto crop ({len(rows)})…", self._auto_crop)
-        if any(r.data(ITEM_ROLE).custom for r in rows):
-            m.addAction("Use global settings", lambda: self._reset_rows(rows))
-        m.addSeparator()
-        m.addAction(theme.icon("delete"), f"Remove from list ({len(rows)})", self._remove_selected)
+        m = self._card_menu(li)
         m.exec(self.grid.viewport().mapToGlobal(pos))
         m.deleteLater()  # a child of the window: kept until it closed otherwise, one more per right-click
 
+    def _card_menu(self, li: QListWidgetItem) -> QMenu:
+        m = QMenu(self)
+        m.addAction("Open", lambda: self._open(self.grid.row(li)))
+        rows = self.grid.selectedItems()
+        n = len(rows)
+        m.addSeparator()
+        # The keys are text only: they belong to the grid's own shortcuts
+        m.addAction("Copy settings\tCtrl+C", self._copy_settings).setEnabled(n == 1)
+        m.addAction(f"Paste settings ({n})\tCtrl+V", self._paste_settings).setEnabled(self._copied is not None)
+        if any(r.data(ITEM_ROLE).custom for r in rows):
+            m.addAction("Use global settings", lambda: self._reset_rows(rows))
+        m.addSeparator()
+        m.addAction(theme.icon("crop"), f"Auto crop ({n})…", self._auto_crop)
+        m.addAction(theme.icon("save"), f"Save selected ({n})…", self._save_selected)
+        m.addSeparator()
+        m.addAction(theme.icon("delete"), f"Remove from list ({n})", self._remove_selected)
+        return m
+
+    def _copy_settings(self):
+        """Take the values one picture has now, its own or the global ones. Painted areas and the crop box belong to
+        their picture. The copy is kept in the window: the clipboard stays as it is."""
+        items = self._selected()
+        if len(items) != 1:
+            self.statusBar().showMessage("Select one picture to copy its settings.", 6000)
+            return
+        it, = items
+        self._copied = it.settings(self.globals)
+        text = f"Copied the settings of {it.path.name}: {self._copied_text()}."
+        painted = it.painted
+        if painted and it.box:
+            text += " Its painted areas and its crop box are not copied: they stay with their picture."
+        elif painted:
+            text += " Its painted areas are not copied: they stay with their picture."
+        elif it.box:
+            text += " Its crop box is not copied: it stays with its picture."
+        self.statusBar().showMessage(text, 10000)
+
+    def _copied_text(self) -> str:
+        return ", ".join(f"{SHORT[k]} {v}" for k, v in self._copied.items())
+
+    def _paste_settings(self):
+        items = self._selected()
+        if self._copied is None or not items:
+            self.statusBar().showMessage("Copy the settings of a picture first (Ctrl+C)." if self._copied is None else
+                                         "Select the pictures to paste the settings on.", 6000)
+            return
+        for it in items:
+            it.custom.update(self._copied)
+        self._edited()
+        self._queue_render(items)
+        self.grid.viewport().update()
+        self._update_counts()
+        text = f"Pasted on {receive.plural(len(items), 'picture')}: {self._copied_text()}."
+        self.statusBar().showMessage(text, 10000)
+
     def _reset_rows(self, rows):
-        for li in rows:
-            li.data(ITEM_ROLE).custom.clear()
-        self._queue_render([li.data(ITEM_ROLE) for li in rows])
+        # The menu was open: the look-alikes can have come in meanwhile and hidden some
+        items = [it for it in (li.data(ITEM_ROLE) for li in rows) if not it.hidden]
+        for it in items:
+            it.custom.clear()
+        self._edited()
+        self._queue_render(items)
         self.grid.viewport().update()
         self._update_counts()
 
+    # ---- removing --------------------------------------------------------
     def _remove_selected(self):
-        rows = sorted((self.grid.row(li) for li in self.grid.selectedItems()), reverse=True)
-        for row in rows:
+        rows = [self.grid.row(self._cards[id(it)]) for it in self._selected()]
+        if rows:
+            self.grid.clearSelection()  # all of it goes, and Qt is slow in taking a scattered one apart
+            self._remove_rows(rows)
+            self._edited()
+
+    def _remove_rows(self, rows):
+        # Qt takes each card out about 30 times slower while many are hidden: all show for a moment, unseen
+        unhide = self.showing.on and len(rows) > MANY_ROWS
+        if unhide:
+            for row in range(len(self.items)):
+                self.grid.setRowHidden(row, False)
+        for row in sorted(rows, reverse=True):
             it = self.grid.takeItem(row).data(ITEM_ROLE)
             it.removed = True  # its thumbnail, if still waiting to load, isn't loaded
             del self.items[row]  # the grid and self.items keep the same order
             self._cards.pop(id(it), None)
+        if unhide:
+            for row, it in enumerate(self.items):
+                self.grid.setRowHidden(row, it.hidden)
         self._known = {k: it for k, it in self._known.items() if id(it) in self._cards}
         self._render_queue = deque(it for it in self._render_queue if id(it) in self._cards)
         self._queued = set(map(id, self._render_queue))
+        self.showing.removed()
         self._update_counts()
         self._near_changed()  # cards that were far away may have moved into view without a scroll
 
     def _clear(self):
         if not self.items:
             return
-        if QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") \
-                != QMessageBox.Yes:
+        text = "Remove all images from the list?\n(Files on disk are not touched.)"
+        hidden = self.showing.hidden_among(self.items)
+        if hidden:
+            text += f"\n\nAlso the {f'{hidden} ' if hidden > 1 else 'one '}the filter hides."
+        edited = sum(1 for it in self.items if it.edited)
+        if edited:
+            text += "\n\n" + edited_text(edited)
+        if QMessageBox.question(self, "Clear list", text) != QMessageBox.Yes:
             return
+        self._clear_list()
+
+    def _clear_list(self):
         # Thumbnails still waiting to load are dropped: with thousands queued, the pictures added next waited
         # for all of them.
         self._pool.clear()
@@ -837,7 +1008,10 @@ class MainWindow(QMainWindow):
         self._known.clear()
         self._render_queue.clear()
         self._queued.clear()
-        self._update_counts()
+        self.fills.clear()
+        self.remember.forget_checks()
+        self.showing.cleared()  # updates the counts
+        self._edited()
 
     # ---- editor ----------------------------------------------------------
     def _open(self, row: int):
@@ -846,13 +1020,29 @@ class MainWindow(QMainWindow):
         it = self.grid.item(row).data(ITEM_ROLE)
         if self.stack.currentWidget() is self.editor and self.editor.item is it:
             return  # a double-click lands here twice
+        if it.absent:
+            text = "{} isn't there now. Looking for it again…" if it.state == MISSING else "Still looking for {}…"
+            self.statusBar().showMessage(text.format(it.path.name), 6000)
+            self.remember.look([it])
+            return
         self.grid.setCurrentRow(row)
-        self.editor.open(it, row, len(self.items), self.globals, self.mode)
+        self.fills.rest()
+        self.editor.open(it, self.showing.place(row), self.showing.total(), self.globals, self.mode)
         self.stack.setCurrentWidget(self.editor)
+        self._update_position()
+
+    def _row_beside(self, row: int, delta: int) -> int | None:
+        """The next shown row in that direction whose picture is there, or None."""
+        row += delta
+        while 0 <= row < len(self.items):
+            if not self.items[row].absent and not self.items[row].hidden:
+                return row
+            row += delta
+        return None
 
     def _navigate(self, delta: int):
-        row = self.grid.currentRow() + delta
-        if 0 <= row < self.grid.count():
+        row = self._row_beside(self.grid.currentRow(), delta)
+        if row is not None:
             self._open(row)
 
     def _show_library(self):
@@ -863,19 +1053,46 @@ class MainWindow(QMainWindow):
             self.grid.clearSelection()
         self.editor.close_image()
         self.stack.setCurrentIndex(0)
+        self.showing.editor_left()
         self.grid.setFocus()
+        self.fills.try_again()  # the brush may have been set up there
+        self.fills.go()
         self._near_changed()  # the window may have been resized while the grid was hidden
 
     # ---- auto crop -------------------------------------------------------
     def _auto_crop(self):
-        rows = sorted(self.grid.row(li) for li in self.grid.selectedItems())
-        items = [self.items[r] for r in rows] or list(self.items)
-        if not items or not ensure_crop_ready(self):
+        asked = self._selected() or list(self.showing.items())
+        if not asked:
+            self.statusBar().showMessage("No picture shows with this filter. Set Show to All first.", 6000)
             return
-        QThreadPool.globalInstance().start(ai_mask.warm_up_task())  # load the model while the screen opens
-        dlg = AutoCropDialog(items, self.globals, self.mode, self, library=self.items)
-        dlg.exec()
+        items = self._there(asked, "Auto crop")
+        if not items:
+            return
+        # Load the model while the screen opens, when it is there and there is something to look for in a picture
+        if any(it.box is None for it in items) and ai_mask.status() == ai_mask.READY:
+            QThreadPool.globalInstance().start(ai_mask.warm_up_task())
+        dlg = AutoCropDialog(items, self.globals, self.mode, self, library=self.items,
+                             left_out=len(asked) - len(items))
+        dlg.boxChanged.connect(self._on_box)
+        self._crop_screen = dlg
+        self.fills.rest()
+        try:
+            dlg.exec()
+        finally:
+            self._crop_screen = None
+        self.fills.try_again(all_=dlg.cropped)
+        self.fills.go()
+        self._near_changed()
+        if dlg.cropped:
+            self.remember.acted()
+        self.file_types.refresh()  # it may have been changed on that screen
         dlg.deleteLater()  # it's the window's child: kept, with every picture's mask, until the app closed
+
+    def _on_box(self, it: ImageItem):
+        """A picture's crop box was set, changed or removed in Auto crop."""
+        self._refresh_card(it)
+        self._update_counts()
+        self._edited()
 
     # ---- saving ----------------------------------------------------------
     def _still_saving(self) -> bool:
@@ -887,45 +1104,95 @@ class MainWindow(QMainWindow):
                                      "moment.", 6000)
         return True
 
+    def _there(self, asked: list[ImageItem], title: str) -> list[ImageItem]:
+        """Those of `asked` whose files are there now. When none is, that is said, and they are looked for again."""
+        items = [it for it in asked if not it.absent]
+        if asked and not items:
+            self.remember.look(asked)
+            say_none_there(self, title)
+        return items
+
+    def _needs_ai(self, items) -> bool:
+        return self.mode == BEST and any(it.value("jpeg", self.globals) for it in items)
+
+    def _set_up_for(self, items, asked=()) -> bool:
+        """Before a save: whether the AI that these pictures need is there. If not, its setup is offered, unless it was
+        for the pictures `asked`. Declined: nothing is saved, as a picture with its watermark must not pass for done."""
+        if self._needs_ai(items) and not self._needs_ai(asked) and not ensure_ready(self):
+            return False
+        if any(it.remove_edit() for it in items) and not any(it.remove_edit() for it in asked):
+            if not ensure_remove_ready(self):
+                return False
+            self.fills.try_again()  # it may be there only now
+        return True
+
     def _save_all(self):
-        if not self.items or self._still_saving():
+        """Every picture of the list, also those a filter hides (which is said first)."""
+        self._save("Save all", "Save all processed images to…", lambda: self.items)
+
+    def _save_selected(self):
+        picked = self._selected()
+        n = len(picked)
+        self._save("Save selected", f"Save {f'the {n} selected images' if n > 1 else 'the selected image'} to…",
+                   lambda: [it for it in picked if not it.removed])
+
+    def _save(self, title: str, ask: str, wanted):
+        """Save the pictures `wanted()` gives, asked again after the folder was picked. The names of the others in the
+        list are kept free: none of their files is written over."""
+        if not wanted() or self._still_saving():
             return
-        uses_ai = self.mode == BEST and any(it.value("jpeg", self.globals) for it in self.items)
-        if uses_ai and not ensure_ready(self):
+        items = self._there(wanted(), title)
+        if not items:
             return
-        start = str(config.settings().value(SAVE_DIR_KEY, "") or self.items[0].path.parent)
+        if not self._set_up_for(items):
+            return
+        start = str(config.settings().value(SAVE_DIR_KEY, "") or items[0].path.parent)
         self._dialogs += 1
         try:
-            out = QFileDialog.getExistingDirectory(self, "Save all processed images to…", start)
+            out = QFileDialog.getExistingDirectory(self, ask, start)
         finally:
             self._dialogs -= 1
         if not out:
             return
         config.settings().setValue(SAVE_DIR_KEY, out)
         out_dir = Path(out)
-        dests = output_paths(self.items, out_dir)
-        existing = [d for d in dests if d.exists()]
-        if existing and QMessageBox.question(
-            self, "Replace files?",
-            f"{len(existing)} file(s) with the same name already exist in that folder. Replace them?",
-        ) != QMessageBox.Yes:
+        asked, items = items, self._there(wanted(), title)  # one can have come back while the folder was picked
+        if not items or not self._set_up_for(items, asked):
+            return
+        self._dialogs += 1  # what another app sends meanwhile waits
+        try:
+            as_png = saved_as_png(self, title, items)
+        finally:
+            self._dialogs -= 1
+        if as_png is None or self._closing:  # nothing would wait for the save, or could cancel it
+            return
+        saving = set(map(id, items))
+        left_out = len(wanted()) - len(items)
+        others = [it for it in self.items if id(it) not in saving]  # also those not there now: they may come back
+        dests = output_paths(items, out_dir, others, stored_file_types(), as_png)
+        # The folder of one that isn't there now isn't listed (its drive may be dead); output_paths keeps its name free
+        captions = plan_captions(items, dests, out_dir, [it.path for it in others if not it.absent])
+        if not confirm_replace(self, dests, captions, hidden_too_text(len(items), self.showing.hidden_among(items))):
             return
         if self._still_saving():
             return
-        jobs = [(it.path, d, it.settings(self.globals), it.shadow_edit()) for it, d in zip(self.items, dests)]
+        jobs = [(it.path, d, it.settings(self.globals), it.shadow_edit()) for it, d in zip(items, dests)]
 
         dlg = QProgressDialog("Saving…", "Cancel", 0, len(jobs), self)
-        dlg.setWindowTitle("Save all")
+        dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
         saver = SaveAll(jobs, self.mode)
+        saver.captions = captions
+        saver.as_png = {d for it, d in zip(items, dests) if it in as_png}
+        saver.removed = {d: edit for it, d in zip(items, dests) if (edit := it.remove_edit())}
 
         current = {"name": ""}
 
         def label() -> str:
             # Best quality on the CPU takes minutes a picture; without a word the batch looks stuck.
-            warning = cpu_warning() if uses_ai else ""
+            warning = cpu_warning() if self._needs_ai(items) else ""
             return f"Saving {current['name']}…" + (f"\n{warning}" if warning else "")
 
         def progress(i: int, name: str):
@@ -946,20 +1213,23 @@ class MainWindow(QMainWindow):
             saver.wait()  # its last signal came from inside run(): the thread must have ended before it is let go
             relabel.stop()
             dlg.reset()
-            ai_jpeg.release()  # Best quality's model, if it was used; the editor loads it again when needed
+            for part in (ai_jpeg, remove):  # their models, if they were used; the editor loads them again when needed
+                part.release()
+            if saved:
+                self.remember.acted()
             if self._closing:  # queued before the application's quit: no message after the window has gone
                 return
-            msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}"
+            msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}" + captions.summary()
+            msg += left_out_text(left_out)
             if errors:
                 msg += problem_list(errors)
             if cancelled["yes"]:
                 msg += "\n\nYou cancelled, so the pictures after the last one saved are not in the folder."
             # Send to: only when something was saved, and only when the suite launcher is there
             can_send = saved > 0 and rulz_sendto.available()
-            if can_send and (errors or cancelled["yes"]):
+            if can_send and (errors or cancelled["yes"] or left_out):
                 msg += "\n\nThe folder is incomplete. Send to Training Captioner sends the whole folder."
-            box = QMessageBox(QMessageBox.Warning if errors else QMessageBox.Information, "Save all", msg,
-                              parent=self)
+            box = QMessageBox(QMessageBox.Warning if errors else QMessageBox.Information, title, msg, parent=self)
             open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
             send_btn = box.addButton("Send to Training Captioner", QMessageBox.ActionRole) if can_send else None
             if send_btn is not None:
@@ -981,10 +1251,13 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
             if self._saver is saver:
                 self._saver = None
+            self.fills.try_again(all_=True)
+            self.fills.go()
             saver.deleteLater()  # its signals hold this function, which holds it: never freed, one more per save
 
         saver.finished_all.connect(finished)
         self._saver = saver
+        self.fills.rest()  # a save uses the memory and the model; it fills the same pictures anyway
         saver.start()
 
     def _send_to_captioner(self, folder: Path):
@@ -1001,14 +1274,22 @@ class MainWindow(QMainWindow):
         if self._recv_timer is not None:
             self._recv_timer.stop()
         self._add_timer.stop()
-        self._arrived.clear()  # taken from the inbox but not shown yet: lost with the window, nothing to crash on
+        # Taken from the inbox but not in the list yet: remembered with it, so they are there at the next start
+        waiting = [p for job in self._adding for p in job[1]]
+        waiting += [p for inc in self._arrived if not inc.problem for p in inc.paths]
+        self._arrived.clear()
         self._adding.clear()
+        self.remember.closing(waiting)  # before anything that can take long
         if self._saver is not None and self._saver.isRunning():
             self._saver.cancel()
             self._saver.wait()
         # The inbox workers are told to stop and given about a second: one stuck on a disconnected drive is left
         # behind (a daemon thread that emits nothing), so closing never hangs on it.
         self._intake.stop()
+        self.remember.close(waiting, self._intake.unheard())
+        self.showing.stop()
+        self.editor.close_image()  # what is filled there stops too, while the others are waited for
+        self.fills.stop()
         finish_searches()  # Auto crop searches still ending after their screen closed
         finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
@@ -1020,7 +1301,7 @@ class MainWindow(QMainWindow):
         # A warm-up still waiting on the global thread pool then does nothing, and one that is running drops its
         # model as soon as it is done, instead of keeping it for the rest of the exit. (A running warm-up can't
         # be cut short: PyTorch's import, most of the wait, isn't interruptible.)
-        for release in (ai_jpeg.release, ai_mask.release):
+        for release in (ai_jpeg.release, ai_mask.release, remove.release):
             try:
                 release()
             except Exception:  # noqa: BLE001 - while PyTorch is half imported (a warm-up under way) its

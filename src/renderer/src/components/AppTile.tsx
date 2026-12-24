@@ -27,7 +27,7 @@ function tileBadge(view: AppView): ReactNode {
       </Badge>
     )
   }
-  if (!view.running && !view.missing && !i.needsSetup && !view.updateAvailable && !view.held) return null
+  if (!view.running && !view.missing && !i.needsSetup && !view.closedEarly && !view.updateAvailable && !view.held) return null
   return <StatusBadge view={view} />
 }
 

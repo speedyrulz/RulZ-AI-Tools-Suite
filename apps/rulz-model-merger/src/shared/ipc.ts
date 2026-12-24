@@ -8,8 +8,12 @@ import type {
   ServerLogEvent,
   ServerState
 } from './types'
+import type { BlindState, BlindVote } from './blind'
 import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
 import type {
+  LoraBlockTable,
+  LoraBlockTableProgress,
+  LoraBlockTableRequest,
   LoraMergeCheck,
   LoraMergeInspectRequest,
   LoraMergeJob,
@@ -22,9 +26,14 @@ import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } f
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
+import type { GridAddChanges, GridAddPlan } from './gridAdd'
+import type { GridFinishPlan } from './gridFinish'
+import type { ZoomChanges } from './zoom'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
+import type { LikenessJobState, LikenessPhoto, LikenessStatus, LikenessView } from './likeness'
 import type { QueueAddRequest, QueueState } from './queue'
+import type { TestSetContent, TestSetList, TestSetOpened } from './testSets'
 import type {
   QuantJob,
   QuantLogEvent,
@@ -91,6 +100,11 @@ export interface IpcInvoke {
   'loraMerge:rankTable': (req: LoraRankTableRequest) => LoraRankTable
   /** Stops the rank table being computed; true when there was one. */
   'loraMerge:rankTableCancel': () => boolean
+  /** The size of each LoRA's change per block and how the LoRAs overlap there. Computed in the worker thread, in the
+   *  same single slot as the rank table; progress comes on 'loraMerge:blockTableProgress'. Rejects when stopped. */
+  'loraMerge:blockTable': (req: LoraBlockTableRequest) => LoraBlockTable
+  /** Stops the block table being computed; true when there was one. */
+  'loraMerge:blockTableCancel': () => boolean
   /** LoRA merges of this session, newest first. */
   'loraMerge:jobs': () => LoraMergeJob[]
   /** LoRA names in <models>/loras (relative, forward slashes), read from disk; works without a running server. */
@@ -131,11 +145,26 @@ export interface IpcInvoke {
    *  each card is told on its own: when only the first card's cancel fails this rejects, the first card goes on, and a second
    *  call can finish it. */
   'grid:cancel': (gridId: string) => GridJob
+  /** What "Finish missing images" would do for a stopped or partly failed sweep, and what is in its way. Changes nothing. */
+  'grid:finishPlan': (gridId: string) => GridFinishPlan
+  /** Makes the missing images in the same sweep. Checks everything again; rejects for a block, or a confirm of the plan whose
+   *  code is not in `confirmed`, and then nothing is changed. */
+  'grid:finish': (gridId: string, confirmed: string[]) => GridJob
+  /** "Zoom in": starts a new sweep from a saved one, with its request and workflow and only these changes. */
+  'grid:zoom': (sourceId: string, changes: ZoomChanges) => GridJob
+  /** What "Add to this sweep" would copy and make with these changes, and what is in its way. Changes nothing. */
+  'grid:addPlan': (sourceId: string, changes: GridAddChanges) => GridAddPlan
+  /** "Add to this sweep": starts a new sweep from a saved one with these changes, copies the images that exist already and makes
+   *  the rest. Checks everything again; rejects for a block, or a confirm of the plan whose code is not in `confirmed`. The
+   *  source is never changed. While the images are copied grid:cancelStart stops it. */
+  'grid:addTo': (sourceId: string, changes: GridAddChanges, confirmed: string[]) => GridJob
+  /** True when the models, LoRAs or input files are known to have changed since this sweep was made. */
+  'grid:filesChanged': (gridId: string) => boolean
   /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
    *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
   'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck
-  /** Cancels a grid:start with twoGpus that has not answered yet (it then rejects with GRID_START_CANCELLED) and stops the
-   *  second server. False when there is no such start. */
+  /** Cancels a grid:start with twoGpus or a grid:addTo that has not answered yet (it then rejects with GRID_START_CANCELLED) and
+   *  stops the second server. False when there is no such start. */
   'grid:cancelStart': () => boolean
   /** What the second server is doing for a sweep right now (for a page opened later); null when nothing. */
   'grid:twoGpuState': () => GridTwoGpuState | null
@@ -147,6 +176,8 @@ export interface IpcInvoke {
   'grid:list': () => GridJob[]
   /** One cell image as a data: URL (image/png or the type ComfyUI returned). */
   'grid:image': (gridId: string, file: string) => string
+  /** The bytes of one cell's clip (an mp4). Rejects with a plain message when it is missing or damaged. */
+  'grid:clip': (gridId: string, file: string) => Uint8Array
   /** Saves a PNG the renderer composed (data: URL) through a save dialog; returns the path, or null if cancelled. */
   'grid:saveImage': (dataUrl: string, suggestedName: string) => string | null
   /** Opens the grid's folder in Explorer. */
@@ -156,6 +187,14 @@ export interface IpcInvoke {
   /** Saves the starred cells of a finished (or stopped) grid in its grid.json; returns the updated job. Cells outside
    *  the grid are dropped, duplicates removed. Rejects for a running grid. */
   'grid:setFavourites': (gridId: string, cells: GridCellRef[]) => GridJob
+  /** The pictures and the blind votes that count (blind.json). Read only. */
+  'grid:blind': (gridId: string) => BlindState
+  /** Saves one blind vote; rejects for a running grid, a missing picture or a newer blind.json. */
+  'grid:blindVote': (gridId: string, vote: BlindVote) => void
+  /** Takes back the blind vote on these two cells. */
+  'grid:blindUndo': (gridId: string, left: GridCellRef, right: GridCellRef) => void
+  /** Forgets every blind vote of the grid. */
+  'grid:blindClear': (gridId: string) => void
   /** Every finished merge, bake and LoRA merge (history.json) plus every grid (grid folders), newest first by
    *  createdAt. Jobs still running are not listed. */
   'history:list': () => HistoryEntry[]
@@ -269,6 +308,19 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** Whether RulZ AI Trainer can score likeness (runs its `check`), and the reference photos chosen last. */
+  'likeness:status': () => LikenessStatus
+  /** Opens a file dialog for the reference photos; the last list stays when it is cancelled. */
+  'likeness:pickPhotos': () => LikenessPhoto[]
+  /** The saved likeness scores of a grid, as far as they fit its images now. Read only. */
+  'likeness:view': (gridId: string) => LikenessView
+  /** Downloads the missing scoring models with the Trainer's own code. */
+  'likeness:download': () => LikenessJobState
+  /** Scores the finished images of a grid against the chosen photos, on the CPU. One run at a time. */
+  'likeness:start': (gridId: string) => LikenessJobState
+  'likeness:cancel': () => LikenessJobState | null
+  /** The run that is going, or the last one that ended in this session; null when none. */
+  'likeness:state': () => LikenessJobState | null
   /** Whether LPIPS is installed in the app's own folder (<app data>\python-libs\lpips), and whether an install runs. */
   'lpips:status': () => LpipsStatus
   /** Installs the lpips package into the app's own folder with ComfyUI's Python (`pip install --target`, no dependencies),
@@ -295,6 +347,16 @@ export interface IpcInvoke {
   /** Removes every ended entry. */
   'queue:clearFinished': () => QueueState
   'queue:setStopOnFailure': (value: boolean) => QueueState
+  /** The Sweep page's saved test sets (test-sets.json). */
+  'testSets:list': () => TestSetList
+  /** One set, and whether its workflow file is still the saved one. */
+  'testSets:open': (id: string) => TestSetOpened
+  /** Saves a new set. Rejects for a taken or bad name, at the limit, or a workflow with a problem. */
+  'testSets:save': (name: string, content: TestSetContent) => TestSetList
+  /** Replaces what a set holds (its name stays) and stores the workflow as it is now. */
+  'testSets:update': (id: string, content: TestSetContent) => TestSetList
+  'testSets:rename': (id: string, name: string) => TestSetList
+  'testSets:delete': (id: string) => TestSetList
 }
 
 /** Push channels (main -> renderer). */
@@ -305,6 +367,7 @@ export interface IpcEvents {
   'merge:job': MergeJob
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
+  'loraMerge:blockTableProgress': LoraBlockTableProgress
   'extract:job': ExtractJob
   'combine:job': CombineJob
   'diff:job': DiffJob
@@ -315,6 +378,8 @@ export interface IpcEvents {
   'server2:log': ServerLogEvent
   /** The state of the scoring or reference render changed. */
   'grid:score': ScoreJobState
+  /** The likeness scoring or the download of its models changed. */
+  'likeness:job': LikenessJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null
   'quant:job': QuantJob

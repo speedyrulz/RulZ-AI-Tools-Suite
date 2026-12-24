@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace RulZImageGrid
 {
@@ -52,8 +53,15 @@ namespace RulZImageGrid
     /// <summary>The grid's numbers, for the old look's Output section and the new look's page header.</summary>
     sealed class GridInfo
     {
-        public int Count, Cols, Rows;
-        public double CellW, CellH, SavedW, SavedH;
+        public int Count, Gaps, Cols, Rows; // Count: the images, without the empty slots (Gaps)
+        public double CellW, CellH, LowH, SavedW, SavedH; // LowH: the lowest row's tiles, when the rows differ in height
+
+        /// <summary>The size of the tiles in words, or from which to which height they go.</summary>
+        public string Tiles(string number)
+        {
+            string w = CellW.ToString(number), h = CellH.ToString(number);
+            return LowH < CellH ? $"{w} px wide, {LowH.ToString(number)} to {h} px high" : $"{w} × {h} px";
+        }
     }
 
     /// <summary>Questions and messages in the look in use: Windows' message box in the old one, a themed dialog in the new one.</summary>
@@ -62,13 +70,20 @@ namespace RulZImageGrid
         /// <param name="title">The new look's dialog title; the old look shows the app's name, as before.</param>
         /// <param name="okText">The new look's name for the OK button (for example "Remove all").</param>
         /// <param name="danger">The new look draws OK in the danger style.</param>
+        /// <param name="noText">The new look's name for the No button.</param>
+        /// <param name="noFirst">Enter answers No.</param>
         public static MessageBoxResult Show(Window owner, string title, string text, MessageBoxButton buttons,
-            MessageBoxImage icon, string okText = null, bool danger = false, string oldTitle = "RulZ Image Grid")
+            MessageBoxImage icon, string okText = null, bool danger = false, string oldTitle = "RulZ Image Grid", string noText = null, bool noFirst = false)
         {
-            if (Theme.NewLook) return NewDialog.Show(owner, title, text, buttons, icon, okText, danger);
-            return owner != null
-                ? MessageBox.Show(owner, text, oldTitle, buttons, icon)
-                : MessageBox.Show(text, oldTitle, buttons, icon);
+            if (Theme.NewLook) return NewDialog.Show(owner, title, text, buttons, icon, okText, danger, noText, noFirst);
+            ComponentDispatcher.PushModal(); // Windows' box doesn't do this itself, and a question that comes by itself waits for it
+            try
+            {
+                return owner != null
+                    ? MessageBox.Show(owner, text, oldTitle, buttons, icon, noFirst ? MessageBoxResult.No : MessageBoxResult.None)
+                    : MessageBox.Show(text, oldTitle, buttons, icon, noFirst ? MessageBoxResult.No : MessageBoxResult.None);
+            }
+            finally { ComponentDispatcher.PopModal(); }
         }
     }
 }

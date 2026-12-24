@@ -64,6 +64,25 @@ export async function fileSize(path: string): Promise<number | undefined> {
   }
 }
 
+export interface FileInfo {
+  size: number
+  /** Epoch ms: the later of modified and created, so a copied file that kept its old modified time counts from the copy.
+   *  Left out when the drive says neither. */
+  addedAt?: number
+}
+
+/** Size and date of a file from one stat, or undefined when it is missing or unreadable. */
+export async function fileInfo(path: string): Promise<FileInfo | undefined> {
+  try {
+    const s = await stat(path)
+    if (!s.isFile()) return undefined
+    const at = Math.round(Math.max(s.mtimeMs || 0, s.birthtimeMs || 0))
+    return at > 0 ? { size: s.size, addedAt: at } : { size: s.size }
+  } catch {
+    return undefined
+  }
+}
+
 export const MAX_HEADER_BYTES = 64 * 1024 * 1024
 
 export interface SafetensorsHeader {

@@ -3,6 +3,8 @@ import type { PdfAttachment } from './pdf'
 import type {
   AgentEvent,
   AgentMode,
+  AppShot,
+  AppShotView,
   AppSettings,
   BatchOptions,
   BatchState,
@@ -187,6 +189,11 @@ export interface IpcInvoke {
   'run:check': (projectPath: string) => void
   /** Starts a normal task that fixes the problems a "Check my app" task (`taskId`) found; the text is rebuilt from that check's report. */
   'run:fixCheck': (projectPath: string, taskId: string) => void
+  /**
+   * A JPEG (at most 2 MB) of the page of the app "Run my app" runs or opened, for the phone. The caller can't choose the page.
+   * Refused while the agent checks a page, and dropped when such a check starts meanwhile.
+   */
+  'run:screenshot': (projectPath: string, view: AppShotView) => AppShot
 
   /** The project's active saved checks, with their last results (this computer only). */
   'checks:list': (projectPath: string) => SavedCheckInfo[]
@@ -235,6 +242,8 @@ export interface IpcEvents {
   /** The open project changed (opened, closed or undone, possibly from the phone), so every screen follows. */
   'project:changed': ProjectState | null
   'remote:changed': RemoteStatus
+  /** Settings were saved, possibly from the phone, so this computer's window follows (never sent to the phone: they hold the API key). */
+  'settings:changed': AppSettings
   /** A batch run started, moved on, stopped or was removed. */
   'batch:changed': BatchState
   /** The open project's task queue changed (a request added, started, finished; the queue paused…). */

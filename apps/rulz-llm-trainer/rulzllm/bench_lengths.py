@@ -460,11 +460,15 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         return 1
-    T._write_json(a.out, res)
     if hasattr(sys.stdout, "reconfigure"):  # redirected on Windows it is the code page, which a model path may not fit
         sys.stdout.reconfigure(errors="backslashreplace")
     print(json.dumps(res))
-    print(table(res))
+    print(table(res), flush=True)
+    try:  # after the print: a path that cannot be written must not cost the measurement
+        T._write_json(a.out, res)
+    except OSError as e:
+        print(f"bench: could not write {a.out}: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

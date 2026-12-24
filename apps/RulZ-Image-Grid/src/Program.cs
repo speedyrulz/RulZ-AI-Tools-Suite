@@ -3,8 +3,8 @@ using System.Windows;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Grid")]
 [assembly: System.Reflection.AssemblyProduct("RulZ Image Grid")]
-[assembly: System.Reflection.AssemblyVersion("1.6.6.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.14.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.14.0.0")]
 // csc doesn't add this the way MSBuild does. Without it .NET keeps its pre-4.6.2 behaviour: WPF ignores the
 // per-monitor DPI setting in app.manifest (the window keeps its first monitor's scale on another monitor) and
 // paths longer than 260 characters can't be opened or saved even where Windows allows them.
@@ -55,7 +55,7 @@ namespace RulZImageGrid
             Theme.Page = (int.TryParse(settings.Get("pageSize", ""), out int page) ? CleanPageSize(page) : PageDefault) / 100.0;
 
             var win = new MainWindow(settings);
-            if (args.Length > 0) win.Loaded += (s, e) => win.AddFiles(args);
+            if (args.Length > 0) win.Loaded += (s, e) => win.OpenOrAdd(args);
             app.MainWindow = win;
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             if (BackgroundMode.IsOn())

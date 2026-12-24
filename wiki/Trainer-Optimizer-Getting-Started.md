@@ -4,7 +4,7 @@
 
 1. Open the **RulZ AI Tools Suite** launcher and click **RulZ AI Trainer Optimizer** (under **Training**).
 2. Click **Install**. The launcher installs Python first if it's missing, then makes a Python environment in the app's
-   folder and installs the app's three packages: NiceGUI, PyYAML and Pillow.
+   folder and installs the app's packages: NiceGUI, PyYAML, Pillow and, on Windows, pystray (the tray icon).
 3. Click **Launch**. The app starts with an icon in the system tray (notification area) and opens in your browser at
    <http://localhost:8775>. Right-click the icon for **Open in browser**, **Open log** and **Quit**; **Quit** asks first while an AI helper
    question or a queued run is still being sent. To run it in a console window as before, turn on **Show console window** in the launcher or start it

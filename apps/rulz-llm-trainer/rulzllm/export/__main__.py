@@ -10,12 +10,14 @@ adapter trained elsewhere). Otherwise the PEFT folder comes from `checkpoints/st
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import shutil
 import sys
 from pathlib import Path
 
+from .. import keepawake
 from .gguf import ExportError, to_gguf, unique_path
 
 
@@ -202,17 +204,30 @@ def main(argv: list[str] | None = None) -> int:
     # No flag: the job config decides. --gguf alone: adapter without the check. --check: both.
     do_gguf = True if (a.gguf or a.check) else None
     do_check = True if a.check else (False if a.gguf else None)
-    try:
-        out_dir, step = (a.out, a.step) if a.out else _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
-        res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
-    except (ExportError, NotImplementedError) as e:
-        print(f"export failed: {e}", file=sys.stderr)
+    fresh = None
+
+    def failed(text: str) -> int:
+        if fresh is not None:  # the folder made for this export goes when nothing was written into it
+            with contextlib.suppress(OSError):
+                fresh.rmdir()
+        print(f"export failed: {text}", file=sys.stderr)
         return 1
+
+    try:
+        if a.out:
+            out_dir, step = a.out, a.step
+        else:
+            fresh, step = _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
+            out_dir = fresh
+        with keepawake.hold():
+            res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check,
+                             out_dir=out_dir)
+    except (ExportError, NotImplementedError) as e:
+        return failed(str(e))
     except (OSError, ValueError, yaml.YAMLError, SafetensorError) as e:
         # a mistake in config.yaml (ConfigError is a ValueError), a full disk, an adapter save_peft refuses, a damaged
         # file. The type stays in the message: these can also come from a bug.
-        print(f"export failed: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+        return failed(f"{type(e).__name__}: {e}")
     print(f"export: wrote {res['out_dir']}")
     check = res["logits_check"]
     return 0 if check is None or check["passed"] else 2

@@ -29,7 +29,7 @@ An app that a launcher update added to the catalog shows **New** until you open 
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
   scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Not installed**, **New**, or the progress
+  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
   of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
   ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
   has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
@@ -113,6 +113,10 @@ installs anything it needs first, and shows the progress on the page.
   `\`, is fine. It also can't overlap another app's folder (the same folder, one inside it, or one around it): one
   app's update or uninstall would take the other with it. A path with a `%name%` pair in it, or a folder ending in
   `.rulz-new` or `.rulz-old` (the launcher's own working folders), isn't accepted either.
+- **Free space.** A box under the folder says when a drive **may** or **will probably** run out of space. It looks at the
+  drive you picked and at the one with Windows' temp folder, where downloads go first. For apps installed from source it
+  warns under 20 GB, and more strongly under 5 GB. For the others it goes by the size of the download. You can install
+  all the same. A network folder or a drive that does not answer reads *Free space not known*.
 - **Shortcuts.** Desktop and Start Menu (the Start Menu ones go in a *RulZ AI Tools Suite* folder).
 - **Optional parts**, for apps that have them.
 - **Requirements**, with what is found and what is missing (see [Prerequisites](Prerequisites)), and **Launch when
@@ -175,6 +179,27 @@ yourself.
 **Show console window** is on the pages of RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer, RulZ AI Trainer
 Optimizer, RulZ Model Library, RulZ Huggingface Manager and RulZ Image Crawler. These run with a tray icon and no console
 window unless you turn it on. Closing the console window stops the app.
+
+</details>
+
+### When an app closes right after starting
+
+If an app you started from the launcher ends with an error within 60 seconds, its card says **Closed early** and its page
+says after how many seconds, and with which exit code.
+
+- **Check** looks at that app's files, its setup and the free space, as the Maintenance page does.
+- **Repair** runs the setup of an app installed from source again. Portable and setup apps have **Reinstall latest**
+  instead, which installs the newest release; an app you hold at a version does not have it.
+- **Dismiss** takes the notice away. A new start, an update or **Stop** does too.
+- When the launcher's window is hidden or covered, a Windows notification says it. A click opens the app's page.
+
+<details>
+<summary>More details</summary>
+
+- It works for starts from the launcher, its tray menu and the quick-launch box, while the launcher runs. With **Close the
+  launcher when an app is opened** on and the tray off, the launcher is gone before it can see it.
+- The browser apps that run with a tray icon show their own message when they can't start.
+- An app that ends on its own within a minute with an error code, or that you end in Task Manager, is named too.
 
 </details>
 
@@ -255,6 +280,8 @@ after the other.
 
 - **One at a time.** Several setup programs running at once tend to get in each other's way, so each update
   finishes before the next starts. The button shows *Updating…* until the last one is done.
+- **Short of space?** One message per drive says so before the first update; the updates still run. A single **Update**
+  and **Other versions** say it too.
 - **A failure doesn't stop the rest.** If an app's update fails, you see its error and the launcher moves on to the
   next app. Each app is tried once per click.
 - **Cancelling stops the queue.** Cancelling the update in progress (the **×** on its card) also skips the apps still

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..prep.analysis import UNKNOWN_FRAMES, decoded_seconds
 from ..runsettings import AUDIO_EXTS
 
 PEAK_BINS = 400
@@ -83,7 +84,10 @@ def duration_seconds(path: str | Path) -> float:
         import soundfile as sf
 
         info = sf.info(str(path))
-        seconds = info.frames / info.samplerate if info.samplerate else 0.0
+        if info.frames >= UNKNOWN_FRAMES:
+            seconds = decoded_seconds(path)
+        else:
+            seconds = info.frames / info.samplerate if info.samplerate else 0.0
     except Exception:  # noqa: BLE001 - soundfile cannot read m4a / aac / opus-in-mp4 and others: PyAV does
         try:
             seconds = _duration_av(path)
@@ -100,8 +104,8 @@ def _peaks_soundfile(path: Path, bins: int) -> tuple[np.ndarray, np.ndarray, flo
 
     with sf.SoundFile(str(path)) as f:
         frames, rate = f.frames, f.samplerate
-        if frames <= 0:
-            raise ValueError("empty audio")
+        if frames <= 0 or frames >= UNKNOWN_FRAMES:  # PyAV then counts them
+            raise ValueError("empty audio, or no stored length")
         block = max(1, math.ceil(frames / bins))
         lo, hi = [], []
         # 16-bit files are read as they are: the same values as float32 gives, without converting every sample

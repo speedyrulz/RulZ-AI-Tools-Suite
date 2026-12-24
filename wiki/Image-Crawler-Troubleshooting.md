@@ -54,6 +54,7 @@ The model is 9.7 GB. Use **⋯ ▸ Repair (run setup again)**: it carries on fro
 
 Edit the checklist ([how](Image-Crawler-Searches-and-Settings#the-checklist)): add unwanted things to EXCLUDE, or
 make REQUIRE less strict. Check **Save if confidence ≥** and **Min size** too.
+[Test on 20 pictures](Image-Crawler-Searches-and-Settings#test-on-20-pictures) shows what a change does before you search.
 
 ## A website gives few or no pictures
 
@@ -96,6 +97,14 @@ Messages about single pictures or pages; the search carries on.
 
 About 1 to 2 seconds per picture is normal. A second NVIDIA card with at least about 12 GB doubles the speed. **Min size**
 skips small pictures before they reach the model.
+
+## No notification when a search ends
+
+- The page must be open in a tab, and not the window you are working in.
+- Windows can hide notifications: check **Do not disturb** (Focus Assist) and that your browser may notify, under
+  **Settings ▸ System ▸ Notifications**.
+- If the box is greyed out, the line under it says why. Blocked notifications are allowed again in the browser's settings
+  for this site. They work only on the PC the app runs on, not from another device.
 
 ## Log files
 

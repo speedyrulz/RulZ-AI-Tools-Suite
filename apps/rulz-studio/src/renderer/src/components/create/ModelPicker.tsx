@@ -3,6 +3,7 @@ import { groupRecipes, slotFiles } from '../../lib/create'
 import { splitFile } from '../../lib/format'
 import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
+import { RescanButton } from '../RescanButton'
 import { Card, Chip, Field, Select } from '../ui'
 import { useRecipe } from './useRecipe'
 
@@ -21,7 +22,7 @@ export function ModelPicker() {
   const group = groups.find((g) => g.family === recipe.family)
 
   return (
-    <Card title="Model">
+    <Card title="Model" actions={<RescanButton onRescanned={() => useCreate.getState().scheduleCheck()} />}>
       <div className="space-y-4">
         <Field label="Family">
           <Select
