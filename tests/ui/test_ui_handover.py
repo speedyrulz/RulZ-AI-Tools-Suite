@@ -676,30 +676,36 @@ def test_mime_for_is_the_file_url_or_the_flipped_file(tmp_path):
     assert mime.urls()[0].toLocalFile().endswith("f.png") and len(mime.urls()) == 1
 
 
+EXPLORER = r"D:\Win\explorer.exe"  # the full path: never the one of the current folder
+
+
 def test_open_folder_runs_explorer_with_the_file_selected_and_no_shell(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"D:\Win")
     src = tmp_path / "a b.png"
     src.write_bytes(b"x")
     calls = []
     monkeypatch.setattr(handover.subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
     assert handover.open_folder(str(src))
     # one command line, no shell=True, the path in quotes
-    assert calls == [((f'explorer /select,"{os.path.normpath(str(src))}"',), {})]
+    assert calls == [((f'explorer /select,"{os.path.normpath(str(src))}"',), {"executable": EXPLORER})]
 
 
 def test_open_folder_quotes_a_path_with_a_comma(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"D:\Win")
     src = tmp_path / "pose,1.png"  # no space: unquoted, Explorer would split it at the comma
     src.write_bytes(b"x")
     calls = []
     monkeypatch.setattr(handover.subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
     assert handover.open_folder(str(src))
-    assert calls == [((f'explorer /select,"{os.path.normpath(str(src))}"',), {})]
+    assert calls == [((f'explorer /select,"{os.path.normpath(str(src))}"',), {"executable": EXPLORER})]
 
 
 def test_open_folder_of_a_missing_file_opens_its_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"D:\Win")
     calls = []
     monkeypatch.setattr(handover.subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
     assert handover.open_folder(str(tmp_path / "gone.png"))
-    assert calls == [((f'explorer "{os.path.normpath(str(tmp_path))}"',), {})]
+    assert calls == [((f'explorer "{os.path.normpath(str(tmp_path))}"',), {"executable": EXPLORER})]
     calls.clear()
     assert handover.open_folder(str(tmp_path / "gone-folder" / "gone.png"))  # nearest folder that exists
     assert calls[0][0][0] == f'explorer "{os.path.normpath(str(tmp_path))}"'
