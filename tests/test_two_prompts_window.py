@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QPoint, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QStyle, QStyleOptionComboBox
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QStyle, QStyleOptionComboBox
 
 from captioner import compare_dialog, config, jobs, main_window, prompt_dialogs, restore, theme, vast
 from captioner.model import load_entries, read_caption
@@ -213,12 +213,18 @@ def test_the_boxes_fit_the_panel(make, new_look):
     w.show()
     QApplication.processEvents()
     wide, high = w.prompt_widget.minimumSizeHint().width(), w.minimumSizeHint().height()
+    first = w.prompt_widget.width()
     second(w)
     QApplication.processEvents()
     assert w.prompt_widget.minimumSizeHint().width() <= wide  # or the narrow panel would cut everything off
     assert w.minimumSizeHint().height() - high <= w.second_mode.height() + 12  # one row more, no more
     if new_look:
-        assert w.prompt_widget.width() <= w.frame.left_scroll.viewport().width()
+        # With a very wide font (GitHub's Windows machines) the "User message" heading alone is wider than the panel, as
+        # it was before there was a second prompt.
+        view = w.frame.left_scroll.viewport().width()
+        assert w.prompt_widget.width() <= max(view, first)
+        labels = [x.minimumSizeHint().width() for x in w.prompt_widget.findChildren(QLabel) if x.isVisible()]
+        assert first <= view or max(labels) > view - 10  # only that heading may be the reason
     for i in range(w.second_mode.count()):
         assert w.second_mode.fontMetrics().horizontalAdvance(w.second_mode.itemText(i)) <= room(w.second_mode)
     for c in (w.prompt_combo, w.second_combo, w.second_mode, w.trigger, w.prefix, w.suffix, w.skip, w.revise):
