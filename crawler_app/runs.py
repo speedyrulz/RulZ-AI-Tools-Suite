@@ -127,7 +127,15 @@ SIGNED_IN_JS = """(() => {
 })();"""
 
 # Not signed in: only the popups are off, as a browser's popup blocker does (Chromium run by Playwright has none).
-NO_POPUPS_JS = "(() => { try { window.open = function open() { return null; }; } catch (e) {} })();"
+# window.open(url, "_self") is no popup: it moves the page itself on, which some start pages do.
+NO_POPUPS_JS = r"""(() => {
+  try {
+    const native = window.open;
+    window.open = function open(url, target) {
+      return /^_(self|top|parent)$/i.test(target) ? native.apply(window, arguments) : null;
+    };
+  } catch (e) {}
+})();"""
 
 
 
