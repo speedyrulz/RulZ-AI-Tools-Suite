@@ -248,6 +248,10 @@ static class GenerationTests
         Is(Read(Loader, Sampler, Decode, "9 PreviewImage images=@8"), All, "a preview when there is nothing else");
         string other = "15 KSampler seed=43 steps=25 cfg=1 sampler_name=euler scheduler=simple model=@1\n18 VAEDecode samples=@15";
         Is(Read(Loader, Sampler, Decode, other, Save, "19 PreviewImage images=@18"), All, "but not beside a save node");
+        string Named(string name, params string[] nodes) => Shown(ComfyGraph.Read(GenerationSettings.ParseJson(Graph(nodes)), name));
+        Is(Named("ComfyUI_temp_abcde_00001_.png", Loader, Sampler, Decode, other, Save, "19 PreviewImage images=@18"), "- | 25 | 1 | euler | simple | m | no LoRA", "unless its file is a preview that was saved by hand: either can have made it");
+        Is(Named("ComfyUI_temp_abcde_00001_.png", Loader, Sampler, Decode, Save, "19 PreviewImage images=@8"), All, "which is no matter when both show the same");
+        Is(Named("ComfyUI_00001_.png", Loader, Sampler, Decode, other, Save, "19 PreviewImage images=@18"), All, "any other name is from the save node");
         Is(Read(Loader, Sampler, Decode, other, Save, "19 ImageScale image=@18"), All, "a loose end isn't one either");
         Is(Read(Loader, Sampler, Decode, other, Save, "19 SaveImage images=@18"), "- | 25 | 1 | euler | simple | m | no LoRA", "two that save: either can have written it");
         Is(Read(Loader, Sampler, Decode, Save, "19 SaveImage images=@20", "20 LoadImage image=x.png"), Nothing, "one of them saves a picture nobody made here");
@@ -358,6 +362,15 @@ static class GenerationTests
         Is(ModelOf("6 ColorAdjustModel model=@1 color=red", Loader), "m | no LoRA", "a colour isn't one");
         Is(Read(Loader, "6 LoraLoader model=@1 clip=@1/1 lora_name=a.safetensors strength_model=1 strength_clip=1", "2 CLIPTextEncode text= clip=@6/1", Sampler, Decode, Save), "42 | 25 | 1 | euler | simple | m | -", "one for the prompt only: not none, and not on the model");
         Is(Read(Loader, "6 LoraLoaderModelOnly model=@1 lora_name=a.safetensors strength_model=1", Sampler, Decode, Save), All, "one that is linked to nothing did nothing");
+        // The Impact Pack's detailers load the LoRAs of tags in a text.
+        string Detailer(string wildcard, params string[] more) => Read(new[] { Loader, Sampler, Decode, $"6 FaceDetailer image=@8 {Settings}model=@1 wildcard={wildcard}", "9 SaveImage images=@6" }.Concat(more).ToArray());
+        Is(Detailer("a~face"), All, "a detailer without a tag");
+        Is(Detailer("<lora:face:0.8>~a~face"), All.Replace("no LoRA", "-"), "with one");
+        Is(Detailer("__faces__"), All.Replace("no LoRA", "-"), "a line of a file can have one");
+        Is(Detailer("@7", "7 PrimitiveString value=<LoRA:face:1>"), All.Replace("no LoRA", "-"), "a tag in a linked text");
+        Is(Detailer("@7", "7 PrimitiveString value=a~face"), All, "a linked text without one");
+        Is(Detailer("@7", "7 Join~Texts a=1"), All.Replace("no LoRA", "-"), "a text that is put together");
+        Is(ModelOf("6 LoraLoaderModelOnly model=@1 lora_name=a.safetensors strength_model=1 wildcard=<lora:b:1>", Loader), "m | -", "a tag beside a LoRA that is read");
     }
 
     static void PowerLoras()
@@ -389,6 +402,7 @@ static class GenerationTests
         var many = Enumerable.Range(0, 5000).Select(i => $"p{i} Patch model=@" + (i == 0 ? "1" : "p" + (i - 1))).Concat(Enumerable.Range(0, 4000).Select(i => $"s{i} KSampler {Settings}model=@p4999 latent_image=@" + (i == 0 ? "0" : "s" + (i - 1))));
         Is(Read(many.Concat(new[] { Loader, Decode.Replace("@5", "@s3999"), Save }).ToArray()), Nothing, "nor one with too many samplers");
         Is(Read(Enumerable.Range(0, ComfyGraph.MaxSaves + 1).Select(i => $"s{i} SaveImage images=@8").Concat(new[] { Loader, Sampler, Decode }).ToArray()), Nothing, "or save nodes");
+        Is(Custom("@14", "14 ManualSigmas sigmas=" + new string('1', 400000) + "x"), "42 | - | 1 | euler | - | m | no LoRA", "a very long number that isn't one");
         Check(time.ElapsedMilliseconds < 20000, $"in a short time ({time.ElapsedMilliseconds} ms)");
 
         string nested = string.Concat(Enumerable.Repeat("[", 200000));
@@ -495,9 +509,16 @@ static class GenerationTests
         Is(A("a\n" + Line + ", Refiner: other [abc], Refiner switch at: 0.8"), FromLine.Replace("sd_xl_1.0", "-") + "no LoRA", "a refiner");
         Is(A("a\n" + Line + ", Distilled CFG Scale: 3.5"), FromLine + "no LoRA", "Forge's other CFG is another thing");
         Is(A("a\n" + Line.Replace("Seed: 123", "Seed: -1")), FromLine.Replace("123", "-") + "no LoRA", "no seed");
+        // ADetailer's switches only say that a value of its own follows.
+        string Own(string steps, string cfg, string sampler, string model) => A("a\n" + Line + $", ADetailer use separate steps: True, ADetailer steps: {steps}, ADetailer use separate CFG scale: True, ADetailer CFG scale: {cfg}, "
+            + $"ADetailer use separate sampler: True, ADetailer sampler: {sampler}, ADetailer scheduler: Use same scheduler, ADetailer use separate checkpoint: True, ADetailer checkpoint: {model}");
+        var line = FromLine.Split(new[] { " | " }, StringSplitOptions.None);
+        Is(Own(line[1], line[2], line[3], line[5]), FromLine + "no LoRA", "ADetailer with the same values");
+        Is(Own("9", "2", "Other", "other"), $"{line[0]} | - | - | - | {line[4]} | - | no LoRA", "and with others");
         var time = Stopwatch.StartNew();
         A("Steps: " + new string('{', 2000000));
         A(string.Concat(Enumerable.Repeat("<lora:", 200000)) + "\n" + Line);
+        Is(A(string.Concat(Enumerable.Range(0, 100000).Select(i => $"<lora:a{i}:1>")) + "\n" + Line), FromLine + "-", "more LoRAs than a prompt can have");
         Check(time.ElapsedMilliseconds < 5000, $"texts made to be slow aren't ({time.ElapsedMilliseconds} ms)");
     }
 

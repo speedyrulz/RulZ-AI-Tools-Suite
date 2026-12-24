@@ -18,6 +18,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   file name.
 - **Grids by file name:** **Arrange** > **By numbers in the names…** lines pictures up by what changes in their names,
   such as training samples with the steps across.
+- **Text from generation settings:** **Arrange** > **Text from generation settings…** writes the seed, steps, model and
+  more under the pictures, as RulZ Studio, ComfyUI or Automatic1111/Forge stored them.
 - **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
 - **Save and open grids:** keep a grid in a file (Ctrl+S) and go on with it later.
@@ -57,6 +59,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.12.0** | **Arrange** > **Text from generation settings…** writes the seed, steps, model and more under each picture. |
 | **1.11.0** | **Arrange** > **By numbers in the names…** lines pictures up by what changes in their file names, such as the training step. |
 | **1.10.0** | Paste copied files and pictures (Ctrl+V), and copy the finished grid to paste in another app (Ctrl+C). |
 | **1.9.0** | Save grids to a file, open them again, and find pictures that have moved. |
@@ -68,6 +71,15 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.12.0**
+
+- **Arrange** > **Text from generation settings…** writes the seed, steps, CFG, sampler, scheduler, model and LoRAs
+  under the pictures. You choose which; those that differ are ticked at first.
+- **Where they come from:** RulZ Studio's `.json` beside a picture, or the ComfyUI or Automatic1111/Forge data inside a
+  PNG. A value that isn't certain is left out.
+- **Also use for labels** turns a setting that is the same in a whole row or column into its label. Pictures without
+  settings keep their text, and the image files aren't changed.
 
 **1.11.0**
 

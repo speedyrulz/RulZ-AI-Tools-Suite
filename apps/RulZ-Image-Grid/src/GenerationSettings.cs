@@ -87,7 +87,7 @@ namespace RulZImageGrid
             var texts = PngText.Read(path, "prompt", "parameters");
             if (texts.TryGetValue("prompt", out string prompt))
             {
-                var comfy = ComfyGraph.Read(ParseJson(prompt));
+                var comfy = ComfyGraph.Read(ParseJson(prompt), Path.GetFileName(path));
                 if (comfy != null) return comfy;
             }
             return texts.TryGetValue("parameters", out string parameters) ? A1111Text.Read(parameters) : null;
@@ -241,6 +241,8 @@ namespace RulZImageGrid
     {
         static readonly Regex Tag = new Regex(@"<(?<kind>lora|lyco):(?<rest>[^<>]*)>", RegexOptions.CultureInvariant);
 
+        const int MostTags = 250; // more is no prompt, and wouldn't fit under an image
+
         /// <summary>The settings, or null when the text isn't one of these.</summary>
         public static GenerationSettings Read(string text)
         {
@@ -267,11 +269,13 @@ namespace RulZImageGrid
             // A second pass (hires fix, ADetailer) or a refiner with another value: neither of the two is the picture's.
             void Second(Setting s, string name)
             {
-                bool Differs(string v) => s == Setting.Steps && v == "0" ? false // "as many as the first pass"
+                bool Differs(string v) => (s == Setting.Steps && v == "0") || v.StartsWith("Use same ", StringComparison.OrdinalIgnoreCase) ? false // as in the first pass
                     : s == Setting.Cfg ? GenerationSettings.NumberText(Number(v)) != found[s]
                     : (s == Setting.Model ? GenerationSettings.ModelText(v) : v.Trim()) != found[s];
                 if (values.Any(p => (p.Key.StartsWith("Hires ", StringComparison.OrdinalIgnoreCase) || p.Key.StartsWith("ADetailer ", StringComparison.OrdinalIgnoreCase))
-                    && p.Key.IndexOf(" " + name, StringComparison.OrdinalIgnoreCase) >= 0 && p.Key.IndexOf("Distilled", StringComparison.OrdinalIgnoreCase) < 0 && Differs(p.Value))) found[s] = null;
+                    && p.Key.IndexOf(" " + name, StringComparison.OrdinalIgnoreCase) >= 0 && p.Key.IndexOf("Distilled", StringComparison.OrdinalIgnoreCase) < 0
+                    && p.Key.IndexOf(" use separate ", StringComparison.OrdinalIgnoreCase) < 0 // only says that the value itself follows
+                    && Differs(p.Value))) found[s] = null;
             }
             Second(Setting.Steps, "steps");
             Second(Setting.Cfg, "CFG scale");
@@ -350,6 +354,7 @@ namespace RulZImageGrid
                 bool itself = values.TryGetValue("Version", out string version) && Regex.IsMatch(version, "^[vf][0-9]");
                 return itself && hashes == null ? GenerationSettings.NoLora : null;
             }
+            if (tags.Count > MostTags) return null;
             var loras = new List<(string name, string strength)>();
             foreach (var tag in tags)
             {

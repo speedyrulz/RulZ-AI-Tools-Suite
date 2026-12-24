@@ -156,7 +156,9 @@ static partial class WindowTests
             Call(w, "SetText", Cells(w)[0].Id, "my words");
             string slots = Slots(w), names = Texts(w);
             var ids = Cells(w).Select(c => c.Id).ToList();
-            Step(w, "the settings as labels", () => SettingsText(w, d =>
+            string said = null; // before undo and redo, which say something else
+            Check(!Now(w).KeepPlaces, "Keep rows and columns is off");
+            Step(w, "the settings as labels", () => { SettingsText(w, d =>
             {
                 Check(d.labelsCheck.IsEnabled && d.labelsCheck.IsChecked == false && d.labelsText.Text == "Columns: CFG\nRows: Seed", "it says what it would do: " + d.labelsText.Text);
                 Check(d.example.Text == "seed 1 · CFG 7", "and does nothing yet");
@@ -166,9 +168,13 @@ static partial class WindowTests
                 Check(!d.labelsCheck.IsEnabled && d.example.Text == "25 steps", "the same everywhere is no label: " + d.example.Text);
                 Tick(d, Setting.Seed, Setting.Cfg);
                 Accept(d);
-            }), slots);
+            }); said = Status(w); }, slots);
             Check(string.Join("|", Now(w).ColLabels) == "CFG 7|CFG 8" && string.Join("|", Now(w).RowLabels) == "Seed 1|Seed 2" && Now(w).ShowColLabels && Now(w).ShowRowLabels, "the labels are there, and on");
-            Check(Texts(w) == names && Status(w) == "Put the settings in the column and row labels. 4 images kept their text.", $"the texts stayed: {Texts(w)}: {Status(w)}");
+            Check(Texts(w) == names && said == "Put the settings in the column and row labels. 4 images kept their text.", $"the texts stayed: {Texts(w)}: {said}");
+            Check(Now(w).KeepPlaces && w.keepCheck.IsChecked == true, "Keep rows and columns is on, so the images stay under their labels");
+            w.Undo();
+            Check(!Now(w).KeepPlaces, "which is part of the step");
+            w.Redo();
             SettingsText(w, d =>
             {
                 d.labelsCheck.IsChecked = true;
@@ -178,6 +184,9 @@ static partial class WindowTests
             Check(Texts(w) == "25 steps|25 steps|25 steps|25 steps" && string.Join("|", Now(w).RowLabels) == "Seed 1|Seed 2", "a label's value isn't in the texts, and the other labels stay: " + Texts(w));
             Check(Status(w) == "Put the settings under 4 images and in the column labels.", Status(w));
             Check(Cells(w).Select(c => c.Id).SequenceEqual(ids), "the cells are the same");
+            Call(w, "Select", 0);
+            w.RemoveSelected();
+            Check(Cells(w)[0].IsEmpty && Cells(w).Skip(1).Select(c => c.Id).SequenceEqual(ids.Skip(1)), "removing one leaves the others under their labels");
             w.SwitchLook(false);
             w.Close();
         }
@@ -200,7 +209,7 @@ static partial class WindowTests
         Check(UndoName(w) == "text from settings", "one step of its own: " + UndoName(w));
         Check(Texts(w) == "seed 1|my words|seed 2", "an image without settings keeps its text: " + Texts(w));
         Check(Now(w).ShowCaptions && w.captionsCheck.IsChecked == true, "the texts are switched on");
-        Check(!Now(w).ShowColLabels && !Now(w).ShowRowLabels, "the labels aren't");
+        Check(!Now(w).ShowColLabels && !Now(w).ShowRowLabels && !Now(w).KeepPlaces, "the labels aren't, nor is Keep rows and columns");
         Check(Cells(w).Select(c => c.Id).SequenceEqual(ids) && Get<Dictionary<int, BitmapSource>>(w, "thumbs")[ids[0]] == preview, "the cells stay, with their previews");
         Check(Get<int>(w, "selected") == 2 && Get<object>(w, "document") == document, "and the selection and the grid");
         Check(files.Select(File.ReadAllBytes).Zip(bytes, (a, b) => a.SequenceEqual(b)).All(same => same), "the images aren't touched");

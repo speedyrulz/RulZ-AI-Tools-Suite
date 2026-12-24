@@ -125,7 +125,7 @@ namespace RulZImageGrid
             bool labels = labelsCheck.IsEnabled && labelsCheck.IsChecked == true;
             string Side(string name, List<Setting> list) => list.Count == 0 ? "" : $"{name}: {string.Join(", ", list.Select(GenerationSettings.NameOf))}";
             labelsText.Text = labelsCheck.IsEnabled ? string.Join("\n", new[] { Side("Columns", columns), Side("Rows", rows) }.Where(t => t.Length > 0))
-                : "Not possible now: a ticked setting has to be the same in a whole column or row, and differ between them.";
+                : "Not possible now: every image needs the setting, and it has to be the same in a whole column or row and differ between them.";
             Chosen = plan.Apply(ticked, labels);
             okButton.IsEnabled = ticked.Count > 0;
             example.Text = ticked.Count == 0 ? "Tick at least one setting."

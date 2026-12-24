@@ -75,6 +75,8 @@ more, choose the other.
     100 rows.
   - **By numbers in the names…:** lines the pictures up by what changes in their file names
     (see [below](#by-numbers-in-the-names)).
+  - **Text from generation settings…:** writes how the pictures were made under them
+    (see [below](#text-from-generation-settings)).
   - **Sort A–Z:** puts the pictures in file-name order, the way people count (`img2` comes before `img10`), and closes
     any gaps. It goes by file name, even where you changed the text under a picture.
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
@@ -132,6 +134,40 @@ It sets **Columns**, replaces your row and column labels with its own, and switc
 [Keep rows and columns](#empty-slots-and-keep-rows-and-columns) on. The text you wrote under a picture stays with the
 picture. **Undo** brings the old grid back.
 
+## Text from generation settings
+
+**Arrange** > **Text from generation settings…** writes how each picture was made under it, for example
+`seed 1234 · 20 steps · CFG 4 · euler · simple`, followed by the model and the LoRAs with their strengths.
+
+### Where the settings come from
+
+- **RulZ Studio:** the `.json` file it saves beside each picture.
+- **ComfyUI** and **Automatic1111 / Forge:** the data they store inside a **PNG**.
+
+The data inside a picture is read from PNG files only. A picture that was saved again by another program, or sent through
+a chat or uploaded to a website, has usually lost it.
+
+**A value that isn't certain is left out**, never guessed: for example when two samplers used different settings, or a
+value is worked out by a part of the workflow the app can't follow.
+
+### Choosing what to show
+
+Tick any of **Seed**, **Steps**, **CFG**, **Sampler**, **Scheduler**, **Model** and **LoRA**. At first the ones that
+differ between your pictures are ticked; if none differ, all that were found. A setting that no picture has is greyed
+out. The window shows an example of the text.
+
+**Also use for labels** turns a setting into a column or row label when it is the same in the whole column or row, and
+differs between them. It is then left out of the texts. It needs the setting for every picture, and it replaces the
+labels you had there. It also switches
+**Keep rows and columns** on, so the pictures stay under their labels.
+
+### What it changes
+
+- The new text replaces the text under each picture it has settings for. **Pictures without settings keep their text.**
+- A long text may need more **Lines of text** (in the side panel), or it ends in "…".
+- It is one step for **Undo**.
+- Your image files are never changed. Prompts are never shown or kept; they are only searched for LoRA tags.
+
 ## Empty slots and Keep rows and columns
 
 **Right-click** a picture and pick **Remove and leave a gap** to take it out without moving the others. The empty slot
@@ -157,8 +193,9 @@ labels. While it's on:
 menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which names what will be undone.
 The same menu [copies and pastes](#copy-and-paste), and [saves and opens grids](#saving-and-opening-a-grid).
 
-- It covers adding, moving, removing, sorting, swapping rows and columns, arranging by numbers, grids from folders,
-  clearing, opening a grid, finding missing pictures, the text under pictures, labels and layout options.
+- It covers adding, moving, removing, sorting, swapping rows and columns, arranging by numbers, text from generation
+  settings, grids from folders, clearing, opening a grid, finding missing pictures, the text under pictures, labels and
+  layout options.
 - It keeps up to 50 steps, until you close the app. Typing a label, or holding a number button, counts as one step.
 - While you're typing in a box, **Ctrl+Z** undoes your typing in that box instead.
 - A picture that undo brings back is read from its file again. If the file is gone, its tile says *File not found*.

@@ -15,6 +15,23 @@ namespace RulZImageGrid
     sealed class ComfyGraph
     {
         internal const int MaxNodes = 10000, MaxSamplers = 50, MaxSaves = 20;
+        /// <summary>
+        /// True when a text of the node can load a LoRA with a tag such as "lora:name:0.8" in angle brackets, as the Impact
+        /// Pack's detailers do with their "wildcard". There __name__ stands for a line of a file, which can have a tag too.
+        /// </summary>
+        bool MayHaveLoraTag(Node n)
+        {
+            foreach (var key in n.Inputs.Keys)
+            {
+                bool wildcard = key.IndexOf("wildcard", StringComparison.OrdinalIgnoreCase) >= 0;
+                object v = Plain(n, key);
+                if (v == null && wildcard && Linked(n, key)) return true; // put together by other nodes
+                if (v is string text && (text.IndexOf("<lora:", StringComparison.OrdinalIgnoreCase) >= 0
+                    || text.IndexOf("<lyco:", StringComparison.OrdinalIgnoreCase) >= 0 || (wildcard && text.Contains("__")))) return true;
+            }
+            return false;
+        }
+
         const int LongestDetour = 100; // the most reroutes in a row that are followed
 
         sealed class Node
@@ -56,14 +73,19 @@ namespace RulZImageGrid
         readonly Dictionary<Node, Sample> samples = new Dictionary<Node, Sample>(); // null: not a sampler
         readonly Dictionary<Node, ModelStep> modelSteps = new Dictionary<Node, ModelStep>();
         int samplers;
+        bool maybePreview; // the picture can be from a preview although the graph has a save node
 
         ComfyGraph() { }
 
         /// <summary>The settings; null when <paramref name="json"/> isn't such a graph, and empty when it is one that leaves everything open.</summary>
-        public static GenerationSettings Read(object json)
+        public static GenerationSettings Read(object json, string imageName = null)
         {
             if (!(json is Dictionary<string, object> all) || all.Count == 0) return null;
-            var graph = new ComfyGraph();
+            var graph = new ComfyGraph
+            {
+                // PreviewImage calls its files ComfyUI_temp_…; one that was saved by hand has the whole graph in it as well.
+                maybePreview = imageName != null && imageName.IndexOf("_temp_", StringComparison.OrdinalIgnoreCase) >= 0,
+            };
             foreach (var p in all)
             {
                 if (!(p.Value is Dictionary<string, object> d) || !d.TryGetValue("class_type", out object c) || !(c is string name)) return null;
@@ -170,6 +192,7 @@ namespace RulZImageGrid
                     if (IsLink(v, out string id, out _)) used.Add(id);
             bool Picture(Node n) => Linked(n, "images") || Linked(n, "image");
             var ends = nodes.Where(p => !used.Contains(p.Key)).Select(p => p.Value).ToList();
+            if (maybePreview) return nodes.Values.Where(n => n.ClassHas("save") && Picture(n)).Union(ends.Where(Picture)).ToList();
             return new[]
             {
                 nodes.Values.Where(n => n.ClassHas("save") && Picture(n)),
@@ -321,7 +344,7 @@ namespace RulZImageGrid
             if (!part) into[Setting.Steps] = GenerationSettings.StepsText(Plain(from, "steps"));
         }
 
-        static readonly Regex Level = new Regex(@"^[0-9]*\.?[0-9]+$", RegexOptions.CultureInvariant);
+        static readonly Regex Level = new Regex(@"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$", RegexOptions.CultureInvariant);
 
         static string StepsBetween(string typed)
         {
@@ -449,7 +472,10 @@ namespace RulZImageGrid
             return rows.OrderBy(r => r.at).Select(r => (r.name, r.strength)).ToList();
         }
 
-        /// <summary>True when a node that has to do with LoRAs had a part in the picture without being on the way of its model: one for the prompt only, or a list made by another node.</summary>
+        /// <summary>
+        /// True when a node that has to do with LoRAs had a part in the picture without being on the way of its model: one for
+        /// the prompt only, a list made by another node, or a tag in a text.
+        /// </summary>
         bool LoraElsewhere(Node save, HashSet<Node> read)
         {
             var seen = new HashSet<Node> { save };
@@ -458,7 +484,7 @@ namespace RulZImageGrid
             while (next.Count > 0)
             {
                 var n = next.Pop();
-                if (n != save && !read.Contains(n) && n.AboutLoras) return true;
+                if (n != save && ((!read.Contains(n) && n.AboutLoras) || MayHaveLoraTag(n))) return true;
                 foreach (var v in n.Inputs.Values)
                     if (IsLink(v, out string id, out _) && Find(id) is Node from && seen.Add(from)) next.Push(from);
             }

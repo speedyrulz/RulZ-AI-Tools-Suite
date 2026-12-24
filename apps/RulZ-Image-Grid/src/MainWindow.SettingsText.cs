@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace RulZImageGrid
 {
@@ -34,6 +36,12 @@ namespace RulZImageGrid
                 }
                 finally { LoadingEnded(); }
                 if (Stopped()) return; // closed or cleared: what was done instead has its own message
+                // Another window was opened meanwhile: this one comes after it, not on top of it.
+                while (ComponentDispatcher.IsThreadModal)
+                {
+                    await Task.Delay(200);
+                    if (Stopped()) return;
+                }
                 if (!cells.SequenceEqual(atOpen))
                 {
                     statusText.Text = GridChanged;
@@ -72,6 +80,11 @@ namespace RulZImageGrid
             if (texts > 0) S.ShowCaptions = true;
             if (chosen.ColLabels != null) S.ShowColLabels = true;
             if (chosen.RowLabels != null) S.ShowRowLabels = true;
+            if (chosen.ColLabels != null || chosen.RowLabels != null)
+            {
+                S.KeepPlaces = true; // else removing or moving an image would put others under a label that isn't theirs
+                Tidy();
+            }
             if (Snapshot().SameAs(before))
             {
                 statusText.Text = "The grid shows these settings already.";
