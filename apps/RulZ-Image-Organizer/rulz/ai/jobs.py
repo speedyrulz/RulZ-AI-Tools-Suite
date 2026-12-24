@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, Signal
 
 from .. import config
 from ..db import Database
+from ..scanner import unparked
 from . import client, settings as ai_settings
 from .client import AIError, EndpointDown, Stopped
 
@@ -344,6 +345,8 @@ class AIController(QObject):
                 pictures[it.photo_id] = entry
                 while len(pictures) > workers:
                     del pictures[next(iter(pictures))]
+            if unparked(it.path) != it.path:  # its name in the library is a made-up one (scanner.parked)
+                raise AIError("the file is missing")
             with entry[0]:
                 if entry[1] is None:
                     entry[1] = client.encode_photo(it.path, s["max_image_side"])

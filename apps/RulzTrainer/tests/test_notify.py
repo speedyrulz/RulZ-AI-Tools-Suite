@@ -101,6 +101,16 @@ def test_messages_are_plain():
     assert N.message({"kind": "instance_down", "source": "fleet", "instance": 7})[1] == "Instance 7 is down"
 
 
+def test_the_automatic_test_messages():
+    assert {"test_finished", "test_failed"} <= set(N.LOCAL_KINDS) and {"test_finished", "test_failed"} <= set(N.DEFAULT_EVENTS)
+    assert N.message({"kind": "test_finished", "job": "a", "message": "Winner: the best save."}) == \
+        ("LoRA test finished", "Run a: Winner: the best save.")
+    title, text = N.message({"kind": "test_failed", "job": "a", "message": r"no C:\me\out\x.safetensors"})
+    assert title == "LoRA test failed" and "me" not in text.replace("message", "") and "x.safetensors" in text
+    assert N.message({"kind": "run_finished", "job": "a", "step": 5, "not_tested": "a race is not tested"})[1] == \
+        "Run a finished at step 5. Not tested: a race is not tested"
+
+
 def test_messages_hold_no_paths():
     ev = {"kind": "watch", "source": "fleet", "instance": 5,
           "message": r"loss high in C:\coding\RulZ\output\job1\train.log and /workspace/out/job1/x.log",

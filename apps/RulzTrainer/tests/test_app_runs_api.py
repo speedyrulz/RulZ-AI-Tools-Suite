@@ -664,7 +664,8 @@ def test_this_pc_settings(world, monkeypatch):
     from rulztrainer import awake
 
     monkeypatch.setattr(awake, "supported", lambda platform=None: True)
-    default = {"keep_awake": True, "gpu_busy_warn_gb": 2.5, "windows": True}
+    default = {"keep_awake": True, "gpu_busy_warn_gb": 2.5, "windows": True, "auto_test": False,
+               "auto_test_last": {"note": "", "state": ""}}
     assert get(world, "/settings").json()["pc"] == default  # on by default
     r = post(world, "/settings/pc", {"keep_awake": False}, method="PUT")
     assert r.status_code == 200 and r.json() == {"ok": True, **default, "keep_awake": False}
@@ -696,6 +697,33 @@ def test_the_gpu_warning_threshold_setting(world, monkeypatch):
     assert post(world, "/settings/pc", {"gpu_busy_warn_gb": 64}, method="PUT").status_code == 200
     assert post(world, "/settings/pc", {"keep_awake": True, "gpu_busy_warn_gb": 1}, method="PUT").status_code == 409
     assert gpubusy.load(path) == 64.0
+
+
+def test_the_automatic_test_switch(world):
+    from rulztrainer import autotest
+
+    path = world.hooks.settings_file
+    r = post(world, "/settings/pc", {"auto_test": True}, method="PUT")
+    assert r.status_code == 200 and r.json()["auto_test"] is True and autotest.load(path) is True
+    for bad in ("yes", 1, None):
+        assert post(world, "/settings/pc", {"auto_test": bad}, method="PUT").status_code == 400, bad
+    world.hooks.auto_test = lambda: {"note": "Testing the LoRAs of a now.", "state": "testing"}
+    assert get(world, "/settings").json()["pc"]["auto_test_last"]["state"] == "testing"
+    world.hooks.instance = lambda: {"id": 7}  # not on a rental yet
+    assert post(world, "/settings/pc", {"auto_test": False}, method="PUT").status_code == 409
+    assert get(world, "/settings").json()["pc"]["auto_test"] is None and autotest.load(path) is True
+
+
+def test_the_queue_says_that_it_waits_for_an_automatic_test(world):
+    note = {"note": "Waiting for the automatic LoRA test of a to start.", "state": "waiting"}
+    world.hooks.auto_test = lambda: note
+    snap = {"paused": False, "waiting": [{"id": "q1", "job": "b", "config": {"steps": 5}}], "recent": []}
+    world.hooks.queue = lambda: SimpleNamespace(snapshot=lambda: snap)
+    assert get(world, "/runs").json()["queue"]["hold"] == note["note"]
+    snap["paused"] = True  # (paused by the user: that is what it waits for)
+    assert get(world, "/runs").json()["queue"]["hold"] == ""
+    snap["paused"], note["state"] = False, "done"
+    assert get(world, "/runs").json()["queue"]["hold"] == ""
 
 
 def test_the_keep_awake_box_is_for_windows_only(world, monkeypatch):

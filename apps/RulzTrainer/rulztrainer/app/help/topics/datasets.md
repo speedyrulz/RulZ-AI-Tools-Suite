@@ -119,6 +119,21 @@ In the new UI, a dataset's Pictures tab can filter the whole dataset: **Caption 
 
 The **Captions** part of the Check tab lists captions used more than once, captions that are probably too long for the model, and words found in nearly every caption. It reads the caption files each time, so no check run is needed. Token counts are estimates.
 
+## Ignoring parts of a photo
+
+In the new UI, **Ignore areas** on a picture opens an editor. Paint over what training should not learn from, such as a watermark, a hand, another person or a logo. Painted parts add nothing to the training loss. The rest of the picture trains as usual, and the photo file is never changed.
+
+The model still sees a painted area as context around the rest. So this makes learning it much less likely, and **guarantees nothing**.
+
+- **Brush** paints, **Eraser** takes paint away, and the size slider sets the width. **Undo** takes back a stroke, **Clear** removes all paint.
+- **Save** keeps the areas (Ctrl+S). Closing with unsaved paint asks first.
+- Paint with a mouse, a pen or a finger. From the keyboard, with the painting area focused: arrow keys move the brush, Space or Enter paints a dot, Shift with an arrow paints a line. B and E pick the tool, `[` and `]` the size.
+- The card shows the share, for example 12% ignored. Above 75% the editor warns: the rest of that photo then trains several times harder in each spot. A photo painted over completely is left out of the run.
+
+The areas follow the picture through crops, mirroring and every training size. Region sweeps read the unpainted part alone. They go along when you set a picture aside and restore it, copy a folder or send the dataset to vast.ai. An upload takes a `<picture name>.mask` file too: pick it with the picture. An instance whose Trainer is too old to know them would train the painted parts too, so a send or a queued run does not start there: update it first (the Send dialog offers it). A queued run goes on to the next instance.
+
+**Masked photos are left out of the identity loss, the element boost and the Isolation pairs**, and the run's log says so. Videos, edit pairs and regularisation pictures do not use painted areas. A photo that was replaced after painting does not use them either, and its card says so. This has not been tried yet on a real GPU or a rented instance.
+
 ## Caches
 
 Latents, text embeddings, face and body analysis and region maps are cached. By default the cache lives in `.rulz_cache` inside each dataset folder ([Cache folder](setting:cache_dir)). [Force re-cache](setting:recache) rebuilds every cache. Use it only when a cache looks wrong.

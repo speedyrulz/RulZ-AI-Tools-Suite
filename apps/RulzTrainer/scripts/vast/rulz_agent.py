@@ -220,6 +220,7 @@ def machine_status() -> dict:
             "datasets": names,
             "dataset_marks": {n: mark for n in names if (mark := read_text(datasets / n / ".rulz_upload").strip())},
             "job_running": active is not None, "queue": queue_view(), "trainer": install_info(), "booted": booted(),
+            "ignore_masks": knows_ignored_areas(),
             "now": time.time()}  # the instance's clock, for comparing its file times with the fleet's
     update = update_state()
     if update:
@@ -766,6 +767,18 @@ def moved_aside_name(job_dir: Path) -> Path:
     return out
 
 
+def knows_ignored_areas() -> bool:
+    """Does the install here know the parts of a photo that are painted over (ignored areas)? This script is the sender's
+    own copy, so it can say it of an install that is older than them."""
+    return Path("rulztrainer/ignoremask.py").is_file()
+
+
+def has_ignored_areas(folder) -> bool:
+    """Whether a dataset folder holds masks of ignored areas (ignoremask.any_masks, which an older install lacks)."""
+    return any(n.lower().endswith(".mask") and not n.startswith(".")
+               for _, _, names in os.walk(Path(folder) / "ignore_masks") for n in names)
+
+
 def cmd_start(args) -> int:
     """Queue a run. The checks of the WebUI's queue_run, the trainer's own validate, and refusing to overwrite an
     earlier run's folder."""
@@ -814,6 +827,12 @@ def cmd_start(args) -> int:
             raise Refused(f"{cfg.job_dir()} already exists and holds an earlier run's files: pick a new job name "
                           f"({free!r} is free), or --overwrite to move that run's folder aside and start afresh.")
         aside = cfg.job_dir() if free is not None else None
+    if not knows_ignored_areas():  # it would train the painted parts without a word, however the run got here
+        painted = [Path(sp.path).name for sp in cfg.dataset_specs() if sp.path and has_ignored_areas(sp.path)]
+        if painted or args.ignored_areas:
+            raise Refused(f"{', '.join(dict.fromkeys(painted)) or 'A dataset of this run'} has pictures with ignored "
+                          "areas, and the RulZ AI Trainer on this instance is too old to know them: it would train the "
+                          "painted parts too. Update it first (GPUs, Update).")
     missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
     if missing:
         raise Refused(f"Dataset folder not found: {', '.join(missing)}")
@@ -4264,6 +4283,8 @@ def parser() -> argparse.ArgumentParser:
                    help="of a race config, keep only these configurations (one alone: a plain run with its settings)")
     p.add_argument("--overwrite", action="store_true",
                    help="start afresh under a name whose folder holds an earlier run (that folder is moved aside)")
+    p.add_argument("--ignored-areas", action="store_true",
+                   help="a dataset on its way here has ignored areas: refuse when this install is too old to know them")
     p.add_argument("--dry-run", action="store_true", help="check everything, show the plan, queue nothing")
     p.add_argument("--resume-queue", action="store_true", help="also resume the queue when it is paused")
     p = command("stop", cmd_stop)

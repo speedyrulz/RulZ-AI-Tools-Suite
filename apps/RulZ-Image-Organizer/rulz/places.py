@@ -877,7 +877,7 @@ def overview(db, stop=None) -> Overview:
 def place_photos(db, place: Place, stop=None):
     """The photos filed under this place, newest first, as the pages show photos (db.Photo). ``stop()`` true: the
     work ends early (raises ``Stopped``)."""
-    from .db import Photo
+    from .db import PHOTO_COLS, Photo
 
     if _get() is None:
         return []
@@ -897,8 +897,7 @@ def place_photos(db, place: Place, stop=None):
     check()
     # Only the photos of the box around those positions are read whole, not those of the whole library.
     lats, lons = [p[0] for p in here], [p[1] for p in here]
-    rows = cur.execute("SELECT id, path, taken_at, width, height, size, favorite, lat, lon, kind, "
-                       "duration_ms FROM photos "
+    rows = cur.execute(f"SELECT lat, lon, {PHOTO_COLS} FROM photos "
                        "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ORDER BY taken_at DESC, id DESC",
                        (min(lats), max(lats), min(lons), max(lons))).fetchall()
     check()
@@ -906,7 +905,8 @@ def place_photos(db, place: Place, stop=None):
     for i, r in enumerate(rows):
         if i % 4000 == 0:  # also when every position came from the cache
             check()
-        if (r[7], r[8]) in here:
-            out.append(Photo(r[0], r[1], r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, bool(r[6]), r[9], r[10]))
+        if (r[0], r[1]) in here:
+            i, path, taken, w, h, size, fav, kind, ms, user, dated = r[2:]
+            out.append(Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms, user, bool(dated)))
     check()
     return out

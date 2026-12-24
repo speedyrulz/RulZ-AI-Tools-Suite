@@ -686,6 +686,38 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
   short.
 - The clips get the picture settings as they are now, as with Add to list.
   Clips already listed aren't added twice.
+- **Skip black and faded parts** and **Skip silent parts** leave such stretches
+  out, so no clip has them. Both work with all three choices, are off each time
+  the dialog opens, and the dialog shows how much is left out, for example
+  "Adds 34 clips (2 scenes are too short), leaving out 12.4 s of black and
+  8.0 s of silence". Clips start again at the first usable frame after a
+  skipped part.
+
+<details>
+<summary>What counts as black, faded and silent, and what is read first</summary>
+
+- **Black**: the picture is black all over, or nearly, for at least 2 frames.
+  One frame is enough at the start or end of the video, or with a fade next to
+  it. A night scene, or a dark picture with a few lights in it, does not count.
+- **Faded**: the frames next to black in which the picture gets steadily
+  brighter from it (or darker down to it), up to 3 seconds on each side. Fades
+  to white and dissolves between two pictures are not covered.
+- **Silent**: nothing louder than about -50 dB for at least 1 second. Shorter
+  pauses stay with the sound around them, and a little is kept around each
+  sound. Where there is no sound because the sound track starts late or ends
+  early counts as silent.
+- **Skip black** needs the video read as for [scene cuts](#scene-cuts), and
+  **Skip silent** needs the sound read as for the
+  [waveform](#sound-waveform). If that is missing, **Read the video** or
+  **Read the sound** beside the box does it, and the box is ticked when it is
+  done. A read you started goes on if you close the dialog.
+- A video searched for scene cuts before 1.19.0 needs one more read for
+  **Skip black**. Its cuts stay as they are.
+- A video without sound can't use **Skip silent**.
+- **At most per scene/range** still counts per scene or range, and the gap is
+  also kept across a skipped part that is shorter than the gap.
+
+</details>
 
 ### Export the list
 
@@ -827,6 +859,10 @@ light change can be taken for a cut; move to it with S▶ and check.
   `%LOCALAPPDATA%\SimpleCut\scene-cuts`, beside the clip lists, so the cuts are
   back at once when you open the video again. Like a clip list, it is not used
   when the file has changed since.
+- The read also notes how bright each frame is, for **Skip black and faded
+  parts** in [Fill with clips](#fill-with-clips). Results from before 1.19.0
+  keep their cuts but don't have this; the Fill dialog offers to read the video
+  once more.
 
 </details>
 
@@ -841,7 +877,8 @@ bang is, and where it goes quiet, and put In and Out there.
 - **Seek**: click or drag on the strip, as on the timeline.
 - **Also drawn on it**: the In/Out range (or the fixed-length clip box), the
   scene cuts, the playhead and a ruler of seconds along the bottom.
-- **Hide it**: View → Show sound waveform (W). Then nothing is read.
+- **Hide it**: View → Show sound waveform (W). Then nothing is read, unless you
+  press **Read the sound** in [Fill with clips](#fill-with-clips).
 - The first audio track is drawn. A video without sound says so on the strip.
 
 <details>
@@ -1128,6 +1165,7 @@ ready for training a video model.
 | `simplecut/export.py` | ffmpeg command builder and async job |
 | `simplecut/framegrid.py` | The video models' frame rates and valid frame counts |
 | `simplecut/fill.py` | Fill with clips: where the clips start, and its dialog |
+| `simplecut/skip.py` | Fill with clips: the black, faded and silent stretches it can leave out |
 | `simplecut/mp4edit.py` | Hides the extra last frame of a lossless MP4/MOV cut with the edit list |
 | `simplecut/frames.py` | Every frame of a clip as PNG: names, size estimate and the background run |
 | `simplecut/joins.py` | Joined recordings: finding the parts of a file and the copy with one continuous clock |

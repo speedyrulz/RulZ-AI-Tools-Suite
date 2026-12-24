@@ -1,11 +1,11 @@
 # Search and Filters
 
-The search box on the **Photos** page understands people, expressions, head direction, body pose, dates, places, favourites and albums. Type, or click the **Filters** chips.
+The search box on the **Photos** page understands people, expressions, head direction, body pose, dates, ages, places, favourites and albums. Type, or click the **Filters** chips.
 
 ![Search box and filters](images/image-organizer/search-filters.jpg)
 
 ## The Photos page
-- Every photo, newest first, grouped by month (by the camera's date taken, or the file date if there is none).
+- Every photo, newest first, grouped by month (by [[your date|Image-Organizer-Photo-Viewer#change-the-date]] if you gave one, else the camera's date taken, or the file date if there is none).
 - `Ctrl` + mouse wheel makes the tiles bigger or smaller.
 - Click a photo to open it in the [[Photo Viewer|Image-Organizer-Photo-Viewer]]. Right-click it for more choices.
 - To select several, tick the circle on a tile, `Ctrl`+click, `Shift`+click for a range, or press `Ctrl+A`. A bar with buttons appears. `Esc` clears the selection.
@@ -27,6 +27,7 @@ The search box on the **Photos** page understands people, expressions, head dire
 | [[Write XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]] | yes | yes |
 | [[Add to favourites|Image-Organizer-Favourites-and-Albums]] | yes | yes, **Favourite** |
 | [[Add to album...|Image-Organizer-Favourites-and-Albums]] | yes | yes |
+| [[Change date...|Image-Organizer-Photo-Viewer#change-the-date]] | yes | yes |
 | [[Look for...|Image-Organizer-AI-Tagging-and-Search#look-for-something]] | yes, **Look for something in this photo...** | yes |
 | [[Tag with AI|Image-Organizer-AI-Tagging-and-Search#tag-photos-with-ai]] | yes | yes |
 | [[Move to Recycle Bin...|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]] | yes | yes, the bin button |
@@ -62,6 +63,7 @@ Words in one group describe one person (`Peggy smiling`); separate people with a
 | `june`, `June 2019` | Photos taken in that month of any year, or in that month of that year |
 | `on this day` | Photos taken on today's date in earlier years |
 | `Mom 2010-2014` | Mom, in photos from those years |
+| `Mom age 3` | Photos where Mom was 3 |
 | `favourites` | Photos you marked with the heart |
 | `album:Wedding`, `album:"Grandma's 90th"` | The photos in that album (use quotes when the name has more than one word) |
 | `Mom, album:Wedding, favourites` | Mom, in the Wedding album, and a favourite |
@@ -80,9 +82,27 @@ Words in one group describe one person (`Peggy smiling`); separate people with a
 - A month (`june`) finds that month in any year, and `June 2019` finds that month of that year. Write months in full or with three letters (`jun`).
 - `on this day` finds photos taken on today's date in earlier years. A photo taken on 29 February is found on 28 February in years without one.
 - Dates can be part of a person's group: `Mom 2010-2014` means Mom, in photos from those years.
-- Dates use your local time and need a date taken (or a file date) on the photo. Dates before 1970 are read from the photo's date taken, which is an approximation for time zones back then. Photos analyzed before 1.9.0 keep their old dates until they are analyzed again.
+- Dates use your local time. A date you gave counts first, then the date taken, then the file date.
+- A photo of which you only know the year is found by the year, not by a month or `on this day`. A photo with only a month and year is found by both, not by `on this day`.
+- Dates need a date on the photo. Dates before 1970 are read from the photo's date taken, which is an approximation for time zones back then.
 
 The Photos page can also show an **On this day** card when the search box is empty; see [[Favourites and Albums|Image-Organizer-Favourites-and-Albums#on-this-day]].
+
+## Ages
+Give a named person a [[birthday|Image-Organizer-People-and-Corrections#birthdays-and-ages]], then search by age.
+
+| You type | You get |
+| --- | --- |
+| `Mom age 3` | Photos where Mom was 3 |
+| `Mom aged 3 to 5`, `Mom age 0-2` | Photos where Mom was in that range (ages 0 to 130) |
+| `Mom smiling age 3` | Mom smiling at 3 |
+| `age 3` | Anyone with a birthday, at 3 |
+| `Mom age 3 videos` | Only the videos |
+
+- Ages come from the birthday and the date of the photo. A photo with only the date of the file on your disk has no age.
+- If the birthday or the date is only known by the year, the photo is found by every age it can be.
+- Two people with the same name each count by their own birthday.
+- A person without a birthday finds nothing, and RulZ says so.
 
 ## Favourites and albums
 `favourites` is a comma-separated term of its own: `Mom, favourites` means Mom, in photos you marked with the heart. `album:Name` finds the photos in an album, and needs quotes when the name has more than one word (`album:"Grandma's 90th"`). How to mark favourites and make albums is on [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]].
@@ -98,12 +118,13 @@ RulZ reads a group in this order:
 
 1. text in quotes
 2. a person's full name
-3. dates
-4. `favourites` and `album:`
-5. a person with that whole word in their name
-6. places
-7. AI tags and Look for searches
-8. part of a name
+3. ages, such as `age 3` (a Look for search with exactly the same words comes first)
+4. dates
+5. `favourites` and `album:`
+6. a person with that whole word in their name
+7. places
+8. AI tags and Look for searches
+9. part of a name
 
 In a group with no place you have photos from, AI tags and Look for searches come before a person's single word. So:
 

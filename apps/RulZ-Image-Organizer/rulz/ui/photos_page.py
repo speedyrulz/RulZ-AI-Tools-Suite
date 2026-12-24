@@ -12,12 +12,15 @@ from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushBu
 
 from .. import attributes, config, places, rulz_sendto
 from .. import search as search_module
+from ..scanner import unparked
 from ..search import search
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
                      month_sections, only_tiles, open_default, photo_tile, plural, show_in_explorer, show_menu)
+from .date_dialog import change_date
 from .onthisday import OnThisDayRow
+from .slideshow import ids_to_play, play_button
 from .tilegrid import TileGrid
 
 OTD_HIDDEN_KEY = "otd_hidden_on"   # library setting: the date (ISO) the On this day row was closed
@@ -36,6 +39,7 @@ SEND_TIP = ("Ask the launcher to open these photos in RulZ Image Preparer. "
             "Nothing is moved or copied.")
 COPY_TIP = "Copy or move these photos to a folder on this PC"
 RECYCLE_TIP = "Move these photos to the Recycle Bin"
+DATE_TIP = "Say when these photos were really taken. The files are not changed."
 XMP_TIP = "Write the names in these photos to .xmp files next to them, for other photo programs"
 
 
@@ -100,20 +104,22 @@ class PhotosPage(QWidget):
         self.search.setToolTip("Words in one group describe one face; separate groups with commas.\n"
                                "Examples:  smiling   ·   Mom facing left   ·   Mom smiling, Dad   ·   looking down\n"
                                "Dates:  2019   ·   june 2019   ·   Mom 2010-2014   ·   on this day\n"
+                               "Ages (with birthdays):  Mom age 3   ·   Mom aged 3 to 5\n"
                                "Also:  favourites   ·   album:Wedding   ·   Mom, album:\"Grandma's 90th\"\n"
                                "Other words search the AI results: AI tags, and what you had the AI look for "
                                "(AI ▸ Look for something).")
         self.search.setClearButtonEnabled(True)
         search_icon = self.search.addAction(theme.icon("search", theme.C["muted"], 16), QLineEdit.LeadingPosition)
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
-        self.search.setMinimumWidth(380)
+        self.search.setMinimumWidth(200)  # gives way in a narrow window, where the row's buttons need the room
+        self.search.setMaximumWidth(380)
         self.search.setAcceptDrops(False)  # a photo dragged over it would leave its file name there
         self.names = QStringListModel()
         comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setFilterMode(Qt.MatchContains)
         self.search.setCompleter(comp)
-        top.addWidget(self.search)
+        top.addWidget(self.search, 100)  # the free width is the search box's up to its full size, then the stretch's
         self.filter_btn = button("Filters", "filter")
         self.filter_btn.setCheckable(True)
         self.filter_btn.toggled.connect(self._show_filters)
@@ -126,6 +132,9 @@ class PhotosPage(QWidget):
         menu_action(self.ai_menu, "settings", "AI settings…", self._ai_settings)
         self.ai_btn.setMenu(self.ai_menu)
         top.addWidget(self.ai_btn)
+        self.play_btn = play_button()
+        self.play_btn.clicked.connect(lambda: self.ctx.open_slideshow(ids_to_play(self.grid)))
+        top.addWidget(self.play_btn)
         lay.addLayout(top)
 
         self.note = label("", "Muted", wrap=True)  # what the search did that may surprise: a name taken as a person
@@ -216,6 +225,8 @@ class PhotosPage(QWidget):
         self.fav_btn.clicked.connect(lambda: self._favorite(self.grid.selected_tiles()))
         self.sel_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")
                          ).clicked.connect(lambda: self._add_to_album(self.grid.selected_tiles()))
+        self.date_btn = self.sel_bar.add(button("Change date…", "edit", tooltip=DATE_TIP))
+        self.date_btn.clicked.connect(lambda: self._change_date(self.grid.selected_tiles()))
         look = self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos"))
         look.setProperty("tip", "Have the AI look for something in these photos.")
         look.clicked.connect(lambda: self._ai("look"))
@@ -235,6 +246,11 @@ class PhotosPage(QWidget):
         self.otd.seeAll.connect(lambda: self.ctx.show_search("on this day"))
         self.otd.dismissed.connect(self._close_on_this_day)
         self.otd.opened.connect(lambda ids, i: self.ctx.open_viewer(ids, i))
+        self.otd_play = play_button(flat=True)  # beside "See all": the row's photos, all years
+        self.otd_play.setEnabled(True)  # the row is only shown when it has photos
+        self.otd_play.clicked.connect(lambda: self.ctx.open_slideshow(list(self.otd.ids)))
+        head = self.otd.layout().itemAt(0).layout()
+        head.insertWidget(head.indexOf(self.otd.see_btn), self.otd_play)
         self.otd_box = QWidget()
         otd_lay = QVBoxLayout(self.otd_box)
         otd_lay.setContentsMargins(24, 0, 24, 8)
@@ -335,6 +351,7 @@ class PhotosPage(QWidget):
             self._waiting_places = True
             self.note.setVisible(False)
             self.grid.set_sections([])
+            self.play_btn.setEnabled(False)
             self.count.setText("")
             self.grid.set_empty("Working out where your photos were taken…",
                                 "This search needs the places of your photos. It can take a moment the first time; "
@@ -360,6 +377,7 @@ class PhotosPage(QWidget):
             sections = month_sections([p for p in photos if p.id in wanted], tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
         shown = self.grid.flat
+        self.play_btn.setEnabled(bool(shown))
         self._sel_changed()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self.count.setText(media_count(len(shown), sum(t.video for t in shown)) if shown else "")
         if not shown:
@@ -399,6 +417,7 @@ class PhotosPage(QWidget):
         if self._waiting_places:
             self._waiting_places = False
             self.grid.set_sections([])
+            self.play_btn.setEnabled(False)
             self.grid.set_empty("Could not work out the places",
                                 "RulZ could not read your library just now. Change the search or press F5 to try again.")
 
@@ -539,7 +558,8 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("open_folder"), "Show in folder", lambda: show_in_explorer(tile.data.path))
         m.addAction(theme.icon("photos"), "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
-        m.addAction(theme.icon("tag"), "Copy path", lambda: QGuiApplication.clipboard().setText(tile.data.path))
+        m.addAction(theme.icon("tag"), "Copy path",
+                    lambda: QGuiApplication.clipboard().setText(unparked(tile.data.path)))
         picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
         m.addAction(theme.icon("open_folder"), "Copy to folder…", lambda: self._transfer(picked))
         m.addAction(theme.icon("tag"), "Write XMP sidecars", lambda: self._sidecars(picked))
@@ -548,6 +568,7 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("heart_fill" if all_fav else "heart"),
                     "Remove from favourites" if all_fav else "Add to favourites", lambda: self._favorite(picked))
         m.addAction(theme.icon("album"), "Add to album…", lambda: self._add_to_album(picked))
+        m.addAction(theme.icon("edit"), "Change date…", lambda: self._change_date(picked))
         m.addSeparator()
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
@@ -599,6 +620,11 @@ class PhotosPage(QWidget):
         if ids and self.ctx.add_to_album(ids):
             self.grid.clear_selection()
 
+    def _change_date(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids and change_date(self, self.ctx, ids):
+            self.grid.clear_selection()
+
     def _transfer(self, tiles: list):
         ids = [t.key for t in tiles]
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
@@ -622,7 +648,7 @@ class PhotosPage(QWidget):
             show_in_explorer(paths[0])
 
     def _copy_paths(self):
-        QGuiApplication.clipboard().setText("\n".join(self._selected_paths()))
+        QGuiApplication.clipboard().setText("\n".join(map(unparked, self._selected_paths())))
 
 
 def _album_term(name: str) -> str:

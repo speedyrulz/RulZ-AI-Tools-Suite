@@ -1,24 +1,29 @@
 """Main window: sidebar navigation, pages, viewer and background scanning."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
+import time
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
-                               QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFileDialog, QFrame,
+                               QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
+                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QTextEdit, QVBoxLayout,
+                               QWidget)
+from shiboken6 import isValid
 
-from .. import config, duplicates, recycle, remove, rulz_sendto, search
+from .. import backup, config, duplicates, recycle, remove, rulz_sendto, search
 from .. import places as place_data
+from .. import scanner as folder_scan
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
 from ..faces import FaceEngine
-from . import common, dialogs, theme
+from . import common, dialogs, import_names, library_page, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .bgquery import BackgroundQuery
@@ -28,6 +33,7 @@ from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
 from .places_page import PlacesPage
+from .slideshow import MOVING_JOBS, SlideshowWindow
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
@@ -37,6 +43,16 @@ UI_DB_TIMEOUT = 5          # seconds a UI write waits for the scanner before say
 REFRESH_MS = 350           # refresh delay after a change
 SCAN_REFRESH_MS = 10_000   # at most this often while a scan is running
 AI_REFRESH_MS = 3_000      # at most this often while AI results come in
+BACKUP_CHECK_MS = 3_600_000     # is the weekly backup due? (also asked once after the start)
+BACKUP_EVERY = 7 * 24 * 3600    # seconds between two weekly backups
+DIALOG_WAIT_MS = 1_500          # a question waits while another dialog is open
+# Library setting: the "at" of the restored_from whose first scan has been started. Until it is, a restored library is
+# not scanned by itself: the user may have to say first where a folder is now.
+RESTORE_SCANNED_KEY = "restore_scanned"
+# The sidebar's Cancel: these jobs keep nothing when stopped, the others keep what they have done.
+ALL_OR_NOTHING_JOBS = ("backup", "check", "restore", "names")
+CANCEL_KEEPS_TIP = "Stop after the photo being worked on; what is done stays"
+CANCEL_DROPS_TIP = "Stop. Nothing is saved or changed."
 
 
 class _SendBridge(QObject):
@@ -80,6 +96,19 @@ class MainWindow(QMainWindow):
         self._place_stop = threading.Event()  # ends the background work that fills the places cache
         self._place_query = BackgroundQuery(self, lambda: self.db.path)
         self._place_busy = False  # the background work for places is running
+        self.restart_requested = False  # app.py starts RulZ again after the window has closed (to finish a restore)
+        self.restore_outcome = None  # set by app.py after the window is made: what became of a waiting restore
+        self.slideshow: SlideshowWindow | None = None
+        self.slide_pool = QThreadPool(self)  # its decodes: the window's, so closing a slideshow never waits for one
+        self.slide_pool.setMaxThreadCount(2)
+        self._before_full: QByteArray | None = None  # the geometry to save while the window is full screen
+        self._restore_at: str | None = None  # a restored library whose first scan hasn't been started yet
+        self._ask_pending = False  # a scan ended: ask about kept photos, once nothing else is open
+        self._names = None  # what a reading of names found (or why it failed), until the user is free to see it
+        self._names_told = False  # said once that the list waits for the viewer to close
+        self._asking = False
+        self._weekly_checked = False  # asked once after the start; then every hour
+        self._weekly_skip = False  # the user cancelled a weekly backup: the next one waits for the next start
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -115,6 +144,20 @@ class MainWindow(QMainWindow):
         self.scanner.reported.connect(self._reported)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
+        self.scanner.checked.connect(self._checked)
+        self.scanner.relocated.connect(self._relocated)
+        self.scanner.backed_up.connect(self._backed_up)
+        self.scanner.staged.connect(self._staged)
+        self.scanner.names_found.connect(self._names_found)
+        self._backup_timer = QTimer(self, interval=BACKUP_CHECK_MS)
+        self._backup_timer.timeout.connect(self.check_weekly_backup)
+        self._backup_timer.start()
+        self._ask_timer = QTimer(self, singleShot=True, interval=DIALOG_WAIT_MS)
+        self._ask_timer.timeout.connect(self._ask_held)
+        self._names_timer = QTimer(self, singleShot=True, interval=DIALOG_WAIT_MS)
+        self._names_timer.timeout.connect(self._show_names)
+        self._weekly_look = dialogs.FolderCheck(self)  # an unreachable backup drive must not freeze the window
+        self._restore_look = dialogs.FolderCheck(self)
         self._note_timer = QTimer(self, singleShot=True, interval=20_000)
         self._note_timer.timeout.connect(self._clear_note)
         self._ai_timer = QTimer(self, singleShot=True, interval=AI_REFRESH_MS)
@@ -134,6 +177,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+5"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
+        QShortcut(QKeySequence("F11"), self, self.toggle_full_screen)
         # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
         # keeps its own Ctrl+Z for the text.
         QShortcut(QKeySequence.Undo, self, self._undo_key)
@@ -146,11 +190,10 @@ class MainWindow(QMainWindow):
             self.resize(1360, 860)
 
         self._refresh_visible()
-        if self.db.folders():
-            self.navigate(self.PHOTOS)
-            QTimer.singleShot(300, self.scanner.scan)
-        else:
-            self.navigate(self.LIBRARY)
+        had_folders = bool(self.db.folders())
+        self.navigate(self.PHOTOS if had_folders else self.LIBRARY)
+        # After app.py has set restore_outcome: it decides whether there is a startup scan.
+        QTimer.singleShot(300, self, lambda: self._start_up(had_folders))
         self.pages.currentWidget().setFocus()  # start on the content, not on a sidebar button
         QTimer.singleShot(0, self._warm_places)  # after the window is up: the places of the photos, ready for a search
 
@@ -227,7 +270,7 @@ class MainWindow(QMainWindow):
         crow = QHBoxLayout()
         crow.setContentsMargins(0, 0, 0, 0)
         self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
-        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is done stays")
+        self.job_cancel_btn.setToolTip(CANCEL_KEEPS_TIP)
         self.job_cancel_btn.hide()
         crow.addWidget(self.job_cancel_btn)
         crow.addStretch(1)
@@ -286,6 +329,10 @@ class MainWindow(QMainWindow):
             return "Undo is paused while duplicates are removed."
         if t is not None and t.job == "recycle":
             return "Undo is paused while photos are moved to the Recycle Bin."
+        if t is not None and t.job == "relocate":
+            return "Undo is paused while a folder is moved."
+        if self.scanner.restoring:
+            return "Undo is paused while a backup is restored."
         return None
 
     def _update_undo_button(self):
@@ -340,7 +387,9 @@ class MainWindow(QMainWindow):
     def _step_recorded(self, step_id: int, label: str):
         self._update_undo_button()
         self._toast_step = step_id
-        self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
+        # past_tense() has no word for an import
+        done = "Imported " + label.removeprefix("Import ") if label.startswith("Import ") else past_tense(label)
+        self.toast.show_message(done, undo=self._undo_blocked() is None)
 
     def _toast_undo(self):
         """The toast's Undo: only the step it named, and only while that is still the newest."""
@@ -574,6 +623,77 @@ class MainWindow(QMainWindow):
             return
         self.show_search(name)
 
+    # ---- full screen and slideshow -----------------------------------------------
+    def toggle_full_screen(self) -> None:
+        """F11: full screen, and back to what the window was (maximized or not: that flag stays as it is)."""
+        if not self.windowState() & Qt.WindowFullScreen:
+            self._before_full = self.saveGeometry()
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
+    def _geometry_to_save(self) -> QByteArray:
+        """Never the full-screen one: RulZ would start like that."""
+        if self.windowState() & Qt.WindowFullScreen and self._before_full is not None:
+            return self._before_full
+        return self.saveGeometry()
+
+    def keyPressEvent(self, e):
+        # Esc that nothing else wanted (a selection, a popup, the viewer come first) leaves full screen.
+        if (e.key() == Qt.Key_Escape and not e.modifiers() and self.windowState() & Qt.WindowFullScreen
+                and self.root.currentWidget() is not self.viewer):
+            self.toggle_full_screen()
+            return
+        super().keyPressEvent(e)
+
+    def open_slideshow(self, photo_ids: list[int], start: int = 0) -> None:
+        """The one way into a slideshow. One that is running is closed first."""
+        if not photo_ids or self._closing or self._closed:
+            return
+        back = self.slideshow.back_to if self.slideshow is not None else QApplication.focusWidget()
+        self.close_slideshow()
+        self.viewer.release_video()
+        show = self.slideshow = SlideshowWindow(self, photo_ids, start)
+        show.back_to = back
+        show.closed.connect(lambda: self._slideshow_closed(show))
+        show.open()
+
+    def close_slideshow(self) -> None:
+        if self.slideshow is not None:
+            self.slideshow.close()
+
+    def _slideshow_closed(self, show: SlideshowWindow) -> None:
+        if self.slideshow is not show:
+            return
+        self.slideshow = None
+        if self._closing or self._closed:
+            return
+        player = self.viewer._player  # M in the slideshow changed the sound setting the viewer's player was given
+        if player is not None:
+            player.set_muted(str(config.settings().value("video_muted", "0")).lower() in ("1", "true"))
+            self.viewer._show_mute()
+        if self.root.currentWidget() is not self.viewer and self.pages.currentWidget().dirty:
+            self.pages.currentWidget().refresh()  # a favourite set with H
+        if not config.background_mode():
+            self.activateWindow()
+        back = show.back_to
+        if back is not None and isValid(back) and back.isVisible():
+            back.setFocus()
+
+    def _slideshow_up(self) -> bool:
+        return self.slideshow is not None and not self.slideshow.isMinimized()
+
+    def release_video(self) -> None:
+        """Files are about to be copied or moved: no video may be held open."""
+        self.viewer.release_video()
+        if self.slideshow is not None:
+            self.slideshow.release_video()
+
+    def _info(self, title: str, text: str, **kwargs) -> None:
+        """A message RulZ shows by itself (a job has ended): not behind a full-screen slideshow, but after it."""
+        if self._slideshow_up():
+            self._later(DIALOG_WAIT_MS, lambda: self._info(title, text, **kwargs))
+        else:
+            dialogs.info(self, title, text, **kwargs)
+
     # ---- favourites and albums ---------------------------------------------------
     def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
         """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
@@ -631,11 +751,13 @@ class MainWindow(QMainWindow):
     def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
         """Ask where to copy or move these photos, then start the job. False if the user cancelled.
         ``paths`` (id -> path shown) makes the job skip an id that names another file by the time it runs."""
+        if self.refused_while_restoring():
+            return False
         chosen = dialogs.ask_transfer(self, self.db, len(photo_ids), self.has_videos())
         if chosen is None:
             return False
         dest, keep = chosen
-        self.viewer.release_video()  # a video that is still open could not be moved
+        self.release_video()  # a video that is still open could not be moved
         self.scanner.transfer(photo_ids, dest, keep, paths)
         return True
 
@@ -643,6 +765,8 @@ class MainWindow(QMainWindow):
         """Ask, then send the photos of these tiles to the Recycle Bin in the background. False when nothing was
         started."""
         title = "Move to Recycle Bin"
+        if self.refused_while_restoring():
+            return False
         off = recycle.available()
         if off:
             dialogs.info(self, title, off)
@@ -661,7 +785,7 @@ class MainWindow(QMainWindow):
                 f"the Recycle Bin you can restore {them} from there.",
                 ok_text=title, danger=True):
             return False
-        self.viewer.release_video()  # a video that is still open could not be moved
+        self.release_video()  # a video that is still open could not be moved
         self.scanner.recycle_photos(doomed)
         return True
 
@@ -676,7 +800,7 @@ class MainWindow(QMainWindow):
             more = len(problems) - len(lines)
             if more > 0:
                 lines.append(f"…and {more:,} more")
-            dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
+            self._info("Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
     # ---- Send to (docs/send-to-contract.md): hand photos or a finished training set to the Image Preparer ---------
     def send_to_preparer(self, paths: list[str], videos_left_out: int = 0) -> bool:
@@ -691,7 +815,8 @@ class MainWindow(QMainWindow):
         self._send_videos_left = videos_left_out
         # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
         # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
-        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
+        # A photo that is missing and has lost its name (scanner.parked) is gone, not one Send to can't take.
+        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", folder_scan.unparked(p)) is None]
         refused = len(paths) - len(sendable)
         if len(sendable) > rulz_sendto.MAX_PICTURES:
             dialogs.info(self, "Send to Image Preparer", f"Send to takes up to {rulz_sendto.MAX_PICTURES:,} photos at a "
@@ -768,6 +893,8 @@ class MainWindow(QMainWindow):
     def export_training(self, person_id: int) -> bool:
         """Ask for the folder and options, then export one picture per face of this person for LoRA training in
         the background. False if the user cancelled."""
+        if self.refused_while_restoring():
+            return False
         person = self.db.person(person_id)
         if person is None:
             dialogs.info(self, "Export training set", "That person is no longer in your library.")
@@ -782,6 +909,8 @@ class MainWindow(QMainWindow):
     def export_family(self, person_id: int) -> bool:
         """Ask for the folder, then copy this person's photos there (with portrait.jpg and photos.csv) in the
         background. False if the user cancelled."""
+        if self.refused_while_restoring():
+            return False
         person = self.db.person(person_id)
         if person is None or not person.name:
             dialogs.info(self, "Export for family tree", "Give this person a name first.")
@@ -795,6 +924,8 @@ class MainWindow(QMainWindow):
     def write_sidecars(self, photo_ids: list[int] | None = None, person_id: int | None = None) -> bool:
         """Write XMP sidecars in the background: for these photos, this person's photos, or (neither) the whole
         library. RulZ only ever replaces a sidecar it wrote itself and never deletes one (see xmp.py)."""
+        if self.refused_while_restoring():
+            return False
         if photo_ids is not None:
             if not photo_ids:
                 return False
@@ -828,14 +959,352 @@ class MainWindow(QMainWindow):
             text += "\n\n" + "\n".join(lines)
         if saved_in and title == FILE_JOBS["export_training"] and rulz_sendto.available():
             # a finished training set (something was written): it can go to the Image Preparer from here
-            dialogs.info(self, title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
+            self._info(title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
         else:
-            dialogs.info(self, title, text)
+            self._info(title, text)
 
     def _clear_note(self):
         self._note = ""
         if not self.scanner.running:
             self._refresh_status()
+
+    # ---- photos that are missing, and folders that moved ------------------------------------------
+    def _noun(self) -> str:
+        return "items" if self.has_videos() else "photos"
+
+    def _later(self, ms: int, slot, *args) -> None:
+        """Run ``slot(*args)`` soon, on this thread, if the window is still there."""
+        QTimer.singleShot(ms, self, lambda: None if self._closing or self._closed else slot(*args))
+
+    def _dialog_open(self) -> bool:
+        return (QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                or self._slideshow_up())  # a question behind a full-screen slideshow would not be seen
+
+    def _ask_held(self) -> None:
+        """After a scan: ask about one folder with kept photos that the user hasn't answered about."""
+        if self._closing or self._closed or self._asking or self.scanner.restoring:
+            return
+        if self._dialog_open():
+            self._ask_timer.start()
+            return
+        if self.scanner.running:
+            return  # asked when that has ended
+        self._ask_pending = False
+        finding = self.scanner.finding
+        try:
+            held = [h for h in folder_scan.held_folders(self.db) if not h.asked and h.folder_id not in finding]
+        except sqlite3.Error:
+            return  # a busy library: the next scan asks
+        if held:
+            self._ask_about(held[0])
+
+    def decide_held(self, folder_id: int) -> None:
+        """The Library page's Decide button: ask about this folder, also when it was asked before."""
+        if self.refused_while_restoring():
+            return
+        held = next((h for h in folder_scan.held_folders(self.db) if h.folder_id == folder_id), None)
+        if held is None:
+            self.library.refresh()
+        else:
+            self._ask_about(held)
+
+    def _ask_about(self, held) -> None:
+        noun = self._noun()
+        self._asking = True
+        try:
+            while True:
+                choice = dialogs.ask_held(self, held.path, held.missing, held.total, noun)
+                if self._closing or self.restart_requested:
+                    return
+                if choice != "remove" or dialogs.confirm_remove_missing(self, held.missing, noun):
+                    break  # "No" to the second question goes back to the first one
+            if choice == "remove":
+                folder_scan.allow_removal(self.db, held.folder_id, held.ids)
+                self.scanner.scan()  # the scan does the removing
+            elif choice == "find":
+                self.find_folder(held.folder_id)
+            else:
+                folder_scan.mark_asked(self.db, held.folder_id, held.ids)
+                self._later(0, self._ask_held)  # perhaps another folder has some too
+        finally:
+            self._asking = False
+
+    def find_folder(self, folder_id: int) -> bool:
+        """Ask where a library folder is now and have a look there. False if nothing was started."""
+        if self.refused_while_restoring():
+            return False
+        row = self.db.one("SELECT path FROM folders WHERE id=?", (folder_id,))
+        if row is None:
+            return False
+        if folder_id in self.scanner.finding:
+            self.toast.show_message("RulZ is already looking for that folder.")
+            return False
+        path = QFileDialog.getExistingDirectory(self, "Where is this folder now?", os.path.dirname(row["path"]))
+        if not path:
+            return False
+        self.scanner.check_folder(folder_id, os.path.normpath(path))
+        return True
+
+    def _checked(self, result) -> None:
+        """The look at a folder's new place has ended (see ScanController.checked)."""
+        if self._closing:
+            return
+        if result is None:
+            self._say("Stopped looking for the folder. Nothing was changed.")
+        else:
+            self._later(0, self._show_check, result)
+
+    def _show_check(self, result) -> None:
+        if self._dialog_open():
+            self._later(DIALOG_WAIT_MS, self._show_check, result)
+        elif self.scanner.restoring:
+            return
+        elif isinstance(result, str):
+            dialogs.info(self, "Find folder", result)
+        elif result.problem:
+            dialogs.info(self, "Can't use that folder", result.problem)
+        elif dialogs.ask_use_folder(self, result, self._noun()) and not self._closing:
+            if not self.refused_while_restoring():
+                self.scanner.move_folder(result)
+
+    def _relocated(self, moved: bool, message: str) -> None:
+        if self._closing:
+            return  # it is saved; the next start scans
+        if moved:
+            self._paths_moved()
+            self.scanner.scan()
+            self._say(message)
+        else:
+            self._info("Couldn't move the folder", message)
+
+    def _paths_moved(self) -> None:
+        """A folder is somewhere else now: everything that remembers file paths forgets them."""
+        self.library.forget_folder_state()
+        self.duplicates.forget()  # its groups name the old files: look again
+        self.data_changed()
+        if self.root.currentWidget() is self.viewer:
+            self.viewer.close_viewer()
+
+    # ---- names from other photo programs -----------------------------------------------------------------
+    def read_names(self) -> bool:
+        """The Import names button: read what other programs stored with the photos, for the faces RulZ has found. It
+        waits for a scan that runs; photos nobody scans are scanned first, if the user agrees. False if nothing was
+        started."""
+        if self.refused_while_restoring() or self.scanner.names_running or self.scanner.names_waiting:
+            return False
+        if not self.scanner.scanning:
+            n = self.db.one("SELECT COUNT(*) FROM photos WHERE kind=0 AND faces_done=0")[0]
+            if n:
+                if not dialogs.confirm(self, "Import names",
+                                       f"RulZ hasn't looked for faces in {plural(n, 'photo')} yet, and a name can "
+                                       "only go to a face it has found. Scan first, then read the names?",
+                                       ok_text="Scan, then read names"):
+                    return False
+                self.scanner.scan()
+        self._names, self._names_told = None, False
+        self.scanner.read_names()
+        return True
+
+    def _names_found(self, result) -> None:
+        """The reading of names has ended (see ScanController.names_found)."""
+        if self._closing:
+            return
+        if result is None:
+            self._say("Stopped reading names. Nothing was changed.")
+            return
+        self._names, self._names_told = result, False
+        self._later(0, self._show_names)
+
+    def _show_names(self) -> None:
+        """Show the list of names, once the user is free: not over another window, nor over the viewer."""
+        if self._names is None:
+            return
+        if self.scanner.restoring:
+            self._names = None  # the library it was read for is being replaced
+            return
+        viewing = self.root.currentWidget() is self.viewer
+        if viewing or self._dialog_open():
+            if viewing and not self._names_told:
+                self._names_told = True
+                self.toast.show_message("The names are read. Their list opens when you close the viewer.")
+            self._names_timer.start()
+            return
+        found, self._names = self._names, None
+        if isinstance(found, str):
+            dialogs.info(self, "Import names", found)
+        else:
+            import_names.show(self, found)
+
+    # ---- backup and restore --------------------------------------------------------------------------
+    def refused_while_restoring(self) -> bool:
+        """True (and says so) while a restore runs or waits: nothing may change the library that is being replaced."""
+        if not self.scanner.restoring:
+            return False
+        dialogs.info(self, "A backup is being restored", "Wait until the restore has finished, or cancel it in the "
+                                                         "sidebar.")
+        return True
+
+    def back_up(self) -> bool:
+        """The Back up now button."""
+        folder = library_page.backup_folder()
+        if not folder or self.scanner.backing_up or self.refused_while_restoring():
+            return False
+        self.scanner.back_up(folder, library_page.backup_keep())
+        self.library.refresh_backup()
+        return True
+
+    def check_weekly_backup(self) -> None:
+        """Start the weekly backup when it is due. No dialog, whatever happens."""
+        folder = library_page.backup_folder()
+        if (self._closing or self._closed or self._weekly_skip or not library_page.backup_weekly() or not folder
+                or self.scanner.backing_up or self.scanner.restoring):
+            return
+        last = library_page.last_backup()
+        if last and 0 <= time.time() - last < BACKUP_EVERY:
+            return
+        try:
+            if self.db.one("SELECT 1 FROM photos LIMIT 1") is None:
+                return  # nothing to keep yet (or any more): a later check looks again
+        except sqlite3.Error:
+            return  # a busy library: the next check asks
+        self._weekly_look.start(lambda: os.path.isdir(folder), lambda there: self._weekly_start(folder, there))
+
+    def _weekly_start(self, folder: str, there) -> None:
+        if (self._closing or self._closed or self.scanner.backing_up or self.scanner.restoring
+                or not library_page.backup_weekly() or folder != library_page.backup_folder()):
+            return
+        if there:
+            self.scanner.back_up(folder, library_page.backup_keep(), weekly=True)
+            return
+        problem = f"The weekly backup is waiting: the folder {folder} can't be reached. RulZ tries again later."
+        if library_page.backup_problem() != problem:  # said once, not every hour
+            library_page.save_backup_setting("problem", problem)
+            self._say("The weekly backup didn't work. See Library, under Backup.")
+        self.library.refresh_backup()
+
+    def _backed_up(self, status: str, message: str, weekly: bool) -> None:
+        if status == "done":
+            library_page.save_backup_setting("last", time.time())
+            library_page.save_backup_setting("problem", "")
+        elif weekly and status == "failed":
+            library_page.save_backup_setting("problem", f"The weekly backup didn't work: {message}")
+        self.library.refresh_backup()
+        if self._closing:
+            return
+        if not weekly:
+            if status == "done":
+                self._say("Library backed up.")
+            self._info("Back up library", message)
+        elif status == "done":
+            self._say("Library backed up.")
+        elif status == "failed":
+            self._say("The weekly backup didn't work. See Library, under Backup.")
+        else:
+            self._weekly_skip = True
+            self._say("The weekly backup was cancelled.")
+
+    def restore_backup(self) -> bool:
+        """Ask for a backup, show what is in it, and start the restore. False if nothing was started."""
+        title = "Restore from backup"
+        if not self._can_restore():
+            return False
+        path, _ = QFileDialog.getOpenFileName(self, title, library_page.backup_folder() or os.path.expanduser("~"),
+                                              "RulZ backups (*.zip)")
+        if not path:
+            return False
+        try:
+            info = backup.inspect(path)
+        except backup.BackupError as e:
+            dialogs.info(self, title, str(e))
+            return False
+        if not dialogs.confirm_restore(self, info) or not self._can_restore():  # asked again: a backup may have begun
+            return False
+        self.scanner.restore(path)
+        self.library.refresh_backup()
+        self._update_undo_button()
+        return True
+
+    def _can_restore(self) -> bool:
+        if self.refused_while_restoring():
+            return False
+        if self.scanner.busy_besides_scan or self.ai.running:
+            dialogs.info(self, "Can't restore right now",
+                         "RulZ is still busy with something else (see the sidebar). Restore when it has finished.")
+            return False
+        return True
+
+    def _staged(self, status: str, message: str) -> None:
+        """The backup is checked and unpacked: close now, and app.py starts RulZ again to put it in place."""
+        if status == "done":
+            if self._closing:
+                return  # the user closed RulZ meanwhile: the next start puts the library in place
+            self.restart_requested = True
+            self.setEnabled(False)
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, QDialog) and w.isVisible():
+                    w.reject()
+            self.close()
+        elif not self._closing:
+            self._info("Restore from backup", message)
+
+    # ---- after a restore -------------------------------------------------------------------------------
+    def _start_up(self, had_folders: bool) -> None:
+        """Once the window is up: the startup scan, or, after a restore, a look at what is there first."""
+        if self._closing or self._closed:
+            return
+        try:
+            restored = self._restored_waiting()
+        except sqlite3.Error:
+            restored = None
+        if restored is None:
+            if had_folders:
+                self.scanner.scan()
+            return
+        self._restore_at = str(restored.get("at"))
+        self.scanner.last_message = ("Your library was restored. Scan now to check your photos and make the "
+                                     "thumbnails again.")
+        self.library.status.setText(self.scanner.last_message)
+        self._say("Checking your photos…")
+        path = str(self.db.path)
+        self._restore_look.start(lambda: _photos_on_disk(path), lambda rows: self._show_restored(restored, rows))
+
+    def _restored_waiting(self) -> dict | None:
+        """The restored_from of a restored library that hasn't been scanned yet, else None."""
+        done = self.restore_outcome is not None and self.restore_outcome.status == "done"
+        raw = self.db.get_setting(backup.RESTORED_KEY)
+        try:
+            restored = json.loads(raw) if raw else None
+        except ValueError:
+            restored = None
+        if not isinstance(restored, dict):
+            return {} if done else None
+        if not done and self.db.get_setting(RESTORE_SCANNED_KEY) == str(restored.get("at")):
+            return None
+        return restored
+
+    def _show_restored(self, restored: dict, rows) -> None:
+        if self._closing or self._closed or self._restore_at is None:
+            return  # a scan was started meanwhile
+        self._clear_note()
+        if self._dialog_open():
+            self._later(DIALOG_WAIT_MS, self._show_restored, restored, rows)
+            return
+        outcome = self.restore_outcome
+        if outcome is not None and outcome.status == "done":
+            message = outcome.message
+        else:
+            made = restored.get("created")
+            when = f" from the backup of {time.strftime('%Y-%m-%d %H:%M', time.localtime(made))}" if made else ""
+            message = f"Your library was restored{when}."
+        while True:
+            choice = dialogs.ask_restored(self, message, rows or [], self._noun())
+            if self._closing:
+                return
+            if choice == "scan":
+                self.scanner.scan()
+            elif isinstance(choice, int) and not self.find_folder(choice):
+                continue  # no folder picked: back to the question
+            return
 
     # ---- AI tagging and Look for -------------------------------------------------
     def _ai_ready(self) -> tuple[dict, ai_settings.Connection] | None:
@@ -852,6 +1321,8 @@ class MainWindow(QMainWindow):
 
     def run_ai(self, job: Job) -> bool:
         """Start an AI job after the checks: one job at a time, set up, and OK to send photos off this PC."""
+        if self.refused_while_restoring():
+            return False
         if self.ai.running:
             dialogs.info(self, "AI is busy", f"{self.ai.job.title()} is still running. Stop it in the sidebar, or "
                                              "wait until it's done.")
@@ -1046,14 +1517,24 @@ class MainWindow(QMainWindow):
     def _scan_started(self):
         self._scan_stats = None
         self._update_undo_button()  # paused while a regroup or folder removal runs
+        job = self.scanner.thread.job if self.scanner.thread is not None else None
+        if job in MOVING_JOBS and self.slideshow is not None:
+            self.slideshow.release_video()  # also for a job that another page started
+        if job == "scan" and self._restore_at is not None:  # the user has asked for the first scan after a restore
+            try:
+                self.db.set_setting(RESTORE_SCANNED_KEY, self._restore_at)
+                self._restore_at = None
+            except sqlite3.Error:
+                pass  # a busy library: it asks again at the next start
         if self._closing:
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()
         self.side_progress.setRange(0, 0)
-        file_job = self.scanner.cancelable  # an export or sidecar job: Cancel stops it
+        cancel = self.scanner.cancelable  # an export, a backup, ...: Cancel stops it
         self.job_cancel_btn.setEnabled(True)
-        self.job_cancel_btn.setVisible(file_job)
-        self.side_status.setText("Working…" if file_job else "Scanning…")
+        self.job_cancel_btn.setVisible(cancel)
+        self.job_cancel_btn.setToolTip(CANCEL_DROPS_TIP if job in ALL_OR_NOTHING_JOBS else CANCEL_KEEPS_TIP)
+        self.side_status.setText("Working…" if cancel or job == "relocate" else "Scanning…")
 
     def _progress(self, done: int, total: int, msg: str):
         if self._closing:
@@ -1073,14 +1554,29 @@ class MainWindow(QMainWindow):
         self.job_cancel_btn.hide()
         self._schedule_refresh()
         self._warm_places()  # the scan read the positions of new photos
+        self._ask_pending = self.scanner.take_scanned() or self._ask_pending
+        if self._ask_pending:
+            self._later(0, self._ask_held)
+        if not self._weekly_checked:  # once the startup scan has ended
+            self._weekly_checked = True
+            self._later(0, self.check_weekly_backup)
 
     def changeEvent(self, e):
         super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and self.isMinimized():
             self.viewer.pause_video()  # nobody is watching
+            if self.slideshow is not None:  # Windows hides it with this window without telling it that it is minimized
+                self.slideshow.set_aside()
             ThumbLoader.instance().trim()
 
     def closeEvent(self, e):
+        # First: its video's file and its decodes are done with before anything else. It is forgotten before it is
+        # closed, so no page is refreshed and no window brought forward on the way out.
+        show, self.slideshow = self.slideshow, None
+        if show is not None:
+            show.close()
+        self.slide_pool.clear()
+        self.slide_pool.waitForDone()
         try:
             self.library.flush_settings()
         except sqlite3.Error:
@@ -1092,12 +1588,18 @@ class MainWindow(QMainWindow):
         self._place_stop.set()
         self._place_query.cancel()
         self.places.stop()
+        self._backup_timer.stop()
+        self._ask_timer.stop()
+        self._names_timer.stop()
+        self._names = None
+        self._weekly_look.cancel()
+        self._restore_look.cancel()
         if self.scanner.running:
             # Destroying a running QThread crashes, and cutting a scan off mid-write helps no one: ask it to
             # stop and close once it has (usually within a second or two).
             if not self._closing:
                 self._closing = True
-                config.settings().setValue("geometry", self.saveGeometry())
+                config.settings().setValue("geometry", self._geometry_to_save())
                 self.scanner.stop()
                 self.setWindowTitle(f"{config.APP_NAME} – Finishing…")
                 self.side_progress.setRange(0, 0)
@@ -1107,6 +1609,21 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         if not self._closing:
-            config.settings().setValue("geometry", self.saveGeometry())
+            config.settings().setValue("geometry", self._geometry_to_save())
         self._closed = True
         super().closeEvent(e)
+
+
+def _photos_on_disk(db_path: str) -> list[tuple[int, str, int, int]]:
+    """For each library folder (id, path, photos whose files are there, photos in the library). Runs on a thread of its
+    own with its own connection: a drive can take long to answer."""
+    db = Database(db_path, timeout=UI_DB_TIMEOUT)
+    try:
+        out = []
+        for f in db.folders():
+            paths = [r[0] for r in db.q("SELECT path FROM photos WHERE folder_id=?", (f["id"],))]
+            found = sum(map(os.path.isfile, paths)) if os.path.isdir(f["path"]) else 0
+            out.append((f["id"], f["path"], found, len(paths)))
+        return out
+    finally:
+        db.close()

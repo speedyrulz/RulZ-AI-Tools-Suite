@@ -75,6 +75,8 @@ def test_blockers():
     assert P.blockers() == []
     assert P.blockers(run_active=True) == ["a run is still running"]
     assert P.blockers(waiting=1) == ["1 run is waiting in the queue"]
+    assert P.blockers(auto_tests=1) == ["1 automatic LoRA test is waiting to start"]
+    assert P.blockers(auto_tests=2) == ["2 automatic LoRA tests are waiting to start"]
     assert P.blockers(waiting=3) == ["3 runs are waiting in the queue"]
     got = P.blockers(lora_test=True, fleet_runs=2, fleet_waiting=1, sends=1, downloads=1, remote_render=True)
     assert len(got) == 6 and "a LoRA test is running" in got and "rendering on this PC is running" in got

@@ -22,7 +22,8 @@ A strip under the timeline draws the sound of the few seconds around the playhea
 
 - The sound is read in the background when a video opens. You can keep working meanwhile; the strip says "Reading the sound… 42 %". On a fast PC a two-hour file takes about 10 to 15 seconds.
 - The result is kept per user in `%LOCALAPPDATA%\SimpleCut\waveforms`, beside the clip lists (a few MB for two hours of sound). The waveform shows at once the next time you open the video, unless the file has changed since. Results for videos that have been gone for 90 days are removed.
-- With the strip hidden, nothing is read. Hiding it while it reads stops the read.
+- With the strip hidden, nothing is read, unless you press **Read the sound** in [Fill with clips](Clip-Extractor-Clip-List#skip-black-and-silent-parts). Hiding it while it reads stops the read, but not one that the Fill dialog asked for.
+- **Skip silent parts** in Fill with clips uses the same result.
 
 ## Limits
 

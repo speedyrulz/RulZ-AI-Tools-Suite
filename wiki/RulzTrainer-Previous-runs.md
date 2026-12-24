@@ -415,6 +415,34 @@ The likeness score does not see everything, so a test also checks each column fo
 
 </details>
 
+### Automatic test when a run ends
+
+**Test the LoRAs when a run ends** is one switch for every run on this PC, off by default (the Monitor's *Queue*
+section, or *Settings* > *This PC* in the new UI). A run that finishes is then tested before the next queued run starts:
+its best save, its final one and its 2 newest step saves, at strengths 0.8, 1.0 and 1.2, plus one column without a LoRA.
+That is up to 52 pictures, roughly 17 to 52 minutes. Sleep or shutdown waits for it.
+
+Not yet tried on a real GPU: try one test by hand first.
+
+<details><summary>What is tested, what is not, and what the queue does meanwhile</summary>
+
+- The message names the winner ("Winner: the best save at strength 0.80 (combined 61.2)"), or says that no save beat the
+  base model. It also says when nothing passed the other checks, for example because a picture copies a training photo. It
+  holds the job name, the save, the strength and the score, no prompt, no picture and no folder. On a channel you already
+  had, tick the two automatic test events under **Notifications**.
+- Not tested, with the reason for the last run in the line under the switch: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation and
+  per-person runs, Wan 2.2 A14B, seed soups and noise checks, runs a workflow started, and runs that needed block swap or
+  a split model without a **Sampling model**. The test loads the whole model on one GPU: set a Sampling model that fits
+  to have those tested. A run that its own patience rule ended early is tested.
+- A run, a LoRA test or a scoring you started by hand goes first, however long it takes. If an intruder reduction run
+  keeps the GPU busy for 60 minutes, or the test cannot start, it is dropped with a message and the queue goes on. **Stop** in Test LoRAs ends a running test, and the queue goes on too.
+- A restarted WebUI goes on with a test that waits or runs. A run that ends while the WebUI is closed is not tested.
+- It never records a **Pick** for you, and a vast.ai instance does not test by itself yet.
+
+</details>
+
+### Also load
+
 **Also load (since 5.7.0)** adds up to four other LoRAs, each at a fixed strength (0 to 2), to every picture of a test: a
 detail or style LoRA you will use together with yours. This PC and one GPU only for now. Not yet run on a real GPU:
 compare with ComfyUI at the same strengths.

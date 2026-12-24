@@ -150,6 +150,36 @@ These are on a dataset's **Pictures** and **Check** tabs under **Datasets** in t
 
 </details>
 
+## Ignore areas: paint over parts of a photo (new UI)
+
+Paint over a watermark, a hand, another person or a logo, and training learns nothing from that part. The photo is never changed. The model still sees the painted area around the rest, so this reduces learning it and guarantees nothing.
+
+<details>
+<summary>More details</summary>
+
+**Ignore areas** on a picture (under **Datasets**) opens an editor the size of the window.
+
+- **Tools.** Brush, Eraser, a size slider, Undo, Clear and Save (Ctrl+S). Closing with unsaved paint asks first.
+- **Mouse, touch and keyboard.** Drag to paint. With the painting area focused, arrow keys move the brush, Space or
+  Enter paints a dot and Shift with an arrow paints a line. B and E pick the tool, `[` and `]` the size.
+- **On the card.** The share shows as, say, 12% ignored. Above 75% the editor warns: the rest of that photo then
+  trains several times harder in each spot. A photo painted over completely is left out of the run.
+- **In training.** Painted parts add nothing to the loss. The areas follow the picture through face and bust crops,
+  mirroring, every training size and *Reduce the background sent through the model*, also on two GPUs and in a
+  parallel race. Region sweeps read the unpainted part alone.
+- **They travel with the photo.** Set aside and Restore, Copy from a folder and a send to vast.ai take them along.
+  An upload takes a `<picture name>.mask` file too: pick it with the picture. An instance whose
+  Trainer is too old to know them would train the painted parts too, so a send or a queued run does not start there:
+  update it first (the Send dialog offers it). A queued run goes on to the next instance.
+- **Where they are kept.** `ignore_masks/<picture name with its ending>.mask` inside the dataset folder. A photo
+  replaced after painting does not use its old areas, and its card says so.
+- **Not covered.** Masked photos are left out of the identity loss, the element boost and the Isolation pairs, and the
+  run's log says so. Videos, edit pairs (FIBO 2.0) and regularisation pictures do not use painted areas. Likeness
+  references still read the whole photo.
+- *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
+
+</details>
+
 ## Look consistency filter (face and body outliers)
 
 Finds the pictures that don't look like the rest of your dataset, so you can move them out. Nothing is deleted.

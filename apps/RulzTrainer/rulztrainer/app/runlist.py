@@ -687,8 +687,15 @@ class RunLister:
             if r.get("error"):
                 item["error"] = str(r["error"])
             recent.append(item)
-        return {"paused": bool(snap.get("paused")), "waiting": waiting, "recent": recent,
+        paused = bool(snap.get("paused"))
+        return {"paused": paused, "waiting": waiting, "recent": recent,
+                "hold": self.hold_text() if waiting and not paused else "",
                 "after": self.after_view() if local else None, "autostop": self.autostop_view()}
+
+    def hold_text(self) -> str:
+        """What the next queued run waits for besides the run going now: the automatic test of the last one ("": none)."""
+        view = self.hooks.auto_test() if self.hooks.auto_test is not None else None
+        return view["note"] if isinstance(view, dict) and view.get("state") in ("waiting", "testing") else ""
 
     def after_view(self) -> dict | None:
         hooks = self.hooks

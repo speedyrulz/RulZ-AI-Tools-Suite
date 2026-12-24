@@ -1,20 +1,23 @@
 """Small shared widgets and helpers."""
 from __future__ import annotations
 
+import html
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
                            QShortcut)
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-                               QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
+                               QSizePolicy, QWidget)
 
 from .. import config
+from ..dates import month_key
 from ..db import Photo
-from ..imaging import local_datetime
+from ..scanner import unparked
 from ..video import clock
 from . import theme
 from .tilegrid import Section, Tile
@@ -64,6 +67,102 @@ def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
     return lb
 
 
+class ElidedLabel(QLabel):
+    """One line that never makes its window wider: what doesn't fit is cut in the middle, and the tooltip has it all."""
+
+    def __init__(self, text: str, name: str | None = None):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        if name:
+            self.setObjectName(name)
+        self.full = text
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._cut()
+
+    def _cut(self) -> None:
+        shown = self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(0, self.contentsRect().width()))
+        self.setText(shown)
+        self.setToolTip(f"<qt>{html.escape(self.full)}</qt>" if shown != self.full else "")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._cut()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._cut()
+
+
+class _Flow(QLayout):
+    """Widgets in a row, or in as many rows as the width needs, each row ending at the right edge."""
+
+    def __init__(self, spacing: int):
+        super().__init__()
+        self._items: list = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), False)
+
+    def sizeHint(self):
+        sizes = [i.sizeHint() for i in self._items if not i.isEmpty()]
+        return QSize(sum(s.width() for s in sizes) + self.spacing() * max(0, len(sizes) - 1),
+                     max((s.height() for s in sizes), default=0))
+
+    def minimumSize(self):
+        sizes = [i.sizeHint() for i in self._items if not i.isEmpty()]
+        return QSize(max((s.width() for s in sizes), default=0), max((s.height() for s in sizes), default=0))
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, True)
+
+    def _arrange(self, rect: QRect, place: bool) -> int:
+        """Lay the widgets out in ``rect`` (only when ``place``); returns the height they need."""
+        gap, rows, used = self.spacing(), [[]], 0
+        for item in self._items:
+            if item.isEmpty():  # a hidden button takes no room
+                continue
+            width = item.sizeHint().width()
+            if rows[-1] and used + gap + width > rect.width():
+                rows.append([])
+                used = 0
+            used += width + (gap if rows[-1] else 0)
+            rows[-1].append(item)
+        y = rect.y()
+        for row in rows:
+            height = max((i.sizeHint().height() for i in row), default=0)
+            x = rect.x() + rect.width() - sum(i.sizeHint().width() for i in row) - gap * max(0, len(row) - 1)
+            for item in row:
+                size = item.sizeHint()
+                if place:
+                    item.setGeometry(QRect(x, y + (height - size.height()) // 2, size.width(), size.height()))
+                x += size.width() + gap
+            y += height + gap
+        return max(0, y - gap - rect.y())
+
+
 class SelectionBar(QFrame):
     """Shown above a grid while items are selected."""
 
@@ -88,10 +187,8 @@ class SelectionBar(QFrame):
         self.text = QLabel()
         lay.addWidget(self.close_btn)
         lay.addWidget(self.text)
-        lay.addStretch(1)
-        self.actions = QHBoxLayout()
-        self.actions.setSpacing(6)
-        lay.addLayout(self.actions)
+        self.actions = _Flow(6)  # a second row in a narrow window, where one row would cut the buttons off
+        lay.addLayout(self.actions, 1)
         self.hide()
 
     def add(self, b: QPushButton) -> QPushButton:
@@ -180,41 +277,67 @@ def photo_tile(ph: Photo, thumb=config.thumb_file) -> Tile:
 
 
 def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
-    """Photos (newest first) grouped by the month they were taken: "June 2019"."""
-    return _dated_sections(photos, make_tile, "%B %Y", lambda dt: (dt.year, dt.month))
+    """Photos (newest first) grouped by the month they were taken: "June 2019". Those of which only the year is known
+    follow that year's months, as "2019, month unknown". The tiles' order is the one to browse them in."""
+    return _dated_sections(photos, make_tile, by_month=True)
 
 
 def year_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
     """Photos (newest first) grouped by the year they were taken: "2019"."""
-    return _dated_sections(photos, make_tile, "%Y", lambda dt: dt.year)
+    return _dated_sections(photos, make_tile, by_month=False)
 
 
-def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Section]:
+def _dated_sections(photos: list[Photo], make_tile, by_month: bool) -> list[Section]:
     sections: list[Section] = []
     videos: list[int] = []  # how many of each section's
     current = None
-    labels: dict = {}  # strftime is slow; format each group once
-    for ph in photos:
-        try:
-            dt = local_datetime(ph.taken_at) if ph.taken_at else None
-        except (OSError, OverflowError, ValueError):
-            dt = None
-        if dt is None:
-            key = "Unknown date"
-        else:
-            g = group(dt)
-            key = labels.get(g)
-            if key is None:
-                key = labels[g] = dt.strftime(fmt)
-        if key != current:
-            sections.append(Section(key))
+    labels: dict = {}  # strftime is slow; format each month once
+    # A year without a month sorts as January 1 00:00, where January's photos can share that moment: they are held
+    # back until the year is over, so they stay together after its months.
+    held: list[Photo] = []
+    held_year = None
+
+    def add(title: str, ph: Photo) -> None:
+        nonlocal current
+        if title != current:
+            sections.append(Section(title))
             videos.append(0)
-            current = key
+            current = title
         sections[-1].tiles.append(make_tile(ph))
         videos[-1] += ph.is_video
+
+    def flush() -> None:
+        for ph in held:
+            add(f"{held_year}, month unknown", ph)
+        held.clear()
+
+    for ph in photos:
+        key = month_key(ph)
+        if held and (key is None or key[0] != held_year):
+            flush()
+        if key is None:
+            add("Unknown date", ph)
+        elif not by_month:
+            add(str(key[0]), ph)
+        elif key[1] is None:
+            held.append(ph)
+            held_year = key[0]
+        else:
+            title = labels.get(key)
+            if title is None:
+                title = labels[key] = date(*key, 1).strftime("%B %Y")
+            add(title, ph)
+    flush()
     for s, n in zip(sections, videos):
         s.subtitle = media_count(len(s.tiles), n)
     return sections
+
+
+def date_mark(photo: Photo) -> str:
+    """What to say beside a photo's date: the user gave it, or it is only the date of the file on disk."""
+    if photo.date_user:
+        return "corrected"
+    return "file date" if photo.taken_at and not photo.dated else ""
 
 
 def only_tiles(sections: list[Section], keys: set) -> list[Section]:
@@ -256,18 +379,21 @@ def ctx_items(ctx, n: int) -> str:
 
 
 def show_in_explorer(path: str) -> None:
+    # A missing photo whose name another file has now is under a made-up path in the library (scanner.parked): the user
+    # sees the folder and name it had. The file there is another photo, so it is never selected or opened for this one.
+    was = unparked(path)
+    folder = os.path.dirname(was)
     if os.path.exists(path):
         # One command line, the path always in quotes: a list quotes it only when it has a space, and Explorer
         # splits an unquoted path at its commas. A Windows path can't hold a quote.
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
-    elif os.path.isdir(os.path.dirname(path)):
+    elif os.path.isdir(folder):
         try:
-            os.startfile(os.path.dirname(path))
+            os.startfile(folder)
         except OSError as e:
-            _tell_gone("Couldn't show the file", f"Windows couldn't open this folder:\n{os.path.dirname(path)}\n\n"
-                       f"{e.strerror or e}")
+            _tell_gone("Couldn't show the file", f"Windows couldn't open this folder:\n{folder}\n\n{e.strerror or e}")
     else:
-        _tell_gone("Couldn't show the file", f"The file and its folder can't be found right now:\n{path}\n\nIt may "
+        _tell_gone("Couldn't show the file", f"The file and its folder can't be found right now:\n{was}\n\nIt may "
                    "have been moved or deleted, or its drive isn't connected.")
 
 
@@ -342,8 +468,8 @@ def open_default(path: str) -> None:
         if os.path.exists(path):
             _tell_gone("Couldn't open the file", f"Windows couldn't open this file:\n{path}\n\n{e.strerror or e}")
         else:
-            _tell_gone("Couldn't open the file", f"This file can't be found right now:\n{path}\n\nIt may have been "
-                       "moved or deleted, or its drive isn't connected.")
+            _tell_gone("Couldn't open the file", f"This file can't be found right now:\n{unparked(path)}\n\nIt may "
+                       "have been moved or deleted, or its drive isn't connected.")
 
 
 def h_scroll(content: QWidget, height: int) -> QScrollArea:
