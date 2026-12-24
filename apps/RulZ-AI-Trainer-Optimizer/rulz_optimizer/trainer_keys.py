@@ -2,7 +2,7 @@
 
 import re
 
-TRAINER_VERSION = '5.2.0'
+TRAINER_VERSION = '5.5.0'
 
 KEYS = {'preset': 'str',
  'job_name': 'str',
@@ -224,6 +224,7 @@ KEYS = {'preset': 'str',
  'clean_share': 'str',
  'loss_weighting': 'str',
  'loss_type': 'str',
+ 'signal_correction_noise': 'float',
  'save_every': 'int',
  'save_every_unit': 'str',
  'keep_checkpoints': 'int',
@@ -683,6 +684,7 @@ DEFAULTS = {'preset': '',
  'clean_share': '',
  'loss_weighting': 'none',
  'loss_type': 'mse',
+ 'signal_correction_noise': 0.0,
  'save_every': 250,
  'save_every_unit': 'steps',
  'keep_checkpoints': 0,
