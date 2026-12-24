@@ -90,6 +90,9 @@ memory and load.
 **Running**
 
 - The launcher looks every 10 seconds while its window is showing, and finds apps whoever started them.
+- **Closed right after starting:** when an app you started from the launcher ends with an error within a minute, its page
+  says so, with the exit code and the buttons **Check** and **Repair** (or **Reinstall latest**). With the launcher in
+  the tray you get a notification.
 - An app it installed is recognised by its folder, which must lie at least two levels below a drive (such as
   `D:\Apps\X`). One you added by hand is recognised by its own .exe and what that started inside its folder.
 

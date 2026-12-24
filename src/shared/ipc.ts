@@ -130,6 +130,8 @@ export interface IpcInvoke {
   'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
   'apps:launch': (appId: string) => void
+  /** Takes away the notice that the app closed right after starting. */
+  'apps:dismissClosed': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */
   'apps:uninstall': (appId: string) => void
   /** Asks for the app's program file and registers it as installed. Returns false if cancelled. */
@@ -171,6 +173,8 @@ export interface IpcInvoke {
 
   /** Maintenance page: checks every installed app (each row also comes as 'maintenance:row' when it is ready). Asking again while it runs shares that run. */
   'maintenance:check': () => CheckRow[]
+  /** The same checks for one installed app, with no 'maintenance:row'. Throws a plain error text for any other app. */
+  'maintenance:checkOne': (appId: string) => CheckRow
   /** The plain-text report of those rows for the clipboard, with the home folder written as %USERPROFILE%. */
   'maintenance:report': (rows: CheckRow[]) => string
   /** The sizes measured last time, or null when they never were. */

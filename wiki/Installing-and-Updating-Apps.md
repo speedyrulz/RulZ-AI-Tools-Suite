@@ -29,7 +29,7 @@ An app that a launcher update added to the catalog shows **New** until you open 
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
   scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Not installed**, **New**, or the progress
+  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
   of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
   ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
   has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
@@ -175,6 +175,27 @@ yourself.
 **Show console window** is on the pages of RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer, RulZ AI Trainer
 Optimizer, RulZ Model Library, RulZ Huggingface Manager and RulZ Image Crawler. These run with a tray icon and no console
 window unless you turn it on. Closing the console window stops the app.
+
+</details>
+
+### When an app closes right after starting
+
+If an app you started from the launcher ends with an error within 60 seconds, its card says **Closed early** and its page
+says after how many seconds, and with which exit code.
+
+- **Check** looks at that app's files, its setup and the free space, as the Maintenance page does.
+- **Repair** runs the setup of an app installed from source again. Portable and setup apps have **Reinstall latest**
+  instead, which installs the newest release; an app you hold at a version does not have it.
+- **Dismiss** takes the notice away. A new start, an update or **Stop** does too.
+- When the launcher's window is hidden or covered, a Windows notification says it. A click opens the app's page.
+
+<details>
+<summary>More details</summary>
+
+- It works for starts from the launcher, its tray menu and the quick-launch box, while the launcher runs. With **Close the
+  launcher when an app is opened** on and the tray off, the launcher is gone before it can see it.
+- The browser apps that run with a tray icon show their own message when they can't start.
+- An app that ends on its own within a minute with an error code, or that you end in Task Manager, is named too.
 
 </details>
 

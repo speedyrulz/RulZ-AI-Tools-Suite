@@ -21,7 +21,8 @@ import {
 } from '@shared/launchRequest'
 import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
-import type { Settings, ThemeName } from '@shared/types'
+import { earlyCloseText } from '@shared/running'
+import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
 import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -207,6 +208,8 @@ async function main(): Promise<void> {
   })
   /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
   let workflows: Workflows | null = null
+  /** Tells of an app that closed right after starting; set once the notifications and the window are set up. */
+  let tellClosedEarly: ((appId: string, info: ClosedEarly) => void) | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -224,6 +227,10 @@ async function main(): Promise<void> {
     },
     emitJob: (job) => broadcast('job:update', job),
     emitLog: (lines) => broadcast('job:log', lines),
+    // A background start is a coding agent testing the app: it is not the user's to hear about.
+    onClosedEarly: (id, info, background) => {
+      if (!background) tellClosedEarly?.(id, info)
+    },
     emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings)
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
@@ -574,6 +581,15 @@ async function main(): Promise<void> {
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
+  // Seen on the app's page and card when the window can be seen; a Windows notification says it otherwise.
+  tellClosedEarly = (appId, info) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    const name = findApp(appId)?.name ?? appId
+    showNotification(`${name} closed right after starting`, `${earlyCloseText(name, info)} Open its page for help.`, () =>
+      requests.showApp(appId)
+    )
+  }
+
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
   handle('settings:get', () => store.getSettings())
@@ -717,6 +733,7 @@ async function main(): Promise<void> {
       }, 800)
     }
   })
+  handle('apps:dismissClosed', (id) => apps.dismissClosedEarly(id))
   handle('usage:clear', () => {
     // Apps taken off the jump list come back with a cleared history. First, so the list rebuilt after it has them.
     jumpList?.clearRemoved()
@@ -759,6 +776,10 @@ async function main(): Promise<void> {
   handle('maintenance:check', async () => {
     await looked()
     return maintenance.check()
+  })
+  handle('maintenance:checkOne', async (id) => {
+    await looked()
+    return maintenance.checkOne(id)
   })
   handle('maintenance:report', (rows) => maintenance.report(rows))
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
