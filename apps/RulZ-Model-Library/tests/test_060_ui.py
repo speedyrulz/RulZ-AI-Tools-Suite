@@ -235,8 +235,8 @@ def test_a_changed_file_in_problems_offers_hash_again_and_accept(monkeypatch) ->
             page.tabs.set_value('problems')
             box = page.problems_tab._list_box
             text = labels(box)
-            assert 'Changed on disk' in text and 'The app does not repair or delete the file' in text
-            assert 'Duplicates tab shows another copy with the old hash' in text
+            assert 'Changed on disk' in text and 'Repair from a healthy copy moves this file to Holding' in text
+            assert 'Accept keeps this file as it is and stores its new hash' in text
             click(find_button(box, 'Hash again'))
             await asyncio.sleep(0.2)
             assert lib.verify_calls == [('again', WIN_KEY)] and toasts.ok
@@ -244,7 +244,7 @@ def test_a_changed_file_in_problems_offers_hash_again_and_accept(monkeypatch) ->
             click(find_button(box, 'Accept the new contents'))
             await asyncio.sleep(0.1)
             dialog_text = labels(page.problems_tab._accept_dialog)
-            assert 'copied to the new one when it has none' in dialog_text and 'not repaired, moved or deleted' in dialog_text
+            assert 'copied to the new one when it has none' in dialog_text and 'does not repair, move or delete the file' in dialog_text
             assert lib.verify_calls == [('again', WIN_KEY)]  # nothing yet
             click(find_button(page.problems_tab._accept_dialog, 'Cancel'))
             await asyncio.sleep(0.1)

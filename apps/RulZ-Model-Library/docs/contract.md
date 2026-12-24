@@ -1238,8 +1238,8 @@ records the request; the next start that holds the instance lock acts on it, bef
   `{"requested_at": <time>}`; temp file, fsync, `os.replace`). Nothing else changes now.
   `Library.cancel_index_rebuild()` removes that file (none there: nothing). `Library.index_rebuild_pending() -> bool`:
   the file is there. Both changes are refused (`ValueError`, the settings problem) while the Library is inert, and
-  `Library.rebuild_blocker() -> str` gives that reason then, else `''`. Nothing that runs now (a scan, hashing, a
-  Civitai run, a file action) stands in the way.
+  `Library.rebuild_blocker() -> str` gives that reason then, else `''` (0.17.0: also an open repair). Nothing else that
+  runs now (a scan, hashing, a Civitai run, a file action) stands in the way.
 - **At start.** `Library(..., allow_index_rebuild=False)` by default; `main.py` passes `allow_index_rebuild=lock is not
   None`, so only the process that holds the instance lock acts (a Library built any other way, tests included, never
   does). An inert start leaves the request file and the index untouched: the request waits for a start without the
@@ -1595,9 +1595,10 @@ CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, s
     the verify row `ok`, and **copies** the notes, tags and favourite of the old hash to the new one when the new hash
     has none (the old hash keeps its notes: other copies may still have the old, good contents). If the new hash
     already has notes, nothing is copied and the message says so. Civitai details are looked up again only as usual.
-  - The text says plainly: the app does not repair or delete the file; if the Duplicates tab shows another copy with
-    the old hash, that copy may be the good one.
-- The app never deletes, moves or rewrites a model file because of a re-check.
+  - **Repair from a healthy copy** (0.17.0, see that section), when the user asks for it. The text says plainly that a
+    re-check itself only reports.
+- A re-check never deletes, moves or rewrites a model file. Since 0.17.0 the user can start a repair of a file it
+  flagged: the damaged file is then moved to Holding and a verified copy gets its name.
 
 ### Settings and schedule
 
@@ -2811,3 +2812,205 @@ Codes: `not_connected`, `changed`, `cancelled`, `nospace`, `read_only`, `backup-
 - Not scheduled. No network drives. No way in the app to delete a backup or to forget its record.
 - A stray `rulz-backup.json` in or above a source folder hides that folder from scans.
 - A backup whose library file changes stays under its old hash; the new contents are a new, not backed up entry.
+
+# 0.17.0: repair from a healthy copy (level 3)
+
+A file flagged **Changed on disk** is replaced by a verified copy of its healthy twin, from the library or the backup.
+`repairs.py` (all the logic), thin methods in `service.py`, `fsops.op_repair_stage` and `fsops.op_repair_swap`.
+Built and tested on Linux, the WSL side with the real helper as a local process. **Not tried on Windows, with a real WSL
+disk, with a model that ComfyUI has open, or with a real power cut.**
+
+F = the damaged file, D = the healthy copy, E = the SHA-256 F should have, X = the one the re-check found.
+
+## Promises
+
+- Nothing is ever overwritten. F's damaged bytes go to Holding and are never emptied automatically or by **Empty all**.
+- D and the backup drive are only read.
+- F is not touched before a complete replacement, read back and equal to E, lies next to it and the record is on disk.
+- After a crash, a kill or a lost WSL answer the app finishes, undoes, or says what is where. It says "repaired" or
+  "in its place, as it was" only after having looked.
+- While a repair is open, E and the flag cannot be lost.
+
+## The two operations (`fsops`, on the side of F)
+
+- `repair-stage` (long, can be cancelled, F and D are only read). F and D must be plain files (no link, no cloud file)
+  and the ones that were planned (size, mtime_ns, inode), D of F's size. F is read from the disk: equal to E gives
+  `healthy` and nothing is written; neither E nor X is refused (`unstable`). D is copied to
+  `<F>.rulz-repair.rulz-partial-<12 hex>` next to F, read back and compared with E (`repair-donor` when it differs). The
+  copy gets F's mtime_ns (and mode on Linux); a drive that does not keep the time is refused. Any failure or cancel
+  removes only this call's own partial.
+- `repair-swap` (short, never cancelled, can always run again with the same request). F goes to Holding alone
+  (`hold(model_only=True)`: reason `repair`, `check_pending` True, the repair's nonce, sha256 X), then the staged copy
+  gets its name, both with `rename_noreplace`. It judges what is there by size, mtime_ns and inode (never the device
+  number), else by SHA-256. Right before every unlink and before the hold it looks again; when something changed while
+  a file was read (minutes for a large model), it starts from the beginning and then judges every file by its SHA-256.
+  After five such rounds it stops with an error and everything stays. On Windows a rename refused because a program has
+  the file open is tried again for 2 s. On POSIX one runs at a time (`flock` on `~/.rulz-model-library-repair.lock`, or
+  in the temp folder; code `busy`).
+  Before every result the file that now has F's name (else the held one) and, on POSIX, the folders are flushed.
+- `repair-swap` results: `repaired`; `undone` (F has its name, `why` says what stopped it); `put-back` (someone put F
+  back); `name-taken` (another file has the name, F is in Holding); `other-file` (another file has the name, nothing
+  was moved); `moved-away` (only in a later run: no file has F's name, the staged copy is gone and F is in Holding, so
+  the repair probably finished and the user moved the repaired file; nothing is changed); `stuck` (what is left is at
+  `held` and `partial`); `unclear` (see the next point; nothing was held, moved or removed); `unreachable` (the folder
+  is not there). An error means that nothing is known.
+- The Holding entries of this repair are found by its nonce. A journal that cannot be read is tried three times. When it
+  stays so, is gone while its file is there, or when the file in this repair's entry is not the damaged one, nobody may
+  say "not in Holding": the answer has the reason in `unsure`, and without the good file at F's name it is `unclear`.
+  `others` in the request (ids that could not be read when the staged copy was made) and entries that name another nonce
+  do not count.
+- F is put back from Holding while the staged copy is still there (it is bad or unreadable, or its rename fails), and
+  also when the copy is gone but it is known that it never got F's name: in the first run, and in a later one with
+  `not_placed`. That is part of every answer: True when the last step failed. So a known failure is `undone` or `stuck`,
+  never `moved-away`.
+- `repair-stop` (long: it reads F unless size, mtime_ns and inode show that it is the damaged file) gives a repair up:
+  `stopped` with `found`: `good` (E), `damaged` (X), `other`, `unread` (`found_why`) or `gone`. The staged copy goes
+  only when F is `good` or `damaged`, or is `other` with the damaged file found in Holding; `removed` says that it
+  went. With `gone` or `unread` it stays, so a stop that could not end leaves a repair that can still finish.
+
+## `repairs.json` (data folder)
+
+`{version: 1, repairs: [{id, nonce, side, distro, volume (Windows, else null), root_id, root_path, key, keys, path,
+real_path, expected, found, ident, size, mtime, partial, partial_ident: {size, mtime_ns, ino, dev, gen}, holding, donor,
+others, time, result: {state, why, held, partial, holding_id?, size?, mtime?, unsaved?, not_placed?}}]}`
+
+- Written after the staged copy is complete and before F is touched. When it cannot be written, the staged copy is
+  removed and the repair stops. Removed only after every index write succeeded.
+- When its removal cannot be written, the record stays in memory too (`unsaved` has the reason), and with it everything
+  that is refused while a repair is open. Try again and the next scan only try the removal again; the next start looks
+  at the record as at any other.
+- `not_placed` True is written as False before `repair-swap` runs again: that run may finish and its answer get lost.
+- `path` is spelled as in the library list, `partial` is normalised; they are compared normalised.
+- Every write is atomic and flushed (on Windows the file once more after its replace), with the previous content kept
+  as `repairs.json.bak` first. A file that cannot be read, is damaged or is from a newer version is never written over:
+  no repair starts, and `notices()` has
+  `{id: 'repairs-problem', kind: 'warn', state, detail, path}`.
+
+## Run (op `repair` in the action slot)
+
+1. Plan again; another fingerprint is `PlanChanged`.
+2. Every row of the physical file is kept out of the hash queue and the re-check; WSL is kept awake.
+3. Stage; the last look at Cancel and closing; the record; the swap.
+4. For every row of the file (seen from Windows and from WSL, links to it too) with the size and time it has on disk:
+   `set_hash(E)` where it differs, `put_verify(E, E, 'ok')`, and its pickle result is dropped. Never `set_verify_ok`.
+5. The record is removed and the Holding folder remembered.
+
+A WSL `/mnt/<x>` file that is also listed as a Windows file is repaired on the Windows side. Closing the app waits for
+the short part, as for a batch.
+
+| What fails | What is left | What the app says |
+| --- | --- | --- |
+| F or D changed since the plan | Nothing changed | A new plan |
+| D is damaged too, disk full, or cancel | Staged copy removed, F untouched | Why |
+| F is open in another program (Windows) | F untouched, staged copy removed | Close that program (`in-use`) |
+| Another file takes F's name | F in Holding, staged copy removed, nothing overwritten | Both paths (`name-taken`) |
+| The last rename fails otherwise | F put back from Holding | Why |
+| Putting it back fails too | F in Holding, staged copy, the record | Both paths (`stuck`) |
+| Killed before the record is written | F untouched, maybe a partial | The action shows as unfinished |
+| Killed after it, at any point | The record; F in its place or in Holding | Finished at the next start, before scans |
+| No clear answer (the WSL helper stops) | Everything, and the record | Not known; Try again (`unclear`) |
+| The index cannot be written | F is good, the record | Repaired, the flag is not cleared yet (`index`) |
+
+## Where a healthy copy can come from
+
+1. Library files with the current SHA-256 E and no problem flag (**Unsafe pickle** is a warning), in a source that is
+   turned on, not the Downloads inbox or a backup folder, and not F through a link, a hard link or another path. A
+   Hugging Face cache file may be used. Order: F's side first, then those whose last re-check was fine, the cache
+   last.
+2. The backup of E when the right drive is connected, in any state but `missing`, when its model is a plain file of the
+   right size. A WSL file reads it through `/mnt/<x>`, when the helper sees it there.
+3. A Windows file whose only healthy copy is on WSL's own disk is not repaired from there: back up that copy first.
+
+F is refused when it is a link or a cloud file, no file action may touch it, Holding is not possible, there is no valid
+`changed` result, a repair of it is open, the record file cannot be used, a rebuild of the index waits, or this process
+does not hold the instance lock. Warnings: other hard links of F (they keep the damaged contents), an unsafe pickle, a
+backup whose last check was not fine, little room for WSL's disk file.
+
+A read that the drive did not allow past its memory (`uncached` False) is never called proof: a `healthy` answer from it
+does not clear the flag, and a repair says that the read-back may have come from memory.
+
+## After a crash, Try again, Stop tracking
+
+- At start, with the instance lock and records there, the action slot is taken as `repair` before the inbox and every
+  other thread. A worker waits for the distro, runs `repair-swap` for each record, then the index step. Scans and
+  actions are refused until then.
+- `undone` and `put-back`: the rows say E and `changed` with X again, whatever a scan stored meanwhile, and the record
+  is closed. `name-taken` closes it when the staged copy is gone, `moved-away` always. The others stay open. Before
+  these two (and a file that another program changed first) close, the stored SHA-256 and re-check result of all rows
+  are dropped (`Index.forget_contents`), so **Accept** cannot store X for other contents. If that cannot be written, the
+  repair stays open.
+- A record that says `repaired` or `index` is known to be finished: only the index step runs, never `repair-swap`, so a
+  file the user moved since is not put back.
+- What the start found is `action_status()['last']`, several repairs in one message, with `at_start` True. A page opened
+  later shows it too, until the user closes it (`dismiss_notice('repairs-at-start')` takes `at_start` away).
+- Not reachable (another or no distro, another volume, folder not there, no answer): everything is kept.
+- A look that sees nothing (`unreachable`, `unclear`, `busy`) keeps what an earlier one found, and names the holding
+  folder.
+- No row shows the file (the index was built new): the record waits for a scan that lists it, or that read the source
+  completely and shows that the file is not there any more.
+- `repair_try_again(id)` does the same for one record.
+- `repair_stop(id)` gives it up. State `repaired` or `index`: the index step first, without a read. Otherwise
+  `repair-stop` reads F: `good` runs the index step as for a repair and says so; `damaged` keeps E and the flag;
+  anything else, or a place that cannot be looked at, drops the SHA-256 and the re-check result of all rows and says
+  what is not known (the file is hashed anew by itself when automatic hashing is on). When the index cannot be written
+  the repair stays open, and its record says what this look found. The message has E and every place, says when the staged copy was removed, and says that the
+  damaged file is in Holding only when it was found there; when Holding could not be read it names the folder and the
+  reason.
+
+## While a repair is open
+
+- Its rows stay, whatever a scan, a look at the Downloads inbox or a change of the distro finds.
+- Refused with one text: every file action on F or its twins, **Accept**, re-check, hash, Restore and Empty of its
+  Holding entry, Rebuild the index, and removing, moving or turning off its source (for a file in the
+  Downloads inbox: `set_inbox`). A rebuild asked for earlier waits.
+- The page switches off what is refused (Hash again, Accept, the file actions, Rebuild index), with that text as the
+  tooltip.
+- Another holding folder may be chosen: the record keeps the one that was used.
+
+## Also changed
+
+- `start_hashing` leaves out a file with a valid `changed` result: a new hash would replace E.
+- **Accept** takes the action slot, so it is refused while a file action runs and none can start in between.
+- Holding: a `repair` entry has `expires_at` None and is skipped by the automatic emptying and by Empty all. Emptying it
+  alone works, with a warning.
+- Every plan dialog: Cancel while the plan is made again calls `cancel_action()` once the action has started.
+
+## Library methods
+
+- `repair_donors(key) -> {ok, refusal, file: {key, name, path, side, size}, donors: [{id, kind: library|backup, path,
+  source, side, status, warnings, failed?}], none_text}`. Blocks. `file` is the row that would be repaired. `failed`
+  True: this very file (size, mtime_ns, inode) gave wrong contents to a repair since the app started. It is listed last,
+  the dialog does not preselect it, and it can still be chosen.
+- `repair_plan(key, donor_id) -> {ok, refusal, code, from, target, holding, size, free, warnings, steps, fingerprint}`.
+  Changes nothing. Blocks. `code` `donor-gone`: that copy cannot be used any more and there are others; the dialog then
+  looks the copies up again.
+- `repair(key, donor_id, fingerprint)`: `PlanChanged`, `DonorGone` (code `donor-gone`) or `ValueError`.
+  `action_status()`: `phase` is `check`, `copy`, `verify`, `place` or `record`, and `look` (with an amount, no Cancel)
+  while an open repair is looked at or given up; `last`: `{op, ok, code, message, time, key, from_key, holding_id,
+  held_path, at_start?}`.
+- `repair_open() -> [{id, name, path, held_path, state, text, can_try}]`, from memory; the one being worked on is left
+  out. States: `waiting`, `unclear`, `busy`, `unreachable`, `stuck`, `other-file`, `name-taken`, `repaired` (waits for
+  a scan), `undone`, `put-back`, `index`, `moved-away`, `unsaved` (ended, but its record cannot be removed).
+- `repair_try_again(id)`, `repair_stop(id)`: start or raise `ValueError`; op `repair` too.
+- `problems()` rows have `repairable` (flagged, and nothing known without a look at a drive refuses a repair),
+  `repair_refusal` (the reason for a flagged file) and `repair_blocker` (the text while a repair of it is open).
+  `repair_blocker(rec)` and `repair_refusal(rec)` give the same for any record, from memory.
+- `rebuild_blocker()` has the reason while a repair is open or running, unless a rebuild is already asked for (it can be
+  cancelled then).
+- `action_history()` rows have `unchanged` (a repair that ended `healthy`). `space()['holding']` has `repairs` and
+  `repairs_bytes` when there are damaged files of repairs; they are not in `not_checked`.
+
+Codes: `''`, `healthy` (with `ok` True: nothing was changed), `stopped` (with `ok` True: `repair_stop`), `moved-away`,
+`several` (the look at the start found different results for several repairs), `unstable`, `repair-donor`, `in-use`,
+`name-taken`, `cancelled`, `unclear`, `changed`, `stuck`, and `index`, `not_connected`, `nospace`, `unsupported`,
+`invalid`, `exists`, `unsafe`, `busy`, `os`. History label: **Repair from a healthy copy**, from D to F; its text names
+the Holding folder.
+
+## Limits
+
+- Only for **Changed on disk**: the other flags have no trusted SHA-256.
+- A kill before the record is written can leave the staged copy next to F. As for every copy, it is not removed:
+  `app.log` names it at the next start, and the action log has it.
+- The time a rename is repeated is the only wait for a program that has F open; a program that has the damaged file
+  loaded keeps using it until it is restarted.
+- Flushing is as good as the drive's word for it.

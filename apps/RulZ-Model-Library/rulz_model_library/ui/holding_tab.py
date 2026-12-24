@@ -65,7 +65,7 @@ def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for n, h in enumerate(raw):
         result = str(h.get('result') or '')
         if result == 'done':
-            text = 'Done'
+            text = 'Done: nothing was changed' if h.get('unchanged') else 'Done'  # a repair of a file that is fine
         elif result == 'failed':
             text = 'Failed: ' + (str(h.get('reason') or '') or 'no reason given')
         elif result == 'not checked':  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
@@ -244,14 +244,15 @@ class HoldingTab:
         unusable = e.get('state') in ('damaged', 'orphan')
         with ui.card().classes('w-full rulz-card p-4 gap-2'):
             with ui.row().classes('w-full items-start justify-between gap-2 flex-wrap'):
-                with ui.column().classes('gap-1 min-w-0 flex-1'):
+                with ui.column().classes('gap-1 min-w-0 flex-1').style('flex-basis: 360px'):
                     with ui.row().classes('items-center gap-2 flex-wrap'):
                         ui.label(first.get('name') or e.get('id', '')).classes('text-sm font-medium break-all')
                         ui.label(REASON_LABELS.get(e.get('reason') or '', (e.get('reason') or 'Held').capitalize())) \
                             .classes('rz-badge rz-muted')
                         if extra:
                             ui.label(f'+{extra} side file{"" if extra == 1 else "s"}').classes('rz-badge rz-muted')
-                        if e.get('check_pending'):  # 0.9.0: Keep one copy, kept copy never confirmed after the move
+                        repaired = e.get('reason') == 'repair'  # 0.17.0: kept until the user empties it
+                        if e.get('check_pending') and not repaired:  # 0.9.0: Keep one copy, never confirmed
                             with ui.row().classes('items-center gap-1 no-wrap rz-badge rz-warn') \
                                     .tooltip("This file's kept copy was never confirmed after the move. It may be the "
                                              'only copy. Empty all leaves it out.'):
@@ -264,8 +265,10 @@ class HoldingTab:
                         if e.get('held_at'):
                             ui.label(f'Held {fmt_date(e["held_at"])}').classes('text-xs rulz-faint')
                         if unusable or e.get('problem') or (e.get('state') or 'held') != 'held' \
-                                or e.get('check_pending'):
+                                or (e.get('check_pending') and not repaired):
                             ui.label('Not removed automatically').classes('text-xs rulz-muted')
+                        elif repaired:
+                            ui.label('Kept until you empty it yourself').classes('text-xs rulz-muted')
                         elif e.get('expires_at'):
                             ui.label(f'Removed for good on {fmt_date(e["expires_at"])[:10]}').classes('text-xs rulz-muted')
                         else:

@@ -436,7 +436,8 @@ class SettingsTab:
     # ---- Rebuild index: asked for here, done when the app starts again
 
     def _blocker(self) -> str:
-        """Why the index section's button is off ('' = on): the settings problem, or a Library without the request."""
+        """Why the index section's button is off ('' = on): the settings problem, a Library without the request, or
+        what the Library says (rebuild_blocker)."""
         if self._settings_problem():
             return 'The settings cannot be changed until the problem with the settings file is solved.'
         if not callable(getattr(self.library, 'request_index_rebuild', None)):
@@ -459,7 +460,7 @@ class SettingsTab:
     def _show_index_state(self) -> None:
         """Shows the Rebuild index button, or (while a request waits for the next start) the pending line with the
         Cancel the rebuild button. A button is off, with the reason as its tooltip, while the settings have a
-        problem."""
+        problem or a repair is not finished."""
         box = self._index_box
         if box is None:
             return
@@ -831,8 +832,10 @@ class SettingsTab:
         self._update_workflow_rescan_buttons()
 
     def set_busy(self, busy: bool) -> None:
-        """The page's poll says a scan or file action started or ended: the Rescan buttons follow."""
+        """The page's poll says a scan or file action started or ended: the Rescan buttons follow, and Rebuild index
+        (off while a repair is open, 0.17.0)."""
         self._update_rescan_buttons()
+        self._show_index_state()
 
     def _rescan_root(self, root_id: str) -> None:
         """Scan this one folder in the background. Same messages as the page's own Rescan."""
