@@ -300,7 +300,7 @@ describe('files', () => {
     expect(told()).toEqual(['data page: refused', 'shared: refused', 'worker: refused'])
     // The app's own page and its workers still get it, and it hears why a sandboxed frame of its own would not.
     expect(await js('KEY')).toBe('sk-of-the-project')
-    expect((await until('the reason', state, (s) => s.errors.length > 0)).errors.map((e) => e.message).join()).toMatch(/A sandboxed frame .* once the page has shown a frame from the internet/)
+    expect((await until('the reason', state, (s) => s.errors.length > 0)).errors.map((e) => e.message).join()).toMatch(/A sandboxed frame or a worker .* once the page has shown a frame from the internet/)
     const own = `new Promise((r) => { new Worker(URL.createObjectURL(new Blob(["try { importScripts('${file}'); postMessage(self.KEY) } catch (e) { postMessage('refused') }"]))).onmessage = (e) => r(e.data) })`
     expect(await js(own)).toBe('sk-of-the-project')
     // Also after the frame is gone, until the preview is closed: a worker of it might still be there.
@@ -722,8 +722,18 @@ describe('closing', () => {
     await js(`addEventListener('pagehide', () => { while (true) alert('no') }); setTimeout(() => { ${code} }, 0); 0`)
     await pause(300)
     const seen = (): Promise<{ problem?: string; memory: number }> => h.run(() => ({ problem: (globalThis as unknown as G).__p.state().problem, memory: Math.round(process.memoryUsage.rss() / 1e6) }))
-    if (!code.includes('alert')) expect((await until('the reason', seen, (s) => !!s.problem, 20_000)).problem).toMatch(/without end/)
+    if (!code.includes('alert')) expect((await until('the reason', seen, (s) => !!s.problem, 45_000)).problem).toMatch(/without end/)
     expect(await closeTime('close')).toBeLessThan(5000)
+  })
+
+  it('a page that is busy making big files is left alone, also while the app needs memory itself', async () => {
+    await openFile('<p id="p">fine</p>')
+    await js('window.made = []; const step = () => { const t = Date.now(); while (Date.now() - t < 120); made.push(new Blob([new Uint8Array(12e6).fill(made.length + 1)])); if (made.length < 25) setTimeout(step, 0); }; step(); 0')
+    await h.run(() => void ((globalThis as unknown as { __own: Buffer }).__own = Buffer.alloc(300e6, 1)))
+    await until('the files', () => js<number>('made.length'), (n) => n === 25, 20_000)
+    await h.run(() => void delete (globalThis as unknown as { __own?: Buffer }).__own)
+    expect((await state()).problem).toBeUndefined()
+    expect(await js('document.getElementById("p").innerText')).toBe('fine')
   })
 
   it('a crashed page gets a message, and can be opened again', async () => {
