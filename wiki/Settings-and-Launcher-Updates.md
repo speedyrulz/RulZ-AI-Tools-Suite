@@ -192,7 +192,8 @@ apps in one file, and puts them back on this PC or another one.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
 - The Image Tournament's **Delete permanently** and the Model Library's holding time are never restored.
-- The Image Tournament's choice of old or new UI and the page size of its new UI are not in the backup either.
+- For Image Tournament, Image Grid and Pose and Body Match, the choice of old or new UI and the page size of the new UI are
+  not in the backup either.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
 
 ## Launcher updates
@@ -219,6 +220,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.55.4 | Only corrects the notes in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Grid](Image-Grid) and [RulZ Pose and Body Match](Pose-Match): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
 | 1.55.2 | Only corrects a note in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Tournament](Image-Tournament): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
 | 1.55.0 | **Updates** list: apps installed from source, such as RulZ AI Trainer and Rulz Training Captioner, now show one line from the notes of each release you are about to get, as the other apps already did (newest first, up to five, then *and N more releases*). **New commits** is still there for the full list. No extra requests are made to GitHub. A copy installed in the minutes before its release was published may list that release although you already have it. |
 | 1.54.10 | Fixes from a check of the whole launcher. **Start**: the launcher also starts when Windows can't reach your Documents folder, or when its settings file holds a look or folder it doesn't know, and the first question (dark or light) closes also when the choice can't be saved. **Window**: when the page of the launcher or of the quick-launch box crashes, it is loaded again instead of staying empty. **Install and update**: cancelling one app no longer fails another that waits for the same Python, Git or FFmpeg; RulZ Model Library, LLM Trainer and Pose and Body Match ask for the Python they really need (3.11 or 3.12); a zip that holds a link is refused; the launcher can update itself from a folder with a curly quote in its name; a shortcut that could not be renewed is still removed by **Uninstall**. **Workflows (preview)**: what you untick or type on a review screen is kept when the window closes, a very long caption can no longer lose its end, and a workflow that could not be saved can be tried again under the same name. **Rentals** names RulZ Model Quantization Optimizer for its own machines. Clearer messages when a link, a git folder or a workflow folder can't be opened. |

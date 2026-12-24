@@ -474,7 +474,7 @@ const poseMatch: AppSpec = {
       secrets: []
     }
   ],
-  notIncluded: 'The library, its index, models and the last chosen library are not in a backup.'
+  notIncluded: 'The library, its index, models, the last chosen library, which UI opens (old or new) and the page size of the new UI are not in a backup.'
 }
 
 // ---------- RulZ Model Quantization Optimizer ----------
@@ -915,7 +915,7 @@ const imageGrid: AppSpec = {
       secrets: []
     }
   ],
-  notIncluded: 'Nothing but the look is saved by this app.'
+  notIncluded: 'Which UI opens (old or new) and the page size of the new UI are not in a backup.'
 }
 
 // ---------- RulZ Clip Extractor (Windows registry) ----------
