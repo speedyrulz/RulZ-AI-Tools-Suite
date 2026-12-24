@@ -376,16 +376,18 @@ def test_one_run_with_odd_values_does_not_hide_the_others(tmp_path):
 
 
 @pytest.mark.parametrize("rel", ["../../other/x.safetensors", "ABS", "//server/share/x.safetensors"])
-def test_try_it_writes_no_workflow_outside_the_run(tmp_path, monkeypatch, rel):
+def test_try_it_takes_no_lora_outside_the_run(tmp_path, monkeypatch, rel):
     run, other = tmp_path / "out" / "run", tmp_path / "other"
     run.mkdir(parents=True)
     other.mkdir()
     (other / "x.safetensors").write_bytes(b"x")
+    monkeypatch.setattr(tryit_page.publish, "lora_step", lambda header: 5)
     rel = str(other / "x.safetensors") if rel == "ABS" else rel
     (run / "status.json").write_text(json.dumps({"exports": {"lora": rel}}), encoding="utf-8")
-    monkeypatch.setattr(tryit_page.tryit, "run_config", lambda d: SimpleNamespace(name="n"))
-    with pytest.raises(ValueError, match="outside the run folder"):
-        tryit_page.workflow_at(run, 1.0)
+    assert tryit_page.final_export(run, 5) is None  # status.json may come from a rented machine
+    (run / "n.safetensors").write_bytes(b"x")
+    (run / "status.json").write_text(json.dumps({"exports": {"lora": "n.safetensors"}}), encoding="utf-8")
+    assert tryit_page.final_export(run, 5) == run / "n.safetensors"
 
 
 def test_a_seed_in_the_seeds_field_is_refused_at_once():

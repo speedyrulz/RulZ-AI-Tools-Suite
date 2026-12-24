@@ -406,6 +406,30 @@ export function useWaitingDrafts(): WaitingDraft[] {
 /** Whether a scene or entry has text on this phone that the chosen computer does not have (also while it is open). */
 export const hasUnsent = (folder: string, path: string): boolean => hasDraftNow(folder, path)
 
+/** What this phone keeps of a file that the chosen computer has not confirmed, for screens that only read. */
+export interface UnsentText {
+  /** False: the stored drafts can't be read now, so there may be text nobody knows of. */
+  readable: boolean
+  /** The text that waits for the chosen computer and this project. */
+  draft: Draft | null
+  /** Texts of the file that are not used by themselves: from an older version of the app (no computer known), found beside a
+   *  newer text, or written in another project in this folder. */
+  leftOut: number
+}
+
+/** The unsent text of a file of the project `projectId`. Read-only: no draft is sent, changed or forgotten. */
+export async function unsentDraft(folder: string, path: string, projectId: string | undefined): Promise<UnsentText> {
+  const readable = await loadDrafts()
+  const computerId = currentComputer()?.id
+  const own = computerId ? draftAt(draftKey(folder, path, computerId)) : undefined
+  const draft = own && !isForeign(own, projectId) ? own : null
+  const leftOut = allDrafts().filter(([key, d]) => {
+    const f = parseDraftKey(key)
+    return !!f && d !== draft && f.folder === folder && f.path === path && (!f.computerId || f.computerId === computerId)
+  }).length
+  return { readable, draft, leftOut }
+}
+
 /** hasUnsent(), kept up to date. */
 export function useHasUnsent(folder: string, path: string): boolean {
   useLink((s) => s.currentId)

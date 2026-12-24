@@ -79,23 +79,33 @@ function expandBraces(g: string): string[] {
   return out
 }
 
-/** Glob for search_text: "*.js", "src/**\/*.ts", or "*.{js,ts}". Matched against the relative path or the name. */
-export function globMatcher(glob: string | undefined): (rel: string) => boolean {
+/**
+ * Glob for search_text: "*.js", "src/**\/*.ts", or "*.{js,ts}". Matched against the relative path or the name.
+ * With `folders`, also the ways a folder is meant: "./src/*.js", "/src/*.js", "src/", and "src" for all that is in it.
+ */
+export function globMatcher(glob: string | undefined, folders = false): (rel: string) => boolean {
   if (!glob?.trim()) return () => true
   const alts = glob
     .split(/,(?![^{]*\})/)
     .map((g) => g.trim())
     .filter(Boolean)
     .flatMap((g) => expandBraces(g))
+    .flatMap((g) => {
+      if (!folders) return [g]
+      const p = g.replace(/\\/g, '/').replace(/^(\.?\/)+/, '').replace(/\/+$/, '/**')
+      if (!p || p === '.') return ['**']
+      return /[*?]/.test(p) ? [p] : [p, `${p}/**`]
+    })
   const res = alts.map((g) => {
     const body = g
       .replace(/\\/g, '/')
       .replace(/[.+^${}()|[\]]/g, '\\$&')
       .replace(/\*\*\//g, '\u0000')
-      .replace(/\*\*/g, '.*')
+      .replace(/\*\*/g, '\u0001')
       .replace(/\*/g, '[^/]*')
       .replace(/\?/g, '[^/]')
       .replace(/\u0000/g, '(?:.*/)?')
+      .replace(/\u0001/g, '.*')
     return new RegExp(`^${body}$`, 'i')
   })
   return (rel) => {
@@ -116,6 +126,7 @@ function explain(err: unknown, rel: string): string {
   if (code === 'ENOENT') return `"${shown}" does not exist.`
   if (code === 'ENOTDIR') return `"${shown}" is a file, not a folder.`
   if (code === 'EISDIR') return `"${shown}" is a folder, not a file.`
+  if (code === 'ENOSPC') return `There is not enough disk space to write "${shown}".`
   if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') return `"${shown}" is locked or access is denied (is it open in another program?).`
   return `Couldn't use "${shown}": ${(err as Error).message}`
 }
@@ -125,8 +136,8 @@ async function readDir(dir: string): Promise<Dirent[]> {
   return entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
 }
 
-/** Walks the project breadth-first, skipping generated folders. */
-async function* walkFiles(start: string, skipped?: { folders: number; capped: boolean }): AsyncGenerator<{ abs: string; entry: Dirent }> {
+/** Walks the project breadth-first, skipping generated folders, at most `most` files and folders. */
+async function* walkFiles(start: string, skipped?: { folders: number; capped: boolean }, most = MAX_SCANNED): AsyncGenerator<{ abs: string; entry: Dirent }> {
   let level = [start]
   let scanned = 0
   while (level.length) {
@@ -139,7 +150,7 @@ async function* walkFiles(start: string, skipped?: { folders: number; capped: bo
         continue
       }
       for (const entry of entries) {
-        if (++scanned > MAX_SCANNED) {
+        if (++scanned > most) {
           if (skipped) skipped.capped = true
           return
         }
@@ -238,14 +249,18 @@ export async function findFiles(root: string, args: { pattern?: unknown; path?: 
   const start = target.abs
   const match = pathMatcher(args.pattern)
   const hits: string[] = []
-  for await (const { abs, entry } of walkFiles(start)) {
+  const skipped = { folders: 0, capped: false }
+  for await (const { abs, entry } of walkFiles(start, skipped)) {
     // A path is meant from the project folder, or from the folder searched in.
     if (!match(entry.name, toRel(root, abs)) && !(start !== root && match(entry.name, toRel(start, abs)))) continue
     hits.push(toRel(root, abs) + (entry.isDirectory() ? '/' : ''))
     if (hits.length >= MAX_SEARCH_HITS) break
   }
-  if (!hits.length) return ok(`No files or folders named like "${args.pattern}" were found.`)
-  const more = hits.length >= MAX_SEARCH_HITS ? `\n(Showing the first ${MAX_SEARCH_HITS}.)` : ''
+  const note = skipped.capped
+    ? `\n(The search stopped after ${MAX_SCANNED.toLocaleString('en-US')} files and folders, so there may be more. Narrow it with "path".)`
+    : ''
+  if (!hits.length) return ok(`No files or folders named like "${args.pattern}" were found.${note}`)
+  const more = hits.length >= MAX_SEARCH_HITS ? `\n(Showing the first ${MAX_SEARCH_HITS}.)` : note
   return ok(hits.join('\n') + more)
 }
 
@@ -387,14 +402,18 @@ export async function searchText(
     return fail(explain(e, String(args.path ?? '')))
   }
   const needle = args.query.toLowerCase()
-  const inGlob = globMatcher(typeof args.glob === 'string' ? args.glob : undefined)
+  const glob = typeof args.glob === 'string' ? args.glob.trim() : ''
+  const inGlob = globMatcher(glob, true)
+  let globMatched = false
   const hits: string[] = []
   const skipped = { big: 0, binary: 0, folders: 0, capped: false }
 
   /** One file's matching lines (at most MAX_SEARCH_HITS). */
   const searchFile = async (abs: string): Promise<string[]> => {
     const rel = toRel(root, abs)
-    if (!inGlob(rel)) return []
+    // A glob is meant from the project folder, or from the folder searched in.
+    if (!inGlob(rel) && !(abs !== target.abs && inGlob(toRel(target.abs, abs)))) return []
+    globMatched = true
     let buf: Buffer
     try {
       const st = await fs.stat(abs)
@@ -454,6 +473,9 @@ export async function searchText(
   const note = (all: boolean): string =>
     (notSearched(all).length ? `\n(Not searched: ${notSearched(all).join('; ')}.)` : '') +
     (skipped.capped ? `\n(The search stopped after ${MAX_SCANNED.toLocaleString('en-US')} files and folders, so some files were not searched. Narrow it with "path" or "glob".)` : '')
+  if (!hits.length && glob && !globMatched && !skipped.capped) {
+    return ok(`"${args.query}" was not found, because no file was searched: no file matches the glob "${glob}".${note(true)}`)
+  }
   if (!hits.length) return ok(`"${args.query}" was not found.${note(true)}`)
   const more = hits.length >= MAX_SEARCH_HITS ? `\n(Showing the first ${MAX_SEARCH_HITS} matches.)` : ''
   return ok(hits.join('\n') + more + note(false))
@@ -521,6 +543,30 @@ export function fileContentText(content: unknown): string | null {
   return null
 }
 
+/**
+ * Writes a file in place (its permissions and links stay as they are). Opening it empties it, so when the writing then
+ * fails (a full disk) the old content is put back; `old` is null for a file that wasn't there.
+ */
+async function overwrite(abs: string, rel: string, data: string | Buffer, old: Buffer | null): Promise<void> {
+  // When it can't even be opened, nothing was changed.
+  const file = await fs.open(abs, 'w')
+  try {
+    try {
+      await file.writeFile(data)
+    } finally {
+      await file.close()
+    }
+  } catch (e) {
+    const back = await (old ? fs.writeFile(abs, old) : fs.rm(abs, { force: true })).then(() => true, () => false)
+    const now = !back
+      ? `${old ? 'The old content could not be put back, so the' : 'The'} file is now incomplete. Tell the owner: "Undo last task" can put it back.`
+      : old
+        ? 'The file was put back as it was.'
+        : 'The file was not created.'
+    throw new PathError(`${explain(e, rel)} ${now}`)
+  }
+}
+
 export async function writeFile(root: string, args: { path?: unknown; content?: unknown }): Promise<ToolOutcome> {
   let target
   try {
@@ -538,7 +584,7 @@ export async function writeFile(root: string, args: { path?: unknown; content?: 
     // Keep a UTF-8 BOM too: read_file doesn't show it, and without it Windows PowerShell 5.1 and Excel misread
     // é and the like. Not in JSON, where it is no use and many programs stop on it.
     const bom = !!old && old.subarray(0, 3).equals(UTF8_BOM) && !!content && !content.startsWith('\ufeff') && !/\.json$/i.test(target.rel)
-    await fs.writeFile(target.abs, (bom ? '\ufeff' : '') + (crlf ? content.replace(/\n/g, '\r\n') : content), 'utf8')
+    await overwrite(target.abs, target.rel, (bom ? '\ufeff' : '') + (crlf ? content.replace(/\n/g, '\r\n') : content), old)
     const lines = content ? content.split('\n').length - (content.endsWith('\n') ? 1 : 0) : 0
     return ok(`${existed ? 'Updated' : 'Created'} ${target.rel} (${lines} lines).`, [{ path: target.rel, change: existed ? 'changed' : 'created' }])
   } catch (e) {
@@ -661,7 +707,7 @@ export async function editFile(
         `${target.rel} is not a UTF-8 file: it is saved in the older Windows (ANSI) encoding, which has no way to write some of the characters in new_text. Nothing was changed. Use only characters that encoding has (such as English letters and é, ö, £), or write the whole file again with write_file, which saves it as UTF-8.`
       )
     }
-    await fs.writeFile(target.abs, Buffer.concat([buf.subarray(0, file.byteAt(from)), bytes, buf.subarray(file.byteAt(to))]))
+    await overwrite(target.abs, target.rel, Buffer.concat([buf.subarray(0, file.byteAt(from)), bytes, buf.subarray(file.byteAt(to))]), buf)
     return ok(`Edited ${target.rel} at line ${lineOf(text, found[0])}.`, [{ path: target.rel, change: 'changed' }])
   } catch (e) {
     return fail(explain(e, target?.rel ?? String(args.path ?? '')))
@@ -682,9 +728,9 @@ export async function deletePath(
     if (st.isDirectory() && (await fs.lstat(join(target.abs, '.git')).then(() => true, () => false))) {
       return fail(`${target.rel}/ holds a git repository of its own (it has a .git), so it is not deleted. Ask the owner to delete it if it really should go.`)
     }
-    // Deeper ones too, but not in installed packages (the owner is asked, and they can be installed again).
+    // Deeper ones too, however big the folder is, but not in installed packages (the owner is asked, and they can be installed again).
     if (st.isDirectory() && !SKIP_DIRS.has(basename(target.abs).toLowerCase())) {
-      for await (const { abs, entry } of walkFiles(target.abs)) {
+      for await (const { abs, entry } of walkFiles(target.abs, undefined, Infinity)) {
         if (entry.name.toLowerCase() !== '.git') continue
         return fail(`${target.rel}/ holds a git repository of its own in ${toRel(root, dirname(abs))}/ (it has a .git), so it is not deleted. Ask the owner to delete it if it really should go.`)
       }

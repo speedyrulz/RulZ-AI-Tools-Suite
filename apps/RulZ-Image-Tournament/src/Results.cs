@@ -22,6 +22,7 @@ namespace RulZ.ImageTournament
         public MatchOutcome Outcome;
         public LoserFate Fate;
         public string MovedTo; // with LoserFate.Moved
+        public ShortSettings LeftMade, RightMade; // null when they aren't known
 
         public bool Decided { get { return Outcome != MatchOutcome.Both; } }
         public string Winner { get { return Outcome == MatchOutcome.Left ? Left : Outcome == MatchOutcome.Right ? Right : null; } }
@@ -31,6 +32,9 @@ namespace RulZ.ImageTournament
     // results-<number>.txt beside tournament.txt, which names the number: the matches played so far. A file of its own,
     // because older versions would read an unknown section of tournament.txt as image paths. The old file goes only after a
     // tournament.txt that names the new one is in place, so a crash in between never leaves the saved tournament without it.
+    // One "m" line per match. Before them an "s" line for each settings there are, with a number; after a match, a "w" line with
+    // the numbers of its left and right image (0: the file has none, empty: not known). 1.11.0 to 1.13.0 skip both. A damaged
+    // one only makes the settings of its matches unknown.
     static class ResultsFile
     {
         const string Header = "RulZImageTournamentResults/1";
@@ -69,7 +73,19 @@ namespace RulZ.ImageTournament
         {
             var lines = new List<string>(results.Count + 1);
             lines.Add(Header + "\t" + tournament.ToString(CultureInfo.InvariantCulture));
-            foreach (var r in results) lines.Add(Format(r));
+            var numbers = new Dictionary<ShortSettings, int>(); // equal ones are one object
+            foreach (var r in results)
+                foreach (var made in new[] { r.LeftMade, r.RightMade })
+                {
+                    if (made == null || made == ShortSettings.None || numbers.ContainsKey(made)) continue;
+                    numbers.Add(made, numbers.Count + 1);
+                    lines.Add(Format(made, numbers.Count));
+                }
+            foreach (var r in results)
+            {
+                lines.Add(Format(r));
+                if (r.LeftMade != null || r.RightMade != null) lines.Add("w\t" + Reference(r.LeftMade, numbers) + "\t" + Reference(r.RightMade, numbers) + "\t.");
+            }
             JournalFile.Rewrite(PathFor(folder, number), lines);
         }
 
@@ -94,14 +110,27 @@ namespace RulZ.ImageTournament
             List<string> lines = Lines(PathFor(folder, number));
             if (lines == null || lines.Count == 0 || lines[0] != Header + "\t" + tournament.ToString(CultureInfo.InvariantCulture)) return none;
             var results = new List<MatchResult>();
+            var settings = new Dictionary<string, ShortSettings> { { "0", ShortSettings.None } };
+            MatchResult last = null; // the match a "w" line belongs to
             int count = 0;
             for (int i = 1; i < lines.Count; i++)
             {
+                if (lines[i].StartsWith("s\t", StringComparison.Ordinal)) ReadSettings(lines[i], settings);
+                if (lines[i].StartsWith("w\t", StringComparison.Ordinal) && last != null)
+                {
+                    string[] f = lines[i].Split('\t');
+                    if (f.Length == 4 && f[3] == ".")
+                    {
+                        settings.TryGetValue(f[1], out last.LeftMade);
+                        settings.TryGetValue(f[2], out last.RightMade);
+                    }
+                    last = null;
+                }
                 if (!lines[i].StartsWith("m\t", StringComparison.Ordinal)) continue; // of a newer version
                 MatchResult r = Parse(lines[i]);
                 if (r == null) return none;
                 if (r.Decided && ++count > decided) break;
-                results.Add(r);
+                results.Add(last = r);
             }
             return results;
         }
@@ -125,6 +154,24 @@ namespace RulZ.ImageTournament
                 "m", r.Round.ToString(CultureInfo.InvariantCulture), ((int)r.Outcome).ToString(CultureInfo.InvariantCulture),
                 ((int)r.Fate).ToString(CultureInfo.InvariantCulture), Field(r.Left), Field(r.Right), Field(r.MovedTo), ".",
             });
+        }
+
+        // "s", number, model, sampler, each LoRA, "."
+        static string Format(ShortSettings s, int number)
+        {
+            return string.Join("\t", new[] { "s", number.ToString(CultureInfo.InvariantCulture), Field(s.Model), Field(s.Sampler) }.Concat(s.Loras.Select(Field)).Concat(new[] { "." }));
+        }
+
+        static string Reference(ShortSettings s, Dictionary<ShortSettings, int> numbers)
+        {
+            return s == null ? "" : s == ShortSettings.None ? "0" : numbers[s].ToString(CultureInfo.InvariantCulture);
+        }
+
+        static void ReadSettings(string line, Dictionary<string, ShortSettings> settings)
+        {
+            string[] f = line.Split('\t');
+            if (f.Length < 5 || f[f.Length - 1] != "." || f[1].Length == 0 || f[1] == "0") return;
+            settings[f[1]] = ShortSettings.Of(PathText.Unescape(f[2]), PathText.Unescape(f[3]), f.Skip(4).Take(f.Length - 5).Select(PathText.Unescape));
         }
 
         // Windows paths have no tabs or line breaks; one from elsewhere mustn't break the file.
@@ -184,11 +231,58 @@ namespace RulZ.ImageTournament
         public readonly List<StandingEntry> Entries = new List<StandingEntry>();
     }
 
+    // Tells which paths in a match record are the same image. Seen and Lost are called for each decided match, in order.
+    sealed class ImageIdentity
+    {
+        // An image added again from the Losers folder is the same image under another path.
+        readonly Dictionary<string, string> _original = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Where a loser was moved away from: a new image can be saved under its old name and be added too. It is another one
+        // when the loser is still where it was moved to; otherwise the loser was put back.
+        readonly Dictionary<string, string> _movedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // The path the image had first, with "|" and a number for another image under a name that was used before.
+        public string Of(string path)
+        {
+            string o;
+            return _original.TryGetValue(path, out o) ? o : path;
+        }
+
+        // The path the image had before the tournament moved it.
+        public string FirstPath(string path)
+        {
+            string id = Of(path);
+            int mark = id.IndexOf('|'); // never in a Windows path
+            return mark < 0 ? id : id.Substring(0, mark);
+        }
+
+        // The image at path takes part in match i.
+        public void Seen(string path, int i)
+        {
+            string to;
+            if (!_movedFrom.TryGetValue(path, out to)) return;
+            _movedFrom.Remove(path);
+            if (System.IO.File.Exists(to)) _original[path] = path + "|" + i.ToString(CultureInfo.InvariantCulture);
+        }
+
+        // After a decided match. Names in the Losers folder are free ones: an image that was moved there before under this name
+        // is gone, and is returned (else null).
+        public string Lost(MatchResult r)
+        {
+            if (r.MovedTo == null) return null;
+            string id = Of(r.Loser), before;
+            if (!_original.TryGetValue(r.MovedTo, out before) || string.Equals(before, id, StringComparison.OrdinalIgnoreCase)) before = null;
+            _original[r.MovedTo] = id;
+            if (!string.Equals(r.MovedTo, r.Loser, StringComparison.OrdinalIgnoreCase)) _movedFrom[r.Loser] = r.MovedTo;
+            return before;
+        }
+    }
+
     // How far every image got. A knockout doesn't rank images that went out in the same round: they are tied.
     sealed class Standings
     {
         public readonly List<StandingGroup> Groups = new List<StandingGroup>();
         public bool Incomplete; // some matches weren't recorded
+        public IList<MatchResult> Results = new MatchResult[0]; // for the tally; none before there is a champion
         public int Culled;      // images taken out before the first pick: they have no place
 
         public IEnumerable<StandingEntry> Entries { get { return Groups.SelectMany(g => g.Entries); } }
@@ -197,39 +291,24 @@ namespace RulZ.ImageTournament
         {
             var s = new Standings { Incomplete = t.Results.Count(r => r.Decided) < t.MatchesPlayed, Culled = t.Culled };
             if (t.Champion == null) return s;
-            // An image added again from the Losers folder is the same image under another path.
-            var original = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            Func<string, string> same = path => { string o; return original.TryGetValue(path, out o) ? o : path; };
+            s.Results = t.Results;
+            var images = new ImageIdentity();
             var last = new Dictionary<string, KeyValuePair<int, MatchResult>>(StringComparer.OrdinalIgnoreCase); // each image's last loss
-            // Where a loser was moved away from: a new image can be saved under its old name and be added too. It is another one
-            // when the loser is still where it was moved to; otherwise the loser was put back.
-            var movedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // losers whose file isn't theirs any more
-            Action<string, int> seen = (path, i) =>
-            {
-                string to;
-                if (!movedFrom.TryGetValue(path, out to)) return;
-                movedFrom.Remove(path);
-                if (System.IO.File.Exists(to)) original[path] = path + "|" + i.ToString(CultureInfo.InvariantCulture);
-            };
             for (int i = 0; i < t.Results.Count; i++)
             {
                 MatchResult r = t.Results[i];
                 if (!r.Decided) continue;
-                seen(r.Left, i);
-                seen(r.Right, i);
-                string id = same(r.Loser);
+                images.Seen(r.Left, i);
+                images.Seen(r.Right, i);
+                string id = images.Of(r.Loser);
                 last[id] = new KeyValuePair<int, MatchResult>(i, r);
                 replaced.Remove(id);
-                if (r.MovedTo == null) continue;
-                // Names in the Losers folder are free ones: an image moved there before under this name is gone.
-                string before;
-                if (original.TryGetValue(r.MovedTo, out before) && !string.Equals(before, id, StringComparison.OrdinalIgnoreCase)) replaced.Add(before);
-                original[r.MovedTo] = id;
-                if (!string.Equals(r.MovedTo, r.Loser, StringComparison.OrdinalIgnoreCase)) movedFrom[r.Loser] = r.MovedTo;
+                string before = images.Lost(r);
+                if (before != null) replaced.Add(before);
             }
-            seen(t.Champion, t.Results.Count);
-            last.Remove(same(t.Champion));
+            images.Seen(t.Champion, t.Results.Count);
+            last.Remove(images.Of(t.Champion));
 
             s.Add("Champion", new[] { new StandingEntry { Path = t.Champion, File = t.Champion, Fate = LoserFate.Kept } });
             var losers = last.OrderByDescending(l => l.Value.Key).ToList();
@@ -285,11 +364,16 @@ namespace RulZ.ImageTournament
             var b = new StringBuilder("Place,Group,File name,Path,Now at,Note\r\n");
             foreach (var g in Groups)
                 foreach (var e in g.Entries)
-                    b.Append(string.Join(",", new[] { e.Place.ToString(CultureInfo.InvariantCulture), g.Title, e.Name, e.Path, e.File ?? "", e.Problem ?? "" }.Select(Csv))).Append("\r\n");
+                    b.Append(CsvText.Row(new[] { e.Place.ToString(CultureInfo.InvariantCulture), g.Title, e.Name, e.Path, e.File ?? "", e.Problem ?? "" }));
             return b.ToString();
         }
+    }
 
-        static string Csv(string s)
+    static class CsvText
+    {
+        public static string Row(IEnumerable<string> cells) { return string.Join(",", cells.Select(Cell)) + "\r\n"; }
+
+        static string Cell(string s)
         {
             // A spreadsheet would run a name that starts like a formula. Where lists are separated by semicolons, Excel also
             // starts a cell after each of those.

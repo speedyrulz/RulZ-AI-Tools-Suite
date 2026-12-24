@@ -18,9 +18,12 @@ from typing import Any
 
 import yaml
 
-from ..core.config import FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, SCHEDULERS, LoopConfig
+from ..core.config import (FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, MODES, SCHEDULERS, FinetuneConfig,
+                           LoopConfig)
 from ..families.acestep15.settings import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
-from ..runsettings import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
+from ..probes import ProbeSettings
+from ..runsettings import (FILE_KEYS, RunConfig, SampleSettings, check_finetune_config, check_loop_for_family,
+                           loop_settings)
 from .jobs import job_name_error
 
 FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
@@ -37,6 +40,9 @@ SA3_VARIANT_LABELS = {
     "medium-base": "Medium",
 }
 SA3_ADAPTERS = ("lora", "dora-rows")
+YUE2_LICENSE_NEEDED = ("Accept YuE2's non-commercial licence first: press Read and accept in the Model card of the "
+                       "Train page.")
+SA3_LICENSE_NEEDED = "Accept the Stable Audio 3 licence first: press Read and accept in the Model card."
 SA3_ADAPTER_LABELS = {"lora": "LoRA", "dora-rows": "DoRA (rows)"}
 SA3_MAX_SECONDS: dict[str, float] = {
     "small-music-base": 120.7,
@@ -457,6 +463,160 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
     return out
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# Config -> form
+# ----------------------------------------------------------------------------------------------------------------
+
+def clean_form(values: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The values of a saved or rebuilt form that this version's fields can hold (a choice a field does not offer
+    would stop the page from building), and the keys of the others. Keys the form does not have are ignored."""
+    defaults = form_defaults()
+    family = values.get("family") if values.get("family") in FAMILIES else defaults["family"]
+    if family in ("yue2", "heartmula"):
+        variants, adapters = ("3b",), ("lora",)
+    elif family == "stableaudio3":
+        variants, adapters = sa3_variants(), sa3_adapters()
+    else:
+        variants, adapters = TRAIN_VARIANTS, ADAPTERS
+    choices = {"family": FAMILIES, "variant": variants, "adapter": adapters, "base_precision": BASE_PRECISIONS,
+               "audio_source": tuple(AUDIO_SOURCES), "lr_scheduler": SCHEDULERS, "timestep_mode": MODES,
+               "probes_device": PROBE_DEVICES, "ft_optimizer": FINETUNE_OPTIMIZERS}
+    good: dict[str, Any] = {}
+    dropped = []
+    for key, default in defaults.items():
+        if key not in values:
+            continue
+        value = values[key]
+        if key in choices:
+            ok = value in choices[key]
+        elif isinstance(default, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(default, str):
+            ok = isinstance(value, str)
+        elif key == "prompts":
+            ok = isinstance(value, list) and all(isinstance(p, dict) and all(isinstance(v, str) for v in p.values())
+                                                 for p in value)
+        elif key == "probes_scores":
+            ok = isinstance(value, list) and all(s in PROBE_SCORES for s in value)
+        else:  # a number field: an int box holds floats, and an empty box (or "no target") holds None
+            ok = value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
+        if ok:
+            good[key] = value
+        else:
+            dropped.append(key)
+    good.setdefault("variant", variants[0])  # the other families' default is not one of this family's choices
+    good.setdefault("adapter", adapters[0])
+    return good, dropped
+
+
+def _plain(value: Any) -> Any:
+    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
+def _effective(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Every setting a run of this config uses, section by section, with the trainer's own defaults filled in (they
+    are not always the form's). Two configs that give the same answer train the same way."""
+    family = cfg["family"]
+    if family == "stableaudio3":
+        cls = _load_sa3_stage().SA3Settings
+    elif family == "yue2":
+        from ..families.yue2.settings import YuE2Settings as cls
+    elif family == "heartmula":
+        from ..families.heartmula.settings import HeartMuLaSettings as cls
+    else:
+        cls = AceStepSettings
+    model = {f.name: f.default for f in dataclasses.fields(cls) if f.default is not dataclasses.MISSING}
+    model.update(cfg.get("model") or {})
+    if family == "stableaudio3":  # None is the variant's longest crop, and a longer one is cut to it
+        limit = sa3_max_seconds(str(model.get("variant")))
+        model["max_seconds"] = limit if model.get("max_seconds") is None else min(model["max_seconds"], limit)
+    finetune = cfg.get("finetune")
+    ft = FinetuneConfig.from_dict(finetune) if finetune is not None else None
+    ft = ft if ft is not None and ft.enabled else None
+    run = RunConfig(family=family, dataset="x", output_dir="x", train=cfg.get("train") or {})
+    train = LoopConfig.from_dict(loop_settings(run, ft)).to_dict()
+    train.pop("output_dir")
+    samples = cfg.get("samples")
+    if samples is not None:
+        samples = dataclasses.asdict(SampleSettings.from_dict(samples))
+        samples["prompts"] = prompts_of(samples)
+    probes = cfg.get("probes")
+    if probes is not None:
+        probes = dataclasses.asdict(ProbeSettings.from_dict(probes))
+    return {"model": {k: _plain(v) for k, v in model.items()}, "train": train, "samples": samples, "probes": probes,
+            "finetune": None if ft is None else ft.to_dict(),
+            "run": {"cache_dir": cfg.get("cache_dir"), "remote_render": cfg.get("remote_render") or "auto"}}
+
+
+# what a loaded run never carries over (each says so itself), or what is not the run's to say
+_NOT_COMPARED = ("model.license_accepted", "finetune.resume", "probes.held_out")
+
+
+def form_from_config(cfg: dict[str, Any], hf_cache_dir: str = "") -> tuple[dict[str, Any], list[str]]:
+    """The reverse of `to_config`: a whole form with this run config's settings, and a sentence for every setting of
+    it that the form does not carry. The name, dataset and output folder are not set here. Nothing that continues an
+    earlier run (`resume_from`, a fine-tune's delta, fixed held-out, excluded or trimmed songs), no rights statement and
+    no licence acceptance is carried. ValueError when the config is not one this version can read."""
+    family = str(cfg.get("family") or "")
+    if family not in FAMILIES:
+        raise ValueError(f"unknown family {family!r}; expected one of {', '.join(FAMILIES)}")
+    had = _effective(cfg)
+    model, train, samples, probes, ft = (had[k] for k in ("model", "train", "samples", "probes", "finetune"))
+    values: dict[str, Any] = {k: v for k, v in model.items() if k in form_defaults()}
+    values["family"] = family
+    values.update({k: train[k] for k in ("steps", "lr", "lr_scheduler", "warmup_steps", "grad_accum", "timestep_mode",
+                                         "caption_dropout", "save_every", "seed", "ema_decay")})
+    if family == "yue2" and values["timestep_mode"] == "logit_normal":
+        values["timestep_mode"] = "reference"  # to_config turns it back: the form keeps the other families'
+    if samples is not None:
+        values.update({f"samples_{k}": v for k, v in samples.items() if k != "prompts"})
+        values["prompts"] = samples["prompts"]
+    values["probes_enabled"] = probes is not None
+    if probes is not None:
+        values.update(probes_seeds=min(len(probes["seeds"]), MAX_PROBE_SEEDS), probes_neutral=probes["neutral"],
+                      probes_scores=list(probes["scores"]), probes_device=probes["device"])
+    values["ft_enabled"] = ft is not None
+    if ft is not None:
+        values.update({f"ft_{k}": ft[k] for k in ("window_gb", "reserve_gb", "window_steps", "anchor", "save_delta",
+                                                  "optimizer")})
+        values["ft_extract_ranks"] = ", ".join(str(r) for r in ft["extract_ranks"])
+    form = form_defaults()
+    form.update(clean_form(values)[0])  # what it drops shows as a difference below
+
+    got = _effective(to_config({**form, "name": "x", "dataset": "x", "output_root": "x"}, hf_cache_dir))
+
+    def shown(value: Any) -> str:
+        return "not set" if value is None or value == "" else str(value)
+
+    notes = []
+    if cfg.get("resume_from"):
+        notes.append("The checkpoint it continued from is not loaded, so this starts a new training. To go on from a "
+                     "run, press Continue on the Monitor.")
+    if ft is not None and ft["resume"]:
+        notes.append("The fine-tune delta it continued from is not loaded. Choose it under Continue from a delta if "
+                     "you want it.")
+    if probes is not None and probes["held_out"] is not None:
+        notes.append("Its fixed list of held-out songs is not loaded: the dataset's own held-out choice applies.")
+    if cfg.get("exclude") or cfg.get("trim"):
+        notes.append("Its fixed list of excluded and trimmed songs is not loaded: what the Dataset page says now applies.")
+    if cfg.get("rights") is not None:
+        notes.append("Its rights statement is not loaded: the trainer reads the rights from the dataset folder.")
+    for section, was in had.items():
+        now = got[section]
+        if not isinstance(was, dict) or not isinstance(now, dict):
+            if was != now:
+                notes.append(f"The run had no {section} section. This form adds one.")
+            continue
+        for key in sorted(set(was) | set(now)):
+            name = key if section == "run" else f"{section}.{key}"
+            if name in _NOT_COMPARED or (name == "model.hf_cache_dir" and was.get(key) is None):
+                continue  # the cache folder comes from the Settings page
+            if was.get(key) != now.get(key):
+                notes.append(f"{name} was {shown(was.get(key))} in the run. From this form it is "
+                             f"{shown(now.get(key))}.")
+    return form, notes
+
+
 def to_yaml(cfg: dict) -> str:
     return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
@@ -662,6 +822,8 @@ def validate(form: dict, hf_cache_dir: str = "", check_folders: bool = True) -> 
     if not check_folders and not cfg["dataset"]:
         cfg["dataset"] = "(dataset)"
     errors += [e for e in validate_config(cfg) if e not in errors and not e.startswith("missing config keys")]
+    if cfg["family"] == "yue2" and not cfg["model"]["license_accepted"]:  # a loaded or remembered form
+        errors.append(YUE2_LICENSE_NEEDED)
     return errors, cfg
 
 
@@ -682,5 +844,5 @@ __all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS",
            "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
            "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
            "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",
-           "race_refusal", "ranks_of", "form_defaults", "job_dir_of", "prompts_of", "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
+           "race_refusal", "ranks_of", "clean_form", "form_from_config", "form_defaults", "job_dir_of", "prompts_of", "recommend", "sa3_adapters", "sa3_max_seconds", "sa3_variants", "scores_of",
            "seeds_of", "to_config", "to_yaml", "validate", "validate_config"]

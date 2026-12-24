@@ -8,6 +8,13 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.22.0**: **Use a column** takes the winner of a test to the Create page, saves it as a look or sweeps its strength.
+  **Set up again** puts an old test back on the Test page and names files that are gone. Fixed: checkpoint files that
+  were missing vanished from a test without a word, and two training runs could both have a column called "step 1000"
+  (`RulZ-Render-Setup-0.22.0.exe`).
+- **0.21.0**: two new buttons for the pictures selected in the Gallery. **Upscale** enlarges up to 64 at once, each with
+  its own prompt, LoRAs and model. **Export for training** copies them to a folder with a caption file each, ready for RulZ
+  AI Trainer (`RulZ-Render-Setup-0.21.0.exe`).
 - **0.20.0**: several takes of a video clip at once (**Clips**, 1 to 8), side by side, with **Keep only this one**. A
   **Rescan** button finds model files you just copied, and the LoRA list shows the newest first. Windows notifications
   about a rental: ready, setup failed, about to be stopped or destroyed, stopped, gone. Fixed: the Video page hid the
@@ -155,6 +162,11 @@ your servers, shows live previews and files every result in a gallery that remem
    - **Keys in the detail view:** Left and Right move, 1 to 5 rate, 0 clears the rating, M marks (adds to the selection),
      Delete moves to the Recycle Bin and opens the next picture. It asks first, unless you switch that off for as long as
      the window is open.
+   - **Upscale** many pictures: Ctrl+click the pictures, press **Upscale**, choose the size and whether each picture's model
+     adds detail. The list shows what each one becomes, or why it is skipped.
+   - **Export for training:** select the pictures, press the button and choose a folder. You get `001.png` with `001.txt` and
+     so on; the caption is your prompt without the trigger words. Nothing in the folder is replaced. Look over the captions
+     marked **Inpaint** or **Source gone** before you train.
    - **Selected pictures** (Ctrl- or Shift-click, or M): rate them all, add or remove a tag, send them on, or delete them.
    - **Show batch** lists the pictures queued together with this one.
    - **Show original** and **Compare**, on pictures made on the Edit page: before and after in one frame with a divider to
@@ -168,6 +180,9 @@ your servers, shows live previews and files every result in a gallery that remem
    - **X/Y grid:** columns and optional rows over LoRA file, LoRA strength, variant, steps, guidance, sampler, seed or
      a find-and-replace in the prompt.
    - **Prompt sets:** saved lists of prompts that add rows, each prompt with each seed.
+   - **Use a column** (on a finished test): pick the best column, then **Use on Create**, **Save as look** or **Sweep its
+     strength**.
+   - **Set up again** puts an old test back on the page, so you can change something and run it once more.
 
    RulZ Render shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX 50
    card by default). When it ends, the app draws one grid picture labelled with the columns, rows, test name, recipe,

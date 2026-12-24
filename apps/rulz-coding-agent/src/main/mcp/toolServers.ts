@@ -11,6 +11,8 @@ import { contentToText, qualifyToolNames, readToolConfig, searchTools, type Tool
 /** Tool calls that take longer than this are given up (REA's decompiler can take a while). */
 const CALL_TIMEOUT_MS = 5 * 60_000
 const MAX_LOG = 100
+/** The most pages of tools read from one server. */
+const MAX_TOOL_PAGES = 200
 
 /** The protocol's library is only needed once a server starts, so it is loaded then (a chunk of its own), not at every start of the app. */
 type Sdk = typeof import('./sdk')
@@ -145,10 +147,15 @@ export class ToolServers {
           this.onChange()
         }
         const tools: ToolInfo[] = []
+        const names = new Set<string>()
+        const cursors = new Set<string>()
         let cursor: string | undefined
         do {
           const page = await client.listTools(cursor ? { cursor } : undefined)
           for (const t of page.tools) {
+            // A page sent twice: a tool counts once.
+            if (names.has(t.name)) continue
+            names.add(t.name)
             tools.push({
               qualifiedName: '',
               server: name,
@@ -159,9 +166,15 @@ export class ToolServers {
             })
           }
           cursor = page.nextCursor
-        } while (cursor)
-        const names = qualifyToolNames(name, tools.map((t) => t.name), allServers)
-        tools.forEach((t, i) => (t.qualifiedName = names[i]))
+          // A faulty server that keeps repeating its pages would otherwise be asked for ever.
+          if (cursor && (cursors.has(cursor) || cursors.size >= MAX_TOOL_PAGES - 1)) {
+            log(`[warning] The server's list of tools did not end; only the first ${tools.length} tools are used.`)
+            break
+          }
+          if (cursor) cursors.add(cursor)
+        } while (cursor && !conn.disposed)
+        const qualified = qualifyToolNames(name, tools.map((t) => t.name), allServers)
+        tools.forEach((t, i) => (t.qualifiedName = qualified[i]))
         conn.tools = tools
         conn.instructions = client.getInstructions()
         status.tools = tools.length

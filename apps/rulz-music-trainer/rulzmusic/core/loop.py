@@ -21,7 +21,7 @@ from safetensors.torch import load_file, save_file
 
 from ..common.lora import frozen_adapters
 from .cache import atomic_write_bytes
-from .config import FinetuneConfig, LoopConfig, no_resume
+from .config import DELTA_FILE, FinetuneConfig, LoopConfig, lr_at, no_resume
 from .ema import EMA_FILE, EMA_META, ParamEMA
 from .losses import masked_ce, masked_mse
 from .stage import Stage
@@ -35,7 +35,6 @@ StepCallback = Callable[[int, float, float], None]
 SkipCallback = Callable[[int, int], None]
 
 CHECKPOINT_FORMAT = 1
-DELTA_FILE = "finetune-delta.safetensors"  # fine-tune mode: the deltas, replaced at each save (as RulZ AI Trainer's)
 BAD_STEP_LIMIT = 25  # non-finite steps in a row that end a run (as RulZ AI Trainer's)
 
 
@@ -157,19 +156,6 @@ def finetune_optimizer(params: list[torch.nn.Parameter], lr: float, settings: di
     if name == "adamw":
         return torch.optim.AdamW(params, lr=lr, **kwargs)
     raise ValueError(f"unknown fine-tune optimizer {name!r}")
-
-
-def lr_at(cfg: LoopConfig, step: int) -> float:
-    """Learning rate for 0-based `step`: linear warm-up, then the chosen decay to zero."""
-    if cfg.warmup_steps and step < cfg.warmup_steps:
-        return cfg.lr * (step + 1) / cfg.warmup_steps
-    if cfg.lr_scheduler == "constant":
-        return cfg.lr
-    span = max(1, cfg.steps - cfg.warmup_steps)
-    progress = min(1.0, (step - cfg.warmup_steps) / span)
-    if cfg.lr_scheduler == "linear":
-        return cfg.lr * (1.0 - progress)
-    return cfg.lr * 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
 def trainable_parameters(nets: dict[str, torch.nn.Module]) -> dict[str, torch.nn.Parameter]:

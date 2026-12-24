@@ -1,5 +1,6 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
+import { DATASET_MAX, type DatasetsApi } from '@shared/datasetExport'
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
@@ -15,6 +16,8 @@ import type { SettingsStore } from './settings'
 import {
   id,
   inputKind,
+  parseDatasetOptions,
+  parseDatasetRequest,
   int,
   isRecord,
   modelFile,
@@ -55,6 +58,8 @@ export interface IpcDeps {
   settings: SettingsStore
   /** The Models check. Optional so older fakes may leave it out; its calls then fail in plain words. */
   modelsCheck?: ModelsCheckApi
+  /** Export for training. Optional so older fakes may leave it out. */
+  datasets?: DatasetsApi
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
   version: string
@@ -109,6 +114,11 @@ function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
 function needCheck(d: IpcDeps): ModelsCheckApi {
   if (!d.modelsCheck) throw new Error('The Models check is not available.')
   return d.modelsCheck
+}
+
+function needDatasets(d: IpcDeps): DatasetsApi {
+  if (!d.datasets) throw new Error('The dataset export is not available.')
+  return d.datasets
 }
 
 export function createHandlers(d: IpcDeps): Record<string, Handler> {
@@ -200,6 +210,11 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     },
     'library.tags': () => d.library.tags(),
     'library.rebuildIndex': () => d.library.rebuild(),
+
+    'datasets.preview': (ids, options) => needDatasets(d).preview(idList(ids, 'The pictures', DATASET_MAX), parseDatasetOptions(options)),
+    'datasets.chooseFolder': () => needDatasets(d).chooseFolder(),
+    'datasets.run': (req) => needDatasets(d).run(parseDatasetRequest(req)),
+    'datasets.openFolder': () => needDatasets(d).openFolder(),
 
     'inputs.fromItem': (itemId) => {
       const p = d.library.filePath(id(itemId, 'The picture id'))

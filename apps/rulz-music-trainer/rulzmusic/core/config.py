@@ -107,8 +107,22 @@ class LoopConfig:
         return dataclasses.asdict(self)
 
 
+def lr_at(cfg: LoopConfig, step: int) -> float:
+    """Learning rate for 0-based `step`: linear warm-up, then the chosen decay to zero."""
+    if cfg.warmup_steps and step < cfg.warmup_steps:
+        return cfg.lr * (step + 1) / cfg.warmup_steps
+    if cfg.lr_scheduler == "constant":
+        return cfg.lr
+    span = max(1, cfg.steps - cfg.warmup_steps)
+    progress = min(1.0, (step - cfg.warmup_steps) / span)
+    if cfg.lr_scheduler == "linear":
+        return cfg.lr * (1.0 - progress)
+    return cfg.lr * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
 # ---------------------------------------------------------------- full fine-tune (M10, common/finetune.py)
 FINETUNE_OPTIMIZERS = ("adafactor", "adamw")
+DELTA_FILE = "finetune-delta.safetensors"  # fine-tune mode: the deltas, replaced at each save (as RulZ AI Trainer's)
 FINETUNE_DEFAULT_LR = 1e-5  # RulZ AI Trainer's measured fine-tune rate on Krea 2; unmeasured for music
 FINETUNE_MIN_WINDOW_STEPS = 25
 # loop settings a fine-tune run starts from (merged under the user's own, instead of the LoRA defaults)

@@ -149,7 +149,9 @@ def test_marks_are_saved_toggled_and_cleared_in_labels_json(tmp_path):
         def mark(key, value, tag="red_shape"):
             return c.post(f"/api/history/{name}/labels", json={"tag_id": tag, "key": key, "value": value})
 
-        assert mark(keys["red"], False).json() == {"tag_id": "red_shape", "marks": {keys["red"]: False}}
+        assert mark(keys["red"], False).json() == {
+            "tag_id": "red_shape", "marks": {keys["red"]: False},
+            "stats": {"right": 0, "wrong": 1, "removed": 0, "ready": False, "current": None, "suggested": None}}
         assert mark(keys["yellow"], True).status_code == 200
         labels = json.loads((tmp_path / "out" / name / "labels.json").read_text(encoding="utf-8"))
         assert labels == {"version": 1, "labels": {"red_shape": {keys["red"]: False, keys["yellow"]: True}}}

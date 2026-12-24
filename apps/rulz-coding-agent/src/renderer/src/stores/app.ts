@@ -14,7 +14,8 @@ interface AppState {
   /** The Coding practice dialog (mounted at the top, so it stays open while a run switches projects). */
   codingOpen: boolean
   init: () => Promise<void>
-  updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  /** False when they could not be saved (the owner was told). */
+  updateSettings: (patch: Partial<AppSettings>) => Promise<boolean>
   setTheme: (theme: AppSettings['theme']) => Promise<void>
   reconnect: () => Promise<ConnectionInfo>
   setSettingsOpen: (open: boolean) => void
@@ -33,6 +34,11 @@ export const useApp = create<AppState>((set, get) => ({
     const [settings, info, connection] = await Promise.all([invoke('settings:get'), invoke('app:info'), invoke('server:status')])
     set({ settings, info, connection })
     applyTheme(settings.theme)
+    // Also sent for a change made on the phone.
+    on('settings:changed', (settings) => {
+      set({ settings })
+      applyTheme(settings.theme)
+    })
     on('server:changed', (connection) => set({ connection }))
     on('model:activity', (activity) => set({ activity }))
     let phones = new Set<string>()
@@ -48,8 +54,10 @@ export const useApp = create<AppState>((set, get) => ({
       const settings = await invoke('settings:update', patch)
       set({ settings })
       if (patch.theme) applyTheme(settings.theme)
+      return true
     } catch (e) {
       toast.error(`Could not save settings: ${errorMessage(e)}`)
+      return false
     }
   },
 

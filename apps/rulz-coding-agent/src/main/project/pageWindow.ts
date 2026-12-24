@@ -8,6 +8,7 @@ import { encodeRaster } from '../agent/imageProcess'
 import { rasterOf } from './nativeImages'
 import {
   fileUrlInside,
+  isNetworkFileUrl,
   PAGE_ACT_SCRIPT,
   PAGE_COLLECT_SCRIPT,
   PAGE_SNAPSHOT_SCRIPT,
@@ -111,9 +112,9 @@ function isLocal(url: string, target: PageTarget): boolean {
 }
 
 /** Every request check_page's filters look at. */
-const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
-/** A coding practice page's filter looks at files too (only files in its folder may load). */
-const PRACTICE_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*', 'file:///*', 'file://*/*'] }
+const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file:///*', 'file://*/*'] }
+/** A coding practice page's filter looks at ftp too (only files in its folder may load). */
+const PRACTICE_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*'] }
 
 /** Requests that exist to send something (fetch/XHR, beacons, CSP reports), whatever their method. */
 const SENDING_TYPES = new Set(['xhr', 'ping', 'cspReport', 'webSocket'])
@@ -242,6 +243,10 @@ export async function checkPageInWindow(
         () => block({ kind, url, ...(kind === 'request' ? { method } : {}), step: stepOf() })
       )
       return
+    }
+    // A file on another computer (a network share) is never asked for, unless the project itself is there.
+    if (!url.startsWith(target.allowedPrefix) && isNetworkFileUrl(url)) {
+      return block(d.resourceType === 'subFrame' ? { kind: 'frame', url, step: stepOf() } : { kind: 'request', url, method: (d.method || 'GET').toUpperCase(), step: stepOf() })
     }
     if (d.resourceType === 'subFrame' && !url.startsWith(target.allowedPrefix)) return block({ kind: 'frame', url, step: stepOf() })
     const method = (d.method || 'GET').toUpperCase()
