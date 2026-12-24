@@ -26,7 +26,8 @@ from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
                      confirm, delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error,
-                     notify_ok, prompt, refresh_repo, run_job, shows_repo, start_early, warning_row)
+                     notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job, shows_repo, start_early,
+                     warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .tensors import show_tensors
@@ -293,22 +294,6 @@ def model_card_pick(kind: str, paths: list) -> Path | None:
     if kind != 'model':
         return None
     return hub.find_model_card(paths)
-
-
-def repo_privacy(summary: dict) -> bool | None:
-    """True / False when the repo is known to be private / public, None when that is not known."""
-    value = summary.get('private')
-    return value if isinstance(value, bool) else None
-
-
-def public_warning(private: bool | None, place: str = 'repo') -> str | None:
-    """The warning shown before a model card upload: none for a private repo, and a warning when it is public or
-    could not be checked (not knowing must not read as private)."""
-    if private is True:
-        return None
-    if private is False:
-        return f'This {place} is public: anyone can see these files.'
-    return f'Could not check whether this {place} is public. If it is, anyone can see these files.'
 
 
 def overwrite_check_warning(check_failed: bool, is_bucket: bool) -> str | None:

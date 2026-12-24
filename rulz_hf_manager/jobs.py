@@ -86,6 +86,7 @@ class Job:
     mentioned: bool = False  # a page has said that it was interrupted
     seen: bool = False  # it ended badly, has no Retry, and the Activity list was opened since
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
+    warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:

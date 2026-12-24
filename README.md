@@ -191,6 +191,18 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   over ssh, inside the transfer process's environment only (never on a command line or on the instance's disk). The
   first transfer installs `huggingface_hub` into `~/.rulz-hf` on the instance (about 30 MB); the instance's own Python
   environments are not touched.
+- **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
+  kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
+  card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
+  except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
+  the rest. A kit is kept in the settings file on your computer, without any token.
+- **Save from the instance**: before you end a rental, tick files and folders on the instance and save them to a model,
+  dataset or bucket of yours. The instance uploads them itself, also when you close the app. The card says **saved**
+  only when every file was compared with its copy on the Hub, and lists what was **NOT saved**: links to folders,
+  unfinished files, keys and logins, files with a Hugging Face token in them, and files that were made in the ticked
+  folders meanwhile. A different file of the same name is replaced only when you tick **Replace**, and a public place
+  asks for an extra tick each time. Your token goes to the instance for this (in memory only): set an **upload token**
+  in Settings that can write to little, and that one goes instead. The app never ends an instance.
 - **Command prompt** on the vast.ai page: run shell commands on the attached instance (`nvidia-smi`, `ls`, `df -h`,
   `pip list`...) and watch their output as it comes, with progress bars shown as one live line. Commands run in bash
   with the instance's `/venv/main` Python on PATH; `cd` carries over to the next command (variables do not). ↑ / ↓
@@ -217,6 +229,20 @@ out, together with a `civitai.txt` dropped with it.
 
 **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
 job with its result, errors in plain language, and an **Open folder** button for downloads.
+
+**Cancel a transfer**: downloads, uploads, folder pushes, copies to another repo or bucket, and syncs to a bucket have a
+**Cancel** button while they run. Each of them runs in a process of its own, so it really stops. Files that were already
+finished stay; half-downloaded ones are removed. When an upload was stopped while the Hub was saving it, the card says
+that part of it may be there. A move, a delete, a copy inside a repo or a sync to this computer can be cancelled only
+while it waits, because stopping half way could leave things in a mess. Quitting the app ends its transfers.
+
+**Retry a transfer**: a download, upload, folder push, copy or sync to a bucket that failed or was cancelled has a
+**Retry** button, also after a restart: what was cut off when the app or the PC stopped shows as **Interrupted**. Nothing
+restarts by itself. Files that arrived are skipped, a half-finished one starts again. Before anything is written to the
+Hub the app looks again and asks: which files would be replaced, whether the place is public now, and what changed on
+your computer meanwhile. A Retry never runs under another Hugging Face account. The list is kept in `transfers.json`
+next to the settings, without any token. No Retry for uploads or zips through the browser, or for anything that deletes
+files.
 
 **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
 finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
@@ -261,8 +287,12 @@ rulz_hf_manager/
   config.py          settings file (token, download folder, preferences)
   hub.py             huggingface_hub wrapper: one file-system interface for repos and buckets
   vast.py            vast.ai: instances, ssh, planning a transfer, following it, command prompt
+  kits.py            setup kits: saved Send dialogs
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
-  jobs.py            background jobs with progress
+  jobs.py            background jobs with progress and Cancel
+  transfers.py       runs a transfer in a process of its own, so that it can be stopped
+  transfer_child.py  that process
+  unfinished.py      the list of unfinished transfers, for Retry after a restart
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

@@ -307,8 +307,28 @@ def forget_identity() -> None:
 try:
     import httpx as _httpx  # type: ignore[import-not-found]
     HTTP_TIMEOUTS: tuple[type[BaseException], ...] = (httpx2.TimeoutException, _httpx.TimeoutException)
+    # The request never got an answer: refused, cut off, a proxy in the way (timeouts are among them).
+    HTTP_TRANSPORT: tuple[type[BaseException], ...] = (httpx2.TransportError, _httpx.TransportError)
 except ImportError:
     HTTP_TIMEOUTS = (httpx2.TimeoutException,)
+    HTTP_TRANSPORT = (httpx2.TransportError,)
+
+
+def is_gone(e: BaseException) -> bool:
+    """Whether this error means that what was asked for is not there, or is not for this token: not found, no access
+    or gated. Anything else (network, a busy or failing Hub, a rejected token) can pass and must not look like a loss.
+    """
+    if isinstance(e, hf_errors.LocalEntryNotFoundError):  # the Hub could not be asked
+        return False
+    status = getattr(getattr(e, 'response', None), 'status_code', None)
+    if status == 401 and (configured_token() or external_token()):
+        # The library calls most 401s "repository not found". With a token the Hub answers 404 for a repo it does not
+        # show, so this one is about the token (expired, revoked). Without a token it is about the repo.
+        return False
+    if isinstance(e, (hf_errors.RepositoryNotFoundError, hf_errors.BucketNotFoundError,
+                      hf_errors.RevisionNotFoundError, hf_errors.EntryNotFoundError)):
+        return True
+    return isinstance(e, hf_errors.HfHubHTTPError) and status in (403, 404)
 
 
 class FriendlyError(Exception):
@@ -727,6 +747,9 @@ def rename_repo(kind: str, from_id: str, to_id: str) -> None:
             api().move_repo(from_id, to_id, repo_type=kind)
     with contextlib.suppress(OSError):
         config.get().rename_ref(kind, from_id, to_id)
+    from . import kits  # not at the top: kits needs vast, and vast imports this module
+    with contextlib.suppress(OSError):
+        kits.rename_ref(kind, from_id, to_id)
 
 
 def set_private(kind: str, repo_id: str, private: bool) -> None:

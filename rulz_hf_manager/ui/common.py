@@ -81,6 +81,22 @@ def name_error(v: str) -> str | None:
     return None
 
 
+def repo_privacy(summary: dict) -> bool | None:
+    """True / False when the repo is known to be private / public, None when that is not known."""
+    value = summary.get('private')
+    return value if isinstance(value, bool) else None
+
+
+def public_warning(private: bool | None, what: str = 'repo') -> str | None:
+    """The warning shown before files go to a repo or bucket (``what``): none for a private one, and a warning when it
+    is public or could not be checked (not knowing must not read as private)."""
+    if private is True:
+        return None
+    if private is False:
+        return f'This {what} is public: anyone can see these files.'
+    return f'Could not check whether this {what} is public. If it is, anyone can see these files.'
+
+
 def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) -> str:
     url = f'/browse/{kind}/{quote(repo_id)}'
     params = {k: v for k, v in (('path', path.strip('/')), ('rev', rev or '')) if v}
@@ -567,7 +583,8 @@ def _job_list(refs: dict | None = None) -> None:
                     ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
             if job.message or job.detail:
                 ref['msg'] = ui.label(' / '.join(x for x in (job.message, job.detail) if x)) \
-                    .classes('text-xs rulz-muted' + ('' if job.status in ('cancelled', 'interrupted') else ' ellipsis'))
+                    .classes('text-xs rulz-muted'
+                             + ('' if job.status in ('cancelled', 'interrupted') else ' ellipsis w-full'))
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
             if job.no_retry and job.status in ('error', 'cancelled', 'interrupted'):
