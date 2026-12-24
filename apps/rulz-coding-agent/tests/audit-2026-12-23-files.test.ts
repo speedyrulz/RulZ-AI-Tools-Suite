@@ -157,13 +157,17 @@ describe.runIf(await gitInstalled())('git restore points', { timeout: 60_000 }, 
       return file
     })
     const snap = await snaps.begin('t', 't').finally(() => (partLocked.file = ''))
-    vi.restoreAllMocks()
     put(root, 'a.txt', 'b')
-    await snaps.restore(snap, 't')
+    // Still locked during the undo: it has nothing to do with that one, which can come back.
+    partLocked.file = join(root, 'app.db')
+    const point = await snaps.restore(snap, 't').finally(() => (partLocked.file = ''))
+    vi.restoreAllMocks()
     expect([text(root, 'a.txt'), text(root, 'app.db')]).toEqual(['a', 'mine'])
+    await snaps.bringBack(point!)
+    expect([text(root, 'a.txt'), text(root, 'app.db')]).toEqual(['b', 'mine'])
   })
 
-  it('an undo that could not save a file another program has open can not be brought back', async () => {
+  it('an undo that can’t save a file it would write over does nothing and names it', async () => {
     const { root, snaps } = project()
     put(root, 'a.txt', 'a')
     put(root, 'app.db', 'old')
@@ -177,9 +181,14 @@ describe.runIf(await gitInstalled())('git restore points', { timeout: 60_000 }, 
       if (args[0] === partLocked.file) file.read = () => Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked, read'), { code: 'EBUSY' }))
       return file
     })
-    expect(await snaps.restore(snap, 't').finally(() => (partLocked.file = ''))).toBeNull()
+    await expect(snaps.restore(snap, 't').finally(() => (partLocked.file = ''))).rejects.toThrow(/^Nothing was undone: .*app\.db\. Another program/)
     vi.restoreAllMocks()
+    expect([text(root, 'a.txt'), text(root, 'app.db')]).toEqual(['b', 'new data'])
+    // Once it can be read, all of it is undone and can come back.
+    const point = await snaps.restore(snap, 't')
     expect([text(root, 'a.txt'), text(root, 'app.db')]).toEqual(['a', 'old'])
+    await snaps.bringBack(point!)
+    expect([text(root, 'a.txt'), text(root, 'app.db')]).toEqual(['b', 'new data'])
   })
 
   describe.runIf(modesCount)('files-2: files that can’t be read', () => {
