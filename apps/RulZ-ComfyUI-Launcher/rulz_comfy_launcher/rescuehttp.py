@@ -141,12 +141,12 @@ class RescueRunner(QObject):
         self._reply = reply
         if self._url.startswith("https:"):
             reply.sslErrors.connect(lambda _errors: reply.ignoreSslErrors())
-        reply.downloadProgress.connect(lambda got, total: self._on_progress(reply, max(got, total)))
+        reply.downloadProgress.connect(self._on_progress)   # not a lambda that holds the reply: see comfyapi.py
         reply.finished.connect(lambda: self._on_reply(reply))
         self._timer.start(int(request.seconds * 1000))
 
-    def _on_progress(self, reply: QNetworkReply, size: int) -> None:
-        if reply is self._reply and size > self._request.max_bytes:
+    def _on_progress(self, got: int, total: int) -> None:
+        if self.sender() is self._reply and max(got, total) > self._request.max_bytes:
             self._done(Answer(error=TOO_BIG))
 
     def _on_reply(self, reply: QNetworkReply) -> None:

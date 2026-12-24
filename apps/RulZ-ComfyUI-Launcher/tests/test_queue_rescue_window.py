@@ -1288,6 +1288,15 @@ def test_jobs_of_a_deleted_configuration(make, monkeypatch):
     left_over(rounds, a, (rescue.OFF, rescue.OFF), profile_id="gone", name="Old")
     line = rounds.w.rescue.orphan
     assert rounds.header() == "" and line.label.text() == "2 saved jobs of 'Old' (deleted configuration)"
+    line.show_text("2 saved jobs of 'Flux <s>old</s>' (deleted configuration)")
+    assert "&lt;s&gt;old&lt;/s&gt;" in line.label.toolTip()
+    # A config file that could not be read: nothing is known to be deleted, so nothing can be discarded.
+    before, rounds.w.store._not_loaded = rounds.w.store._not_loaded, "unreadable"
+    rounds.w.rescue.show()
+    assert line.isHidden() and rounds.w.rescue._orphan_books() == [] and len(rounds.rescue.store.open_books()) == 1
+    rounds.w.store._not_loaded = before
+    rounds.w.rescue.show()
+    assert not line.isHidden()
     clicks = Clicks(monkeypatch, None, "Queue 2 jobs")
     line.again.click()
     assert a.phase == "" and "saved for 'Old'" in clicks.seen[0][1]

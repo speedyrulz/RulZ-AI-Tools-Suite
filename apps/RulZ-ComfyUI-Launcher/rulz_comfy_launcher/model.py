@@ -423,6 +423,11 @@ class ConfigStore:
                                "set aside.")
         self.profiles.append(Profile())
 
+    @property
+    def unreadable(self) -> bool:
+        """The config file is there but could not be read, so its configurations are not known."""
+        return self._not_loaded == "unreadable"
+
     def _refuse_to_replace(self) -> None:
         """Raise OSError when the config file is there but its content was never loaded."""
         try:

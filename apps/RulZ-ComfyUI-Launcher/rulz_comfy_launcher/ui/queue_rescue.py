@@ -36,7 +36,7 @@ from ..startreport import AGAIN, FIRST, StartWatch
 from . import theme
 from .report_ui import ReportDialog
 from .stop_dialogs import RESCUE_TEXT, name_list
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, plain
 
 TAKE, STOP, START, BACK, SEND = "take", "stop", "start", "back", "send"
 
@@ -176,7 +176,7 @@ class SavedLine(QWidget):
 
     def show_text(self, text: str) -> None:
         self.label.setText(text)
-        self.label.setToolTip(text)
+        self.label.setToolTip(plain(text))
         self.setVisible(bool(text))
 
     def retheme(self) -> None:
@@ -567,7 +567,10 @@ class QueueRescue(QObject):
         return self._free(self.store.open_books(current.id)) if current is not None else []
 
     def _orphan_books(self) -> list[Book]:
-        """Of the deleted configuration whose jobs are the oldest."""
+        """Of the deleted configuration whose jobs are the oldest. None while the config file could not be read:
+        its configurations are not deleted, they are only not known."""
+        if self._window.store.unreadable:
+            return []
         gone = [b for b in self._free(self.store.open_books()) if self._window.store.find(b.profile_id) is None]
         return [b for b in gone if b.profile_id == gone[0].profile_id]
 
