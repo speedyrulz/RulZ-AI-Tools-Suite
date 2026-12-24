@@ -131,6 +131,33 @@ measurement only): ACE-Step's transcriber missed 26.3% of the words (word error 
 also writes the section tags and the language itself; Whisper is about four times faster (5 s against 19 s a song on
 an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your own with reference lyrics.
 
+### Bulk edit and trigger word
+
+The **Bulk edit** card under the songs on the Dataset page changes many captions at once: **Find and replace**, **Add to
+the start**, **Add to the end** or **Remove a phrase**, on all songs or on those the filter shows. **Preview** lists every
+change with the old and the new caption and writes nothing; **Apply** writes them, and **Undo last bulk change** takes the
+last one back.
+
+- The search text is taken literally. Added text is joined with a comma. Remove a phrase takes out whole words only, with
+  the comma that is left over. Lyrics are never changed.
+- **A trigger word** is set for the whole dataset. It is written as `custom_tag` into each song's JSON file (the other
+  keys stay) and **replaces a tag a song already has**; the preview shows which. All four model families put it in front of
+  the caption, and the songs take it along to vast.ai. An empty field takes it out again, and leaves a song's own other tag. While a
+  song that was left out still has the word, the dataset keeps it set, so you can take it out of that song later.
+- Songs added later do not have the word yet: the card counts them and offers to add it.
+- **Undo** puts the files back byte for byte, and the dataset's own trigger setting with them. A song changed since then
+  is left alone and named. For a trigger word only the tag counts: when something else in the JSON file changed since, such
+  as the BPM, the old tag is put back and the rest stays. Only the last bulk change can be undone, also after a restart or a
+  crash halfway.
+- Left out and named: songs with unsaved edits on the page, and files that changed between the preview and Apply. Two audio
+  files that share one caption file count as one song. While a job runs, Apply and Undo are refused.
+- Only the songs whose text changed are encoded again by the next run; a trigger word changes all of them.
+- The neutral probe stays without the trigger word, so it shows whether the style leaks into other prompts. The samples
+  made from your songs' captions have it; in prompts you type yourself, type it too.
+
+The old texts are kept in `.rulz_prep/.bulk_undo.json` in the dataset folder. Regular expressions and rewriting by a model
+are not included.
+
 ### Health check
 
 The **Health check** card on the Dataset page (or `python -m rulzmusic.prep.health <folder>`) looks for songs that
@@ -146,7 +173,7 @@ would train badly, on the CPU, without changing anything:
 key, time signature and length) and 512 of the lyrics; Stable Audio 3 reads 256 of the caption. The rest is cut off.
 The check follows the family and settings on the Train page (with **Section crops** and lyric timings, the lines of each
 crop are what counts). It counts with the model's tokenizer when that is already in the Hugging Face cache (it never
-downloads it), and otherwise estimates from the number of characters and says so. The trainer also logs a warning when
+downloads it), and otherwise estimates from the number of characters and says so. The trigger word counts too. The trainer also logs a warning when
 it encodes a text that is cut. YuE2 and HeartMuLa are not checked. From the command line: `--family stableaudio3`
 (the default is `acestep15`, without section crops).
 
@@ -722,6 +749,8 @@ behaviour.
 
 ## What has been checked
 
+- 0.28.0 adds [bulk caption editing and the trigger word](#bulk-edit-and-trigger-word), checked with tests on the CPU and
+  tried on four test songs in a browser on Linux. It has not been tried on Windows, on a real dataset or with a real training yet.
 - 0.27.0 adds [Reuse settings](#reuse-settings), checked with tests on the CPU only, not yet on a GPU or on Windows.
 - 0.26.0 adds the [run queue](#run-queue), checked with tests and stand-in jobs on the CPU only. Keeping Windows awake was
   checked against a stand-in for the Windows call, not on Windows.
