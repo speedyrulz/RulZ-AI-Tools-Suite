@@ -103,6 +103,10 @@ def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) 
     return f'{url}?{urlencode(params)}' if params else url
 
 
+def storage_url(kind: str, repo_id: str) -> str:
+    return f'/storage/{kind}/{quote(repo_id)}'
+
+
 # --------------------------------------------------------------------------------------------------
 # Notifications & client-safe callbacks
 # --------------------------------------------------------------------------------------------------

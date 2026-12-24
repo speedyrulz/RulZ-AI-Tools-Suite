@@ -21,13 +21,13 @@ from urllib.parse import unquote
 from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import alerts, config, hub, safetensors_info, search, space, transfers, unfinished, vast
+from .. import alerts, config, hub, safetensors_info, search, space, storage, transfers, unfinished, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
                      confirm, delete_when_hidden, discard_dialog, esc_was_used, fmt_ago, fmt_date, frame, in_client,
                      name_error, notify_error, notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job,
-                     shows_repo, start_early, warning_row)
+                     shows_repo, start_early, storage_url, warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .search_view import SearchView, amount, content, count_box, is_count
@@ -553,6 +553,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         if not is_bucket:
                             ui.menu_item('Create branch...', on_click=lambda: new_branch())
                             ui.menu_item('Duplicate...', on_click=lambda: duplicate_dialog(kind, repo_id))
+                            storage_item = ui.menu_item('Storage report',
+                                                        on_click=lambda: ui.navigate.to(storage_url(kind, repo_id)))
+                            storage_item.set_visibility(False)  # until it is known whose repo this is
                         ui.separator()
                         ui.menu_item('Delete...', on_click=lambda: delete_dialog(
                             kind, repo_id, on_done=lambda: ui.navigate.to('/'))).classes('text-negative')
@@ -1034,6 +1037,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     table.on('row_action', row_action)
 
     # ======================================================================== summary / branches / history
+    async def offer_storage() -> None:
+        try:
+            ident = await run.io_bound(hub.whoami)  # (the frame asks for it too: one request)
+        except Exception:  # noqa: BLE001
+            return
+        if ident and not storage_item.is_deleted:
+            storage_item.set_visibility(not storage.why_not(unquote(namespace), ident.namespaces))
+
     async def load_summary() -> None:
         # Several calls can overlap (the first load, then one after each change): only the newest one is shown.
         state['summary_ticket'] = ticket = state.get('summary_ticket', 0) + 1
@@ -2105,6 +2116,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     ui.timer(0.01, load_summary, once=True)
     if not is_bucket:
         ui.timer(0.01, load_branches, once=True)
+        ui.timer(0.01, offer_storage, once=True)
 
 
 def decode_text(data: bytes) -> tuple[str, str, str]:
