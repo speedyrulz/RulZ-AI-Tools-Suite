@@ -152,6 +152,20 @@ export interface GridLane {
   error: string | null
 }
 
+/**
+ * A file a sweep on the app's own server read, as it was when the sweep started. Nothing reads these yet: they are kept so
+ * that later features can refuse to mix images made from files that have changed since (same name, other content).
+ */
+export interface GridFileRecord {
+  kind: 'model' | 'lora' | 'input'
+  /** As the sweep names it: below the models kind folder, the loras folder, or the workflow's input file. */
+  name: string
+  size: number
+  mtimeMs: number
+  /** model and lora: SHA-256 of the safetensors header (not of the weights). input: SHA-256 of the content. */
+  hash: string
+}
+
 export interface GridJob {
   id: string
   request: GridRequest
@@ -173,6 +187,14 @@ export interface GridJob {
   referencesError?: string | null
   /** Cells the user starred on the Results page (absent in grids from 0.5.0 = none). Saved in grid.json. */
   favourites?: GridCellRef[]
+  /** The models, LoRAs and input files of a sweep on the own server (absent in older grids and on other servers). A file
+   *  that could not be read has no record. */
+  files?: GridFileRecord[]
+  /** What the app found before the start that did not stop the sweep, in plain sentences (about its LoRAs). */
+  notes?: string[]
+  /** LoRA weights ComfyUI said it did not load while the sweep ran (own server only). Absent: no such line was seen, which
+   *  does not mean that every weight was applied (ComfyUI keeps a loaded LoRA). */
+  loraNotLoaded?: { count: number; sample: string[] }
 }
 
 export interface GridCellRef {

@@ -6,8 +6,8 @@ The phone reaches the computer over [Tailscale](https://tailscale.com), so it wo
 
 ## What you need
 
-- An Android phone with Android 7.0 or later.
-- RulZ LLM Suite **0.26.0** or later on the computer, running (its window may be in the tray). Adventures need **0.28.0** or later; with an older version the Adventures screen says the computer needs an update.
+- An Android phone with Android 7.0 or later and an up-to-date **Android System WebView** (version 111 or later; the Play Store updates it).
+- RulZ LLM Suite **0.26.0** or later on the computer, running (its window may be in the tray). Adventures need **0.28.0** or later; with an older version the Adventures screen says the computer needs an update. **Guided** needs **0.52.0** or later, and **0.61.0** or later for all of it.
 - Tailscale on the computer and on the phone, signed in to the same account.
 
 ## Install the app
@@ -30,32 +30,82 @@ The computer listens only on its Tailscale address, and every phone must show th
 
 ## What you can do
 
+With a model marked **Rental** or **OpenRouter**, your text is sent to that rented computer or to OpenRouter.
+
+| Area | What you can do |
+| --- | --- |
+| **Projects and writing** | Open or start a project and write in its scenes, with undo, earlier versions and a focus mode. |
+| **AI help** | Continue, draft, rewrite or summarize; you see a result before you accept it. |
+| **Story bible and checks** | Keep the bible and tracked state, check scenes or a whole chapter, and interview characters. |
+| **Adventures** | Play [Adventure mode](LLM-Suite-Adventure-Mode) stories on your computer's model. |
+| **Notes, search and goals** | Quick notes from any app, search and replace over the project, and a daily word goal. |
+| **Offline** | Read and write with the computer off. See [Working offline](#working-offline). |
+| **Models and settings** | See which model writes and where it runs, and set notifications and the look of the app. |
+
+<details><summary>Projects and writing: the details</summary>
+
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one. The phone can only open projects in that folder.
 - **Write**: pick a scene and write. Your text is saved on the computer about a second after you stop typing, with the same safety rules as the desktop: a save on top of a file that changed on the computer is a conflict, and you choose which text to keep (the replaced text is kept in the file's history). Text that couldn't be saved yet stays on the phone and is offered back later.
 - **Undo, redo and earlier versions** (0.16.0): Undo and Redo in the scene and Bible editors (100 steps; an accepted AI result or a restore is one step). **Earlier versions** lists the versions the computer kept of a scene; read one, compare it with your text, and restore it after a confirm. The text it replaces is kept in the history too, and Undo brings it back.
+- **Focus mode** (0.16.0): the button on the Write tab hides everything but the text; the back button leaves it.
+- **Read aloud** (0.17.0): the speaker button on the Write tab reads the scene, or the selected text, with the phone's text-to-speech voice. The speed and **Stop** are in the bar shown while it reads. The phone needs a voice installed (Android settings, Text-to-speech).
 - **Chapters and scenes**: status, rename, reorder, add, delete (to the project's trash on the computer) and restore, scene beats.
+
+</details>
+
+<details><summary>AI help: the details</summary>
+
 - **AI actions**: Continue, Draft scene, Dialogue, Expand, Condense and the Rewrite variants, with a note and 1 to 4 alternatives. They run on the computer, so a result is kept while the phone sleeps. You see the change before you accept it, and a result written for text that has changed since is refused.
 - **Summaries and outline proposals**: scene and chapter summaries, proposed chapters and scenes, accepted into the outline.
+- **Guided** (0.5.0, LLM Suite 0.52.0): the guided story setup from the desktop's [Writing page](LLM-Suite-Writing-Mode#guided-stories): the checklist, the forms for each part of the story bible, and **Suggest** from the model. Leaving a project with an unsaved form asks first. Since 0.6.0 (LLM Suite 0.53.0) also the [chapter guide](LLM-Suite-Writing-Mode#chapter-guide): story size, chapter and scene proposals to accept one by one, **Plan all remaining**, **Ready to write** and **Story check**. Since 0.7.0 (LLM Suite 0.54.0) also [scene-by-scene writing](LLM-Suite-Writing-Mode#writing-scenes): questions, the scene plan, the scene streaming in, review, **Approve**, versions, and **Saved for continuity** with **Undo** and **Edit**. Since 0.8.0 (LLM Suite 0.55.0) also [Check, Reopen, Update continuity and the writing settings](LLM-Suite-Writing-Mode#reopening-checks-and-settings), and [finishing the book](LLM-Suite-Writing-Mode#finishing-the-book): share it as Markdown or text, or save all four formats on the computer in the project's `Exports` folder.
+
+</details>
+
+<details><summary>Story bible and checks: the details</summary>
+
 - **Story bible**: list, edit, create and delete entries.
-- **Tracked state**: the facts before, in and after a scene; **Update state** proposals you tick and apply; add, end and remove facts.
-- **Consistency check**: findings for a scene; tap one to select the quote; dismiss or bring back.
+- **Tracked state**: the facts recorded in a scene, ended in it, and true after it; **Update state** proposals you tick and apply; add, end and remove facts.
+- **Consistency check**: findings for a scene. **Show in the text** selects the quote; **Dismiss** hides a finding and **Bring back** shows it again.
+- **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for every scene in order and keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on by itself after a restart or a lost connection, once the project is open again. It pauses when the computer is busy (**Resume** goes on), and gives one summary at the end.
 - **Interview**: talk with a character, and add answers to their voice notes.
-- **Adventures** (0.2.0): the list next to Projects. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer.
+
+</details>
+
+<details><summary>Adventures: the details</summary>
+
+- **Adventures** (0.2.0): the **Adventures** button on the Projects page. Start a new adventure (your own idea or from a Writing project), tap a choice or type what you do, go back to any passage and take another path, **Try again**, **New choices**, **Edit** (text, choices, inventory, stats, facts), change the adventure's settings, and share or copy the story as Markdown. Passages are written on the computer, so one is kept while the phone sleeps. The phone keeps its own place in the story. Deleting an adventure or a branch is done on the computer.
+
+</details>
+
+<details><summary>Notes, search and goals: the details</summary>
+
+- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**. A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0). Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at the end with the date and time. When the computer can't be reached the note waits on the phone, and the Projects page lists the waiting notes. A note is added exactly once. A note the computer refuses (for example because its entry was deleted) stays in the list with the reason, where you can send it to another entry or copy it. A note you haven't added yet, typed or shared, is there again when Android closed the app in the meantime (0.20.6); leaving the note screen gives it up. If the entry is open on the phone with unsaved typing, that typing is saved first.
+- **Search and replace** (0.18.0): the search button at the top of a project searches every scene, including what you are typing now, with match case and whole word. **Replace all** first lists every change per scene; untick the scenes you want left alone. Nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work in the desktop app or unsent text on the phone are skipped, with the reason. The computer keeps the old text in each scene's history, and **Undo** puts back every scene that hasn't changed since. If the app closes in the middle of a replace, it doesn't carry on by itself; Undo is offered.
+- **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows today's words and how many days in a row you met it. Words count once the computer has saved them; an accepted AI result or a restored version doesn't count. Counted on the phone only.
+
+</details>
+
+<details><summary>Offline: the details</summary>
+
+- **Working offline** (0.19.0): read and write your projects while the computer is off. See [Working offline](#working-offline).
+
+</details>
+
+<details><summary>Models and settings: the details</summary>
+
 - **The model's settings** (0.3.0, LLM Suite 0.35.0): the line under the title. **Reload** loads the model again with its [Writing or Adventure settings](LLM-Suite-Loading-Models#settings-per-mode); **Keep as is** hides the offer. They are changed on the computer. A model on a [rented computer](LLM-Suite-vast-ai) is marked **Rental**: your text is sent there, and it is loaded on the computer only.
 - **OpenRouter models** (0.4.0, LLM Suite 0.36.0): models ticked **Allow other apps** on the computer are marked **OpenRouter** with **Free** or **Paid**. Your text goes to [OpenRouter](LLM-Suite-OpenRouter) when you choose one.
-- **Guided** (0.5.0, LLM Suite 0.52.0): the guided story setup from the desktop's [Writing page](LLM-Suite-Writing-Mode#guided-stories): the checklist, the forms for each part of the story bible, and **Suggest** from the model. Leaving a project with an unsaved form asks first. Since 0.6.0 (LLM Suite 0.53.0) also the [chapter guide](LLM-Suite-Writing-Mode#chapter-guide): story size, chapter and scene proposals to accept one by one, **Plan all remaining**, **Ready to write** and **Story check**. Since 0.7.0 (LLM Suite 0.54.0) also [scene-by-scene writing](LLM-Suite-Writing-Mode#writing-scenes): questions, the scene plan, the scene streaming in, review, **Approve**, versions, and **Saved for continuity** with **Undo** and **Edit**. Since 0.8.0 (LLM Suite 0.55.0) also [Check, Reopen, Update continuity and the writing settings](LLM-Suite-Writing-Mode#reopening-checks-and-settings), and [finishing the book](LLM-Suite-Writing-Mode#finishing-the-book): share it as Markdown or text, or save all four formats on the computer in the project's `Exports` folder.
-- **Focus mode** (0.16.0): the button on the Write tab hides everything but the text; the back button leaves it.
-- **Search and replace** (0.18.0): the search button at the top of a project searches every scene, including what you are typing now, with match case and whole word. **Replace all** first lists every change per scene; untick the scenes you want left alone. Nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work in the desktop app or unsent text on the phone are skipped, with the reason. The computer keeps the old text in each scene's history, and **Undo** puts back every scene that hasn't changed since. If the app closes in the middle of a replace, it doesn't carry on by itself; Undo is offered.
-- **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for every scene in order and keeps the findings on the phone. Scenes already checked with the same text are skipped. It continues after a restart or a lost connection, pauses while the computer is busy or can't be reached (Resume), and gives one summary at the end.
-- **Read aloud** (0.17.0): the speaker button on the Write tab reads the scene with the phone's text-to-speech voice, at the speed set in Settings. The phone needs a voice installed (Android settings, Text-to-speech).
-- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**. A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0). Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at the end with the date and time. When the computer can't be reached the note waits on the phone, and the Projects page lists the waiting notes. A note is added exactly once. A note the computer refuses (for example because its entry was deleted) stays in the list with the reason, where you can send it to another entry or copy it. If the entry is open on the phone with unsaved typing, that typing is saved first.
-- **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows today's words and how many days in a row you met it. Words count once the computer has saved them; an accepted AI result or a restored version doesn't count. Counted on the phone only.
-- **Working offline** (0.19.0): read and write your projects while the computer is off. See [Working offline](#working-offline).
-- **Settings**: theme, text size and line spacing (0.16.0), writing goal and reading speed (0.17.0), computers, device name, notifications, and the project's model.
+- **Settings**: theme, text size and line spacing (0.16.0), writing goal (0.17.0), computers, device name, notifications, and the project's model.
+
+</details>
 
 ## Working offline
 
 Since 0.19.0 the phone keeps a copy of every project you open while the computer is connected. With the computer off, tap **Work offline** and open a project: you can read every scene and story bible entry and write in them.
+
+- **Settings → Offline** turns the copies on or off, shows their size, and deletes them. Deleting the copies never deletes unsent text. **Forget this computer** and uninstalling the app do, waiting quick notes included, so let waiting texts be sent first.
+
+<details><summary>Sending, conflicts and limits</summary>
 
 - **What waits on the phone.** Text the computer doesn't have yet is marked **On this phone**. The Projects page shows how many texts wait; **See them** lists each one, to open, try again, copy or throw away.
 - **Sending.** When the computer answers, waiting texts are sent by themselves, also for a project you have closed. The text they replace is kept in the scene's history on the computer.
@@ -63,22 +113,31 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 - **Removed on the computer.** Your text stays on the phone. Restoring the scene from the trash sends it; for a story bible entry, **Make it again** creates the entry with your text.
 - **Deleting with unsent text.** The text is sent first, so the computer's trash holds it. If it can't be sent it stays in the waiting list.
 - **What needs the computer.** New projects, scenes, chapters and entries, deleting, changing the outline, the AI actions, Guided, State, Check, Interview, Adventures, search and earlier versions.
-- **Settings → Offline** turns the copies on or off, shows their size, and deletes them. Deleting the copies never deletes unsent text. **Forget this computer** and uninstalling the app do, so let waiting texts be sent first.
 - One scene or entry can be up to 4 MB.
+
+</details>
 
 ## Good to know
 
 - The phone can't start an AI job while the computer is generating (chat, a Writing action, an adventure passage or a benchmark). One model job runs at a time.
-- An AI job started on the phone shows only on the phone, and is not recorded as training data.
+- **Write with AI**, summary, outline proposal, **Check**, **Update state** and **Interview** jobs started on the phone show only on the phone. Guided planning and scene jobs and Adventure passages show on both; suggestions in the Guided forms and lists (**Suggest**, fill, options, interview) show only where you asked for them. No job started on the phone is recorded as training data.
 - Edits made on the phone show up in the desktop's Writing page, and the other way round. If both change the same file, the second save is a conflict, never an overwrite.
-- History, export, recording and the Writing benchmark stay on the computer.
+- Only on the computer: the Writing benchmark, recording and exporting training data, exporting an ordinary (not guided) project, deleting projects, adventures and adventure branches, emptying the trash, and the history of files other than scenes.
 
 ## Status
 
 | Version | Highlights |
 | --- | --- |
+| **0.20.6** (2026-12-23) | **Fixes from an audit.** Quick notes: a note you haven't added yet is there again after Android closed the app, and **Forget this computer** counts waiting notes. Guided: saving the Writing style no longer puts an old point of view back, **Let the AI suggest one** gets an ending from the AI, and suggestions you closed can be opened again with **Show the suggestions**. The writing streak counts past 60 days. The outline gives back what you typed when the computer can't be reached. Adventures: the map stays on the screen in long stories, and a failed job is told also after you left. Pairing: an address that can't work is refused, and a link can't bring a second, hidden address. When the phone's Android System WebView is too old for the app, it says so instead of staying black. Keeping a quick note was tried on an Android 11 emulator; nothing yet on a phone. |
 | **0.20.5** (2026-12-23) | **Less memory, from an audit.** Undo in a long scene, comparing two versions, a search with many matches and the **Replace all** preview, a long scene while the AI writes it, a large shared file that waits to be sent, and the start of an offline copy each take a good part less of the phone's memory. Nothing looks or works differently. |
 | **0.20.4** (2026-12-23) | **The app is no longer a debuggable build**, so Android can compile it ahead of time, which can make it start faster. It installs over the version you have. |
+
+0.3.0 was also run in a browser window against LLM Suite with a stand-in model. None has been tried with a real phone, computer and model together.
+
+<details><summary>Earlier versions</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.20.3** (2026-12-23) | **Faster on the phone, from a speed audit.** The **State** and **Check** pages and a guided scene being drafted stay smooth while the AI writes, also with many facts, findings or a long scene. The first search of a project and the **Replace all** preview wait less for the computer, and a preview with thousands of matches is worked out several times faster. The app no longer copies what it stores on the phone, unsent text included, to Android's system log. |
 | **0.20.2** (2026-12-23) | **Less repeated work, from an audit.** A saved scene is no longer downloaded again after every save, and a first copy of a project that was cut off goes on where it was instead of starting over. Typing no longer slows down after **Compare** in Earlier versions, in the review step of a guided scene with findings, or in the fields over a long outline or a long list of search results. A search with very many matches is faster. After **Undo** of a replace, the texts kept for it are removed from the phone. The undo steps of a very long text are limited in size. Not yet tried on a phone. |
 | **0.20.1** (2026-12-22) | **Shared code brought up to date with LLM Suite 0.95.2.** Nothing changes in the app itself. |
@@ -104,4 +163,4 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 | **0.2.0** (2026-11-22) | **Adventures**: play LLM Suite 0.28.0's [Adventure mode](LLM-Suite-Adventure-Mode) from the phone (everything but deleting). Installs over 0.1.0. |
 | **0.1.0** (2026-11-22) | The first version: projects, scenes, story bible, AI actions, summaries, checks, tracked state and interviews. |
 
-0.3.0 was also run in a browser window against LLM Suite with a stand-in model. None has been tried with a real phone, computer and model together.
+</details>

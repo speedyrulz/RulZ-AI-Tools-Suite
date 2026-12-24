@@ -6,7 +6,9 @@ import { answerText, OVERCOOK_NOTE, referencesText, scoreRows, zeroPointText } f
 import { testProgress } from '../../lib/test-spec'
 import { useLikeness } from '../../stores/likeness'
 import { useTests } from '../../stores/tests'
+import { columnPictures, columnsUsable } from '../../lib/testColumn'
 import { Badge, Button, Dialog, ProgressBar, Select } from '../ui'
+import { useColumnDialog } from './UseColumn'
 
 /** Who a score button goes to: nobody yet (open the people window), the only person, or a choice. */
 export function scoreTarget(people: Person[]): 'none' | 'one' | 'pick' {
@@ -100,6 +102,7 @@ function PhaseBadge({ phase }: { phase: LikenessRecord['phase'] }) {
 function ScoreTable({ status, record }: { status: TestStatus; record: LikenessRecord }) {
   const r = record.result!
   const run = status.run
+  const use = useColumnDialog((s) => s.open)
   return (
     <div className="overflow-x-auto rounded-md border border-border">
       <table className="w-full min-w-max border-collapse text-xs tabular-nums">
@@ -129,6 +132,26 @@ function ScoreTable({ status, record }: { status: TestStatus; record: LikenessRe
               ))}
             </tr>
           ))}
+          {columnsUsable(status) && (
+            <tr className="border-t border-border">
+              <th scope="row" className="px-2 py-1 text-left font-medium text-muted">
+                <span className="sr-only">Use the column</span>
+              </th>
+              {r.columns.map((_c, i) => (
+                <td key={i} className="px-2 py-1 text-right">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Use column ${run.cols[i] ?? i + 1}`}
+                    disabled={columnPictures(status, i, null).length === 0}
+                    onClick={() => use(run.id, i)}
+                  >
+                    Use
+                  </Button>
+                </td>
+              ))}
+            </tr>
+          )}
         </tbody>
       </table>
     </div>

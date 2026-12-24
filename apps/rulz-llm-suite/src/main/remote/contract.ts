@@ -53,7 +53,7 @@ export interface RentalOps {
   transferModel(rentalId: number, def: RemoteModelDef, onProgress: (p: TransferProgress) => void, signal: AbortSignal): Promise<void>
   removeModelFiles(rentalId: number, modelId: string): Promise<void>
   /** Bytes a setup of this model still has to fetch; null = unknown (a Hugging Face size that was not reported). */
-  missingBytes(rentalId: number, def: RemoteModelDef): Promise<number | null>
+  missingBytes(rentalId: number, def: RemoteModelDef, signal?: AbortSignal): Promise<number | null>
   /** Refreshes keepalive once, now; does nothing while the held connection of setInUse is doing that. */
   touch(rentalId: number): Promise<void>
   /** While true, keepalive is refreshed every 60 s over one held connection, re-made when it drops. */

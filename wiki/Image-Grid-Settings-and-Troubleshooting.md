@@ -2,14 +2,16 @@
 
 ## What's saved
 
-**The grid itself isn't saved** (pictures, labels, columns and other options): each time you open the app you start a new
-grid.
+**The grid itself isn't saved** (pictures, the text you typed under them, and row and column labels): each time you open
+the app you start a new grid, with your saved options.
 
-The app saves only these, in `%APPDATA%\RulZ Image Grid\settings.ini`:
+The app saves these, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 
-- your **Dark or Light** choice;
-- which look you use (old or new);
-- the new look's page size.
+- your **Dark or Light** choice, which look you use (old or new) and the new look's page size;
+- columns, background, text color, **Lines of text** and **Enlarge smaller images to fill tiles**;
+- **Show file name under each image**, **Show column labels** and **Show row labels**;
+- padding, file name size and label size, but only if you set one of them by hand. **Auto-size text & padding** forgets
+  them.
 
 To keep the settings file somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
 variable to a folder before starting the app; it then uses `RULZ_IMAGEGRID_DATA\RulZ Image Grid`.
@@ -20,7 +22,8 @@ Since 1.5.0, **Try the new UI** at the right end of the status bar switches to t
 pictures, their order, the labels, every layout option, the selection and the zoom stay as they are, and the app
 remembers which look you used last. In the new look:
 
-- The buttons are in the header: **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image**. In a
+- The buttons are in the header: **Add images**, **Sort A–Z**, **Remove**, **Clear all**, **Grid** (undo and
+  redo) and **Export image**. In a
   narrow window they show only their icons; hold the mouse over one to see its name.
 - The layout options are in the **Layout** panel on the right, most with a line saying what they do.
 - Zoom, **Fit** and **100%** are in the bar under the grid.
@@ -37,9 +40,12 @@ The keys below work the same in both looks.
 | Ctrl+O | Add images |
 | Ctrl+E | Export |
 | Delete | Remove the selected picture from the grid (not while you're typing in a box) |
+| Ctrl+Z | Undo (in a box you're typing in, it undoes the typing) |
+| Ctrl+Y or Ctrl+Shift+Z | Redo (not while you're typing in a box) |
 | Esc | Cancel a drag |
 | Ctrl + mouse wheel | Zoom |
 | Double-click a header | Edit that row or column label |
+| Double-click the text under a picture | Change that text |
 | Enter / Esc in the Export window | Save… / Cancel (Stop while saving) |
 | ← / → in the *Choose your look* window | Pick Dark / Light |
 

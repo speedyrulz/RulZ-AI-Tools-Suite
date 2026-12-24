@@ -13,7 +13,19 @@ if ! command -v "$PYTHON" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [ ! -x "$VENV/bin/python" ]; then
+# NiceGUI 4 needs Python 3.11 or newer.
+new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; }
+
+# An environment that can still be used: its Python runs and is new enough, and it has the libraries or a pip that works.
+USABLE="import sys, importlib.util as u, subprocess as s; sys.exit(sys.version_info < (3, 11) or not (u.find_spec('nicegui') or s.run([sys.executable, '-m', 'pip', '--version'], capture_output=True).returncode == 0))"
+
+make_venv() {
+    if ! new_enough "$PYTHON"; then
+        echo "RulZ Model Library needs Python 3.11 or newer; $PYTHON is $("$PYTHON" -V 2>&1)."
+        echo "Install a newer one (for example python3.12 and python3.12-venv) and start with:  PYTHON=python3.12 ./start-linux.sh"
+        exit 1
+    fi
+    rm -rf "$VENV"
     echo "Creating virtual environment in $VENV ..."
     if ! "$PYTHON" -m venv "$VENV"; then
         echo
@@ -22,10 +34,16 @@ if [ ! -x "$VENV/bin/python" ]; then
         rm -rf "$VENV"
         exit 1
     fi
-fi
+}
+
+[ -x "$VENV/bin/python" ] || make_venv
 
 # depcheck.py: the libraries are looked up, not imported (that takes most of a second, and the app does it again)
 if ! "$VENV/bin/python" -m rulz_model_library.depcheck >/dev/null 2>&1; then
+    if ! "$VENV/bin/python" -c "$USABLE" >/dev/null 2>&1; then
+        echo "The environment in $VENV is not complete, or its Python is gone or too old: making a new one."
+        make_venv
+    fi
     echo "Installing dependencies ..."
     "$VENV/bin/python" -m pip install --upgrade pip >/dev/null || true
     if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
