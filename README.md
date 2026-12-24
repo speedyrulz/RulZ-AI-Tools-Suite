@@ -555,11 +555,34 @@ was lost is told at once as failed, also when the Fleet then carries it on; the 
 type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
 and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
 nothing*, as it does when you cancel. Nothing happens, and you are told why, if a run, a LoRA test, a vast.ai run or
-send, or rendering on this PC is still going when the countdown ends. It is not offered on a vast.ai instance, which
-has its own stop switch.
+send, or rendering on this PC is still going when the countdown ends. A download from vast.ai is different: the
+countdown waits for it, the action stays chosen, and a full countdown starts when the download has finished. It is not
+offered on a vast.ai instance, which has its own stop switch.
 
-Both are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command runs
-on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
+*Keep this PC awake while it works* (Windows only; on by default; the *Queue* section, and *Settings* > *This PC* in
+the new UI) stops Windows from going to sleep by itself while this PC has work: a training run, waiting runs in a queue
+that is not paused, a LoRA test or scoring, a vast.ai run (active, or waiting in a Fleet queue that is not paused),
+a send or a download, and the after-queue countdown. *Render on this PC* counts for as long as it is switched on, also
+between its rounds, so turn it off when you are done with it. The screen can still turn off,
+and the sleep button and the lid work as before. When the work ends, and just before the after-queue action, the PC may sleep again. A training run also
+keeps the PC awake by itself, so a run that goes on after the WebUI is closed is covered; switching the setting off
+does not change a run that is already going. Fleet work done only from the command line, without the WebUI, is not
+covered. A vast.ai run or send that stays listed as going keeps the PC awake until it ends or you switch this off. Not
+yet tried on a real Windows PC.
+
+*A warning when a GPU is already in use* (on by default, from 2.5 GB; the *Queue* section, and *Settings* > *This PC* in
+the new UI). When other programs, such as ComfyUI or a game, already hold that much of a GPU the run uses, you are told
+which GPU and how much of its memory is taken: in the new UI's summary, on the wizard's last step, in the classic
+*Before you start* dialog, and in the start message and `train.log` of a run started directly or by the queue. It is a
+warning only and the run still starts; 0 turns it off. A send to vast.ai never shows it. The app cannot name the program,
+and a GPU it is using itself (a run, a LoRA test, scoring, *Render on this PC*) is left out, also for half a minute after
+that ends: a queued run that starts right after another is therefore not checked on the GPUs the first one used. A heavy
+desktop or browser can pass 2.5 GB by itself: raise the number then. The summary reads the GPUs again only when a
+setting or the run state changes, so it can lag behind after you close a program. An out-of-memory restart does not
+repeat the warning. It needs `nvidia-smi`. Not yet tried on a real GPU.
+
+These are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command
+runs on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.
 
 **One name, one run.** A new run never goes into a folder that already holds an earlier run's files. Since 4.140.0
@@ -1237,7 +1260,7 @@ section) and samples with its own turbo LoRA by default where it has one ([Turbo
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
 - **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
-  `do_signal_correction_noise`; since 5.5.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  `do_signal_correction_noise`; since 5.12.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
   the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
   target both use it, so the model learns to push harder toward the picture.
   - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
@@ -3699,6 +3722,23 @@ too.
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
   WebUI stays responsive and a page reload does not stop it. **Stop** finishes the picture in hand and scores what is
   there.
+- **Also render without the LoRA** (ticked for a new test): adds one column of the base model alone (strength 0), one
+  more picture per prompt and seed. It is what "did this save help at all" is judged against.
+- **Also load** (optional): up to four other LoRAs, each at a fixed strength (0 to 2), on in every picture of the test,
+  the column without the LoRA included: a detail or style LoRA you will use together with yours. They are added the way
+  turbo and sample LoRAs are, and no file is changed. The results, exports and PDF name each file, its strength and how
+  many of its layers matched the model; a partial match warns, a file that matches nothing stops the test, and OFT,
+  DoRA, combined and GLoRA files are refused. This PC and one GPU only for now. The scores include these files' effect,
+  so they do not compare with the run's probes. Untested on a real GPU: compare with ComfyUI at the same strengths, and
+  expect more VRAM use.
+- **Framing, softness, copies:** after scoring, each column also says how many pictures kept the framing their prompt
+  asks for (headshot, waist-up, full body), whether it turned soft beside the other columns, and whether a picture
+  redraws one of the run's training photos (SSCD; a 99 MB download the first time, and the run's `copy_check` off or
+  missing dataset folders mean it is not checked). Each says why when it could not run.
+- **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
+  among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
+  with the counts and what was not checked. When no save beats the model without a LoRA it says that. The winner and the
+  best strengths are still the highest likeness. The limits are not yet checked against many real tests.
 - **Results:** a grid (rows prompt x seed, columns LoRA x strength) with each picture's combined score, a table of
   column means (face, body, gold, combined), the best strength per LoRA and the winner. Scores use the run's own scale
   when every LoRA comes from runs with the same face model, body score and gold face and the run's recorded scale can
@@ -5271,6 +5311,20 @@ dataset to open it:
   it is bigger than the Recycle Bin's size limit or on a network drive. Linux, Docker and vast.ai have no Recycle Bin:
   there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
   the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
+
+**Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
+- **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
+  Flagged by Check, Set aside). Both apply together.
+- **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
+  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
+  stays. Quick clicks are done one after the other.
+- **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
+  picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
+  removed when a picture is set aside and are not ticked again.
+- **Captions** on the Check tab lists, without running anything, captions used on more than one picture, captions that
+  are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
+  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
+  missing-trigger warning: the Trainer adds the trigger itself.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
