@@ -361,6 +361,10 @@ class InstanceManager(QObject):
         # Queued starts nobody is watching: each is checked again right before it really starts.
         self._unattended_ids: set[str] = set()
         self._unattended_check: Callable[[Profile], str | None] | None = None
+        # What the check needs that takes a while is read first, in the background; the head of the queue
+        # waits for it (``_preparing``) and can be stopped meanwhile like any queued start.
+        self._unattended_prepare: Callable[[Profile, Catalog, Callable[[], None]], None] | None = None
+        self._preparing: tuple | None = None
         self._stagger_ms = 0
         self._queue_timer = QTimer(self)
         self._queue_timer.setSingleShot(True)
@@ -416,6 +420,11 @@ class InstanceManager(QObject):
         """Set the check run before an automatic restart and before each queued unattended start (see
         ``start_many``): it returns a reason to refuse, or None."""
         self._unattended_check = fn
+
+    def set_unattended_prepare(self, fn) -> None:
+        """``fn(profile, catalog, then)`` runs before each unattended check of the queue and calls ``then()``
+        (now or later) when the check can run."""
+        self._unattended_prepare = fn
 
     def set_detached_records(self, records) -> None:
         """The record file of the servers that keep running when the launcher closes."""
@@ -626,6 +635,7 @@ class InstanceManager(QObject):
         self._restart.clear()
         self._auto_ids.clear()
         self._unattended_ids.clear()
+        self._preparing = None
         self._queue_timer.stop()
         for profile_id in waiting:
             self.state_changed.emit(profile_id)
@@ -645,6 +655,10 @@ class InstanceManager(QObject):
         before = len(self._queue)
         self._queue = [item for item in self._queue if item[0].id != profile_id]
         if len(self._queue) != before:
+            if self._preparing is not None and self._preparing[0].id == profile_id:
+                self._preparing = None      # its answer is not waited for any more
+                if self._queue and not self._queue_timer.isActive():
+                    self._queue_timer.start(self._stagger_ms)
             self.state_changed.emit(profile_id)
             return True
         return False
@@ -661,8 +675,26 @@ class InstanceManager(QObject):
     def _start_next(self, checked_now: bool = False):
         """Start the first queued profile. ``checked_now``: the caller checked it a moment ago (the first
         of an unattended batch), so the unattended check is not run twice for it."""
-        if not self._queue:
+        if not self._queue or self._preparing is not None:
             return
+        item = self._queue[0]
+        profile = item[0]
+        checked = profile.id in self._auto_ids or (profile.id in self._unattended_ids and not checked_now)
+        if checked and self._unattended_prepare is not None:
+            self._preparing = item
+            self._unattended_prepare(profile, item[1], lambda: self._prepared(item))
+        else:
+            self._start_head(checked_now)
+
+    def _prepared(self, item: tuple) -> None:
+        """The answer for a queued start is here. One that was stopped or replaced meanwhile gets nothing."""
+        if self._preparing is not item:
+            return
+        self._preparing = None
+        if self._queue and self._queue[0] is item:
+            self._start_head()
+
+    def _start_head(self, checked_now: bool = False):
         profile, catalog, stop_timeout = self._queue.pop(0)
         unattended = profile.id in self._unattended_ids
         self._unattended_ids.discard(profile.id)

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication
 from ..afterqueue import RESTART, STOP, AfterQueue, BusyTracker, Deferred
 from ..awake import SILENT_LIMIT_SECONDS, KeepAwake
 from ..instance import State
-from . import stop_dialogs
+from . import drive_check, stop_dialogs
 from .stop_dialogs import CANCEL, LATER, NOW
 
 FRESH_READ_MS = 1000
@@ -205,7 +205,26 @@ class RenderGuard(QObject):
         # Read before the last look, not after it: in the tray this can take a few seconds.
         gpus = window._unattended_gpus([item.payload[0]]) if item.kind == RESTART else None
         item.checking = True
+        if item.kind != RESTART:
+            self._look_again(server_id, item, gpus, [])
+            return
+        # A restart's drives and folders are read first, in the background: the queue is looked at after it,
+        # right before the server is stopped.
+        wanted, catalog, _accepted = item.payload
+        reading = window._begin_drive_check([(wanted, catalog)], drive_check.UNATTENDED_LIMIT)
 
+        def read() -> None:
+            if self.after.get(server_id) is not item:
+                return   # cancelled, replaced, the server ended, or the launcher closes
+            if (not self.after.due(server_id) or not self._may_fire(server_id, item)
+                    or not self._running(server_id)):
+                item.checking = False
+                return
+            self._look_again(server_id, item, gpus, reading.findings().get(server_id, []))
+
+        reading.when_done(self, read)
+
+    def _look_again(self, server_id: str, item: Deferred, gpus, drives: list) -> None:
         def looked(result) -> None:
             if self.after.get(server_id) is not item:
                 return   # cancelled, replaced, or the server ended
@@ -220,7 +239,7 @@ class RenderGuard(QObject):
             if (not self.after.due(server_id) or not self._may_fire(server_id, item)
                     or not self._running(server_id)):
                 return   # a regular reading said something else, or a question is open: the next ones decide
-            self._fire(server_id, item, gpus)
+            self._fire(server_id, item, gpus, drives)
 
         self._read(server_id, looked)
 
@@ -231,17 +250,20 @@ class RenderGuard(QObject):
         return (self._window.control_available() and not self.holds(server_id)
                 and not (item.kind == RESTART and self._window._start_questions))
 
-    def _fire(self, server_id: str, item: Deferred, gpus) -> None:
+    def _fire(self, server_id: str, item: Deferred, gpus, drives: list) -> None:
         window = self._window
         self.after.pop(server_id)
         window.manager.set_stop_when_done(server_id, False)
+        window._flush_queue_done(server_id)   # "Queue finished" must not be lost with the server
         if item.kind == STOP:
             self._log(server_id, "The queue is done: stopping the server.")
             window.manager.stop(server_id)
             return
         wanted, catalog, accepted = item.payload
         errors, warnings, (resolved, reasons) = window._restart_check(wanted, catalog, gpus, look_at_port=True)
+        # Of the drive check only a refusal stops it; its warnings go into the log.
         problems = errors + [text for key, text in warnings if key not in accepted]
+        problems += [f.text for f in drives if f.refusal]
         if problems:
             name = window._profile_name(server_id)
             why = " ".join(problems)
@@ -253,6 +275,7 @@ class RenderGuard(QObject):
             window._refresh_status_views(server_id)
             return
         self._log(server_id, f"The queue is done: restarting with the settings from {item.asked_text()}.")
+        window._pending_checks[server_id] = drive_check.warnings(drives)
         window._restart_now(resolved[0], catalog, reasons)
 
     # -- quick looks --------------------------------------------------------
@@ -400,9 +423,13 @@ class RenderGuard(QObject):
         first_run = self._run_of(server_id)
         was_active = window.manager.is_busy(server_id)
 
+        # Read once, at the click; the checks after a question use the same answer.
+        drives = window._begin_drive_check([(wanted, catalog)], drive_check.MANUAL_LIMIT).findings().get(
+            server_id, [])
+
         def settle():
             with self._question(server_id):
-                return window._settle_restart(wanted, catalog, accepted)
+                return window._settle_restart(wanted, catalog, accepted, drives)
 
         def gone() -> None:
             """It ended or was stopped (by rcl, for example) while the user was asked: not started again."""
