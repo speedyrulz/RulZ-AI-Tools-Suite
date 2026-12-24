@@ -33,6 +33,11 @@ export const GRID_TWO_GPU_VERSION = 3
  */
 export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
 
+/** A setting whose columns are files, not numbers on a scale: there is nothing in between two of them. */
+export function isFileAxis(kind: GridAxisKind): boolean {
+  return kind === 'modelFile'
+}
+
 export interface GridAxis {
   kind: GridAxisKind
   /** loraStrength only: index into recipe.loras. */
@@ -130,6 +135,9 @@ export interface GridCell {
   error: string | null
   /** Seconds the cell took on the server (queue to done), once done. */
   seconds: number | null
+  /** When the image was made, only for one that "Finish missing images" made after the sweep's own run. Scores that are
+   *  older than this do not count for it. */
+  madeAt?: number
 }
 
 export interface GridProgress {
@@ -153,8 +161,8 @@ export interface GridLane {
 }
 
 /**
- * A file a sweep on the app's own server read, as it was when the sweep started. Nothing reads these yet: they are kept so
- * that later features can refuse to mix images made from files that have changed since (same name, other content).
+ * A file a sweep on the app's own server read, as it was when the sweep started. "Finish missing images" compares them
+ * (main/grid/finish.ts), to refuse to mix images made from files that have changed since (same name, other content).
  */
 export interface GridFileRecord {
   kind: 'model' | 'lora' | 'input'
@@ -176,6 +184,8 @@ export interface GridJob {
   own: boolean
   createdAt: number
   finishedAt: number | null
+  /** When the missing images were last started ("Finish missing images"). Absent: never. createdAt stays the first start. */
+  resumedAt?: number
   /** values.length * gridRowCount(request) cells, row-major (row 0 first). */
   cells: GridCell[]
   /** Progress of the running cell from the websocket. On two cards: the first card's (lanes[] has both). */
@@ -195,6 +205,8 @@ export interface GridJob {
   /** LoRA weights ComfyUI said it did not load while the sweep ran (own server only). Absent: no such line was seen, which
    *  does not mean that every weight was applied (ComfyUI keeps a loaded LoRA). */
   loraNotLoaded?: { count: number; sample: string[] }
+  /** The sweep this one zoomed in from ("Zoom in"); it may have been deleted since. */
+  sourceId?: string
 }
 
 export interface GridCellRef {
