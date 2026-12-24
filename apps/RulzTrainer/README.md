@@ -5238,6 +5238,13 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
 
+Caption embedding noise (`cep_gamma`, since 5.3.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
+noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
+in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024). As in OneTrainer (PR 1235), the value is the noise's
+standard deviation in percent of each token's own RMS, and 2 is the suggested start. Samples, probes, region sweeps and
+the caption cache stay clean, padding gets no noise, and the noise has a generator of its own, so timesteps and latent
+noise are the same at any value. It can vary per configuration in a race. Not yet measured on a real run here.
+
 The WebUI's Dataset tab lists every dataset as a card with a few thumbnails: the folders in `datasets/` next to
 the WebUI (where *Create dataset* makes new ones; git-ignored) and folders elsewhere added with *Add a folder*
 (remembered in `datasets/.rulz_datasets.json`; *Remove from list* forgets one without touching its files). Click a
