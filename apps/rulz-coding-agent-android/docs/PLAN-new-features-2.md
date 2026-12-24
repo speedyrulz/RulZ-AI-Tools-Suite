@@ -1,6 +1,6 @@
 # Plan: 10 more features for RulZ Coding Agent for Android
 
-Written 2026-12-24. Status: **waiting for the owner's answers (see "Decisions"); nothing is built.**
+Written 2026-12-24. Status: **decisions answered 2026-12-24 (see "Decisions"); progress per release at the end.**
 
 Starting point: `main`, phone app **0.24.5**, RulZ Coding Agent (desktop) **0.34.5**. File and function names below were
 read in that code. Not checked: anything that needs a phone, Windows or a real model. `D/` is `apps/rulz-coding-agent/`,
@@ -316,6 +316,8 @@ One builder at a time per file, in this order:
 
 ## Decisions for the owner
 
+**Answered 2026-12-24: the recommended answer to all 7.**
+
 1. **Pictures:** you said "not now" on 2026-12-13. Build it now? *Recommended: yes. The reason was that the computer app
    couldn't take pictures, and now it can.*
 2. **PC awake while a task waits for your answer**, even all night? *Recommended: yes. If it sleeps, you can't answer from
@@ -337,4 +339,6 @@ One builder at a time per file, in this order:
 
 | Release | Status |
 | --- | --- |
-| A to E | Not started |
+| A. Coding Agent 0.35.0 | Being built 2026-12-24 |
+| B. Android 0.25.0 | Being built 2026-12-24 |
+| C to E | Not started |
