@@ -20,7 +20,8 @@ from .common.lora import LoRALinear, factorization
 from .core.ema import checkpoint_weights_file
 from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
 from .families.acestep15.settings import AceStepSettings
-from .runsettings import RunConfig, resolve_rights
+from .runfolder import run_config as _run_config
+from .runsettings import resolve_rights
 
 EXPORT_NAME_MAX = 120  # exports add to a run's name (`<run>-chosen`, `<run>-ft-step000100-r64`)
 _RESERVED = re.compile(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?")
@@ -55,15 +56,6 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
         except Exception as e:  # noqa: BLE001
             logging.getLogger("rulzmusic").warning("could not write the ComfyUI workflow: %s", e)
     return result
-
-
-def _run_config(run: Path) -> RunConfig:
-    config = run / "run_config.json"
-    if config.is_file():
-        return RunConfig.from_dict(json.loads(config.read_text(encoding="utf-8")))
-    if (run / "config.yaml").is_file():
-        return RunConfig.from_yaml(run / "config.yaml")
-    raise FileNotFoundError(f"no run_config.json or config.yaml in {run}")
 
 
 def _export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:

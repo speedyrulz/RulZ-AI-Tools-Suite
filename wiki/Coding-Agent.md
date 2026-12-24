@@ -32,7 +32,8 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 | **0.34.2** | Faster: follow-up requests in projects with [saved checks](Coding-Agent-Run-and-Share#saved-checks), and opening long projects. |
 | **0.34.1** | Faster while replies and output stream in, and less memory in long sessions. |
 | **0.34.0** | Fixes from an audit of the app: [Undo](Coding-Agent-Projects-and-Tasks#undo-and-history), editing files, [page checks](Coding-Agent-Run-and-Share#trying-out-pages) and [safety](Coding-Agent-Approvals-and-Safety). |
-| Android 0.24.1 to 0.24.5 | The [Android app](Coding-Agent-Android-App) is faster, uses less memory and has some 40 fixes. Not yet tried on a real phone. |
+| Android 0.25.0 | The [Android app](Coding-Agent-Android-App) keeps an unsent message after it is closed or the phone restarts, and offers **Review** after a task that changed files. |
+| Android 0.24.1 to 0.24.6 | The [Android app](Coding-Agent-Android-App) is faster, uses less memory and has some 40 fixes. Not yet tried on a real phone. |
 
 The full text of each version is in the box.
 

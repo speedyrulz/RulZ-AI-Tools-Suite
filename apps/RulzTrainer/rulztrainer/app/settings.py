@@ -153,24 +153,34 @@ def after_cancel(hooks: Hooks) -> dict:
 
 
 def _pc_view(hooks: Hooks) -> dict:
-    """The "This PC" settings; `windows`: whether they do anything here (the page shows its card only then)."""
-    from rulztrainer import awake
+    """The "This PC" settings; `windows`: whether keep_awake does anything here (the page shows its box only then)."""
+    from rulztrainer import awake, gpubusy
 
     saved = awake.load(hooks.settings_file) if hooks.settings_file is not None else dict(awake.DEFAULTS)
-    return {**saved, "windows": awake.supported() and _instance(hooks) is None}
+    warn = gpubusy.load(hooks.settings_file) if hooks.settings_file is not None else gpubusy.DEFAULT_GB
+    return {**saved, "gpu_busy_warn_gb": warn, "windows": awake.supported() and _instance(hooks) is None}
 
 
 def pc_put(hooks: Hooks, body) -> dict:
-    from rulztrainer import awake
+    """Either setting or both; both are checked before anything is saved."""
+    from rulztrainer import awake, gpubusy
 
-    if _instance(hooks) is not None:
-        raise state_error("A vast.ai instance has no settings of its own for keeping awake.")
-    if not isinstance(body, dict) or not isinstance(body.get("keep_awake"), bool):
-        raise bad("keep_awake: true or false.")
+    what = "keep_awake: true or false. gpu_busy_warn_gb: a number from 0 to 64. Send one or both."
+    if not isinstance(body, dict) or not ("keep_awake" in body or "gpu_busy_warn_gb" in body):
+        raise bad(what)
+    if "keep_awake" in body and not isinstance(body["keep_awake"], bool):
+        raise bad(what)
+    if "gpu_busy_warn_gb" in body and not gpubusy.valid(body["gpu_busy_warn_gb"]):
+        raise bad(what)
+    if "keep_awake" in body and _instance(hooks) is not None:  # (the GPU warning does work on a rental)
+        raise state_error("A vast.ai instance has no setting for keeping awake.")
     if hooks.settings_file is None:
         raise ApiError(503, "unavailable", "There is no settings file in this server.")
     try:
-        awake.save(hooks.settings_file, {"keep_awake": body["keep_awake"]})
+        if "keep_awake" in body:
+            awake.save(hooks.settings_file, {"keep_awake": body["keep_awake"]})
+        if "gpu_busy_warn_gb" in body:
+            gpubusy.save(hooks.settings_file, body["gpu_busy_warn_gb"])
     except OSError as e:
         raise ApiError(500, "save", f"Could not save the setting: {e}") from e
     return {"ok": True, **_pc_view(hooks)}

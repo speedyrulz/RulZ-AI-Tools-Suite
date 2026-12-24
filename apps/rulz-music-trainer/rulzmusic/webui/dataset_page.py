@@ -12,24 +12,29 @@ import yaml
 from nicegui import background_tasks, run, ui
 
 from ..prep import health
+from ..runsettings import kept_seconds, song_edits
 from . import audio, dataset, prep, state
+from .bulk_card import build_bulk_card
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok
 from .jobs import JobError, encode_command, prep_display_state, prep_job_dir, read_status  # noqa: F401  (encode_command: the default EncodeJob command)
 from .player import audio_player
-from .runconfig import to_config
+from .runconfig import YUE2_LICENSE_NEEDED, to_config
 from .theme import button, set_button_kind
 from .widgets import card, folder_input, page_title
 
 ROWS_SHOWN = 100
 DUPLICATES_SHOWN = 20
-SONG_GRID_STYLE = "grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px 96px"
+SONG_GRID_STYLE = "grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px 96px 84px"
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
     """The config of an encode-only run: the Train page's model settings for this dataset. The `samples` block is
-    left out (encoding does not use it), so an older RunConfig that does not know it still reads the file."""
+    left out (encoding does not use it), so an older RunConfig that does not know it still reads the file.
+    ValueError for a YuE2 form without the licence acceptance: the trainer would refuse it."""
     f = {**form, "dataset": dataset_dir, "output_root": out_dir, "name": "encode"}
     cfg = to_config(f, hf_cache_dir)
+    if cfg["family"] == "yue2" and not cfg["model"]["license_accepted"]:  # a loaded or remembered form
+        raise ValueError(YUE2_LICENSE_NEEDED)
     cfg["output_dir"] = out_dir
     cfg.pop("samples", None)
     cfg.pop("probes", None)
@@ -51,16 +56,20 @@ def build() -> None:
     st = state.get()
     data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "views": {}, "prep_running": False,
                   "held_out": set(), "held_out_auto": True, "held_boxes": {},
+                  "excluded": set(), "trims": {},  # the songs left out, and {song: [start, end or None]} in seconds
+                  "exclude_boxes": {"songs": [], "duplicates": [], "health": []},  # [(song, checkbox)] by card
+                  "painters": {},  # song -> redraws what its exclude and trim change in its row
+                  "trim_drafts": {}, "trim_fns": {},  # trim times typed and not saved, as "drafts" and "current_fns"
                   "gen": 0,  # bumped by every load: an answer for an older folder is dropped
                   "rev": 0,  # bumped whenever a song's data changes (the cached "need preparing" count is then stale)
                   "prep_epoch": 0,  # bumped when a prepare job ends (it writes records, embeddings and the report)
                   "drafts": {}, "current_fns": {}, "more_btn": None}
-    held_lock = asyncio.Lock()  # one held-out change is written at a time
+    held_lock = asyncio.Lock()  # one held-out or exclude change is written at a time
     form = st.prep_form
     for key, value in prep.default_form().items():
         form.setdefault(key, value)
     with frame("dataset"):
-        page_title("Dataset", "The songs a run trains on, with their captions and lyrics. Nothing is written until you press Save.")
+        page_title("Dataset", "The songs a run trains on, with their captions and lyrics. Nothing is written until you press Save or Apply.")
 
         with card("Folder", "folder_open"):
             folder = folder_input("Dataset folder", st.dataset_dir, title="Choose the dataset folder",
@@ -115,7 +124,7 @@ def build() -> None:
 
         with card("Possible duplicates", "content_copy",
                   "Songs that sound almost the same, found with Find duplicates. Nothing is deleted: listen to a pair "
-                  "and remove a song yourself if you want to."):
+                  "and exclude one of the two if you want to."):
             dup_info = ui.label("").classes("text-sm rulz-muted")
             dup_box = ui.column().classes("w-full gap-3")
 
@@ -139,11 +148,18 @@ def build() -> None:
                 ui.space()
                 held_out_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("held-out-summary")
             with ui.row().classes("rz-song-head rz-song-cols").style(SONG_GRID_STYLE):
-                for head in ("File", "Length", "Caption", "Lyrics", "BPM / key", "Prepared", "Held out"):
+                for head in ("File", "Length", "Caption", "Lyrics", "BPM / key", "Prepared", "Held out", "Exclude"):
                     ui.label(head)
             container = ui.column().classes("w-full gap-0")
+            ui.label("An excluded song is left out of every run, also as a held-out song, and a trimmed song trains on the "
+                     "part you keep. The files are never changed. Both are saved in the dataset folder "
+                     "(.rulz_dataset.json).").classes("rz-hint")
 
-        with card("Encode", "memory", "Turns every song into the training cache (VAE latents and text conditioning). "
+        bulk = build_bulk_card(root=lambda: root(), rows=lambda: data["rows"], shown=lambda: matching_rows(),
+                               unsaved=lambda: unsaved_songs(), busy_reason=lambda: busy_reason(),
+                               refresh=lambda: after_bulk())
+
+        with card("Encode", "memory", "Turns every song that is not excluded into the training cache (VAE latents and text conditioning). "
                                       "Runs on the GPU; a training run does this by itself when needed."):
             estimate = ui.label("").classes("text-sm")
             with ui.row().classes("items-center gap-3"):
@@ -174,12 +190,71 @@ def build() -> None:
 
         def sync_held_out_boxes() -> None:
             for rel, box in data.get("held_boxes", {}).items():
-                box.set_value(rel in data["held_out"])
+                box.set_value(rel in data["held_out"] and rel not in data["excluded"])
+                box.set_enabled(rel not in data["excluded"])
+
+        def exclude_box(rel: str, card_name: str, mark: str):
+            """An Exclude checkbox of a song; a song's boxes in the three cards follow each other."""
+            box = ui.checkbox("Exclude", value=rel in data["excluded"]).props("dense").mark(mark)
+            data["exclude_boxes"][card_name].append((rel, box))
+            box.on_value_change(lambda e: toggle_excluded(rel, bool(e.value)))
+            return box
+
+        def sync_excluded(rel: str) -> None:
+            for boxes in data["exclude_boxes"].values():
+                for name, box in boxes:
+                    if name == rel:
+                        box.set_value(rel in data["excluded"])
+            if rel in data["painters"]:
+                data["painters"][rel]()
+
+        async def toggle_excluded(rel: str, checked: bool) -> None:
+            path, gen = root(), data["gen"]
+            async with held_lock:
+                if not path or gen != data["gen"] or (rel in data["excluded"]) == checked:
+                    return
+                try:
+                    await run.io_bound(dataset.set_excluded, path, rel, checked)
+                except (OSError, ValueError) as e:
+                    notify_error(e)
+                    sync_excluded(rel)
+                    return
+                held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+                if gen != data["gen"]:
+                    return
+                (data["excluded"].add if checked else data["excluded"].discard)(rel)
+                data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto  # the automatic pick can change
+                sync_excluded(rel)
+                sync_held_out_boxes()
+                update_summary()
+
+        async def save_trim(rel: str, start: float | None, end: float | None) -> None:
+            path, gen = root(), data["gen"]
+            try:
+                trim = await run.io_bound(dataset.save_trim, path, rel, start, end)
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                return
+            if gen != data["gen"]:
+                return
+            data["trims"].pop(rel, None)
+            if trim:
+                data["trims"][rel] = trim
+            data["trim_drafts"].pop(rel, None)
+            if rel in data["painters"]:
+                data["painters"][rel](trim_saved=True)
+            update_summary()
+            notify_ok(f"Trim saved for {rel}." if trim else f"{rel} is not trimmed.")
+
+        def kept_rows() -> list[dict]:
+            """The songs a run uses, with the length their trim leaves."""
+            return [{**r, "duration": kept_seconds(float(r["duration"] or 0.0), data["trims"].get(r["rel"]))}
+                    for r in data["rows"] if r["rel"] not in data["excluded"]]
 
         async def toggle_held_out(rel: str, checked: bool) -> None:
             path, gen = root(), data["gen"]
             async with held_lock:  # a second quick toggle waits, then starts from what the first one saved
-                if not path or gen != data["gen"] or (rel in data["held_out"]) == checked:
+                if not path or gen != data["gen"] or rel in data["excluded"] or (rel in data["held_out"]) == checked:
                     return
                 wanted = set(data["held_out"])
                 if checked:
@@ -199,23 +274,35 @@ def build() -> None:
                 data["held_out_auto"] = False
                 update_summary()
 
+        def matching_rows() -> list[dict]:
+            needle = (search.value or "").strip().lower()
+            return [r for r in data["rows"] if not needle or needle in r["rel"].lower()
+                    or needle in (r["caption"] or "").lower()]
+
+        def unsaved_songs() -> set[str]:
+            return set(data["drafts"]) | {rel for rel, current in data["current_fns"].items() if current()}
+
         def render_rows(first: int | None = None) -> None:
             """Draw the rows. `first` None: all of them again (a new filter or folder); an index: only the matching rows
             from there on are added, the ones on screen stay as they are ("Show more").
             Unsaved edits in an open row are kept: a full redraw stores them in data["drafts"], and the row opens with
             them again as soon as it is drawn again (a row the filter hides keeps them until it shows)."""
-            needle = (search.value or "").strip().lower()
-            matching = [r for r in data["rows"] if not needle or needle in r["rel"].lower()
-                        or needle in (r["caption"] or "").lower()]
+            matching = matching_rows()
             if first is None:
                 for rel, current in list(data["current_fns"].items()):
                     unsaved = current()
                     if unsaved:
                         data["drafts"][rel] = unsaved
+                for rel, typed in list(data["trim_fns"].items()):
+                    if typed():
+                        data["trim_drafts"][rel] = typed()
                 container.clear()
                 data["views"] = {}
                 data["held_boxes"] = {}
+                data["exclude_boxes"]["songs"] = []
+                data["painters"] = {}
                 data["current_fns"] = {}
+                data["trim_fns"] = {}
                 data["more_btn"] = None
                 first = 0
             elif data["more_btn"] is not None:
@@ -232,8 +319,8 @@ def build() -> None:
                     data["more_btn"] = button(f"Show more ({len(matching) - data['limit']} left)", on_click=more) \
                         .classes("mt-2")
             if first == 0:
-                hidden = sum(1 for rel in data["drafts"] if rel not in data["views"])
-                text = f"{len(matching)} of {len(data['rows'])} shown" if needle else ""
+                hidden = sum(1 for rel in {*data["drafts"], *data["trim_drafts"]} if rel not in data["views"])
+                text = f"{len(matching)} of {len(data['rows'])} shown" if (search.value or "").strip() else ""
                 if hidden:
                     text += (" " if text else "") + f"{hidden} hidden song{'s' if hidden != 1 else ''} with unsaved edits."
                 count.set_text(text)
@@ -255,11 +342,14 @@ def build() -> None:
                             heads["lyrics"] = ui.label("")
                         heads["meta"] = ui.label("").classes("rulz-muted")
                         heads["flags"] = ui.element("div").classes("rz-song-flags")
-                        heads["held_out"] = ui.checkbox("Held out", value=row["rel"] in data["held_out"]) \
+                        heads["held_out"] = ui.checkbox("Held out", value=row["rel"] in data["held_out"]
+                                                        and row["rel"] not in data["excluded"]) \
                             .props("dense").mark(f"held-out-{row['rel']}")
+                        heads["held_out"].set_enabled(row["rel"] not in data["excluded"])
                         heads["held_out"].on("click.stop", lambda: None)
                         heads["held_out"].on_value_change(lambda e, r=row["rel"]: toggle_held_out(r, bool(e.value)))
                         data["held_boxes"][row["rel"]] = heads["held_out"]
+                        exclude_box(row["rel"], "songs", f"exclude-{row['rel']}").on("click.stop", lambda: None)
                 body = ui.column().classes("w-full gap-2 p-3")
             built = {"done": False}
 
@@ -271,8 +361,16 @@ def build() -> None:
                 heads["lyrics_icon"].props(f'name="{"check" if row["has_lyrics"] else "remove"}"')
                 meta = " / ".join(str(x) for x in (fmt_bpm(row["bpm"]), row["keyscale"]) if x)
                 heads["meta"].set_text(meta or "-")
+                trim = data["trims"].get(row["rel"])
+                heads["len"].set_text(dataset.fmt_clock(kept_seconds(float(row["duration"] or 0.0), trim)))
+                exp.classes(add="opacity-60" if row["rel"] in data["excluded"] else "",
+                            remove="" if row["rel"] in data["excluded"] else "opacity-60")
                 heads["flags"].clear()
                 with heads["flags"]:
+                    if trim:
+                        with ui.row().classes("items-center gap-1 no-wrap rulz-muted").mark("badge-trimmed"):
+                            ui.icon("content_cut")
+                            ui.label("Trimmed")
                     if row["read"]:
                         with ui.row().classes("items-center gap-1 no-wrap rz-warn").mark("badge-read"):
                             ui.icon("visibility")
@@ -283,7 +381,69 @@ def build() -> None:
                             ui.icon("lightbulb")
                             ui.label(f"{n} suggestion{'s' if n != 1 else ''}")
 
+            def paint_edits(trim_saved: bool = False) -> None:
+                paint_heads()
+                if trim_saved and view.get("trim_box") is not None:  # else the times being typed would be lost
+                    render_trim()
+
+            data["painters"][row["rel"]] = paint_edits
             paint_heads()
+
+            def render_trim(typed: tuple | None = None) -> None:
+                """The part of the song a run uses: two times, saved by their own button. `typed`: times that were
+                typed before a redraw and are not saved."""
+                rel, seconds = row["rel"], float(row["duration"] or 0.0)
+                trim = data["trims"].get(rel)
+                saved = (dataset.fmt_time(trim[0]), dataset.fmt_time(trim[1])) if trim else ("", "")
+                shown = typed or saved
+                view["trim_box"].clear()
+                with view["trim_box"]:
+                    with ui.row().classes("w-full items-center gap-3"):
+                        start = ui.input("Trim start", value=shown[0], placeholder="0:00") \
+                            .props("outlined dense stack-label").classes("w-32 rz-num").mark("trim-start")
+                        end = ui.input("Trim end", value=shown[1],
+                                       placeholder=dataset.fmt_time(round(seconds, 1)) or "0:00") \
+                            .props("outlined dense stack-label").classes("w-32 rz-num").mark("trim-end")
+
+                        def unsaved_times() -> tuple | None:
+                            now = (str(start.value or "").strip(), str(end.value or "").strip())
+                            return now if now != saved else None
+
+                        data["trim_fns"][rel] = unsaved_times
+
+                        async def fill_silence() -> None:
+                            try:
+                                found = await run.io_bound(dataset.find_silence, row["path"])
+                            except ValueError as e:
+                                notify_error(e)
+                                return
+                            start.set_value(dataset.fmt_time(found[0]) if found[0] else "")
+                            end.set_value(dataset.fmt_time(found[1]))
+                            if not found[0] and found[1] is None:
+                                ui.notify("No silence at the start or the end.")
+
+                        async def save() -> None:
+                            try:
+                                times = dataset.parse_time(start.value), dataset.parse_time(end.value)
+                            except ValueError as e:
+                                notify_error(e)
+                                return
+                            await save_trim(rel, *times)
+
+                        button("Fill from silence", icon="graphic_eq", on_click=fill_silence).mark("trim-silence")
+                        button("Save trim", icon="content_cut", on_click=save).mark("trim-save")
+                        if trim:
+                            button("Clear trim", on_click=lambda: save_trim(rel, None, None)).mark("trim-clear")
+                    if trim:
+                        ui.label(f"A run uses {dataset.fmt_clock(kept_seconds(seconds, trim))} of "
+                                 f"{dataset.fmt_clock(seconds)}. The players play the whole file.").classes("rz-hint")
+                        if row["has_lyrics"]:
+                            ui.label("The lyrics are not cut: take out the lines that are sung in the part you cut, or the "
+                                     "song trains with words that are not in it.").classes("text-sm rz-warn") \
+                                .mark("trim-lyrics")
+                    else:
+                        ui.label("Leave a field empty to keep that end. Times are seconds (83.5) or minutes and seconds "
+                                 "(1:23.5).").classes("rz-hint")
 
             def apply(new: dict, drafts: dict | None = None, summary: bool = True) -> None:
                 """Replace the row's data (the dict is shared with the table) and redraw it; unsaved text typed in the
@@ -477,12 +637,14 @@ def build() -> None:
                     if data["current_fns"].get(row["rel"]) is not mine:
                         return  # redrawn while the waveform loaded: the new row has the edits, this one is gone
                     view["stems_box"] = ui.column().classes("w-full gap-1")
+                    view["trim_box"] = ui.column().classes("w-full gap-1")
                     view["editor"] = ui.column().classes("w-full gap-2")
+                render_trim(data["trim_drafts"].pop(row["rel"], None))
                 render_editor(pending)
                 await render_stems()
 
             exp.on_value_change(lambda e: fill() if e.value and not built["done"] else None)
-            if row["rel"] in data["drafts"]:
+            if row["rel"] in data["drafts"] or row["rel"] in data["trim_drafts"]:
                 exp.set_value(True)  # reopen the row that had unsaved edits
 
         async def render_duplicates() -> None:
@@ -494,6 +656,7 @@ def build() -> None:
                 return gen != data["gen"] or draw != data["dup_draw"]
 
             dup_box.clear()
+            data["exclude_boxes"]["duplicates"] = []
             if not path:
                 dup_info.set_text("")
                 return
@@ -521,7 +684,9 @@ def build() -> None:
                         with ui.row().classes("w-full gap-4 no-wrap items-start"):
                             for key in ("a", "b"):
                                 with ui.column().classes("flex-1 gap-1 min-w-0"):
-                                    ui.label(pair[key]).classes("rulz-mono text-sm")
+                                    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                                        ui.label(pair[key]).classes("rulz-mono text-sm")
+                                        exclude_box(pair[key], "duplicates", f"exclude-pair-{pair[key]}")
                                     await audio_player(path, Path(path) / pair[key])
                                     if replaced():
                                         return
@@ -533,6 +698,7 @@ def build() -> None:
 
         def paint_health(report: dict) -> None:
             health_box.clear()
+            data["exclude_boxes"]["health"] = []
             c = report["counts"]
             if report["stopped"]:
                 health_info.set_text("Stopped.")
@@ -561,7 +727,25 @@ def build() -> None:
                         ui.icon(icon).classes("text-base " + ("rz-warn" if issues else "rulz-muted"))
                         ui.label(rel).classes("rulz-mono text-sm").style("min-width: 12rem")
                         ui.label(" ".join(i["text"] for i in shown)).classes(
-                            "text-sm" + ("" if issues else " rulz-muted"))
+                            "text-sm flex-1" + ("" if issues else " rulz-muted"))
+                        silence = res["facts"].get("silence") or {}
+                        if max(silence.get("head") or 0.0, silence.get("tail") or 0.0) >= health.SILENCE_EDGE_S:
+                            button("Trim silence", icon="content_cut",
+                                   on_click=lambda r=rel, facts=res["facts"]: trim_silence(r, facts)) \
+                                .mark(f"trim-health-{rel}")
+                        exclude_box(rel, "health", f"exclude-health-{rel}")
+
+        async def trim_silence(rel: str, facts: dict) -> None:
+            trim = data["trims"].get(rel)
+            try:
+                times = dataset.silence_trim(facts, trim)  # a trim set by hand is only made tighter
+            except ValueError as e:
+                notify_error(e)
+                return
+            if trim and list(times) == trim:
+                ui.notify(f"The trim of {rel} already cuts this silence.")
+                return
+            await save_trim(rel, *times)
 
         async def check_health() -> None:
             path, gen = root(), data["gen"]
@@ -609,23 +793,26 @@ def build() -> None:
             notify_ok("Marked as not the same song.")
 
         def update_summary() -> None:
-            s = dataset.summarize(data["rows"])
+            kept = kept_rows()
+            s = dataset.summarize(kept)
             data["summary"] = s
             summary.set_text(f"{s['songs']} songs, {s['minutes']:.1f} minutes, {s['with_lyrics']} with lyrics, "
-                             f"{s['with_captions']} with captions.")
+                             f"{s['with_captions']} with captions"
+                             + (f", {len(data['rows']) - len(kept)} excluded." if len(kept) < len(data["rows"]) else "."))
             size = dataset.estimate_cache_bytes(s["minutes"], s["songs"])
             estimate.set_text(f"Expected cache size: about {dataset.human_bytes(size)} (an estimate: about "
                               f"{dataset.CACHE_MB_PER_MINUTE:g} MB per minute of audio for the latents plus "
                               f"{dataset.CACHE_MB_PER_SONG:g} MB per song for the text conditioning).")
             rows = data["rows"]
             if rows:
-                held_n = sum(1 for r in rows if r["rel"] in data["held_out"])
-                held_out_info.set_text(f"{held_n} of {len(rows)} songs held out"
+                held_n = sum(1 for r in kept if r["rel"] in data["held_out"])
+                held_out_info.set_text(f"{held_n} of {len(kept)} songs held out"
                                        + (" (automatic)" if data["held_out_auto"] else ""))
             else:
                 held_out_info.set_text("")
             paint_prep_info()
             request_missing()
+            bulk.sync()
             # one primary button: Encode, unless the dataset has no captions or lyrics at all, then Prepare all
             nothing = bool(rows) and s["with_captions"] == 0 and s["with_lyrics"] == 0
             set_button_kind(prep_all_btn, "primary" if nothing else "secondary")
@@ -698,8 +885,11 @@ def build() -> None:
             data["held_boxes"] = {}
             data["held_out"] = set()
             data["held_out_auto"] = True
+            data["excluded"], data["trims"], data["painters"] = set(), {}, {}
+            data["exclude_boxes"] = {"songs": [], "duplicates": [], "health": []}
             data["drafts"] = {}
             data["current_fns"] = {}
+            data["trim_drafts"], data["trim_fns"] = {}, {}
             data["more_btn"] = None
             container.clear()
             dup_box.clear()
@@ -711,6 +901,7 @@ def build() -> None:
             prep_all_btn.disable()
             prep_missing_btn.disable()
             prep_info.set_text("")
+            bulk.reset()
             if not path:
                 summary.set_text("Choose a folder to list its songs.")
                 return
@@ -731,8 +922,17 @@ def build() -> None:
                 return
             data["held_out"] = set(held_out)
             data["held_out_auto"] = held_out_auto
+            try:
+                excluded, data["trims"] = await run.io_bound(song_edits, path)
+            except (OSError, ValueError) as e:  # a file the trainer would refuse too
+                notify_error(e)
+                excluded = []
+            if gen != data["gen"]:
+                return
+            data["excluded"] = {r["rel"] for r in rows} & set(excluded)
             rights = await run.io_bound(dataset.read_rights, path)
             lrclib = await run.io_bound(dataset.read_lrclib, path)
+            await bulk.load()
             await compute_missing()  # the "need preparing" count is right the first time the rows show
             if gen != data["gen"]:
                 return
@@ -812,6 +1012,11 @@ def build() -> None:
             sync_held_out_boxes()
             update_summary()
             await render_duplicates()
+
+        async def after_bulk() -> None:
+            await refresh_rows()
+            if (search.value or "").strip():  # the filter reads the captions: some may have come in or gone out of it
+                render_rows()
 
         async def sync_prep() -> None:
             running = st.prep.is_running()
@@ -939,7 +1144,7 @@ def build() -> None:
         encode_btn.disable()
         prep_all_btn.disable()
         prep_missing_btn.disable()
-        search.on_value_change(lambda _: render_rows())
+        search.on_value_change(lambda _: (render_rows(), bulk.filter_changed()))
         folder.on("keydown.enter", maybe_load)
         folder.on("blur", maybe_load)
         ui.timer(1.0, sync_encode)  # its own timer: sync_prep may wait seconds for refresh_rows

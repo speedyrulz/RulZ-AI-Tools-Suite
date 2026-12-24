@@ -570,6 +570,17 @@ does not change a run that is already going. Fleet work done only from the comma
 covered. A vast.ai run or send that stays listed as going keeps the PC awake until it ends or you switch this off. Not
 yet tried on a real Windows PC.
 
+*A warning when a GPU is already in use* (on by default, from 2.5 GB; the *Queue* section, and *Settings* > *This PC* in
+the new UI). When other programs, such as ComfyUI or a game, already hold that much of a GPU the run uses, you are told
+which GPU and how much of its memory is taken: in the new UI's summary, on the wizard's last step, in the classic
+*Before you start* dialog, and in the start message and `train.log` of a run started directly or by the queue. It is a
+warning only and the run still starts; 0 turns it off. A send to vast.ai never shows it. The app cannot name the program,
+and a GPU it is using itself (a run, a LoRA test, scoring, *Render on this PC*) is left out, also for half a minute after
+that ends: a queued run that starts right after another is therefore not checked on the GPUs the first one used. A heavy
+desktop or browser can pass 2.5 GB by itself: raise the number then. The summary reads the GPUs again only when a
+setting or the run state changes, so it can lag behind after you close a program. An out-of-memory restart does not
+repeat the warning. It needs `nvidia-smi`. Not yet tried on a real GPU.
+
 These are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command
 runs on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.
@@ -3700,6 +3711,23 @@ too.
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
   WebUI stays responsive and a page reload does not stop it. **Stop** finishes the picture in hand and scores what is
   there.
+- **Also render without the LoRA** (ticked for a new test): adds one column of the base model alone (strength 0), one
+  more picture per prompt and seed. It is what "did this save help at all" is judged against.
+- **Also load** (optional): up to four other LoRAs, each at a fixed strength (0 to 2), on in every picture of the test,
+  the column without the LoRA included: a detail or style LoRA you will use together with yours. They are added the way
+  turbo and sample LoRAs are, and no file is changed. The results, exports and PDF name each file, its strength and how
+  many of its layers matched the model; a partial match warns, a file that matches nothing stops the test, and OFT,
+  DoRA, combined and GLoRA files are refused. This PC and one GPU only for now. The scores include these files' effect,
+  so they do not compare with the run's probes. Untested on a real GPU: compare with ComfyUI at the same strengths, and
+  expect more VRAM use.
+- **Framing, softness, copies:** after scoring, each column also says how many pictures kept the framing their prompt
+  asks for (headshot, waist-up, full body), whether it turned soft beside the other columns, and whether a picture
+  redraws one of the run's training photos (SSCD; a 99 MB download the first time, and the run's `copy_check` off or
+  missing dataset folders mean it is not checked). Each says why when it could not run.
+- **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
+  among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
+  with the counts and what was not checked. When no save beats the model without a LoRA it says that. The winner and the
+  best strengths are still the highest likeness. The limits are not yet checked against many real tests.
 - **Results:** a grid (rows prompt x seed, columns LoRA x strength) with each picture's combined score, a table of
   column means (face, body, gold, combined), the best strength per LoRA and the winner. Scores use the run's own scale
   when every LoRA comes from runs with the same face model, body score and gold face and the run's recorded scale can
