@@ -4,12 +4,13 @@ The functions only do the sums (and look at what is already on disk, so call the
 
 from __future__ import annotations
 
+import os
 import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .hub import Entry, human_size, local_target
+from .hub import Entry, download_groups, human_size, local_target, long_path
 from .platform_utils import Room
 
 __all__ = ['MARGIN', 'Need', 'Room', 'browser_need', 'bucket_need', 'describe', 'planned_need', 'repo_need', 'short',
@@ -26,7 +27,7 @@ class Need(NamedTuple):
 
 def _size_on_disk(path: Path) -> int | None:
     try:
-        st = path.stat()
+        st = os.stat(long_path(path))
     except OSError:
         return None
     return st.st_size if stat.S_ISREG(st.st_mode) else None
@@ -52,11 +53,15 @@ def repo_need(files: Iterable[Entry], local_dir: Path) -> Need:
 
 
 def bucket_need(files: Iterable[Entry], local_dir: Path) -> Need:
-    """A bucket download writes over files that are there. It is not verified that the old copy goes before the new one
-    is whole, so room for the largest of the same-size files is counted as well."""
-    new, there, unknown = _split(files, local_dir)
-    spare = max(there, default=0)
-    return Need(new + spare, sum(there) - spare, unknown)
+    """A bucket download fetches everything again. A group of files is written beside the old copies before it takes
+    their place (see ``BucketFS.download``), so room for the group with the most same-size bytes is counted as well.
+    A linked file is written on the drive it points to, but counted here: links are rare, and a full drive only makes
+    the download fail."""
+    new = kept = unknown = spare = 0
+    for group in download_groups(list(files)):
+        more, there, unsized = _split(group, local_dir)
+        new, kept, unknown, spare = new + more, kept + sum(there), unknown + unsized, max(spare, sum(there))
+    return Need(new + spare, kept - spare, unknown)
 
 
 def temp_need(files: Iterable[Entry], copies: int = 1) -> Need:
@@ -78,8 +83,8 @@ def planned_need(operations: Iterable[Any]) -> Need:
 
 def still_needed(jobs: Iterable[Any], volume: str) -> int:
     """What the downloads still running or waiting on the same drive have yet to write. Not from their progress: that
-    counts files, and a model's small files come first. A bucket download does not report what it wrote, so it counts in
-    full until it ends: better a question too many than a full drive."""
+    counts files, and a model's small files come first. A bucket download reports each finished group (up to 1 GB, or
+    one bigger file), so the one being written counts in full: better a question too many than a full drive."""
     return sum(max(0, j.need_bytes - j.written_bytes) for j in jobs if j.active and j.volume == volume)
 
 

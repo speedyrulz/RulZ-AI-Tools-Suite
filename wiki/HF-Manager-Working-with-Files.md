@@ -208,3 +208,20 @@ right opens the panel; it opens by itself when something starts.
   is closed (since 1.16.0).
 - The PC does not go to sleep by itself while files transfer (since 1.16.0). Both can be turned off: see
   [Settings](HF-Manager-Settings-and-Troubleshooting).
+
+### Cancel a transfer
+
+Since 1.19.0 a job's card has a **Cancel** button:
+
+| What | When you can cancel it |
+| --- | --- |
+| Download, upload, push a folder, copy to another repo or bucket, sync to a bucket | While it waits and while it runs |
+| Move or rename, delete, copy inside a repo, sync to this computer | Only while it waits: stopping half way could leave things in a mess |
+| A transfer on a vast.ai instance | On the vast.ai page |
+
+- **A download** keeps the files that were already finished, and removes the half-downloaded ones. Download again to get
+  the rest; files that are there already are skipped.
+- **An upload** that is stopped before the Hub saves it leaves nothing there. Was it stopped while the Hub was saving, or
+  between two parts of a big one, the card says that part of it may be there: look in the repo.
+- Cancelling never deletes anything on the Hub.
+- **Quit** from the tray icon asks first when a transfer runs, and then ends the transfers.

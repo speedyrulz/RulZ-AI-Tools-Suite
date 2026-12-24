@@ -37,9 +37,11 @@ def test_a_repo_download_counts_missing_and_changed_files_only(tmp_path):
     assert need == space.Need(60, 10, 1)
 
 
-def test_a_bucket_download_also_keeps_room_for_the_largest_file_that_is_there(tmp_path):
+def test_a_bucket_download_also_keeps_room_for_the_group_with_the_most_that_is_there(tmp_path, monkeypatch):
     for i, size in enumerate((10, 30)):
         on_disk(tmp_path, f'f{i}.bin', size)
+    assert space.bucket_need(files(10, 30, 5, None), tmp_path) == space.Need(45, 0, 1)
+    monkeypatch.setattr(hub, 'GROUP_FILES', 1)
     assert space.bucket_need(files(10, 30, 5, None), tmp_path) == space.Need(35, 10, 1)
     assert space.bucket_need(files(7), tmp_path / 'nothing') == space.Need(7, 0, 0)
 

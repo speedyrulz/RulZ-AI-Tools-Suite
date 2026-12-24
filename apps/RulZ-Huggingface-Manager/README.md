@@ -377,6 +377,12 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
 
 - **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
   job with its result, errors in plain language, and an **Open folder** button for downloads.
+- **Cancel a transfer**: downloads, uploads, folder pushes, copies to another repo or bucket, and syncs to a bucket have
+  a **Cancel** button while they run. Each of them runs in a process of its own, so it really stops. Files that were
+  already finished stay; half-downloaded ones are removed. When an upload was stopped while the Hub was saving it, the
+  card says that part of it may be there. A move, a delete, a copy inside a repo or a sync to this computer can be
+  cancelled only while it waits, because stopping half way could leave things in a mess. Quitting the app ends its
+  transfers.
 - **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
   finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
   sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC
@@ -450,7 +456,9 @@ rulz_hf_manager/
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   depcheck.py        checks the installed libraries against requirements.txt at the start
   kits.py            setup kits: saved Send dialogs
-  jobs.py            background jobs with progress
+  jobs.py            background jobs with progress and Cancel
+  transfers.py       runs a transfer in a process of its own, so that it can be stopped
+  transfer_child.py  that process
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

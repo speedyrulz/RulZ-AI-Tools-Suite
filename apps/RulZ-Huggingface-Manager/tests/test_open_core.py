@@ -106,6 +106,14 @@ def _file(path: str) -> hub.Entry:
 
 def test_bucket_download_passes_paths_so_a_deleted_file_can_raise(monkeypatch, tmp_path):
     api = FakeApi()
+
+    def download_bucket_files(*args, **kwargs):
+        api.calls.append(('download_bucket_files', args, kwargs))
+        for _remote, dest in kwargs['files']:
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
+            Path(dest).write_bytes(b'x')
+
+    api.download_bucket_files = download_bucket_files
     monkeypatch.setattr(hub, 'api', lambda: api)
     entry = _file('dir/a.bin')
     hub.BucketFS('bucket', 'ns/b').download([entry], tmp_path)

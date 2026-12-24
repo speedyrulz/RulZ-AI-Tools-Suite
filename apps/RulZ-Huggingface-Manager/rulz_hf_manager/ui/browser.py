@@ -21,7 +21,7 @@ from urllib.parse import unquote
 from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import alerts, config, hub, space, vast
+from .. import alerts, config, hub, space, transfers, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
@@ -338,7 +338,7 @@ def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable
     """``run_job`` in the tab's page, with what the download still needs (``room``: bytes, drive) noted on the job, for
     the check before the next one. Without the page (it was left during the check) the job runs all the same."""
     if client.is_deleted:
-        job = manager.submit(title, fn, icon=kw.get('icon', 'sync'))
+        job = manager.submit(title, fn, **{k: v for k, v in kw.items() if k in ('icon', 'stoppable', 'dropped')})
     else:
         with client.content:
             job = run_job(title, fn, **kw)
@@ -355,6 +355,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     repo_id = f'{unquote(namespace)}/{unquote(name)}'
     fs = hub.open_fs(kind, repo_id, rev or None)
     is_bucket = fs.is_bucket
+
+    def spec(op: str, **args) -> dict:
+        return transfers.make(op, kind, repo_id, rev or None, **args)
     state: dict = {'folder': path.strip('/'), 'entries': {}, 'virtual': set(), 'summary': {}}
     try:
         settings.add_recent(kind, repo_id)
@@ -1102,8 +1105,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                                           notes=notes)
         if not ok:
             return
-        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: fs.upload(pairs, message, create_pr),
-                icon='upload', success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change)
+        what = spec('upload', pairs=pairs, message=message, create_pr=create_pr)
+        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: transfers.run(what, job), stoppable=True,
+                icon='upload', success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
+                after_cancel=after_change)
 
     async def upload_from_browser() -> None:
         tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-up-'))
@@ -1186,13 +1191,18 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             await run.io_bound(shutil.rmtree, tmp, True)
             return
 
+        what = spec('upload', pairs=pairs, message=message, create_pr=create_pr)
+
+        def clear() -> None:
+            shutil.rmtree(tmp, ignore_errors=True)
+
         def work(job: Job) -> None:
             try:
-                fs.upload(pairs, message, create_pr)
+                transfers.run(what, job)
             finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', work, icon='upload',
-                success=f'Uploaded {len(pairs)} file(s)', after=after_change)
+                clear()
+        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', work, icon='upload', stoppable=True, dropped=clear,
+                success=f'Uploaded {len(pairs)} file(s)', after=after_change, after_cancel=after_change)
 
     # ======================================================================== sync
     async def sync_dialog(direction: str = 'up') -> None:
@@ -1327,14 +1337,20 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             plan_state['file'] = None  # the job owns the plan from here
             dialog.submit(None)
 
+            def clear() -> None:
+                shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
+
             def work(job: Job) -> Path | None:
                 try:
-                    fs.sync('', '', 'up', False, None, None, apply_file=plan_file)
+                    if down:  # in this process, so it cannot be cancelled: the library writes the files in place itself
+                        fs.sync('', '', 'up', False, None, None, apply_file=plan_file)
+                    else:
+                        transfers.run(spec('sync_up', plan_file=plan_file), job)
                 finally:
-                    shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
+                    clear()
                 return local_dir if down else None
-            run_download(page_client, (need_bytes, volume), f'Sync {repo_id}', work, icon='sync',
-                         success='Sync finished', after=after_change)
+            run_download(page_client, (need_bytes, volume), f'Sync {repo_id}', work, icon='sync', stoppable=not down,
+                         dropped=clear, success='Sync finished', after=after_change, after_cancel=after_change)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
         try:
@@ -1418,9 +1434,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         title, text, ok_label, ok_color, warning = push_confirm_text(local_dir, count, size, repo_id, dest, mirror_v)
         if not await confirm(title, text, ok_label=ok_label, ok_color=ok_color, warning=warning):
             return
-        run_job(f'Push {local_dir.name or local_dir} to {repo_id}',
-                lambda job: fs.upload_folder(local_dir, dest, message, mirror_v, create_pr),
-                icon='upload', success='Folder pushed', after=after_change)
+        what = spec('push', local_dir=local_dir, dest=dest, message=message, mirror=mirror_v, create_pr=create_pr)
+        run_job(f'Push {local_dir.name or local_dir} to {repo_id}', lambda job: transfers.run(what, job),
+                stoppable=True, icon='upload', success='Folder pushed', after=after_change, after_cancel=after_change)
 
     # ======================================================================== download
     async def start_download(entries: list[hub.Entry], via_browser: bool) -> None:
@@ -1441,8 +1457,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if not go_on or page_client.is_deleted:  # (no page left to hand the file to)
                 return
 
+            what = spec('browser_zip', entries=entries)
+
             def work(job: Job):
-                result = fs.download_to_temp(entries, job)
+                result = transfers.run(what, job)
                 _temp_downloads.append((result[0], time.time()))
                 return result
 
@@ -1450,7 +1468,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 path, filename = job.result
                 ui.download.file(path, filename)
                 job.result = None
-            run_download(page_client, (need_bytes, volume), title, work, icon='download',
+            run_download(page_client, (need_bytes, volume), title, work, icon='download', stoppable=True,
                          success=f'{label} is downloading in your browser', after=deliver)
             return
         target = settings.effective_download_dir() / f'{kind}s' / repo_id.split('/')[0] / repo_id.split('/')[1]
@@ -1460,11 +1478,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if not go_on:
             return
 
+        what = spec('download', entries=entries, target=target)
+
         def work_local(job: Job) -> Path:
-            fs.download(entries, target, job)
+            transfers.run(what, job)
             return target
         run_download(page_client, (need_bytes, volume), f'Download {label}', work_local, icon='download',
-                     success=lambda job: f'Saved to {job.result}')
+                     stoppable=True, success=lambda job: f'Saved to {job.result}')
 
     async def download_selected(via_browser: bool) -> None:
         if not table.selected and state.get('entries_folder') != state['folder']:
@@ -1646,8 +1666,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                                          lambda: space.temp_need(fs.files_for_download(sel)))
             if not go_on:
                 return
-        run_download(page_client, (need_bytes, volume), title,
-                     lambda job: fs.copy_to(sel, dk, target, folder_, drev if dk != 'bucket' else None, job=job),
+        what = spec('copy_to', entries=sel, dest_kind=dk, dest_id=target, dest_folder=folder_,
+                    dest_revision=drev if dk != 'bucket' else None)
+        run_download(page_client, (need_bytes, volume), title, lambda job: transfers.run(what, job), stoppable=True,
                      icon='move_up', success=f'Copied to {hub.KIND_LABEL[dk].lower()} {target}')
 
     # ======================================================================== delete
