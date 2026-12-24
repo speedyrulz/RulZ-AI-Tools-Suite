@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,8 +101,9 @@ def _set_aside(path: Path) -> None:
             return
 
 
-def load() -> dict:
-    """Defaults overlaid with the saved values that have the right type (others are dropped)."""
+def load(strict: bool = False) -> dict:
+    """Defaults overlaid with the saved values that have the right type (others are dropped). ``strict``: raise the
+    OSError when another program holds the file, instead of giving the defaults (for whoever saves them again)."""
     s = dict(DEFAULTS)
     path = settings_file()
     try:
@@ -113,6 +115,8 @@ def load() -> dict:
         _set_aside(path)
         return s
     except OSError:  # locked by another program: use the defaults this time, don't touch the file
+        if strict:
+            raise
         return s
     if not isinstance(saved, dict):
         _set_aside(path)
@@ -222,9 +226,19 @@ def _host(url: str) -> str | None:
         return None
 
 
+def _is_address(url: str) -> bool:
+    """False for an address no request can go to: letters for a port, no host, "192.168..5", a space in it."""
+    try:
+        u = urlsplit(url)
+        host, _ = u.hostname, u.port  # reading the port raises ValueError when it isn't one
+    except ValueError:
+        return False
+    return bool(host) and ".." not in host and not host.startswith(".") and not re.search(r"\s", url)
+
+
 def _unreadable(eps: list[dict]) -> str | None:
     """Why nothing can be sent when one of the addresses can't be read, else None."""
-    bad = next((ep["url"] for ep in eps if _host(ep["url"]) is None), None)
+    bad = next((ep["url"] for ep in eps if not _is_address(ep["url"])), None)
     return None if bad is None else f"The server address can't be read: {bad}. Check it for a typing mistake."
 
 
@@ -286,7 +300,7 @@ def resolve(s: dict) -> Connection:
                 conn.problem = _unreadable(eps)
             return conn
         model = os.path.basename(cap["model"]) if cap["model"] else ""
-        conn = Connection("captioner", "managed", [], "", model or "llama-server", cap)
+        conn = Connection("captioner", "managed", [], cap["api_key"].strip(), model or "llama-server", cap)
         if not cap["model"]:
             conn.problem = "The Training Captioner has no model set (its Settings ▸ Backend ▸ Model)."
         return conn

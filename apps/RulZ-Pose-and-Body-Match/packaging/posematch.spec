@@ -4,8 +4,8 @@
 #   posematch.exe                  console: engine worker, setup-models, self-check, command line
 #
 # Run it through build.ps1 (which sets --distpath and --workpath under build\). The folder
-# `models\`, the license files, README.md and THIRD_PARTY_NOTICES.md are added next to the exes
-# after the build. See posematch\frozen.py for what each exe does.
+# `models\`, the license files, README.md, LICENSE, LOGO-NOTICE.md and THIRD_PARTY_NOTICES.md are
+# added next to the exes after the build. See posematch\frozen.py for what each exe does.
 import shutil
 import sys
 from importlib.metadata import distributions, distribution
@@ -36,6 +36,12 @@ datas = [
 heif_dist = distribution('pillow-heif')
 binaries = [(str(heif_dist.locate_file(f)), '.') for f in heif_dist.files or []
             if str(f).lower().endswith('.dll')]
+
+# torchvision's compiled operators, which the NLF model needs. torchvision 0.29 renamed them from _C to
+# _C_stable, a name that PyInstaller's own hook does not know, so the files are taken from the package.
+vision_dist = distribution('torchvision')
+binaries += [(str(vision_dist.locate_file(f)), 'torchvision') for f in vision_dist.files or []
+             if f.parent.name == 'torchvision' and f.name.startswith('_C') and f.suffix in ('.pyd', '.so')]
 
 excludes = [
     'tkinter', 'pytest', 'IPython', '_pytest', 'matplotlib', 'pandas', 'scipy', 'sklearn',
@@ -149,7 +155,7 @@ if python_license.is_file():
 print('LICENSES: bundled distributions: ' + ', '.join(sorted(lic_count, key=str.lower)))
 print('LICENSES: without any license file: ' + (', '.join(sorted(no_license)) or '(none)'))
 
-for document in ('README.md', 'THIRD_PARTY_NOTICES.md'):
+for document in ('README.md', 'LICENSE', 'LOGO-NOTICE.md', 'THIRD_PARTY_NOTICES.md'):
     src = root / document
     if src.is_file():
         shutil.copy2(src, out / document)

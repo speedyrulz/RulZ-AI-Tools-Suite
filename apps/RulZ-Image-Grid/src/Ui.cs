@@ -253,7 +253,7 @@ namespace RulZImageGrid
             var panel = new StackPanel { Margin = new Thickness(newLook ? 24 : 16), Width = newLook ? 400 : 320 };
             if (newLook)
                 panel.Children.Add(new TextBlock { Text = title, FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
-            panel.Children.Add(new TextBlock { Text = prompt, Margin = new Thickness(0, 0, 0, newLook ? 8 : 6) });
+            panel.Children.Add(new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, newLook ? 8 : 6) });
             box = new TextBox { Text = initial ?? "", Padding = newLook ? new Thickness(12, 10, 12, 10) : new Thickness(4, 3, 4, 3) };
             panel.Children.Add(box);
             var buttons = new StackPanel

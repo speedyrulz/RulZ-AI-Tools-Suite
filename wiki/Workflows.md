@@ -15,6 +15,10 @@ models. Everything runs on this PC; renting a vast.ai machine comes in a later v
 The apps a workflow uses must be installed: Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and
 RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
+To crop around words, first add a picture in RulZ Image Preparer and open **Auto crop** once, so that it can
+[set itself up](Image-Preparer-Auto-Crop#setting-it-up). In a workflow, cropping around words needs an NVIDIA
+graphics card.
+
 ## The steps
 
 | Step | App | What it does |
@@ -32,6 +36,10 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
+- When a step fails, **Why it stopped** on the run's page shows the error, the last 60 lines of that step's log and what the
+  launcher noted about it. **Copy report** copies all of it, **Open folder** opens the step's files. Your user folder, logins and
+  anything that looks like a key are hidden. Other folders, web addresses and captions are not, so look the text over
+  before you share it.
 - What you untick or type while a step waits for you is kept until you press the button, also when you close the window or the
   launcher. After 90 days without a change it is dropped.
 - When a step waits for you, a Windows notification says so while the launcher runs (also from the tray).

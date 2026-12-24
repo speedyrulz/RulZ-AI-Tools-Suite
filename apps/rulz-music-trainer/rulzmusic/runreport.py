@@ -645,6 +645,13 @@ def _dataset_folder(folder, config):
         return None
 
 
+def _excluded(root, config, status):
+    """The dataset's songs the run left out, as its status file recorded them, else its config. Never the ticks of the
+    Dataset page: they can have changed since. A run from before 0.29.0 has neither, and used every song."""
+    names = next((v for v in (status.get("excluded"), config.get("exclude")) if isinstance(v, list)), [])
+    return {rel for rel in names if isinstance(rel, str) and (root / rel).is_file()}
+
+
 def _read_songs(root):
     """[(relative name, caption, lyrics present)] using the trainer's own sidecar reader when it can be imported."""
     try:
@@ -726,8 +733,9 @@ def _details(plt, pdf, info, sections, figures=None):
     doc.h2("Dataset")
     root = _dataset_folder(info["folder"], config)
     if root is not None:
-        songs = _read_songs(root)
-        doc.para(f"{len(songs)} songs in {root}", 9.5, "muted")
+        excluded = _excluded(root, config, status)
+        songs = [s for s in _read_songs(root) if s[0] not in excluded]
+        doc.para(f"{len(songs)} songs in {root}" + (f" ({len(excluded)} excluded)" if excluded else ""), 9.5, "muted")
         if songs:
             doc.table([("Song", .25, "left"), ("Caption (first 200 characters)", .65, "left"), ("Lyrics", .1, "left")],
                       _dataset_rows(songs), fs=8)

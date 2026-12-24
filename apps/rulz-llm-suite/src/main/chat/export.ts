@@ -72,7 +72,16 @@ export async function writeUniqueFile(dir: string, name: string, ext: string, te
 // Markdown and JSON
 // ---------------------------------------------------------------------------------------------
 
-const when = (ms: number): string => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown')
+/** A time as ISO text, or null if it is missing or not a date (a chat file edited by hand or made by another tool). */
+function isoOrNull(ms: number): string | null {
+  const d = new Date(Number.isFinite(ms) ? ms : NaN)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+const when = (ms: number): string => {
+  const iso = isoOrNull(ms)
+  return iso ? iso.slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown'
+}
 
 /** One line of text for a summary: whitespace collapsed, cut at `max`, backticks swapped so a code span holds. */
 function oneLine(text: string, max: number): string {
@@ -179,7 +188,7 @@ export function chatToJsonObject(c: Conversation): Record<string, unknown> {
     ...(m.error ? { error: m.error } : {}),
     ...(m.stats?.modelName ? { model: m.stats.modelName } : {}),
     ...(m.stats?.stopReason ? { stopReason: m.stats.stopReason } : {}),
-    createdAt: Number.isFinite(m.createdAt) ? new Date(m.createdAt).toISOString() : null
+    createdAt: isoOrNull(m.createdAt)
   })
   return {
     format: 'rulz-llm-suite-chat',
@@ -188,8 +197,8 @@ export function chatToJsonObject(c: Conversation): Record<string, unknown> {
     folder: c.folder,
     model: c.modelId,
     systemPrompt: c.systemPrompt,
-    createdAt: new Date(c.createdAt).toISOString(),
-    updatedAt: new Date(c.updatedAt).toISOString(),
+    createdAt: isoOrNull(c.createdAt),
+    updatedAt: isoOrNull(c.updatedAt),
     sampling: c.sampling,
     messages: c.messages.map(message)
   }
@@ -332,7 +341,7 @@ export function chatRows(c: Conversation): ChatRows {
         id,
         chat: c.id,
         title: c.title,
-        at: new Date(m.createdAt).toISOString(),
+        at: isoOrNull(m.createdAt),
         model: m.stats?.modelName ?? c.modelId ?? 'unknown',
         rules,
         ...(m.rating ? { rating: m.rating } : {}),

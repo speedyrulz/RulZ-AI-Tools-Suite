@@ -1,9 +1,10 @@
 import { FolderOpen, FolderPlus, Moon, Settings, Sun, Trophy, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import type { ProjectInfo } from '@shared/types'
 import { LogoWordmark } from '../components/Logo'
 import { Button, IconButton, Input } from '../components/ui'
-import { invoke } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { relativeTime } from '../lib/format'
 import { isDarkTheme, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
@@ -25,14 +26,17 @@ export function Home() {
   const setCodingOpen = useApp((s) => s.setCodingOpen)
   const open = useWorkspace((s) => s.open)
   const create = useWorkspace((s) => s.create)
-  const [recent, setRecent] = useState<ProjectInfo[]>([])
+  const [recent, setRecent] = useState<ProjectInfo[] | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [parent, setParent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    void invoke('projects:recent').then(setRecent)
-  }, [])
+  const loadRecent = (): void => {
+    setListError(null)
+    invoke('projects:recent').then(setRecent, (e) => setListError(errorMessage(e)))
+  }
+  useEffect(loadRecent, [])
 
   const folder = `${(parent ?? settings.projectsDir).replace(/[\\/]+$/, '')}\\${name.trim() || '…'}`
   const createProject = async (): Promise<void> => {
@@ -103,7 +107,14 @@ export function Home() {
                 <FolderOpen size={15} /> Open existing folder
               </Button>
             </div>
-            {recent.length === 0 ? (
+            {listError ? (
+              <div className="mt-4 flex items-center justify-between gap-3 text-sm">
+                <p className="min-w-0 break-words text-danger">I could not read your project list: {listError}</p>
+                <Button onClick={loadRecent}>Try again</Button>
+              </div>
+            ) : !recent ? (
+              <p className="mt-4 text-sm text-faint">Loading…</p>
+            ) : recent.length === 0 ? (
               <p className="mt-4 text-sm text-faint">No projects yet. Create one above.</p>
             ) : (
               <ul className="mt-3 divide-y divide-border">
@@ -120,7 +131,7 @@ export function Home() {
                     <IconButton
                       label="Remove from this list (the folder is kept)"
                       className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                      onClick={async () => setRecent(await invoke('projects:forget', p.path))}
+                      onClick={() => void invoke('projects:forget', p.path).then(setRecent, (e) => toast.error(errorMessage(e)))}
                     >
                       <X size={14} />
                     </IconButton>
