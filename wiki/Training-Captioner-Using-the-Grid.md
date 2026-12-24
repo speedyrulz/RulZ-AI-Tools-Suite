@@ -139,7 +139,7 @@ it, with their share. Use it to spot a misspelled trigger word, a tag in nearly 
 - **Compare prompts…**: try 2-3 prompts on 1-4 selected images side by side (see [Prompts](Training-Captioner-Prompts#compare-prompts-1130))
 - **Export selected…**: copy the selected images and captions into a new dataset folder (see [Export dataset](#export-dataset-1140))
 - **Clear caption(s)**: empties the caption of every selected image (asks first)
-- **Mark as checked**: only shown when a selected caption is flagged by the [caption check](#needs-review-caption-check); the same as **Edit ▸ Mark Selected as Checked**
+- **Mark as checked** and **Remove checked mark**: see [Reviewing a dataset](#reviewing-a-dataset-2110)
 - **Show in Explorer**: opens the folder with the image highlighted
 - **Remove from list**
 
@@ -147,7 +147,9 @@ it, with their share. Use it to spot a misspelled trigger word, a tag in nearly 
 
 The toolbar has:
 
-- **Show**: *All*, *Missing captions*, *Captioned*, *Needs review*, *Failed*
+- **Show**: *All*, *Missing captions*, *Captioned*, *Needs review*, *Failed*, *Not checked* (since 2.11.0)
+- With *Needs review* on, a box next to it picks one problem, such as *cut off* (since 2.11.0)
+- **Sort** (since 2.11.0): as added, folder and name, caption length, or problem. Cards stay where they are while you type or a run goes on, and new images go to the end; **Sort again** sorts them as they are now. **Caption All** and the large preview follow the order shown
 - **Search**: filters by file name **or** caption text once you pause typing (pressing *Caption All* right away still uses what you typed)
 - **Thumbnails** slider: card size from small to large
 
@@ -170,6 +172,21 @@ While captions come in, the status bar (new look: next to the title, and **Activ
 left, such as "12 a minute, about 38 min left" (since 2.10.0). It appears after a few captions, and on vast.ai too.
 
 The status bar shows totals: images, captioned and missing, how many are flagged to review, and how many the grid shows when a filter or search hides some.
+
+## Reviewing a dataset (2.11.0)
+
+Mark the captions you have looked at, stop, and go on another day.
+
+- **Mark as checked** (`Ctrl+M`) marks the selected captions; `Ctrl+Shift+M` removes the mark. Both are in the **Edit** menu
+  and the right-click menu. A marked card shows a small tick.
+- In the [large preview](#large-preview-1120), `Ctrl+Shift+Enter` or **Checked, next** saves what you typed, marks the
+  caption and goes to the next image. With **Show ▸ Not checked** on, you see only what is left.
+- The totals show how far you are, such as "120 of 500 checked".
+- A mark belongs to that exact caption: change the caption and the mark goes. It hides only the problems that showed when
+  you set it, so a word you ban later still shows up.
+- Marks survive a restart. They are kept in the app's settings folder, by file path, not in your dataset folders: moving
+  or renaming a folder loses them, and marks a year old are removed.
+- **Export dataset** can **Leave out images not checked**.
 
 ## Needs review (caption check)
 
@@ -206,8 +223,8 @@ Since 1.6.0 every caption is checked for signs that the model got it wrong. The 
   The trigger word is counted when the caption lacks it, because RulZ Trainer adds it. Some trainers can use longer
   captions with SDXL; pick **Custom** then. A caption that is only too long is still exported, and **Re-caption
   flagged** takes it only when you tick that box.
-- A caption that is fine after all: select it and use **Edit ▸ Mark Selected as Checked**. The mark stays away
-  until the caption changes or the app closes.
+- A caption that is fine after all: select it and use **Edit ▸ Mark as checked**. The mark stays away
+  until the caption changes (before 2.11.0 also until the app closed).
 - Each check can be switched off in [Settings ▸ Caption check](Training-Captioner-Settings-Reference#caption-check-tab).
 - A card whose caption box is open stays in the list while you type, even if the filter would drop it now.
 
@@ -255,6 +272,7 @@ moved or changed.
    you point to it once.
 2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick
    **Leave out flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags.
+   **Leave out images not checked** (since 2.11.0) keeps only captions you marked as checked.
    **Leave the trigger word out** (since 2.10.0, off by default): RulZ Trainer puts the trigger word in front of every
    caption itself, so a caption that already starts with "ohwx," would have it twice. Ticked, the exported copies leave
    it out; your own captions stay as they are. It needs one trigger word for all exported images. Leave it off for
@@ -356,7 +374,7 @@ servers stay.
 | **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs. Review last run and Restore points are in the **Edit** menu |
 | **Server** menu | **vast.ai** in the header; Start and Stop servers in **Activity** (click the ring at the top of the rail); Settings on the rail |
 | **View** menu | Tags and words, Log and light or dark on the rail; Preview with Space |
-| Show: (filter) | Chips with counts under the title: All, Missing, Captioned, Review, Failed |
+| Show: (filter) | Chips with counts under the title: All, Missing, Captioned, Review, Failed, Not checked |
 | Status bar | The totals under the title "Captions"; messages next to it and in Activity |
 | Settings dialog | The Settings side panel: the same tabs as sections, **Apply**, then **Look** (Light mode, Page size, Back to the old UI) |
 
