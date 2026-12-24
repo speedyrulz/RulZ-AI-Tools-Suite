@@ -50,6 +50,7 @@ export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   'task:cancelNote',
   'task:interrupt',
   'task:undo',
+  'task:bringBack',
   'task:redo',
   'task:deleteItem',
   'review:start',

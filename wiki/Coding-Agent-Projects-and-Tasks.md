@@ -248,7 +248,16 @@ The phone has its own notifications: see [Android App](Coding-Agent-Android-App)
 - **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. Since 0.35.0 it passes over tasks that changed nothing, such as **Check my app** (this needs Git for Windows; Undo on the phone still takes the very last task). If **Run my app** is running, it is stopped first, and the preview window closes.
 - **History** lists the project's tasks (the latest 60), newest first, with when it ran, how many files it changed, and whether it was stopped, didn't finish or was undone. Click a task to see its steps and changed files. **Go back to before this** on any task puts the project back to how it was then. It undoes that task and every later one in a single step, after a confirmation that lists them.
 
-The agent is told what was undone at the start of its next task.
+**Bring it back** (since 0.40.0) is a button on the newest Undo notice. It returns what that Undo removed: the files, the saved checks with their results, and the [Second look](#second-look) report.
+
+- After several undos, bring them back one at a time, newest first. This also works after a restart, for the last 20 undos.
+- If you changed files after the undo, or something is in the way, it names the files and changes nothing.
+- A new task that can change files ends it, also when that task failed or was stopped. **Just ask** and **Plan first** don't.
+- It isn't offered after **Run again** or after editing a request, because the new try starts right away.
+- Deleting an undone request gives up its way back, and that of the undos before it. The dialog says so first. On the phone such a delete is refused.
+- It needs Git for Windows, and is only in the computer's window.
+
+The agent is told what was undone or brought back at the start of its next task.
 
 Your own Git repositories are never touched: restore points live in a private repository in the app's data folder, not in a `.git` inside your project. `node_modules`, `dist`, `.venv`, `target`, files over 50 MB and very big folders your `.gitignore` lists are left out. Since 0.34.0 Undo leaves such files as they are, also when the task made one small enough to fit; before, it could delete them.
 

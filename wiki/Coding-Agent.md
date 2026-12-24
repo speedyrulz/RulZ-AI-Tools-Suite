@@ -20,6 +20,9 @@ Everything runs on your computer. [RulZ LLM Suite](https://github.com/speedyrulz
 
 | Version | Highlights |
 | --- | --- |
+| **0.42.0** | **[Point and change](Coding-Agent-Run-and-Share#point-and-change):** click a part of your page in the preview and say what to change. The agent gets that part with your message, so you don't have to describe it. |
+| **0.41.0** | **[Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps):** the agent opens the Electron app it made, clicks and types in it, and reads what happens. **Check my app** does too. It asks you every time. |
+| **0.40.0** | **[Bring it back](Coding-Agent-Projects-and-Tasks#undo-and-history):** a button on the newest Undo notice returns what that Undo removed. It never overwrites newer work: if files changed since, it names them and changes nothing. |
 | **0.39.0** | **[Preview window](Coding-Agent-Run-and-Share#preview-window):** your web pages open in a safe window of the app instead of your browser. It lists the page's errors with **Fix this**, and shows the new version after each task. **Open in browser** is one click away. |
 | **0.38.0** | **[Second look](Coding-Agent-Projects-and-Tasks#second-look):** the model reads what it just changed once more, with fresh eyes, and reports what is missing and likely bugs. **Fix these** starts a task for them. |
 | **0.36.0** | **[Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first):** pick what a message is for. **Just ask** reads your project and answers, and changes and runs nothing. **Plan first** writes a plan you can edit, and builds it only when you press **Build this**. |

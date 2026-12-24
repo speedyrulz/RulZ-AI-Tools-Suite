@@ -28,19 +28,21 @@ import type {
   ReviewReport,
   TaskRecord,
   TimelineItem,
+  UndoInfo,
   WireMessage,
   WireToolCall
 } from '@shared/types'
 import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS, MAX_PLAN_CHARS } from '@shared/defaults'
 import { appendText, contentText, imageIds } from '@shared/content'
-import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, requestItem, REVIEW_BUSY, whyNotDelete, whyNotFixReview, whyNotRedo, whyNotReview } from '@shared/history'
+import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, requestItem, REVIEW_BUSY, undosLostWith, whyNotDelete, whyNotFixReview, whyNotRedo, whyNotReview } from '@shared/history'
 import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
 import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
 import { cleanPointedList, pointedForModel, pointedLines, type PointedElement } from '@shared/pointed'
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
 import { addDraft } from '../rulz/draft'
-import type { Snapshot, Snapshotter } from '../project/snapshots'
+import { HalfWay, noBringBackText, notStarted } from '../project/bringBack'
+import type { Snapshot, Snapshotter, UndonePoint } from '../project/snapshots'
 import { shortStepOutput, type ProjectData, type ProjectStore } from '../project/store'
 import { BackgroundCommands, commandHints, commandReport, headTail, runCommand } from './commands'
 import {
@@ -60,6 +62,7 @@ import {
   transcript,
   trimSummary
 } from './context'
+import { appQuestion, formatDesktopReport, ownerReport, readWindow } from './appCheck'
 import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
@@ -73,7 +76,7 @@ import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, nee
 import { attachmentBlock, imageBlock, pdfsForPrompt, pointedPictureBlock } from './pdfNotes'
 import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
-import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
+import { CHECK_APP_DEF, CHECK_APP_TOOL, describeCommand, describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
 import { changesBudget, collectChanges, FIX_REVIEW_SHOWN, fixReviewTask, nothingToReview, parseReview, reviewMessages, reviewNotice, reviewRequest } from './secondLook'
 import { textEncoding } from '../github/secrets'
@@ -100,6 +103,9 @@ import {
   startScriptKey,
   type SavedCheck
 } from './savedChecks'
+import { findDesktopApp, mainIsThere, savedPlaces, startsApp, usesElectron, type DesktopTarget } from '../project/desktopApp'
+import { desktopCheckRunning, type CheckDesktopOptions, type DesktopReport } from '../project/desktopDriver'
+import { andLater, dropNotesOf, laterTasks, MAX_UNDOS, takeBackUndo, undoInfos, usableUndos, type Notice, type UndoEntry } from './undos'
 import { detectRunCommand, findLocalUrl, OPEN_PREFIX } from '../project/runApp'
 import type { ReSkillSummary } from '../rulz/skills'
 import { toolSummary } from '../mcp/config'
@@ -150,6 +156,8 @@ export interface SessionDeps {
   trash: (abs: string) => Promise<void>
   /** Opens a page in a hidden window (check_page), and runs its steps when given; missing where there is no Electron. */
   checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal, actions?: PageAction[], opts?: { limitMs?: number; screenshot?: boolean }) => Promise<PageReport>
+  /** Tries out the project's desktop app (check_app); missing where there is no Electron. */
+  checkApp?: (target: DesktopTarget, waitMs: number, signal: AbortSignal, actions?: PageAction[], opts?: Pick<CheckDesktopOptions, 'screenshot' | 'window'>) => Promise<DesktopReport>
   /** The owner's own app as "Run my app" runs it (null when it isn't this project's): the saved checks use it when it runs. */
   appRun?: () => RunState | null
   /** Tool servers set up in RulZ LLM Suite (such as REA). */
@@ -164,11 +172,18 @@ const CLOSED_MESSAGE = 'That project was closed.'
 export const POINTED_NEEDS_WORDS = 'Type what I should do with the part of the page you pointed at.'
 /** The stored pictures of parts of the page. */
 const pointedPictures = (pointed: PointedElement[] | undefined): { id: string }[] => (pointed ?? []).flatMap((p) => (p.picture ? [{ id: p.picture }] : []))
+/** What the project is busy with (see busyWith) while files and the tasks' marks change together. */
+const UNDOING = 'the undo'
+const BRINGING_BACK = '"Bring it back"'
 /** The status line while "Second look" waits for the model's answer. */
 const REVIEW_STATUS = 'Taking a second look…'
 
 /** What can change files that a copying restore point doesn't hear of. */
-const COMMAND_TOOLS = new Set(['run_command', 'start_background_command'])
+const COMMAND_TOOLS = new Set(['run_command', 'start_background_command', CHECK_APP_TOOL])
+/** After these the project may have become a desktop app that can be tried out (Electron was installed, say). */
+const MAY_MAKE_APP = new Set(['run_command', 'check_background_command', 'write_file', 'edit_file'])
+/** How long closing the project waits for an app that is being tried out to be gone (the driver itself gives up after 18 seconds). */
+const APP_GONE_MS = 20_000
 
 /** What start() takes besides the text. */
 type StartOptions = {
@@ -423,8 +438,14 @@ export class ProjectSession {
   private nCtx = DEFAULT_CTX
   /** Notes the owner writes while the task runs. */
   private notes = new NoteQueue()
+  /** Undos whose saved files are not there now: no button until the project is opened again, but the entry stays. */
+  private lostUndos = new Set<string>()
+  /** Git was not found when the project was opened: no button either, but nothing is lost. */
+  private noGit = false
   /** Set while Undo, Redo or Delete change the project or its history, so nothing else starts meanwhile. */
   private busy: string | null = null
+  /** True while "Run again" puts files back (see restoring). */
+  private redoUndoing = false
   /** Ends the second look going on (its own Stop; task:stop is for tasks). */
   private reviewAbort: AbortController | null = null
   /** The second look going on, as the window shows it; null between them. */
@@ -474,6 +495,12 @@ export class ProjectSession {
   private taskSkills: ReSkillSummary[] = []
   /** Background commands started during a "Check my app" task: stopped when it ends, since a check must leave nothing behind. */
   private checkBackgroundIds = new Set<string>()
+  /** check_app is in the running task's tools. Only ever turned on during a task: each change makes the server read the whole request again. */
+  private appOffered = false
+  /** The try-out of the desktop app going on: close() waits for it. */
+  private appCheck: Promise<unknown> | null = null
+  /** The app is being built for a try-out: a copy of it started now would run on files that are being replaced. */
+  buildingApp = false
   /** The saved checks started running in this task (their page steps may change files, and a copy restore point can't see that). */
   private checksStarted = false
   /** The running task ended because the model's replies kept getting cut off (told with task-end, for the queue). */
@@ -484,7 +511,9 @@ export class ProjectSession {
   constructor(
     public data: ProjectData,
     private readonly deps: SessionDeps
-  ) {}
+  ) {
+    if (data.undos !== undefined) data.undos = usableUndos(data)
+  }
 
   get root(): string {
     return this.data.path
@@ -497,6 +526,14 @@ export class ProjectSession {
   /** What Undo, Redo or Delete is doing now ("the undo"), or null. A project is not closed while this is set. */
   get busyWith(): string | null {
     return this.busy
+  }
+
+  /**
+   * True while an undo (also the one of "Run again"), or bringing one back, is at work. The files change before the
+   * project is saved with it, so the app should not end in between.
+   */
+  get restoring(): boolean {
+    return this.busy === UNDOING || this.busy === BRINGING_BACK || this.redoUndoing
   }
 
   /** True once close() has been called. */
@@ -543,7 +580,8 @@ export class ProjectSession {
       memory: this.data.memory,
       context: this.data.context,
       notes: this.notes.pending,
-      reviewing: this.reviewProgress
+      reviewing: this.reviewProgress,
+      undos: this.undosShown()
     }
   }
 
@@ -574,8 +612,10 @@ export class ProjectSession {
     this.scheduleSave()
   }
 
-  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): void {
-    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
+  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): string {
+    const id = randomUUID()
+    this.addItem({ id, kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
+    return id
   }
 
   private addStep(task: TaskRecord, step: Omit<Step, 'id' | 'taskId'>): Step {
@@ -702,6 +742,7 @@ export class ProjectSession {
     this.taskMode = null
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
+    if (!readOnly) this.setUndos([])
     void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false, opts.savedChecks)
   }
 
@@ -863,7 +904,7 @@ export class ProjectSession {
     await this.deps.pdf?.attachments.sweep(this.root, this.usedPdfIds(), PDF_SWEEP_AGE_MS).catch(() => undefined)
   }
 
-  /** True while check_page can bring back a screenshot: the model sees pictures, the pictures can be stored, and this is not a "Check my app", read-only or practice task. */
+  /** True while check_page and check_app can bring back a screenshot: the model sees pictures, the pictures can be stored, and this is not a "Check my app", read-only or practice task. */
   private screenshotsOffered(): boolean {
     return this.taskVision && !!this.deps.pdf && !this.checking && !this.readOnly && !this.current?.re?.practice
   }
@@ -925,6 +966,11 @@ export class ProjectSession {
     this.stop()
     // Not waited for: its answer is of no use any more, and the model may take minutes.
     this.reviewAbort?.abort()
+    if (this.appCheck) {
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([this.appCheck, new Promise((r) => (timer = setTimeout(r, APP_GONE_MS)))]).catch(() => undefined)
+      clearTimeout(timer)
+    }
     await this.background.stopAll()
     await this.saveNow()
   }
@@ -942,13 +988,14 @@ export class ProjectSession {
   /** "Undo last task" with no id; History's "Go back to before this" with one (that task and every later one are undone). */
   undo(taskId?: string, prepare?: () => Promise<void>): Promise<void> {
     // `prepare` (stopping the running app) runs inside the reservation: a project switch during it is refused.
-    return this.exclusive('the undo', async () => {
+    return this.exclusive(UNDOING, async () => {
       await prepare?.()
       await this.undoNow(taskId)
     })
   }
 
-  private async undoNow(taskId?: string): Promise<void> {
+  /** `again`: the request is about to be run again, so there is nothing to bring back. */
+  private async undoNow(taskId?: string, again = false): Promise<void> {
     if (this.running) throw new Error('Wait for the current task to finish (or press Stop) before undoing.')
     const target = taskId ? this.data.tasks.find((t) => t.id === taskId) : this.canUndo()
     if (!target) throw new Error('There is nothing to undo.')
@@ -965,49 +1012,179 @@ export class ProjectSession {
     // Running programs can hold files open.
     await this.background.stopAll()
     if (this.closed) throw new Error(CLOSED_MESSAGE)
+    let point: UndonePoint | null = null
     for (const t of restores) {
       const snap = await this.deps.snapshotter(t.snapshot!.kind, this.root)
-      await snap.restore(t.snapshot!, t.title)
+      point = await snap.restore(t.snapshot!, t.title)
     }
     for (const t of tasks) t.undone = true
     const gone = new Set(tasks.map((t) => t.id))
-    this.undoChecks(gone)
+    const checks = this.undoChecks(gone)
     // A second look was at work that is not there any more.
+    const reviews = tasks.flatMap((t) => (t.review ? [{ task: t.id, report: t.review }] : []))
     for (const t of tasks) delete t.review
-    this.data.timeline = this.data.timeline.filter((i) => !(i.kind === 'notice' && i.review && i.taskId && gone.has(i.taskId)))
+    const isGone = (i: TimelineItem): i is Notice => i.kind === 'notice' && !!i.review && !!i.taskId && gone.has(i.taskId)
+    const notices = this.data.timeline.flatMap((item, k, all) => (isGone(item) ? [{ item, after: all[k - 1]?.id ?? null }] : []))
+    this.data.timeline = this.data.timeline.filter((i) => !isGone(i))
     // Tasks that changed nothing are marked undone with the rest, but there is nothing to say about them.
-    const later = tasks.slice(1).filter((t) => !t.unchanged).map((t) => `"${t.title}"`)
-    this.data.notes.push(
+    const later = laterTasks(tasks, target.id)
+    const note =
       (taskId && later.length
         ? `The owner used History to go back, so the project files are back to how they were before the task "${target.title}"` +
           ` (the later tasks ${later.join(', ')} were undone too)`
         : `The owner clicked "Undo last task", so the project files are back to how they were before the task "${target.title}"`) +
-        '. Everything those tasks created or changed is gone; check the files again before relying on earlier results.'
-    )
+      '. Everything those tasks created or changed is gone; check the files again before relying on earlier results.'
+    this.data.notes.push(note)
     // Without git, only the files the agent changed with its file tools were copied aside.
     const copied = target.snapshot.kind === 'copy' ? " Changes made by commands aren't covered without Git for Windows, so check those files." : ''
-    this.notice(
-      `Undone: "${target.title}"${later.length ? ` and ${later.length} later task${later.length > 1 ? 's' : ''}` : ''}. The project is back to how it was before that task.${copied}`,
+    const notice = this.notice(
+      `Undone: "${target.title}"${andLater(later)}. The project is back to how it was before that task.${copied}`,
       'ok',
       target.id
     )
+    // Without a way back over this undo there is none to the older ones either: the files are not as after those any
+    // more. (What git saved of them stays, as it always did, so it can still be recovered by hand.)
+    const list: UndoEntry[] =
+      point && !again
+        ? [...(this.data.undos ?? []), { point, notice, title: target.title, tasks: tasks.map((t) => t.id), last: this.data.tasks.at(-1)!.id, note, ...checks, reviews, notices }]
+        : []
+    this.setUndos(list.slice(-MAX_UNDOS))
     this.emit({ type: 'tasks', tasks: this.data.tasks })
     await this.saveNow()
+    await this.forgetUndos(list.slice(0, -MAX_UNDOS))
   }
 
-  /** Deletes a message: a request takes its whole exchange with it (History keeps the task), a reply only itself. */
-  deleteItem(itemId: string): Promise<void> {
+  /** What "Bring it back" can return, for the window: also when that can't be done now, for the warning before a delete. */
+  private undosShown(): UndoInfo[] {
+    const list = this.data.undos ?? []
+    const infos = undoInfos(list, this.data.tasks)
+    if (list.length && this.lostUndos.has(list.at(-1)!.point.id)) return infos.map((u) => ({ ...u, lost: true }))
+    return this.noGit ? infos.map((u) => ({ ...u, noGit: true })) : infos
+  }
+
+  private setUndos(list: UndoEntry[]): void {
+    if (!list.length && !this.data.undos?.length) return
+    this.data.undos = list
+    this.emit({ type: 'undos', undos: this.undosShown() })
+  }
+
+  /** Lets git go of undos that are off the list for good. It only keeps them longer if that fails. */
+  private async forgetUndos(list: UndoEntry[]): Promise<void> {
+    if (!list.length) return
+    const snap = await this.deps.snapshotter('git', this.root)
+    for (const u of list) await snap.forgetUndone?.(u.point).catch(() => undefined)
+  }
+
+  /** The button goes, until the project is opened again (the cause may be gone by then, so the entry stays). */
+  private hideUndo(undo: UndoEntry): void {
+    this.lostUndos.add(undo.point.id)
+    this.emit({ type: 'undos', undos: this.undosShown() })
+  }
+
+  /** Takes the button away when git, or what it saved for the newest undo, is not there. Run when the project opens. */
+  async checkUndos(): Promise<void> {
+    const newest = this.data.undos?.at(-1)
+    if (!newest) return
+    // When git can't tell, the button stays and a press says why it doesn't work.
+    const there = await this.deps
+      .snapshotter('auto', this.root)
+      .then((snap) => (snap.hasUndone ? snap.hasUndone(newest.point) : null))
+      .catch(() => true)
+    if (this.closed) return
+    if (there === false) this.hideUndo(newest)
+    else if (this.noGit !== (there === null)) {
+      this.noGit = there === null
+      this.emit({ type: 'undos', undos: this.undosShown() })
+    }
+  }
+
+  /** The undo whose notice this is, when it is the one that can be brought back now. */
+  private undoOf(notice: unknown): UndoEntry {
+    const list = this.data.undos ?? []
+    const undo = list.find((u) => u.notice === notice)
+    if (!undo) {
+      const at = this.data.timeline.findIndex((i) => i.id === notice)
+      const started = at >= 0 && this.data.timeline.slice(at).some((i) => i.kind === 'user' && !i.note && i.mode !== 'ask' && i.mode !== 'plan')
+      throw new Error(
+        started
+          ? "A task that can change your files has started since that undo, so I can't bring its work back safely. Nothing was changed."
+          : "That undo can't be brought back any more. Nothing was changed."
+      )
+    }
+    if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+    if (undo !== list.at(-1)) throw new Error('Something else was undone after this. Bring that back first.')
+    return undo
+  }
+
+  /**
+   * "Bring it back" on the notice of the newest undo: the files, and then what the undo did to the tasks, the saved
+   * checks and the reports. Refuses whenever something newer could be lost. `prepare` stops the running app.
+   */
+  bringBack(notice: unknown, prepare?: () => Promise<void>): Promise<void> {
+    return this.exclusive(BRINGING_BACK, async () => {
+      const undo = this.undoOf(notice)
+      const snap = await this.deps.snapshotter('auto', this.root)
+      if (!snap.whyNotBringBack || !snap.bringBack) throw new Error("I can't bring this back without Git for Windows, and I can't find that on this computer now. Nothing was changed.")
+      // Asked before anything is stopped; bringBack asks again, as the app may still have written files.
+      const why = await snap.whyNotBringBack(undo.point).catch((e: unknown) => {
+        throw notStarted(e)
+      })
+      if (why?.reason === 'missing') this.hideUndo(undo)
+      if (why) throw new Error(noBringBackText(why))
+      await prepare?.()
+      await this.background.stopAll()
+      if (this.closed) throw new Error(CLOSED_MESSAGE)
+      await snap.bringBack(undo.point).catch(async (e: unknown) => {
+        // The message in the window goes away; which files it was about must stay readable.
+        if (e instanceof HalfWay) {
+          this.notice(e.message, 'error')
+          await this.saveNow().catch(() => this.scheduleSave())
+        }
+        throw e
+      })
+      const later = takeBackUndo(this.data, undo)
+      this.notice(`Brought back: "${undo.title}"${andLater(later)}. The project is back to how it was before that undo.`, 'ok', undo.tasks[0])
+      this.setUndos(this.data.undos!.filter((u) => u !== undo))
+      this.emit({ type: 'tasks', tasks: this.data.tasks })
+      // The work is back whether or not this can be written now, so it must not read like a failure.
+      const saved = await this.saveNow().then(() => true, () => false)
+      if (saved) await this.forgetUndos([undo])
+      else this.scheduleSave()
+      await this.checkUndos()
+    })
+  }
+
+  /**
+   * Deletes a message: a request takes its whole exchange with it (History keeps the task), a reply only itself.
+   * `fromPhone`: the phone app doesn't say that an undo can't be brought back after it, so there that is refused.
+   */
+  deleteItem(itemId: string, fromPhone = false): Promise<void> {
     return this.exclusive('the delete', async () => {
       const why = whyNotDelete(this.data.timeline, this.data.tasks, itemId, this.running)
       if (why) throw new Error(why)
       const item = this.data.timeline.find((i) => i.id === itemId)!
+      const shown = this.undosShown()
+      if (fromPhone && item.kind === 'user' && undosLostWith(shown, item.taskId)) {
+        const now = shown.at(-1)!
+        const how = now.noGit || now.lost ? "You undid this request. I can't bring its work back right now. Even if that changes later, it can't come back" : 'You undid this request, and its work can still be brought back, but not'
+        throw new Error(`${how} after deleting it. Delete it on your computer if you are sure. Nothing was deleted.`)
+      }
       let gone: { id: string }[] = []
+      let forgotten: UndoEntry[] = []
       if (item.kind === 'assistant') dropReply(this.data, itemId)
       else if (item.kind === 'user') {
         gone = [...this.pdfsOfTask(item.taskId), ...this.pointedPicturesOfTask(item.taskId), ...this.imagesOfExchange(item.taskId)]
         this.forgetExchange(item.taskId, item.text)
+        // Their work could only come back without the request, so the way back goes with it (the window said so before).
+        const undos = this.data.undos ?? []
+        const lost = undosLostWith(undoInfos(undos, this.data.tasks), item.taskId)
+        if (lost) {
+          this.setUndos(undos.slice(lost))
+          forgotten = undos.slice(0, lost)
+        }
       }
       await this.saveNow()
+      await this.forgetUndos(forgotten)
       // The request's PDFs go with it, unless another message still uses one.
       await this.releasePdfs(gone)
     })
@@ -1059,10 +1236,15 @@ export class ProjectSession {
       if (pdfs.some(isImageAttachment)) await this.requireVision()
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
-        await this.undoNow(task.id)
+        this.redoUndoing = true
+        try {
+          await this.undoNow(task.id, true)
+        } finally {
+          this.redoUndoing = false
+        }
         // The exchange goes too (or the model never had it), so the model has nothing left to be told about, unless the summary describes part of it.
         const range = exchangeRange(this.data.messages, task.id)
-        if (range ? !this.data.messages[range.from].folded : neverSent(task)) this.data.notes.pop()
+        if (range ? !this.data.messages[range.from].folded : neverSent(task)) dropNotesOf(this.data.notes, task.title)
       }
       this.forgetExchange(task.id, item.text, true)
       if (changed) this.notice(`Put back the files “${task.title}” changed, then ran your request again.`, 'info')
@@ -1211,6 +1393,7 @@ export class ProjectSession {
         this.readServerAdvice()
       }
       await this.readTaskSkills(task, signal)
+      this.appOffered = await this.appCanBeTried()
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
 
@@ -1296,6 +1479,7 @@ export class ProjectSession {
       this.rentalOk = false
       this.checking = false
       this.readOnly = null
+      this.appOffered = false
       const checksRan = this.checksStarted
       try {
         this.closeOpenCalls()
@@ -1493,7 +1677,7 @@ export class ProjectSession {
     const text = ended !== 'done' ? '' : isPlan ? reply : marked() || reply
     const whole = parsePlanReply(text)
     const proposal = headChars(whole, MAX_PLAN_CHARS).trim()
-    if (!proposal) return this.notice(NO_PLAN_NOTICE, 'warn', task.id)
+    if (!proposal) return void this.notice(NO_PLAN_NOTICE, 'warn', task.id)
     task.proposal = proposal
     const cut = whole.length > MAX_PLAN_CHARS
     this.addItem({ id: randomUUID(), kind: 'notice', text: cut ? LONG_PLAN_NOTICE : PLAN_NOTICE, tone: cut ? 'warn' : 'ok', taskId: task.id, reviewPlan: true })
@@ -1754,21 +1938,27 @@ export class ProjectSession {
     return !r?.howToRun && !r?.share && !r?.check && !r?.savedChecks
   }
 
-  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. */
-  private undoChecks(gone: Set<string>): void {
-    if (!this.data.checks?.length && !this.data.checkRuns?.length) return
+  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. Returns what went and how the changed ones were. */
+  private undoChecks(gone: Set<string>): Pick<UndoEntry, 'removed' | 'changed' | 'runs'> {
+    const removed = (this.data.checks ?? []).filter((c) => gone.has(c.createdBy))
+    const runs = (this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId))
+    const changed: SavedCheck[] = []
     // Results of the undone tasks' runs no longer apply; those of earlier runs (and their buttons) stay.
-    const stale = new Set((this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId)).flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    const stale = new Set(runs.flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    if (!this.data.checks?.length && !this.data.checkRuns?.length) return { removed, changed, runs }
     this.data.checks = (this.data.checks ?? []).filter((c) => !gone.has(c.createdBy))
     for (const c of this.data.checks) {
       const retiredByGone = !!c.retiredBy && gone.has(c.retiredBy)
+      const staleResult = !!c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))
+      if (retiredByGone || staleResult) changed.push({ ...c })
       if (retiredByGone) {
         delete c.retiredBy
         delete c.retiredAt
       }
-      if (c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))) delete c.last
+      if (staleResult) delete c.last
     }
     this.data.checkRuns = (this.data.checkRuns ?? []).filter((r) => !gone.has(r.taskId))
+    return { removed, changed, runs }
   }
 
   /** True when the conversation has a saved-checks results notice of this task (one with its buttons). */
@@ -1867,7 +2057,7 @@ export class ProjectSession {
     // Background commands only show their changes to the restore point.
     if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
     // A copy restore point sees only what the file tools changed: after any command the changes are unknown, so the checks run.
-    const unknown = snap?.kind === 'copy' && task.steps.some((s) => s.tool === 'run_command' || s.tool === 'start_background_command')
+    const unknown = snap?.kind === 'copy' && task.steps.some((s) => COMMAND_TOOLS.has(s.tool))
     if (!task.files.length && !unknown) return
     // The model's background commands may hold the app's port and files.
     await this.background.stopAll()
@@ -2036,16 +2226,7 @@ export class ProjectSession {
     const refused = verdicts.find((v) => v.verdict === 'refuse')
     if (refused?.verdict === 'refuse') return { why: `its start command isn't safe to run (${refused.reason.replace(/\.$/, '')})` }
     // The package.json scripts these run (start's prestart/start/poststart, install's own scripts) are checked the same way.
-    const scriptCheck = async (): Promise<{ refused?: string; risks: CommandRisk[]; lines: string[] }> => {
-      const list = [...(install ? await packageScripts(this.root, 'npm install') : []), ...(await packageScripts(this.root, command))]
-      const found: CommandRisk[] = []
-      for (const s of list) {
-        const v = classify(s.body)
-        if (v.verdict === 'refuse') return { refused: `${s.name}: ${v.reason.replace(/\.$/, '')}`, risks: [], lines: [] }
-        if (v.verdict === 'ask') found.push(...v.risks)
-      }
-      return { risks: found, lines: list.map((s) => `${s.name}: ${s.body}`) }
-    }
+    const scriptCheck = (): ReturnType<ProjectSession['checkScripts']> => this.checkScripts([...(install ? ['npm install'] : []), command], classify)
     const scripts = await scriptCheck()
     live()
     if (scripts.refused) return { why: `its start script isn't safe to run (${scripts.refused})` }
@@ -2136,6 +2317,18 @@ export class ProjectSession {
       if (Date.now() >= until) return { why: 'your app did not show a local address in time' }
       await sleep(300, signal)
     }
+  }
+
+  /** The package.json scripts these commands run, checked like the commands themselves. */
+  private async checkScripts(commands: string[], classify: (c: string) => ReturnType<typeof classifyCommand>): Promise<{ refused?: string; risks: CommandRisk[]; lines: string[] }> {
+    const list = (await Promise.all(commands.map((c) => packageScripts(this.root, c)))).flat()
+    const found: CommandRisk[] = []
+    for (const s of list) {
+      const v = classify(s.body)
+      if (v.verdict === 'refuse') return { refused: `${s.name}: ${v.reason.replace(/\.$/, '')}`, risks: [], lines: [] }
+      if (v.verdict === 'ask') found.push(...v.risks)
+    }
+    return { risks: found, lines: list.map((s) => `${s.name}: ${s.body}`) }
   }
 
   /** "Check my app": stops what the check started in the background, and waits for it. */
@@ -2307,14 +2500,14 @@ export class ProjectSession {
       let lastTitle = ''
       this.shotsThisStep = 0
       /** Screenshots this step took: they go in one message after ALL the tool results (never between them). */
-      const shots: { id: string; name: string }[] = []
+      const shots: { id: string; name: string; tool: string }[] = []
       let shotsKept = false
       try {
         for (const call of calls) {
           if (signal.aborted) break
           const { result, title, quiet } = await this.execute(task, call, signal, snap, turn)
           this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: result.text })
-          if (result.screenshot) shots.push(result.screenshot)
+          if (result.screenshot) shots.push({ ...result.screenshot, tool: call.function.name })
           if (quiet) {
             // Keeping the checklist up to date isn't a step of the work: it doesn't use up the step
             // limit, and it is kept from the guard, where a checklist update between two tries of
@@ -2360,13 +2553,13 @@ export class ProjectSession {
    * many servers). It is marked `synthetic`, so nothing treats it as a request of the owner's. Screenshots of earlier steps of this
    * task are replaced by text for the model from now on (selectImages), so their files are removed here: at most one per task stays.
    */
-  private async pushScreenshots(shots: { id: string; name: string }[]): Promise<void> {
+  private async pushScreenshots(shots: { id: string; name: string; tool: string }[]): Promise<void> {
     const older = this.data.messages.slice(this.taskStart).filter((m) => m.synthetic === 'screenshot')
     this.data.messages.push({
       role: 'user',
       synthetic: 'screenshot',
       content: [
-        { type: 'text', text: `[The screenshot${shots.length === 1 ? '' : 's'} from the check_page call${shots.length === 1 ? '' : 's'} above.]` },
+        { type: 'text', text: `[The screenshot${shots.length === 1 ? '' : 's'} from the ${[...new Set(shots.map((s) => s.tool))].join(' and ')} call${shots.length === 1 ? '' : 's'} above.]` },
         ...shots.map((s) => ({ type: 'image' as const, attachment: s.id, name: s.name }))
       ]
     })
@@ -2627,6 +2820,7 @@ export class ProjectSession {
           : undefined,
         vision: this.taskVision,
         screenshots: this.screenshotsOffered(),
+        appCheck: this.appOffered,
         // Part of the system string, so the context budget below counts it.
         suitePrompt: this.taskMode ? (modePrompt(this.taskMode.mode, this.taskMode.modes) ?? undefined) : undefined
       })
@@ -2866,14 +3060,28 @@ export class ProjectSession {
     const withSkills = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
     const saving = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
     const withSave = this.practiceOnly ? saving.filter((t) => !PRACTICE_REFUSED.has(t.function.name)) : saving
-    // check_page's screenshot argument is in the schema only for a model that can see pictures.
-    const builtIn = this.screenshotsOffered() ? withScreenshotOption(withSave) : withSave
+    const withApp = this.appOffered ? [...withSave, CHECK_APP_DEF] : withSave
+    // The screenshot argument (check_page, check_app) is in the schema only for a model that can see pictures.
+    const builtIn = this.screenshotsOffered() ? withScreenshotOption(withApp) : withApp
     if (!this.extraServers.length) return builtIn
     const loaded = [...this.loaded.values()].map((t) => ({
       type: 'function' as const,
       function: { name: t.qualifiedName, description: t.description ?? `${t.name} (from ${t.server})`, parameters: t.inputSchema }
     }))
     return [...builtIn, ...EXTRA_TOOL_DEFS, ...loaded]
+  }
+
+  /** Why this task can't try out a desktop app whatever the project is: nobody would answer the question. Null when it can. */
+  private noAppCheck(): string | null {
+    const t = this.current
+    if (!this.deps.checkApp) return 'Trying out desktop apps is not available here.'
+    if (this.practiceOnly || this.unattended || this.readOnly || !t || t.re) return `${CHECK_APP_TOOL} is not available in this task: it opens the app on the owner's screen, which needs their OK every time.`
+    return null
+  }
+
+  /** True when check_app can be offered now: a task somebody watches, in an Electron project that is ready to be started. */
+  private async appCanBeTried(): Promise<boolean> {
+    return !this.noAppCheck() && (await findDesktopApp(this.root).then((a) => a.ok, () => false))
   }
 
   /** "Reading <file name>" for an attached PDF (by its file name), null for a path in the project or an id that is not known. */
@@ -3027,7 +3235,7 @@ export class ProjectSession {
     }
     if (!known && !extra) {
       const more = this.extraServers.length ? ' Tools from the tool servers are found with find_tools and loaded with load_tools.' : ''
-      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()) && (n !== SAVE_CHECK_TOOL || this.savingOffered()))
+      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()) && (n !== SAVE_CHECK_TOOL || this.savingOffered()) && (n !== CHECK_APP_TOOL || this.appOffered))
       return finish({ text: `There is no tool named "${name}". The tools are: ${names.join(', ')}.${more}`, isError: true })
     }
 
@@ -3039,11 +3247,12 @@ export class ProjectSession {
       // (A background command has only just started, so there is nothing to see yet; the look at
       // the end of the task covers what it changes.)
       // Trying out a page can change files too: a local server may save what a click sends it.
-      if (name === 'run_command' || (name === 'check_page' && hasPageActions(args)) || name === SAVE_CHECK_TOOL) {
+      if (name === 'run_command' || (name === 'check_page' && hasPageActions(args)) || name === SAVE_CHECK_TOOL || name === CHECK_APP_TOOL) {
         if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
       } else if (result.changed?.length && snap) {
         await this.refreshFiles(task, snap, { changed: result.changed }).catch(() => undefined)
       }
+      if (!this.appOffered && MAY_MAKE_APP.has(name)) this.appOffered = await this.appCanBeTried()
       return finish(result)
     } catch (e) {
       if (signal.aborted) {
@@ -3074,6 +3283,8 @@ export class ProjectSession {
     // A coding practice task asks nobody: changing files in its own folder and trying its own page are allowed (the file
     // tools never reach outside the folder), anything else is denied.
     if (this.practiceOnly) return list.every((a) => a.type === 'read' || a.type === 'write' || a.type === 'delete' || a.type === 'page')
+    // Trying out a desktop app is only ever done with the owner's own yes, and ask() answers for them in a batch task.
+    if (this.unattended && list.some((a) => a.type === 'app')) return false
     const level = this.deps.settings().approval
     if (!list.some((a) => needsApproval(level, a, this.allowed))) return true
     this.updateStep(step, { status: 'waiting' })
@@ -3085,9 +3296,176 @@ export class ProjectSession {
     )
     if (!answer) throw new StopTask()
     this.updateStep(step, { status: 'running' })
-    if (answer.kind !== 'approval' || answer.decision === 'deny') return false
-    if (answer.decision === 'allow-task' && !opts.oneTime) for (const a of list) this.allowed.add(approvalKey(a))
+    if (answer.kind !== 'approval' || (answer.decision !== 'allow' && answer.decision !== 'allow-task')) return false
+    if (answer.decision === 'allow-task' && !opts.oneTime) for (const a of list) if (!askedEveryTime(a)) this.allowed.add(approvalKey(a))
     return true
+  }
+
+  /** Whether a call asks for a screenshot, and whether it gets one: only when the model sees pictures (the argument is not in its schema otherwise). */
+  private screenshotWish(args: Record<string, unknown>): { wanted: boolean; take: boolean } {
+    const wanted = args.screenshot === true || args.screenshot === 'true'
+    return { wanted, take: wanted && this.screenshotsOffered() && this.shotsThisStep < MAX_SCREENSHOTS_PER_STEP }
+  }
+
+  /** Stores a report's picture for the model's next message, and says in the report what became of it. */
+  private async keepScreenshot(shot: { wanted: boolean; take: boolean }, report: PageReport, of: string): Promise<{ note: string; screenshot?: ToolOutcome['screenshot'] }> {
+    const none = (why: string): { note: string } => ({ note: `\n\nNo screenshot was taken${why}.` })
+    const store = this.deps.pdf?.attachments
+    if (!shot.wanted) return { note: '' }
+    if (!this.screenshotsOffered()) return none(": the model in use can't see images")
+    if (!shot.take) return none(`: at most ${MAX_SCREENSHOTS_PER_STEP} screenshots come back from one step. Ask again in your next step`)
+    if (!report.screenshot || !store) return none(report.screenshotProblem ? `: ${report.screenshotProblem}` : '')
+    const saved = await store.addScreenshot(this.root, report.screenshot, `Screenshot of ${of}`).catch(() => null)
+    if (!saved) return none(': it could not be stored')
+    this.shotsThisStep++
+    return { note: '\n\nScreenshot taken; it is in the next message.', screenshot: { id: saved.id, name: saved.name } }
+  }
+
+  /**
+   * Another copy of the app that would get in the way of a try-out, or the other way round: both use the same files, or
+   * the build would replace files the running one uses. With only its own data folder the app may run twice.
+   */
+  private async appInTheWay(target: DesktopTarget, builds: boolean): Promise<string | null> {
+    if (desktopCheckRunning()) return 'Another app is being tried out right now, and only one can be at a time. Try again when that is done.'
+    const run = this.deps.appRun?.()
+    const mine: string[] = []
+    for (const b of this.background.running()) if (describeCommand(b.command) === 'Starting your app' || (await startsApp(this.root, b.command))) mine.push(b.id)
+    if (!run?.running && !mine.length) return null
+    const shares = builds || target.movesData || (await savedPlaces(this.root)).places.some((p) => p.kind === 'folder' || p.kind === 'own folder' || p.kind === 'data folder')
+    if (!shares) return null
+    if (mine.length) return `The app you started yourself is still running (${mine.join(', ')}) and uses the same files. Stop it with stop_background_command first, then try the app out.`
+    return 'The owner has the app open with "Run my app", and it uses the same files as the one that would be tried out. Ask them with ask_user to close it, then try again.'
+  }
+
+  /** The build before a try-out: a step of its own, checked and asked about like any command. Null when it worked. */
+  private async buildApp(
+    task: TaskRecord,
+    target: DesktopTarget,
+    build: { command: string; why: string },
+    signal: AbortSignal,
+    snap: Snapshotter | null,
+    denied: (what: string) => { denied: true; outcome: ToolOutcome }
+  ): Promise<ToolOutcome | { denied: true; outcome: ToolOutcome } | { refused: string; outcome: ToolOutcome } | null> {
+    const { command, why } = build
+    // The command may be several, each after the one before worked (see buildCommand in desktopApp.ts).
+    const parts = command.split(/; if \(\$LASTEXITCODE -eq 0\) \{ | \}/).filter(Boolean)
+    const classify = (c: string): ReturnType<typeof classifyCommand> => classifyCommand(c, this.root)
+    const verdict = classify(command)
+    const scripts = await this.checkScripts(parts, classify)
+    const refused = verdict.verdict === 'refuse' ? verdict.reason : scripts.refused
+    if (refused) {
+      return { refused, outcome: { text: `Refused: the app has to be built first, but its build is not safe to run (${refused.replace(/\.$/, '')}). This app never allows that. Explain it to the owner in plain words.`, isError: true } }
+    }
+    const risks = [...(verdict.verdict === 'ask' ? verdict.risks : []), ...scripts.risks]
+    const detail = `${command}${scripts.lines.length ? `\n\npackage.json scripts this runs:\n${scripts.lines.join('\n')}` : ''}`
+    const step = this.addStep(task, { title: 'Building your app', tool: 'run_command', status: 'running', detail })
+    const keys = (): Promise<string> => Promise.all(parts.map((p) => startScriptKey(this.root, p))).then((k) => k.join('\n'))
+    const end = (status: Step['status'], output: string, note?: string): void => this.updateStep(step, { status, output: headTail(output, MAX_STEP_OUTPUT_LIVE), note })
+    try {
+      const before = await keys()
+      const ok = await this.approve(
+        step,
+        risks.length ? risks.map((r): ActionKind => ({ type: 'command', risk: r.kind })) : { type: 'command' },
+        { action: 'Build your app, so it can be tried out', detail, why, risk: risks.length ? risks.map((r) => r.reason).join(' ') : undefined },
+        signal
+      )
+      if (!ok) {
+        end('skipped', '', "You didn't allow this.")
+        return denied(`build the app with "${command}"`)
+      }
+      if ((await keys()) !== before) {
+        const text = 'The build was not started: package.json changed while the question was open. Try the app out again.'
+        end('error', text)
+        return { text, isError: true }
+      }
+      // From here "Run my app" waits; the owner may have started it while the question was open.
+      this.buildingApp = true
+      const inTheWay = await this.appInTheWay(target, true)
+      if (inTheWay) {
+        end('error', `The build was not started. ${inTheWay}`)
+        return { text: inTheWay, isError: true }
+      }
+      if (signal.aborted) throw new StopTask()
+      const timeoutMs = this.deps.settings().commandTimeoutMin * 60_000
+      const r = await runCommand(command, { cwd: this.root, timeoutMs, signal, onOutput: this.liveOutput(step) })
+      if (r.stopped) throw new StopTask()
+      if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
+      const report = commandReport(r, timeoutMs)
+      end(report.isError ? 'error' : 'done', r.output || report.text)
+      return report.isError ? { text: `The app could not be built, so it was not tried out. The build (${command}) said:\n${report.text}${commandHints(r.output, this.background.running())}`, isError: true } : null
+    } catch (e) {
+      if (e instanceof StopTask || signal.aborted) end('skipped', step.output ?? '')
+      else end('error', (e as Error).message)
+      throw e
+    } finally {
+      this.buildingApp = false
+    }
+  }
+
+  /** check_app: finds the desktop app, builds it if it must be, asks the owner (every time), runs it and reports. */
+  private async tryApp(
+    task: TaskRecord,
+    step: Step,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    snap: Snapshotter | null,
+    denied: (what: string) => { denied: true; outcome: ToolOutcome }
+  ): Promise<ToolOutcome | { denied: true; outcome: ToolOutcome } | { refused: string; outcome: ToolOutcome }> {
+    const fail = (text: string): ToolOutcome => ({ text, isError: true })
+    const never = this.noAppCheck()
+    if (never || !this.deps.checkApp) return fail(never ?? '')
+    const parsed = parsePageActions(args.actions)
+    if ('error' in parsed) return fail(parsed.error)
+    const { actions } = parsed
+    const which = readWindow(args.window)
+    if ('error' in which) return fail(which.error)
+    const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
+
+    let app = await findDesktopApp(this.root)
+    if (!app.ok) return fail(app.why)
+    const inTheWay = await this.appInTheWay(app.target, !!app.build)
+    if (inTheWay) return fail(inTheWay)
+    if (app.build) {
+      const problem = await this.buildApp(task, app.target, app.build, signal, snap, denied)
+      if (problem) return problem
+      // Looked at again: the build may have made the main file, or not.
+      app = await findDesktopApp(this.root)
+      if (!app.ok) return fail(app.why)
+    }
+    const target = app.target
+    const built = !!app.build
+    if (!(await mainIsThere(this.root))) return fail("The app was built, but its main file (named in package.json) still isn't there, so the app can't be started. Check where the build puts it.")
+
+    const places = await savedPlaces(this.root, built)
+    if (signal.aborted) throw new StopTask()
+    const ok = await this.approve(step, { type: 'app' }, appQuestion(target, places, actions, which.window, wait), signal)
+    if (!ok) return denied('open the app and try it out')
+    // The question may have been open for hours: the owner's yes is for the app as it was described, and for that code only.
+    const now = await findDesktopApp(this.root)
+    if (!now.ok || JSON.stringify([now.target, await savedPlaces(this.root, built)]) !== JSON.stringify([target, places])) {
+      return fail('The app was not started: its code changed while the question was open. Try it out again, so the owner is asked about the app as it is now.')
+    }
+    const since = await this.appInTheWay(target, false)
+    if (since) return fail(since)
+    if (signal.aborted || this.closed) throw new StopTask()
+
+    const shot = this.screenshotWish(args)
+    const closing = (): void => this.setStatus({ phase: 'working', text: 'Closing your app…' })
+    signal.addEventListener('abort', closing, { once: true })
+    const check = this.deps.checkApp(target, wait * 1000, signal, actions, { ...(shot.take ? { screenshot: true } : {}), ...which })
+    this.appCheck = check
+    let report: DesktopReport
+    try {
+      report = await check
+    } finally {
+      this.appCheck = null
+      signal.removeEventListener('abort', closing)
+    }
+    if (report.leftRunning) this.notice(report.leftRunning, 'warn', task.id)
+    step.output = ownerReport(report, signal.aborted)
+    if (signal.aborted) throw new StopTask()
+    const { note, screenshot } = await this.keepScreenshot(shot, report, report.title || 'your app')
+    return { text: formatDesktopReport(report) + note, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
   }
 
   private async runTool(
@@ -3234,32 +3612,23 @@ export class ProjectSession {
           if (!ok) return denied(`try out the page ${target.url}`)
         }
         const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
-        // A screenshot only when asked for, and only when the model sees pictures (the argument is not in its schema otherwise).
-        const wantShot = args.screenshot === true || args.screenshot === 'true'
-        const shotOk = wantShot && this.screenshotsOffered() && this.shotsThisStep < MAX_SCREENSHOTS_PER_STEP
-        const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined, shotOk ? { screenshot: true } : undefined)
+        const shot = this.screenshotWish(args)
+        const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined, shot.take ? { screenshot: true } : undefined)
         if (signal.aborted) throw new StopTask()
-        let text = formatPageReport(report)
-        let screenshot: ToolOutcome['screenshot']
-        if (wantShot) {
-          const store = this.deps.pdf?.attachments
-          if (!this.screenshotsOffered()) text += "\n\nNo screenshot was taken: the model in use can't see images."
-          else if (!shotOk) text += `\n\nNo screenshot was taken: at most ${MAX_SCREENSHOTS_PER_STEP} screenshots come back from one step. Ask again in your next step.`
-          else if (report.screenshot && store) {
-            const saved = await store.addScreenshot(root, report.screenshot, `Screenshot of ${report.title || target.url}`).catch(() => null)
-            if (saved) {
-              this.shotsThisStep++
-              screenshot = { id: saved.id, name: saved.name }
-              text += '\n\nScreenshot taken; it is in the next message.'
-            } else text += '\n\nNo screenshot was taken: it could not be stored.'
-          } else text += `\n\nNo screenshot was taken${report.screenshotProblem ? `: ${report.screenshotProblem}` : ''}.`
-        }
-        return { text, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
+        const { note, screenshot } = await this.keepScreenshot(shot, report, report.title || target.url)
+        return { text: formatPageReport(report) + note, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
       }
+
+      case CHECK_APP_TOOL:
+        return this.tryApp(task, step, args, signal, snap, denied)
 
       case SAVE_CHECK_TOOL: {
         if (!this.savingOffered()) return { text: 'save_check is not available in this task.', isError: true }
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here, so checks cannot be saved.', isError: true }
+        // A page of a desktop app opened on its own is not the app. A local address is a web page all the same.
+        if (!/^\s*["']?https?:/i.test(String(args.page ?? '')) && (await usesElectron(root))) {
+          return { text: "Saved checks can't try out desktop apps, only web pages, so nothing was saved. Try the feature out with check_app when it is offered.", isError: true }
+        }
         const parsed = await parseSaveCheck(root, args)
         if ('error' in parsed) return { text: parsed.error, isError: true }
         const d = parsed.draft

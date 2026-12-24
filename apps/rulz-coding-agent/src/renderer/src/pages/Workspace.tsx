@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, Redo2, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { flushSync } from 'react-dom'
@@ -33,7 +33,7 @@ import { REVIEW_WAIT, undoableTask, useBusy, useWorkspace } from '../stores/work
 import { FOCUS_EVENT, pointedOf, usePointed, usePointing } from '../stores/pointed'
 import { useQueue } from '../stores/queue'
 import { ThemeToggle } from './Home'
-import { whyNotDelete, whyNotRedo } from '@shared/history'
+import { undosLostWith, whyNotDelete, whyNotRedo } from '@shared/history'
 import { CLOUD_NOTE, CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import { attachedLabelOf, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
 import type { ReadOnlyMode, StuckHelperModel, TimelineItem } from '@shared/types'
@@ -535,6 +535,32 @@ function ReviewPlan({ taskId, running }: { taskId: string; running: boolean }) {
   )
 }
 
+/** "Bring it back" under the notice of the newest undo. Whether the files allow it is only looked at on the press. */
+function BringBack({ noticeId, waiting }: { noticeId: string; waiting: boolean }) {
+  const offered = useWorkspace((s) => s.undos.at(-1)?.notice === noticeId && !s.undos.at(-1)?.noGit && !s.undos.at(-1)?.lost)
+  const busy = useWorkspace((s) => s.bringingBack)
+  const reviewing = useWorkspace((s) => !!s.reviewing)
+  const bringBack = useWorkspace((s) => s.bringBack)
+  const queueRunning = useQueue((s) => s.queue?.state === 'running')
+  if (!offered) return null
+  const wait = reviewing
+    ? REVIEW_WAIT
+    : waiting
+      ? 'Wait for the task to finish (or press Stop) first.'
+      : queueRunning
+        ? 'The queue is running: wait for it to finish, or pause it first.'
+        : null
+  return (
+    <Tooltip content={wait ?? 'I put back exactly what this undo took away. If your files changed since, I tell you and change nothing.'} side="bottom">
+      <span className="mt-1.5 inline-block">
+        <Button size="sm" disabled={busy || !!wait} aria-busy={busy} onClick={() => void bringBack(noticeId)}>
+          {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Redo2 size={13} />} {busy ? 'Bringing it back…' : 'Bring it back'}
+        </Button>
+      </span>
+    </Tooltip>
+  )
+}
+
 /** `running`: a task or a second look goes on, so the buttons wait. */
 const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<TimelineItem, { kind: 'notice' }>; running: boolean }) {
   const fixCheck = useWorkspace((s) => s.fixCheck)
@@ -569,6 +595,7 @@ const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<T
           <Check size={13} /> This changed on purpose
         </Button>
       )}
+      <BringBack noticeId={item.id} waiting={running} />
     </div>
   )
 })
@@ -627,6 +654,10 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
     return !!task?.files.length && !task.undone
   })
 
+  const undosLost = useWorkspace((s) => (confirmDelete && isUser ? undosLostWith(s.undos, item.taskId) : 0))
+  const noGit = useWorkspace((s) => !!s.undos.at(-1)?.noGit)
+  const lost = useWorkspace((s) => !!s.undos.at(-1)?.lost)
+
   const copy = (): void => {
     void navigator.clipboard.writeText(copyText)
     setCopied(true)
@@ -683,11 +714,21 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
             </>
           }
         >
-          <p className="text-sm text-muted">
-            {isUser
-              ? 'This removes the request, your notes and my replies to it from the conversation, and I forget them. History still lists the task and its steps. This can’t be undone.'
-              : 'This removes the reply from the conversation and I forget what it said. The steps I took stay. This can’t be undone.'}
-          </p>
+          <div className="space-y-2 px-5 py-4 text-sm">
+            <p className="text-muted">
+              {isUser
+                ? 'This removes the request, your notes and my replies to it from the conversation, and I forget them. History still lists the task and its steps. This can’t be undone.'
+                : 'This removes the reply from the conversation and I forget what it said. The steps I took stay. This can’t be undone.'}
+            </p>
+            {undosLost > 0 && (
+              <p className="text-warn">
+                {lost
+                  ? 'You undid this request, and right now I can’t bring its work back. Even if that changes later, after deleting it you can’t'
+                  : `You undid this request, and ${noGit ? 'once I find Git for Windows again you can' : 'right now you can still'} bring its work back. After deleting it you can’t`}
+                {undosLost > 1 ? ', and neither can you bring back what you undid before that' : ''}.
+              </p>
+            )}
+          </div>
         </Dialog>
       )}
     </div>

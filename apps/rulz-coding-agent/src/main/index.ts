@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
@@ -27,6 +27,7 @@ import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, 
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
 import { phoneDiff, projectFileHandlers } from './project/projectFiles'
+import { checkDesktopApp, desktopCheckRunning, sweepCheckFolders } from './project/desktopDriver'
 import { checkPageInWindow } from './project/pageWindow'
 import { PreviewWindow, registerPreviewScheme } from './project/previewWindow'
 import { AppRunner } from './project/runApp'
@@ -44,6 +45,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 /** The longest quitting waits for the running task to stop and the project to be saved. */
 const QUIT_WAIT_MS = 3000
+/** The same while a desktop app is being tried out: it is ended first (the driver gives up after 18 seconds). Usually a second is enough. */
+const APP_CHECK_QUIT_WAIT_MS = 20_000
 /** Of that, how long quitting waits for a coding practice run to wind down before the session is closed. */
 const CODING_QUIT_WAIT_MS = 1500
 
@@ -166,7 +169,12 @@ async function main(): Promise<void> {
   const hasGit = gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
-  void childPids.init(join(userData, 'child-pids.json')).catch(() => undefined)
+  // Apps that were being tried out are ended first; then the temporary folders such a crash left are deleted (old ones only).
+  void childPids
+    .init(join(userData, 'child-pids.json'))
+    .catch(() => undefined)
+    .then(async () => sweepCheckFolders(await fs.realpath(tmpdir())))
+    .catch(() => undefined)
 
   // ---- Connection to RulZ LLM Suite ----
   let connection: ConnectionInfo = { status: 'checking', url: '', models: [] }
@@ -495,6 +503,7 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: checkPageInWindow,
+      checkApp: checkDesktopApp,
       // The saved checks use the app "Run my app" runs, when it is this project's.
       appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
@@ -502,6 +511,7 @@ async function main(): Promise<void> {
     })
     // PDFs no message uses (never sent, or older than a day) and half-sent uploads are cleared away.
     void created.sweepPdfs()
+    void created.checkUndos()
     const info = { path: abs, name: basename(abs), lastOpened: Date.now() }
     session = created
     runner = new AppRunner(
@@ -738,10 +748,18 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
+  handle('task:bringBack', async (path, noticeId) => {
+    assertIdle()
+    const s = requireSession(path)
+    const r = runner
+    await s.bringBack(noticeId, async () => void (await r?.stop()))
+    if (s === session) projectChanged()
+    return stateOf(s)
+  })
   handle('task:deleteItem', async (path, itemId) => {
     assertIdle()
     const s = requireSession(path)
-    await s.deleteItem(itemId)
+    await s.deleteItem(itemId, currentCaller() !== WINDOW_CALLER)
     if (s === session) projectChanged()
     return stateOf(s)
   })
@@ -802,11 +820,21 @@ async function main(): Promise<void> {
     assertIdle()
     return { s, before }
   }
+  /** Undo, "Run again" and "Bring it back" replace the files the app would run from. A second look only reads them. */
+  const assertFilesStay = (path: string): void => {
+    const s = requireSession(path)
+    if (s.busyWith && s.busyWith !== REVIEW_BUSY) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+  }
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
-    const { runCommand, runCommandByOwner } = requireSession(path).data
+    assertFilesStay(path)
+    // Two copies on the screen would get in each other's way, and the owner could not tell which one is being clicked in.
+    if (desktopCheckRunning()) throw new Error("I'm trying out your app right now. Wait until its window has closed, or press Stop, then run it.")
+    const s = requireSession(path)
+    if (s.buildingApp) throw new Error("I'm building your app right now, to try it out. Wait until that is done, or press Stop, then run it.")
+    const { runCommand, runCommandByOwner } = s.data
     // The preview is for whoever sits at this computer. From the phone a page opens in the computer's browser, which is
     // also what the phone then says; and a batch run has the project to itself.
     const inPreview = currentCaller() === WINDOW_CALLER && !batch.active
@@ -817,6 +845,7 @@ async function main(): Promise<void> {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
     batch.assertIdle()
+    assertFilesStay(path)
     return requireRunner(path).openPreview()
   })
   handle('run:openInBrowser', (path) => {
@@ -1025,7 +1054,8 @@ async function main(): Promise<void> {
   // is held back while that happens; the quit that follows goes through.
   let readyToQuit = false
   const shutDown = async (): Promise<void> => {
-    const deadline = Date.now() + QUIT_WAIT_MS
+    // An app that is being tried out is ended first, with everything it started: that can take longer than the rest.
+    const deadline = Date.now() + (desktopCheckRunning() ? APP_CHECK_QUIT_WAIT_MS : QUIT_WAIT_MS)
     // At once, not after the waits below: the owner closed the app. The runner's stop() waits for it (a second at most).
     void runner?.closePreview()
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
@@ -1044,7 +1074,12 @@ async function main(): Promise<void> {
       s.stop()
       // The task's own clean-up marks it stopped and saves; wait for that (leaving time for the
       // last save) before closing the session, which stops background commands and saves again.
-      while (s.isRunning && Date.now() < deadline - 500) await new Promise((r) => setTimeout(r, 50))
+      // An undo, or bringing one back, is waited for too: its files are changed before the project is saved with it.
+      while ((s.isRunning || s.restoring) && Date.now() < deadline - 500) {
+        // Again: "Run again" starts its task once the files are back.
+        s.stop()
+        await new Promise((r) => setTimeout(r, 50))
+      }
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.

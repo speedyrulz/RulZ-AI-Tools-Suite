@@ -14,7 +14,8 @@ import type {
   RunEvent,
   RunState,
   TaskRecord,
-  TimelineItem
+  TimelineItem,
+  UndoInfo
 } from '@shared/types'
 import { isReadOnlyTask } from '@shared/history'
 import type { PointedElement } from '@shared/pointed'
@@ -33,6 +34,10 @@ interface WorkspaceState {
   running: boolean
   /** The second look going on (not a task: `running` stays false). */
   reviewing: ReviewProgress | null
+  /** The undos that can still be brought back, newest last. */
+  undos: UndoInfo[]
+  /** True from the press on "Bring it back" until its work is back (or was refused). */
+  bringingBack: boolean
   status: AgentStatus
   prompt: PendingPrompt | null
   /** Notes waiting for the running task's next step. */
@@ -74,6 +79,8 @@ interface WorkspaceState {
   answer: (answer: PromptAnswer) => void
   /** Undoes the last task, or with an id goes back to before that task (undoing every later one too). */
   undo: (taskId?: string) => Promise<void>
+  /** "Bring it back" on the notice of the newest undo. */
+  bringBack: (noticeId: string) => Promise<void>
   /** Deletes a message (a request takes its replies with it). */
   deleteItem: (itemId: string) => Promise<void>
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
@@ -116,6 +123,7 @@ const CLOSED = {
   tasks: [],
   running: false,
   reviewing: null,
+  undos: [],
   prompt: null,
   notes: [],
   run: null,
@@ -139,6 +147,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       tasks: state.tasks,
       running: state.running,
       reviewing: state.reviewing ?? null,
+      undos: state.undos ?? [],
       prompt: state.prompt,
       notes: state.notes ?? [],
       runCommand: state.runCommand,
@@ -297,6 +306,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       case 'review':
         set({ reviewing: e.review })
         break
+      case 'undos':
+        set({ undos: e.undos })
+        break
       case 'plan':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, plan: e.plan })) }))
         break
@@ -337,6 +349,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     tasks: [],
     running: false,
     reviewing: null,
+    undos: [],
+    bringingBack: false,
     status: { phase: 'idle' },
     prompt: null,
     notes: [],
@@ -491,6 +505,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         toast.success('Undone. Your project is back to how it was.')
       } catch (e) {
         toast.error(errorMessage(e))
+      }
+    },
+
+    bringBack: async (noticeId) => {
+      const project = get().project
+      // Checked here too: a second click can come before the button is drawn as busy.
+      if (!project || get().bringingBack) return
+      set({ bringingBack: true })
+      try {
+        apply(await invoke('task:bringBack', project.path, noticeId))
+        toast.success('It is back. Your project is as it was before you undid it.')
+      } catch (e) {
+        toast.error(errorMessage(e), { duration: 12_000 })
+      } finally {
+        set({ bringingBack: false })
       }
     },
 

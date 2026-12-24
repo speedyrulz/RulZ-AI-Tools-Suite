@@ -41,6 +41,24 @@ Since 0.19.0 the start command is checked like the agent's own commands. One the
 
 </details>
 
+## Point and change
+
+*New in 0.42.0.* Show the agent which part of your page you mean, instead of describing it. Press **Point** in the panel, click the part in the [preview window](#preview-window), type what to change ("make this bigger"), and send.
+
+<details>
+<summary>More details</summary>
+
+- The part appears above the message box with its name and a small picture. Up to 4 parts can go with one message. Remove one with its x.
+- **Esc** or **Cancel** calls it off. It stops by itself after two minutes, or when the page is loaded again.
+- Your click only picks the part. The button or link under it does nothing, also when you double-click.
+- It works with **Build**, **Just ask** and **Plan first**, and when you answer the agent's question. While the agent works, a **Build** request with a part goes into the queue.
+- The model gets the part's text, HTML and place in the page, and the picture if it can see pictures. **text only** on a part means it went without its picture.
+- What you typed into the page isn't sent: a part with a filled-in field in it goes without a picture. Embedded pages from other sites (a map, a video) go without one too.
+- Addresses of links and pictures inside the part are sent as they are in the page.
+- It works on the computer only, not on the phone.
+
+</details>
+
 ## Fix this
 
 When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. Since 0.39.0 it also appears for problems of the page in the [preview window](#preview-window). It's greyed out while a task is running.
@@ -53,7 +71,8 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 <summary>More details</summary>
 
 - For websites it opens the pages and tries the main features: add something, click, fill in a form, reload to see what was saved.
-- For apps with their own window it starts them and reads their output for errors. It can't click buttons in those windows.
+- For desktop apps made with Electron it [tries them out in their window](#trying-out-desktop-apps) (since 0.41.0).
+- For other apps with their own window (tkinter and the like) it starts them and reads their output for errors. It can't click buttons in those windows.
 - Commands ask first, as usual.
 - When it finds problems, the conversation shows **Fix these**. That starts a normal task that fixes them.
 - If something did change while it ran (a command can do that), a warning names the files, and **Undo last task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files) are not seen or undone. Without Git for Windows (a copy restore point), changes made by commands are not seen at all, and the check says so.
@@ -85,6 +104,24 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 - Only the newest screenshot of a task goes to the model. Older ones are deleted from disk and become text.
 - **Check my app** and saved checks take no screenshots.
 - See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures) for pictures you attach yourself.
+
+## Trying out desktop apps
+
+*New in 0.41.0.* The agent can now also try out desktop apps made with Electron. Your app opens on the screen, the agent clicks and types in it, reads what happens, and closes it again. Leave that window alone while it does.
+
+<details>
+<summary>More details</summary>
+
+- It asks you every time, whatever your approval level, and there is no **Allow for this task**. The question lists every step. See [Approvals and Safety](Coding-Agent-Approvals-and-Safety).
+- The app starts with an empty data folder, so your own saved data in it isn't touched. That does not protect everything: an app that saves in Documents or sends things online does so for real. The question names such places when it finds them in the code, but it can miss some.
+- It takes at most two minutes. **Stop** closes the app sooner.
+- An app that has to be built is built first. That is a step of its own, which may ask first too.
+- If the app's files are in use by the copy you opened with **Run my app**, the agent asks you to close that one first. **Run my app** waits while the agent tries the app out.
+- Files the app writes into your project belong to the task, so **Undo last task** removes them (this needs Git for Windows).
+- It doesn't work for Python windows, Tauri, .NET or Flutter apps, or for Electron Forge apps that need a build. [Saved checks](#saved-checks) don't cover desktop apps.
+- It isn't available where nobody can answer: batch runs, coding practice, reverse engineering, **Just ask** and **Plan first**.
+
+</details>
 
 ## Saved checks
 

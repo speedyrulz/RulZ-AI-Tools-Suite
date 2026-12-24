@@ -102,5 +102,6 @@ it('"Undo last task" passes over the question and undoes the task that made the 
   await page.getByRole('dialog').getByText('use blue, not purple').waitFor()
   await page.getByRole('dialog').getByRole('button', { name: 'Undo', exact: true }).click()
   await expect.poll(() => existsSync(join(root, 'index.html')), { timeout: 15_000 }).toBe(false)
-  expect((await state())!.tasks.map((t) => !!t.undone)).toEqual([true, true])
+  // Undo still notes how the files are now, for "Bring it back", before it marks the tasks.
+  await expect.poll(async () => (await state())!.tasks.map((t) => !!t.undone), { timeout: 15_000 }).toEqual([true, true])
 })

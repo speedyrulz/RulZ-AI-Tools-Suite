@@ -30,6 +30,8 @@ export interface PromptInfo {
   vision?: boolean
   /** check_page offers screenshots in this task (vision, and not a "Check my app" task). */
   screenshots?: boolean
+  /** check_app is offered: the project is a desktop app that can be tried out. */
+  appCheck?: boolean
 }
 
 /** Said only when the task's model can see pictures; the part about screenshots only when check_page offers them. */
@@ -44,6 +46,15 @@ export function visionSection(screenshots: boolean): string {
       : '')
   )
 }
+
+const APP_CHECK_SECTION = [
+  '## Trying out this desktop app',
+  'This project is a desktop app made with Electron, so you can try it out in its real window with check_app. After a change, use it instead of start_background_command: ' +
+    'do what the owner would do (type, click the button, reload to see that data is kept) and check in the report that the window really changed. ' +
+    'Do not open its HTML files with check_page: without the app around them they do not work the same.',
+  'The app opens on the owner\'s screen and they are asked every time, so say in one sentence what you will try, put all the steps of one check in ONE call, and call it when you have finished a change, not after every file. ' +
+    'If they say no, go on without it and say in your summary what you could not try. save_check does not work for desktop apps.'
+].join('\n')
 
 /**
  * How to use save_check. Always the same text: the list of checks changes after almost every task, and here, before the
@@ -150,6 +161,7 @@ export function systemPrompt(info: PromptInfo): string {
   }
   const pdfs = info.pdfs?.length ? pdfSection(info.pdfs) : ''
   if (pdfs) parts.push(pdfs)
+  if (info.appCheck) parts.push(APP_CHECK_SECTION)
   // Only for a model that can see pictures: for the others nothing about pictures is said or offered.
   if (info.vision) parts.push(visionSection(info.screenshots === true))
   // Last, as it changes most often of these: only when the notes are tidied up.
@@ -256,8 +268,10 @@ export const CHECK_TASK =
   'Look at the project first, then start the app the way "Run my app" would (or work out how).\n' +
   '- Website or web app: start its server with start_background_command, open the pages with check_page and TRY the main features with its actions: ' +
   'add something, click buttons, fill in forms, then reload the page to check that what was saved is still there. Look at each page\'s errors and what it shows.\n' +
-  '- App with its own window (Electron, tkinter and the like): start it with start_background_command, look at its output with check_background_command for errors, ' +
-  'then stop it. Say plainly that this check cannot click buttons in desktop windows.\n' +
+  '- Desktop app made with Electron, when you have the tool check_app: don\'t start it yourself. Use check_app and TRY the main features with its actions: type something, click the buttons, ' +
+  'then reload to check that what was saved is still there. The owner is asked each time, so put many steps in one call. If they say no, say plainly in your report that you could not try the app out.\n' +
+  '- Any other app with its own window (tkinter and the like, or without check_app): start it with start_background_command, look at its output with check_background_command for errors, ' +
+  'then stop it. Say plainly that this check cannot click buttons in such windows.\n' +
   '- Anything else: run it the way the owner would and read what it prints.\n' +
   'Stop everything you started with stop_background_command before you answer. Then report in plain words (the owner is not a programmer): what works, ' +
   'and then each problem on its own line starting with "- Problem: " (what the owner would see, and where). ' +
