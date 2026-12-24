@@ -180,6 +180,30 @@ in it is off at the start, and your choices are remembered. **Reset options** pu
 
 </details>
 
+### Pin, hide and save several
+
+Right-click a result to **Pin** or **Hide** it, or press P or H. Select several with Ctrl+click or
+Shift+click to pin, hide or save copies of all of them at once.
+
+![Pinned and used results](docs/images/shortlist.png)
+*Pinned and used results, two of them selected, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>What the marks do</summary>
+
+- **Pinned** results have a pin and also show under the **Pinned** chip.
+- **Hidden** pictures leave the matches. The **Hidden** chip shows them, and **Show again** brings one
+  back.
+- A check marks a picture you have copied, saved or dragged out. **Clear used mark** and **Clear all
+  used marks** take it away.
+- **Save N copies** saves mirrored matches flipped, unless you switch off **Save mirrored ones
+  flipped** in that menu. **Stop saving** ends a long save after the file it is writing.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a
+  library. A picture that was moved or renamed has none. They are kept in `marks.json` in the data
+  folder; the pictures themselves are never changed.
+
+</details>
+
 ### Compare view
 
 Double-click a result, or select it and press Enter. You see the input and the reference side by
@@ -301,6 +325,8 @@ Everything else is in the data folder, `%LOCALAPPDATA%\RulZ Pose and Body Match\
 | `library.sqlite` | The library database |
 | `thumbs\` | Thumbnails |
 | `settings.json` | Settings |
+| `marks.json` | Pinned, hidden and used marks |
+| `marks.json.corrupt-<time>` | A copy of a marks file that was damaged |
 | `settings.json.corrupt-<time>` | A copy of a settings file that was damaged, kept when the defaults were used |
 | `logs\errors.log` | Unexpected errors. Above 1 MB the old log moves to `errors.log.1` |
 | `inputs\` | Pasted input images, deleted when the app closes |
