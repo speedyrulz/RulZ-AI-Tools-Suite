@@ -235,6 +235,8 @@ export interface IpcInvoke {
   'rentals:destroy': (confirmId: string) => DestroyResult
   /** Adds the machine of this instance to the shared ignored list, or takes it off. Never throws. */
   'rentals:setIgnored': (id: number, ignored: boolean) => RentalsAnswer<RentalsState>
+  /** True once when a rentals notification was clicked before the window could show the page. */
+  'rentals:takeOpen': () => boolean
 
   /** The news list of finished jobs as it is now. */
   'jobnews:state': () => JobNewsState
@@ -251,6 +253,8 @@ export interface IpcInvoke {
 /** Push channels (webContents.send → ipcRenderer.on). */
 export interface IpcEvents {
   'rentals:changed': RentalsState
+  /** A notification about rentals was clicked: show the Rentals page. */
+  'rentals:open': true
   'jobnews:changed': JobNewsState
   /** A notification about several jobs was clicked: show the news list. */
   'jobnews:openPanel': true

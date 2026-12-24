@@ -12,6 +12,7 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 | Close the launcher when an app is opened | Closes the launcher after **Launch** starts an app. With the tray on it is called **Hide the launcher when an app is opened** and hides the window instead | Off |
 | Keep the launcher in the tray | Closing the window keeps the launcher running next to the clock (about 200 MB of memory) | Off |
 | Warn about idle rentals | Works while the tray is on. The launcher checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5% for 30 minutes. It never destroys anything. See [Rentals](#rentals) | On |
+| Warn about money on vast.ai | Works while the tray is on. A Windows notification when your vast.ai credit lasts less than 2 hours, and when a rental is still billed after its job ended. It only reads your account. See [Money warnings](#money-warnings) | As **Warn about idle rentals**, until you change it |
 | Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of six apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
 | Start with Windows | Shown while the tray is on. Starts the launcher in the tray when you sign in, without a window, so the quick-launch shortcut works right away | Off |
 | Quick-launch shortcut | A key combination that opens a small search box over any program, to start an app | None |
@@ -72,7 +73,10 @@ The cloud button in the top bar opens **Rentals**: every instance on the vast.ai
 - **Labelled by** names the RulZ app whose label the instance carries. One you rented yourself on vast.ai has no such
   label.
 - **Idle warning**: shown after 30 minutes with the GPU under 5%. The instance may be idle, or downloading or uploading.
-  While the page is closed, the launcher only checks with the tray on (**Warn about idle rentals** in Settings).
+  While the page is closed, the launcher only checks with the tray on (**Warn about idle rentals** or **Warn about money
+  on vast.ai** in Settings).
+- **Credit**, in the header: what is left on the account and about how long it lasts at the present price per hour, with
+  the disks of stopped instances counted. "At most" means that vast.ai did not report every price.
 - **Ignore machine** adds the machine to the ignored list the RulZ apps share, so it is not offered again.
 
 **Destroy** asks first and handles one instance at a time. It deletes everything on the instance, and results that were
@@ -85,6 +89,20 @@ not downloaded are lost. The request is sent once and never repeated. The result
 | Unclear | It could not be confirmed. Look at your instances on vast.ai |
 
 The launcher never destroys an instance by itself.
+
+### Money warnings
+
+**Warn about money on vast.ai** in Settings sends two kinds of notification while the launcher stays in the tray. A click
+opens **Rentals**. Nothing is stopped or destroyed.
+
+- **Credit is running low**: less than 2 hours are left at the present price. It is sent once, and again only after there
+  was enough for 3 hours, or nothing was billed.
+- **Still billed**: a job on vast.ai ended, and 10 and 20 minutes later a rental of that app still runs with its GPU
+  under 5%. It is also listed behind the bell. This covers jobs of RulZ AI Trainer, RulZ Music Trainer, Rulz Training
+  Captioner and RulZ Model Merger.
+
+What it can't see: rentals on another account than the one of the key in Settings, which of an app's rentals the job
+used, and the cost of traffic. The app has to be open when its job ends, or the launcher does not hear of it.
 
 ## Send to
 

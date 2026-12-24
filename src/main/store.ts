@@ -277,8 +277,8 @@ export class Store {
    * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
    * trayMode and startWithWindows, when present, must be booleans (anything else is off); startWithWindows is off
    * whenever trayMode is not on. quickLaunchKey, when present, must be a usable key combination (anything else is
-   * none: null). Absent ones stay absent. warnIdleRentals and jobNotifications must be booleans; anything else leaves
-   * them unset (on). jobNotificationsOff keeps only the ids of apps that write job notes, each once; nothing left leaves it unset.
+   * none: null). Absent ones stay absent. warnIdleRentals, warnVastMoney and jobNotifications must be booleans; anything
+   * else leaves them unset (on; warnVastMoney then follows warnIdleRentals). jobNotificationsOff keeps only the ids of apps that write job notes, each once; nothing left leaves it unset.
    * Returns true when seenApps was seeded.
    */
   private cleanSettings(): boolean {
@@ -288,6 +288,7 @@ export class Store {
     if ('trayMode' in s && typeof s.trayMode !== 'boolean') s.trayMode = false
     if ('startWithWindows' in s && (typeof s.startWithWindows !== 'boolean' || s.trayMode !== true)) s.startWithWindows = false
     if ('warnIdleRentals' in s && typeof s.warnIdleRentals !== 'boolean') delete s.warnIdleRentals
+    if ('warnVastMoney' in s && typeof s.warnVastMoney !== 'boolean') delete s.warnVastMoney
     if ('quickLaunchKey' in s) s.quickLaunchKey = cleanAccelerator(s.quickLaunchKey)
     if ('jobNotifications' in s && typeof s.jobNotifications !== 'boolean') delete s.jobNotifications
     if ('workflowsPreview' in s && typeof s.workflowsPreview !== 'boolean') delete s.workflowsPreview

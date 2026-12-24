@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { rentalNotes, rentalNotesFile } from '../src/main/rentalNotes'
 import { Store, writeJson } from '../src/main/store'
 
 let dir: string
@@ -230,6 +231,21 @@ describe('tray and quick-launch settings', () => {
     expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).warnIdleRentals).toBe(false)
   })
 
+  it('keeps warnVastMoney when it is true or false, and drops anything else', async () => {
+    for (const [saved, want] of [
+      [true, true],
+      [false, false],
+      ['no', undefined],
+      [null, undefined]
+    ]) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ warnVastMoney: saved }))
+      const store = new Store(dir)
+      await store.init()
+      expect(store.getSettings().warnVastMoney, String(saved)).toBe(want)
+      expect('warnVastMoney' in store.getSettings()).toBe(want !== undefined)
+    }
+  })
+
   it('keeps jobNotifications when it is a boolean, and drops anything else', async () => {
     for (const [saved, want] of [
       [true, true],
@@ -274,5 +290,24 @@ describe('tray and quick-launch settings', () => {
     expect(store.getSettings().quickLaunchKey).toBeNull()
     await store.updateSettings({ quickLaunchKey: 'Ctrl+Nope' })
     expect(store.getSettings().quickLaunchKey).toBeNull()
+  })
+})
+
+describe('the note about the low-credit warning', () => {
+  it('is written, read and removed; a run that writes nothing has no file', async () => {
+    expect(rentalNotesFile('real', dir)).toBe(join(dir, 'rentals-notes.json'))
+    expect(rentalNotesFile('preview', dir)).toBe(join(dir, 'rentals-notes-demo.json'))
+    expect(rentalNotesFile('off', dir)).toBeNull()
+    const notes = rentalNotes(rentalNotesFile('real', dir))
+    expect(await notes.readNote()).toBeNull()
+    await notes.writeNote('{"version":1}')
+    expect(await readFile(join(dir, 'rentals-notes.json'), 'utf8')).toBe('{"version":1}')
+    expect(await notes.readNote()).toBe('{"version":1}')
+    await notes.writeNote(null)
+    await notes.writeNote(null)
+    expect(await notes.readNote()).toBeNull()
+    const off = rentalNotes(null)
+    await off.writeNote('x')
+    expect(await off.readNote()).toBeNull()
   })
 })

@@ -146,6 +146,24 @@ export function App() {
     setRentalsOpen(true)
   }, [select, rememberHomeScroll])
 
+  // A click on a rentals notification: the same as the Rentals button, with the dialogs and panels closed so the page is
+  // seen. Listening first; a click from before this page had loaded is asked for once.
+  useEffect(() => {
+    const show = (): void => {
+      setSettingsOpen(false)
+      setGpuOpen(false)
+      setInstallId(null)
+      setNewsOpen(false)
+      openRentals()
+    }
+    const off = on('rentals:open', () => {
+      void invoke('rentals:takeOpen').catch(() => undefined)
+      show()
+    })
+    void invoke('rentals:takeOpen').then((wanted) => wanted && show(), () => undefined)
+    return off
+  }, [openRentals])
+
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
   // ones are sent. Listening first, so none falls between the two. The open dialogs and panels close, so the page
@@ -433,6 +451,10 @@ export function App() {
       {newsOpen && (
         <JobNewsPanel
           onClose={() => setNewsOpen(false)}
+          onOpenRentals={() => {
+            setNewsOpen(false)
+            openRentals()
+          }}
           onOpenApp={(id) => {
             setNewsOpen(false)
             open(id)

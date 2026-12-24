@@ -20,6 +20,7 @@ import {
   type TrayData
 } from '@shared/launchRequest'
 import type { SendQuestion } from '@shared/sendTo'
+import { moneyWarningOn } from '@shared/rentals'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import { earlyCloseText } from '@shared/running'
 import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
@@ -44,6 +45,8 @@ import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { Rentals } from './rentals'
+import { StillBilled } from './stillBilled'
+import { rentalNotes, rentalNotesFile } from './rentalNotes'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { sendFolder, SendTo } from './sendTo'
@@ -435,6 +438,13 @@ async function main(): Promise<void> {
     liveNotes.add(note)
     note.show()
   }
+  /** A rentals notification was clicked and the window has not shown the page yet (see rentals:takeOpen). */
+  let rentalsWanted = false
+  const openRentalsPage = (): void => {
+    rentalsWanted = true
+    requests.openFromOutside()
+    broadcast('rentals:open', true)
+  }
   const rentals = new Rentals({
     api: vast.api,
     readKey: vast.readKey,
@@ -444,10 +454,14 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     timers,
     emit: (state) => broadcast('rentals:changed', state),
-    notify: ({ title, body }) => showNotification(title, body, () => requests.openFromOutside()),
+    notify: ({ title, body }) => showNotification(title, body, openRentalsPage),
     background: sysMode === 'real',
     trayOn: trayActive,
-    warnIdle: () => store.getSettings().warnIdleRentals !== false
+    warnIdle: () => store.getSettings().warnIdleRentals !== false,
+    warnMoney: () => moneyWarningOn(store.getSettings()),
+    // (jobNews is made further down; a key is only ever dropped after that)
+    keyDropped: () => void jobNews.dropBilled(),
+    ...rentalNotes(rentalNotesFile(sysMode, userData))
   })
 
   // ---- The Workflows window (flowWindow.ts): opened from the launcher's Workflows button or a notice of a run ----
@@ -495,6 +509,15 @@ async function main(): Promise<void> {
       }),
     settings: () => store.getSettings(),
     log
+  })
+  // A rental that is still billed after its job ended: the job notes say when to look (stillBilled.ts).
+  const stillBilled = new StillBilled({
+    now: () => Date.now(),
+    timers,
+    source: jobNews,
+    rentals,
+    settings: () => store.getSettings(),
+    notify: ({ title, body }) => showNotification(title, body, openRentalsPage)
   })
 
   // ---- Send to: an app leaves a request and starts launcher.lnk; the launcher asks and hands over (sendTo.ts) ----
@@ -592,6 +615,7 @@ async function main(): Promise<void> {
     ensureTray()
     rentals.settingsChanged()
     void jobNews.start()
+    stillBilled.start()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
@@ -630,7 +654,7 @@ async function main(): Promise<void> {
       else removeTray()
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
-    if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
+    if ('trayMode' in patch || 'warnIdleRentals' in patch || 'warnVastMoney' in patch) rentals.settingsChanged()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -894,6 +918,11 @@ async function main(): Promise<void> {
   handle('rentals:prepareDestroy', (id) => rentals.prepareDestroy(id))
   handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
   handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
+  handle('rentals:takeOpen', () => {
+    const wanted = rentalsWanted
+    rentalsWanted = false
+    return wanted
+  })
 
   handle('jobnews:state', () => jobNews.state())
   handle('jobnews:markRead', () => jobNews.markAllRead())
@@ -1114,6 +1143,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => {
     rentals.dispose()
     jobNews.dispose()
+    stillBilled.dispose()
     workflows?.dispose()
     sendTo.close()
     quickKey.stop()
