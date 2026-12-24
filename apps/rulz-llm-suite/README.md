@@ -252,7 +252,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rejected and failed or cut-off ones, and those can be written again. **Export training data…** writes `train.jsonl`
   (kept outputs, your edited text where you edited), `pairs.jsonl` (each kept output over each rejected one for the same
   input, and your edits over the model's text) and `manifest.json` into a new folder, in the format RulZ LLM Trainer reads;
-  the undecided outputs can be included as training rows. Cut-off outputs are left out and email addresses are replaced.
+  the undecided outputs can be included as training rows. Cut-off outputs are left out on both sides of a pair (0.97.0), the same text for
+  one input is at most one training row, and email addresses are replaced. Outputs that repeat another of the same input, open like a
+  refusal or were cut off are flagged (0.97.0), and the refusals can be rejected together, with Undo.
   Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`, and a run stopped (or cut short by closing the app) continues
   where it left off.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
