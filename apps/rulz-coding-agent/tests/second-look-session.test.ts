@@ -298,6 +298,8 @@ describe('"Second look": Stop, closing and switching', () => {
     await until(() => reviews(h).length === 1)
     expect(h.session.busyWith).toBe(REVIEW_BUSY)
     expect(h.session.state('p', 0).reviewing).toMatchObject({ taskId: task.id })
+    // The computer stays awake for it (index.ts).
+    expect([h.session.isRunning, h.session.isReviewing]).toEqual([false, true])
     // Stop on a task is for tasks.
     h.session.stop()
     expect(h.session.busyWith).toBe(REVIEW_BUSY)
@@ -309,6 +311,7 @@ describe('"Second look": Stop, closing and switching', () => {
     expect(lastNotice(h).text).toBe('Second look stopped. Nothing was changed.')
     expect(untouched(h.session)).toBe(before)
     expect(h.session.state('p', 0).reviewing).toBeNull()
+    expect(h.session.isReviewing).toBe(false)
     expect(h.session.busyWith).toBeNull()
     await h.session.secondLook(task.id)
     expect(task.review).toMatchObject({ status: 'done' })

@@ -38,6 +38,7 @@ describe('run:screenshot', () => {
   let open: string | null
   let here: boolean
   let run: RunState
+  let runner: AppRunner | null
   let answer: Partial<PageReport>
   let during: () => void
   let asked: { target: PageTarget; waitMs: number; opts: CheckPageOptions }[]
@@ -48,7 +49,8 @@ describe('run:screenshot', () => {
     }
     const handler = appShotHandler({
       files: projectFileHandlers({ session, openedHere: async () => here, home: () => home }),
-      runState: (p) => (session(p), run),
+      runState: (p) => (session(p), runner?.get() ?? run),
+      previewPage: async (p) => (session(p), runner?.previewPage() ?? null),
       shot: async (target, waitMs, opts) => {
         asked.push({ target, waitMs, opts })
         during()
@@ -64,6 +66,7 @@ describe('run:screenshot', () => {
     writeFileSync(join(root, 'index.html'), '<h1>Shop</h1>')
     open = root
     here = true
+    runner = null
     run = { running: true, command: 'npm start', source: 'detected', output: '', url: 'http://localhost:5173/' }
     answer = {}
     during = () => undefined
@@ -101,24 +104,28 @@ describe('run:screenshot', () => {
       reload: async () => undefined,
       close: async () => void (shows = { open: false })
     }
-    const runner = new AppRunner(root, () => undefined, async () => undefined, { make: () => preview as never, openUrl: async () => undefined })
-    run = await runner.start(null, false, true)
-    expect([run.opened, run.preview?.page]).toEqual([undefined, 'index.html'])
+    runner = new AppRunner(root, () => undefined, async () => undefined, { make: () => preview as never, openUrl: async () => undefined })
+    const state = await runner.start(null, false, true)
+    expect([state.opened, state.preview?.page]).toEqual([undefined, 'index.html'])
     await shoot(root, 'phone')
     // The owner followed a link in the preview.
     shows = { open: true, page: 'about.html' }
-    run = runner.get()
     await shoot(root, 'phone')
+    // An address the page gave itself is no page: the one it started with is shown.
+    for (const page of ['', 'about', 'index.html/settings', 'http://localhost:1234/admin', '../app/index.html', 'notes.txt']) {
+      writeFileSync(join(root, 'notes.txt'), 'x')
+      shows = { open: true, page }
+      await shoot(root, 'phone')
+    }
     await runner.closePreview()
-    run = runner.get()
     await shoot(root, 'phone')
-    expect(asked.map((a) => a.target.url)).toEqual(['index.html', 'about.html', 'index.html'].map((p) => pathToFileURL(join(root, p)).href))
+    expect(asked.map((a) => a.target.url)).toEqual(['index.html', 'about.html', ...Array<string>(7).fill('index.html')].map((p) => pathToFileURL(join(root, p)).href))
     // The window goes where a page leads it: the same names are kept from the phone.
     writeFileSync(join(root, 'passwords.html'), 'x')
     shows = { open: true, page: 'passwords.html' }
-    run = runner.get()
     await expect(shoot(root, 'phone')).rejects.toThrow(/may hold keys or passwords/)
     // A stopped server's address is not used, also when the preview showed it.
+    runner = null
     run = { running: false, command: 'npm start', source: 'saved', output: '', url: 'http://localhost:5173/', preview: { open: true, kind: 'server', page: '/', problems: [] } }
     await expect(shoot(root, 'phone')).rejects.toThrow(RUN_FIRST)
   })

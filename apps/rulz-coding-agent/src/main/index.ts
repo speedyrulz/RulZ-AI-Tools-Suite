@@ -664,7 +664,7 @@ async function main(): Promise<void> {
   // these change with a broadcast, so that is when it is looked at again.
   const awake = new KeepAwake(sleep, () => {
     const s = settings.get()
-    return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
+    return !!session?.isRunning || !!session?.isReviewing || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
   })
   onBroadcast(() => awake.sync())
   handle('remote:status', () => phone.status())
@@ -935,7 +935,7 @@ async function main(): Promise<void> {
     requireSession(path).startFixCheck(String(taskId))
   })
   // Fine while a task runs (the owner looks at how it is coming along): only the check window itself is taken in turns.
-  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), shot: pageGate.shot })
+  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), previewPage: (path) => requireRunner(path).previewPage(), shot: pageGate.shot })
   handle('run:screenshot', (path, view) => {
     coding.assertIdle()
     return appShot(path, view)

@@ -536,6 +536,11 @@ export class ProjectSession {
     return this.running
   }
 
+  /** A second look is going: not a task, but the model is at work. Over before the last broadcast about it. */
+  get isReviewing(): boolean {
+    return this.reviewProgress !== null
+  }
+
   /** What Undo, Redo or Delete is doing now ("the undo"), or null. A project is not closed while this is set. */
   get busyWith(): string | null {
     return this.busy
