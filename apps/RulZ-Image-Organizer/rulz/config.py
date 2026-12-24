@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 
 def background_mode() -> bool:
@@ -36,6 +36,12 @@ MIN_VIDEO_FACE_PX = 40
 # Cosine-similarity thresholds for SFace embeddings (see clustering.py).
 DEFAULT_MATCH_THRESHOLD = 0.40
 SUGGEST_THRESHOLD = 0.28
+# How alike the average faces of two people must be before RulZ asks whether they are the same person.
+MERGE_THRESHOLD = 0.50
+# How alike the unsorted faces shown together are: a bit looser than grouping, since the user looks at them.
+UNSORTED_LEVEL = 0.36
+# Faces whose short side has fewer pixels than this on the photo are left out of the unsorted ones at first.
+SMALL_FACE_PX = 40
 
 THUMB_SHORT_SIDE = 360
 FACE_CROP_SIZE = 200

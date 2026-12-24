@@ -14,7 +14,7 @@ from rulz.undo import UNDO_LIMIT
 
 TABLES = {
     "people": "id", "faces": "id", "rejections": "face_id, person_id", "albums": "id",
-    "album_photos": "album_id, photo_id",
+    "album_photos": "album_id, photo_id", "not_same": "a, b",
 }
 
 

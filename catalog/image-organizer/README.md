@@ -29,7 +29,7 @@ Albums, Places and Undo in the sidebar.</sub>
 | [Library](#library) | Add folders; new, changed, moved and deleted photos are picked up by themselves |
 | [Backup](#backup) | Your names and albums in one file, by hand or weekly, and restore |
 | [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date or place |
-| [People](#people) | Automatic face groups that you name, merge and correct |
+| [People](#people) | Automatic face groups that you name, merge, split and correct |
 | [Photo viewer](#photo-viewer) | Zoom into a photo; face boxes with names; tag a face that was missed |
 | [Slideshow and full screen](#slideshow-and-full-screen) | Play your photos full screen; F11 for the window |
 | [Favourites, albums and On this day](#favourites-albums-and-on-this-day) | Mark and collect photos |
@@ -262,10 +262,29 @@ Faces are grouped by person automatically. Click a group, then its name, to name
 
 - **Merge**: select several groups (hover → tick the circle) and **Merge** them, or use **Merge with…** on one person.
   Both ask first, and you can undo a merge with Ctrl+Z. Naming a group with an existing name offers to merge them.
+- **Same person?** A card above the People page asks about two who look alike: **Yes, merge**, **No** or **Skip**.
 - **Hide** people you don't care about. **Ungroup** dissolves a wrong group.
 - **Correct** faces on a person's page:
   - **Faces** tab: select faces → **Not {name}**, **Move to…**, **Use as profile photo**, **Not a face**.
   - **Review suggestions** tab: unassigned faces that look like this person → **Yes** / **No**.
+  - **Least alike first** on the **Faces** tab puts the likely wrong faces at the top.
+  - **Split…** shows the look-alike groups inside one person, to move another person out.
+- **Unsorted faces**: name the faces that are nobody's yet, look-alikes together, or mark them **Not a face**.
+
+<details><summary>Same person?, Split and Unsorted faces</summary>
+
+- **Same person?** Yes merges at once (RulZ asks which name stays if both have one). **No** is remembered, also after
+  **Apply and regroup**. **Skip** and the close button last until RulZ restarts. Hidden people are not asked about, nor two
+  who appear together in two or more photos or at the same time in a video.
+- **Least alike first** shows a percentage on each face and lists photos and videos apart. It is only a hint.
+- **Split…** is on the **Faces** tab and in the **More** menu. **Coarser** and **Finer** change the groups. **Move to a
+  new person…** or **Move to…** takes a group out; the rest, and the **Not sure** faces, stay.
+- **Unsorted faces** is a button on the People page. Faces in videos and small faces are off until you switch them on.
+  **Select batch**, then **Name or move…** or **Not a face**. Its **Not faces** view has **This is a face** to take that
+  back; an earlier name does not return.
+- **Ctrl+Z** undoes answers, moves and marks.
+
+</details>
 
 <details><summary>More on a person's page</summary>
 
@@ -289,6 +308,7 @@ into many groups, then press **Apply and regroup**. Named people and manual corr
 - Once you say a face is *not* someone, it will never be auto-assigned to them again, even if you say so
   while a scan is grouping faces.
 - Faces from a dissolved group can still join existing people, but won't re-form the same group.
+- Two people you said are different are not grouped together again, unless you later merge them yourself.
 - A face you tag by hand stays, even on a photo the scan hasn't analyzed yet.
 - When a photo file changes (an edit, or a rating or tags another program writes into it), it is analyzed
   again and your corrections move over to the same faces found again in the same places. Boxes you drew
@@ -599,8 +619,9 @@ folder…** and restoring a backup.
 
 <details><summary>What Undo covers, and when it can't</summary>
 
-- **Covered**: a name, a merge, an ungroup, hiding someone, a profile photo, a face you moved, confirmed, said no to,
-  tagged or removed, "not a face", a favourite, and albums made, renamed, deleted, filled or emptied, or given a cover.
+- **Covered**: a name, a merge, an ungroup, a split, a **Same person?** answer, hiding someone, a profile photo, a face
+  you moved, confirmed, said no to, tagged or removed, "not a face" (and taking it back), a favourite, and albums made,
+  renamed, deleted, filled or emptied, or given a cover.
 - A text box you are typing in keeps Ctrl+Z for its own text.
 - Picking a change in the button's list undoes it and everything after it, newest first. After each change a short
   message at the bottom of the window offers **Undo** too.
@@ -643,7 +664,7 @@ stays, the one marked **Keep**.
 | | Identical files | Look alike |
 | --- | --- | --- |
 | Favourite, albums (and being an album's cover) | yes | yes |
-| Names you gave to faces, boxes you drew, "not a face", "not this person", profile photos | yes | no |
+| Names you gave to faces, boxes you drew, "not a face", "not this person", "not the same person", profile photos | yes | no |
 | AI tags and Look for answers, if the one that stays has none | yes | no |
 
 <details><summary>How photos are compared, and which one is kept</summary>
@@ -961,6 +982,8 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Head direction: yaw/pitch/roll from the 5 face landmarks; search vocabulary | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose: MediaPipe **BlazePose** person detector + 33 body landmarks, run around each face; joint-angle rules | `rulz/body.py` |
 | Grouping: match to existing people (centroid + nearest face), then link remaining faces into new groups | `rulz/clustering.py` |
+| Merge suggestions, least alike, split and unsorted batches | `rulz/clustering.py` |
+| "Same person?" card, Split view, Unsorted faces page | `rulz/ui/merge_card.py`, `rulz/ui/split_view.py`, `rulz/ui/unsorted_page.py` |
 | Scanning, thumbnails, moved-file detection, the guard for many missing files | `rulz/scanner.py`, `rulz/imaging.py` |
 | Find folder… (a library folder that moved) | `rulz/relocate.py` |
 | Backup and restore | `rulz/backup.py` |

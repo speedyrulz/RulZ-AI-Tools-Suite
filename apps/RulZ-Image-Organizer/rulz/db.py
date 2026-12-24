@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS rejections(
 );
 -- Deleting a person deletes its rejections: without this index each delete scanned every rejection.
 CREATE INDEX IF NOT EXISTS ix_rejections_person ON rejections(person_id);
+-- "These two are not the same person": pairs of faces (a < b), some of each of the two. Of faces, because regrouping
+-- makes the unnamed people anew: two people aren't the same when any pair has one end in each.
+CREATE TABLE IF NOT EXISTS not_same(
+    a INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    b INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    PRIMARY KEY(a, b),
+    CHECK(a < b)
+);
+CREATE INDEX IF NOT EXISTS ix_not_same_b ON not_same(b);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS ix_photos_folder ON photos(folder_id);
 CREATE INDEX IF NOT EXISTS ix_photos_taken ON photos(taken_at);
@@ -897,6 +906,7 @@ class Database(UndoMixin):
                 self.x("DELETE FROM rejections WHERE person_id=? AND face_id IN "
                        "(SELECT id FROM faces WHERE person_id=?)", (target_id, target_id))
                 self.x("UPDATE people SET merged=1 WHERE id=?", (target_id,))
+                self._drop_pairs_within(target_id)
             self._repair_covers({target_id})  # a named person who had no faces left has no profile photo yet
 
     def ungroup_person(self, person_id: int) -> None:
@@ -904,38 +914,47 @@ class Database(UndoMixin):
         with self.transaction():
             if self.one("SELECT 1 FROM people WHERE id=?", (person_id,)) is None:
                 raise PersonGone(person_id)
+            self.drop_pairs([r[0] for r in self.q("SELECT id FROM faces WHERE person_id=?", (person_id,))])
             self.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE person_id=?", (person_id,))
             self.x("DELETE FROM people WHERE id=?", (person_id,))
 
     # The correction methods below run as one transaction each (cleanup included), so a click that hits a
     # busy library saves all of it or none of it. Faces deleted by a rescan since the screen was drawn are
     # skipped rather than failing the whole batch.
+    # A face taken away from its person loses its "not the same person" pairs: they spoke for that person.
     def assign_faces(self, face_ids: list[int], person_id: int) -> None:
         """User correction: these faces belong to ``person_id``."""
         with self.transaction():
             if self.one("SELECT 1 FROM people WHERE id=?", (person_id,)) is None:
                 raise PersonGone(person_id)
+            taken = []
             for fid in face_ids:
                 row = self.one("SELECT person_id FROM faces WHERE id=?", (fid,))
                 if row is None:
                     continue
                 old = row[0]
                 if old is not None and old != person_id:
+                    taken.append(fid)
                     self.x("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)", (fid, old))
                 self.x("DELETE FROM rejections WHERE face_id=? AND person_id=?", (fid, person_id))
                 self.x("UPDATE faces SET person_id=?, assigned_by='user', ignored=0 WHERE id=?", (person_id, fid))
+            self.drop_pairs(taken)
+            self._drop_pairs_within(person_id)
             self.cleanup_people()
 
     def unassign_faces(self, face_ids: list[int]) -> None:
         """User correction: these faces are *not* the person they are currently assigned to."""
         with self.transaction():
+            taken = []
             for fid in face_ids:
                 row = self.one("SELECT person_id FROM faces WHERE id=?", (fid,))
                 if row is None:
                     continue
                 if row[0] is not None:
+                    taken.append(fid)
                     self.x("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)", (fid, row[0]))
                 self.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE id=?", (fid,))
+            self.drop_pairs(taken)
             self.cleanup_people()
 
     def reject_faces(self, face_ids: list[int], person_id: int) -> None:
@@ -951,7 +970,15 @@ class Database(UndoMixin):
         with self.transaction():
             for fid in face_ids:
                 self.x("UPDATE faces SET ignored=1, person_id=NULL, assigned_by='user' WHERE id=?", (fid,))
+            self.drop_pairs(face_ids)
             self.cleanup_people()
+
+    def unignore_faces(self, face_ids: list[int]) -> None:
+        """User said that these are faces after all ("not a face" was a mistake). They have no person: who it was
+        before isn't known any more, and grouping may place them again."""
+        with self.transaction():
+            self.conn.executemany("UPDATE faces SET ignored=0, person_id=NULL, assigned_by=NULL "
+                                  "WHERE id=? AND ignored=1", [(fid,) for fid in face_ids])
 
     def cleanup_people(self) -> None:
         """Delete unnamed people with no faces and fix stale cover faces."""
@@ -961,6 +988,143 @@ class Database(UndoMixin):
 
     def rejected_pairs(self) -> set[tuple[int, int]]:
         return {(r[0], r[1]) for r in self.q("SELECT face_id, person_id FROM rejections")}
+
+    def split_person(self, person_id: int, face_ids: list[int], target_id: int | None = None,
+                     name: str | None = None) -> int:
+        """User said that these faces of ``person_id`` are someone else: ``target_id``, or a new person (called
+        ``name``, or unnamed). Returns who has them now. They are moved as by ``assign_faces``, and the two are
+        remembered as not the same person. Who stays is kept together from now on (merged=1): a regroup would
+        otherwise dissolve an unnamed one, and its faces would go to the new person, who looks a lot like them.
+
+        Faces that aren't theirs any more are left out. ValueError, and nothing changed, when that leaves none, when
+        it would take all their faces (that is a rename or a merge), or when both are the same person. PersonGone if
+        either one is gone."""
+        with self.transaction():
+            for pid in (person_id, target_id):
+                if pid is not None and self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+                    raise PersonGone(pid)
+            if target_id == person_id:
+                raise ValueError("These faces are already this person's.")
+            theirs = {r[0] for r in self.q("SELECT id FROM faces WHERE person_id=? AND ignored=0", (person_id,))}
+            moving = [f for f in dict.fromkeys(face_ids) if f in theirs]
+            if not moving:
+                raise ValueError("None of these faces are this person's any more.")
+            if len(moving) == len(theirs):
+                raise ValueError("Some faces must stay with this person.")
+            target = target_id if target_id is not None else self.create_person(name)
+            self.assign_faces(moving, target)
+            self.x("UPDATE people SET merged=1 WHERE id=?", (person_id,))
+            self.say_not_same(person_id, target)
+        return target
+
+    # ---- "not the same person" -----------------------------------------------
+    SPOKESFACES = 8  # how many faces of each of the two an answer is about
+
+    def say_not_same(self, person_a: int, person_b: int) -> None:
+        """User said that these two are not the same person: neither grouping nor a merge suggestion brings them
+        together again. Kept as pairs of up to 8 faces of each (see ``not_same`` in SCHEMA), so it also holds after a
+        regroup. PersonGone if one of them is gone; saying it again is harmless."""
+        if person_a == person_b:
+            raise ValueError("That is one person.")
+        with self.transaction():
+            for pid in (person_a, person_b):
+                if self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+                    raise PersonGone(pid)
+            a, b = self._spokesfaces(person_a), self._spokesfaces(person_b)
+            self._add_pairs((x, y) for x in a for y in b)
+
+    def _spokesfaces(self, person_id: int) -> list[int]:
+        """The faces that say best who this is: the ones the user put there, photos before videos, no odd ones out
+        (they may be someone else's), the clearest, and from different photos where there are any."""
+        rows = self.q("SELECT id, photo_id, assigned_by, from_ms, score * w * h AS quality, embedding FROM faces "
+                      "WHERE person_id=? AND ignored=0 ORDER BY id", (person_id,))
+        known = [r for r in rows if r["embedding"] is not None]
+        odd: dict[int, float] = {}  # 0 for the half that looks most like them, among which the clearest are taken
+        if known:
+            vecs = np.stack([from_blob(r["embedding"]) for r in known])
+            sure = np.array([r["assigned_by"] == "user" for r in known])
+            sims = vecs @ (vecs[sure] if sure.any() else vecs).sum(0)
+            odd = {r["id"]: max(0.0, float(m)) for r, m in zip(known, np.median(sims) - sims)}
+        rows.sort(key=lambda r: (r["embedding"] is None, r["assigned_by"] != "user", r["from_ms"] is not None,
+                                 odd.get(r["id"], 0.0), -(r["quality"] or 0), r["id"]))
+        seen: set[int] = set()
+        first, more = [], []
+        for r in rows:
+            (more if r["photo_id"] in seen else first).append(r["id"])
+            seen.add(r["photo_id"])
+        return (first + more)[:self.SPOKESFACES]
+
+    def not_same_pairs(self) -> list[tuple[int, int]]:
+        """Every pair of faces (the lower id first) that are of two people the user told apart."""
+        return [(r[0], r[1]) for r in self.q("SELECT a, b FROM not_same ORDER BY a, b")]
+
+    def not_same_people(self) -> set[tuple[int, int]]:
+        """The people (the lower id first) who were told apart, as they are now."""
+        return {(r[0], r[1]) for r in self.q(
+            "SELECT DISTINCT MIN(x.person_id, y.person_id), MAX(x.person_id, y.person_id) FROM not_same n "
+            "CROSS JOIN faces x ON x.id=n.a CROSS JOIN faces y ON y.id=n.b WHERE x.person_id<>y.person_id")}
+
+    def _add_pairs(self, pairs) -> None:
+        self.conn.executemany("INSERT OR IGNORE INTO not_same(a, b) VALUES(?,?)",
+                              [(min(p), max(p)) for p in pairs if p[0] != p[1]])
+
+    def paired_faces(self, photo_id: int) -> set[int]:
+        """The faces of a photo that speak for a person in a "not the same person" answer."""
+        return {r[0] for col in ("a", "b") for r in self.q(
+            f"SELECT f.id FROM faces f JOIN not_same n ON n.{col}=f.id WHERE f.photo_id=?", (photo_id,))}
+
+    def drop_pairs(self, face_ids: list[int]) -> None:
+        """Forget the pairs of faces the user took away from their person."""
+        self.conn.executemany("DELETE FROM not_same WHERE a=?", [(f,) for f in face_ids])
+        self.conn.executemany("DELETE FROM not_same WHERE b=?", [(f,) for f in face_ids])
+
+    def _drop_pairs_within(self, person_id: int) -> None:
+        """The user put both ends of these in one person: that is the newer answer."""
+        self.x("DELETE FROM not_same WHERE rowid IN (SELECT n.rowid FROM not_same n CROSS JOIN faces x ON x.id=n.a "
+               "CROSS JOIN faces y ON y.id=n.b WHERE x.person_id=?1 AND y.person_id=?1)", (person_id,))
+
+    def hand_on_pairs(self, goes_to: dict[int, int], doubt_guesses: bool = False) -> None:
+        """Faces are about to be replaced (old id -> the face that takes over): their "not the same person" pairs go
+        to the new ones. Runs inside the caller's transaction, once the new faces have their person.
+
+        Both ends can be replaced, and two faces can become one: that one has no pair with itself. A pair whose ends
+        would be in one person now isn't kept, for what is said about a face itself counts more. With
+        ``doubt_guesses`` a new face that RulZ put there by itself leaves that person instead, and the pair stays."""
+        pairs = {(r[0], r[1]) for chunk in _chunks(list(goes_to), 400) for col in ("a", "b") for r in self.q(
+            f"SELECT a, b FROM not_same WHERE {col} IN ({','.join('?' * len(chunk))})", chunk)}
+        self._add_pairs((goes_to.get(a, a), goes_to.get(b, b)) for a, b in sorted(pairs))
+        # Also when there was nothing to hand on: a face that takes over may have pairs of its own, and a person now.
+        for f in sorted(set(goes_to.values())):
+            inside = ("(SELECT n.rowid FROM not_same n JOIN faces x ON x.id=n.a JOIN faces y ON y.id=n.b "
+                      "WHERE (n.a=?1 OR n.b=?1) AND x.person_id=y.person_id)")
+            if doubt_guesses:
+                self.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE id=?1 AND assigned_by='auto' "
+                       f"AND EXISTS {inside}", (f,))
+            self.x(f"DELETE FROM not_same WHERE rowid IN {inside}", (f,))
+
+    # ---- unsorted faces ------------------------------------------------------
+    @staticmethod
+    def unsorted_where(videos: bool = False, small: bool = False) -> str:
+        """Which faces ``f`` (of photos ``p``) count as unsorted: nobody's, and not marked "not a face". ``videos``:
+        also the ones in videos. ``small``: also those of fewer pixels than config.SMALL_FACE_PX."""
+        sql = "f.person_id IS NULL AND f.ignored=0"
+        if not videos:
+            sql += " AND f.from_ms IS NULL"
+        if not small:  # one on a photo whose size isn't known counts as large enough
+            px = config.SMALL_FACE_PX
+            sql += f" AND COALESCE(MIN(f.w * NULLIF(p.width, 0), f.h * NULLIF(p.height, 0)), {px}) >= {px}"
+        return sql
+
+    def unsorted_count(self, videos: bool = False, small: bool = False) -> int:
+        """How many faces ``clustering.unsorted_faces`` would show."""
+        return self.one("SELECT COUNT(*) FROM faces f JOIN photos p ON p.id=f.photo_id WHERE "
+                        + self.unsorted_where(videos, small))[0]
+
+    def ignored_faces(self) -> list[Face]:
+        """The faces marked "not a face", those on the newest photos first."""
+        return [self._face(r) for r in self.q(
+            f"SELECT {self._FACE_COLS} FROM faces f JOIN photos ph ON ph.id=f.photo_id "
+            "LEFT JOIN people p ON p.id=f.person_id WHERE f.ignored=1 ORDER BY ph.taken_at DESC, f.id DESC")]
 
     # ---- AI tags and look-for searches ---------------------------------------
     # A result counts only while the photo's fingerprint is the one it was made from ("x.fp IS p.fp").
@@ -1392,7 +1556,7 @@ _ID_REFERENCES = {
                ("ai_tags", "photo_id"), ("ai_answers", "photo_id"), ("dup_dismissed", "a"), ("dup_dismissed", "b"),
                ("recycle_guards", "photo_id"), ("recycle_guards", "keeper_id"), ("video_state", "photo_id")),
     "people": (("faces", "person_id"), ("rejections", "person_id")),
-    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id"), ("not_same", "a"), ("not_same", "b")),
     "albums": (("album_photos", "album_id"),),
 }
 
