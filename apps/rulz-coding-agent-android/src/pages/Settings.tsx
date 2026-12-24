@@ -9,12 +9,14 @@ import { Button, Field, IconButton, Input, Sheet, Switch, Textarea, TopBar } fro
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
-import { isNative } from '../lib/native'
+import { isNative, openInBrowser } from '../lib/native'
 import { inIntRange } from '../lib/uiLogic'
+import { releasePage } from '../lib/update'
 import { useAlerts } from '../stores/alerts'
 import { activeModelId, useApp } from '../stores/app'
 import { useLink } from '../stores/link'
 import { useUi } from '../stores/ui'
+import { selectAvailable, useUpdate } from '../stores/update'
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'dark', label: 'Dark' },
@@ -194,6 +196,28 @@ function Notifications() {
   )
 }
 
+/** The app's version, whether a newer one is out (also after "Not now"), and the switch for asking. */
+function AppVersion() {
+  const on = useUpdate((s) => s.on)
+  const latest = useUpdate(selectAvailable)
+  return (
+    <>
+      <Field label="Tell me about new versions" hint="Asks GitHub once a day. Nothing about your computer or projects is sent." inline>
+        <Switch checked={on} onCheckedChange={(v) => void useUpdate.getState().setOn(v)} label="Tell me about new versions" />
+      </Field>
+      <p className="text-[12px] text-faint">
+        RulZ Coding Agent for Android {__APP_VERSION__}
+        {latest && <span className="text-text"> · RulZ Agent {latest} is available</span>}
+      </p>
+      {latest && (
+        <Button size="sm" variant="outline" onClick={() => void openInBrowser(releasePage(latest))}>
+          Open download page
+        </Button>
+      )}
+    </>
+  )
+}
+
 export function Settings() {
   const settings = useApp((s) => s.settings)!
   const info = useApp((s) => s.info)
@@ -355,7 +379,7 @@ export function Settings() {
                 )}
               </div>
             </Field>
-            <p className="text-[12px] text-faint">RulZ Coding Agent for Android {__APP_VERSION__}</p>
+            <AppVersion />
           </Section>
         </div>
       </div>
