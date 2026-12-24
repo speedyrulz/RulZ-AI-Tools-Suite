@@ -21,6 +21,8 @@ import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
+import { ownFoldersOf } from './grid/inputs'
+import { keepAwake } from './keepAwake'
 import { GridService } from './grid/service'
 import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
@@ -58,8 +60,11 @@ if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 
-/** Set while Windows is kept from going to sleep by itself because of a rental run (powerSaveBlocker's id). */
-let awakeBlocker: number | null = null
+/** Keeps Windows from going to sleep by itself while a rental run, a sweep, the queue or scoring is going. */
+const awake = keepAwake(
+  () => powerSaveBlocker.start('prevent-app-suspension'),
+  (id) => powerSaveBlocker.stop(id)
+)
 /** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
 const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
 /** winhost.py and ctrlc.py (engine/win). */
@@ -513,17 +518,19 @@ async function main(): Promise<void> {
   void secondServer.cleanStale(settings.get().ownServer)
   ownServer.on('exited', (url: string) => mergeRunner.ownServerExited(url))
 
+  const onOwnServerLog = (listener: (text: string) => void): (() => void) => {
+    ownServer.on('log', listener)
+    return () => {
+      ownServer.off('log', listener)
+    }
+  }
+
   mergeRunner = new MergeRunner({
     client: (url) => new ComfyClient(url),
     getConnection: () => connectionStatus(),
     getOwnRecord: () => ownServer.record(),
     ownSettings: () => settings.get().ownServer,
-    onServerLog: (listener) => {
-      ownServer.on('log', listener)
-      return () => {
-        ownServer.off('log', listener)
-      }
-    },
+    onServerLog: onOwnServerLog,
     appVersion: app.getVersion(),
     objectInfoCache
   })
@@ -609,13 +616,7 @@ async function main(): Promise<void> {
     // Records of rented machines, apart from the run folders: a machine can be found again whatever happened to its run.
     rentalsDir: join(app.getPath('userData'), 'quant', 'rentals'),
     sshKeys: new AppSshKeys(join(app.getPath('userData'), 'ssh')),
-    keepAwake: (on) => {
-      if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start('prevent-app-suspension')
-      else if (!on && awakeBlocker !== null) {
-        powerSaveBlocker.stop(awakeBlocker)
-        awakeBlocker = null
-      }
-    },
+    keepAwake: (on) => awake.set('rental', on),
     historyJob: async (id) => {
       const entry = (await history.list()).find((e) => e.kind === 'quantMeasure' && e.job.id === id)
       return entry ? (entry.job as QuantMeasureJob) : null
@@ -692,9 +693,17 @@ async function main(): Promise<void> {
       const err = await shell.openPath(path)
       if (err) throw new Error(err)
     },
-    second: secondServer
+    second: secondServer,
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings()),
+    onServerLog: onOwnServerLog
   })
-  grids.on('job', (job: GridJob) => broadcast('grid:job', job))
+  let quitting = false
+  grids.on('job', (job: GridJob) => {
+    broadcast('grid:job', job)
+    // Only an ended sweep gets a note; it is not added to history.json (Results reads the grid folders).
+    // Quitting stops the server under a running sweep, which then ends with an error nobody has to be told about.
+    if (job.status !== 'running' && !quitting) noteFinal({ kind: 'grid', job })
+  })
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
   scores = new ScoreService({
     settings: () => settings.get().ownServer,
@@ -705,7 +714,8 @@ async function main(): Promise<void> {
     getConnection: () => connectionStatus(),
     engineDir,
     helpersDir: helpersDir(),
-    lpipsDir: lpipsDirOf(app.getPath('userData'))
+    lpipsDir: lpipsDirOf(app.getPath('userData')),
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings())
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
   // LPIPS is installed on a button press into the app's own folder, never into ComfyUI's Python.
@@ -733,6 +743,12 @@ async function main(): Promise<void> {
     onState: (state) => broadcast('queue:state', state)
   })
   await queue.load()
+  // The services say when they are busy; looking every few seconds is enough, Windows sleeps only after minutes.
+  const awakeTimer = setInterval(() => {
+    awake.set('sweep', grids.isBusy())
+    awake.set('queue', queue.isRunning())
+    awake.set('scores', scores.isBusy())
+  }, 5000)
 
   registerIpc()
   createWindow()
@@ -778,17 +794,21 @@ async function main(): Promise<void> {
   })
   app.on('before-quit', (e) =>
     onQuit(e, async () => {
+      quitting = true
       // A run stopped by the quit records its final status; wait for those history writes before leaving.
       // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
       // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
       // saved as interrupted. Its last write is awaited with the history writes below.
       const queueSaved = queue.dispose()
+      clearInterval(awakeTimer)
       // A merge or sweep whose checks are still running must not reach a server after this either.
       mergeRunner.close()
       grids.close()
       // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
       await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
       await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved])
+      // Last: a rented machine that is being stopped above still needs the PC awake.
+      awake.release()
     })
   )
   // When the quit starts in the app (menu Exit), the windows close only after before-quit has run, so a hand-over made
