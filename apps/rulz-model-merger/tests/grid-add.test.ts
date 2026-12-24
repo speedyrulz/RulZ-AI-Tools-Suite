@@ -1,15 +1,17 @@
 // "Add to this sweep" in the main process: the real GridService over the fake servers of tests/fixtures/twoGpu.ts and real model,
 // input and grid files. Every image here holds the whole prompt that made it, so a copied image under other settings, or a new
 // one made in another way than a normal sweep makes it, shows at once.
-import { existsSync } from 'node:fs'
+import { existsSync, promises } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import * as nativePath from 'node:path'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GRID_START_CANCELLED, type GridAxis, type GridJob, type GridRecord, type GridRequest } from '@shared/grid'
 import { ADD_BAD, ADD_ROWS, ADD_TWO_CARDS, applyAdd, seedsOf, type GridAddChanges, type GridAddPlan } from '@shared/gridAdd'
-import type { MergeRecipe } from '@shared/merge'
-import { ADD_DAMAGED, ADD_NOTHING_NEW, ADD_NOTHING_OLD, cellKey, wholeImage } from '../src/main/grid/add'
+import { loraRules, type LoraFileInfo, type MergeRecipe } from '@shared/merge'
+import { ADD_DAMAGED, ADD_NOTHING_NEW, ADD_NOTHING_OLD, carriedNotes, cellKey, wholeImage } from '../src/main/grid/add'
+import { laterNote } from '../src/main/grid/finish'
+import { isLoraCheckNote } from '../src/main/grid/loraCheck'
 import { GridService, type GridServiceDeps } from '../src/main/grid/service'
 import { heavyBusyWhat, type HeavyServices } from '../src/main/queue/busy-what'
 import { makeRig, objectInfo, recipe as BASE, until, WORKFLOW, type Rig } from './fixtures/twoGpu'
@@ -127,6 +129,10 @@ const at = (job: GridJob, col: number, row: number): GridJob['cells'][number] =>
 const reusedOf = (job: GridJob): string[] => job.cells.filter((c) => c.reused).map((c) => `${c.col}/${c.row}`)
 const codes = (p: GridAddPlan): string[] => p.confirms.map((c) => c.code)
 const kinds = (p: GridAddPlan): string[] => p.confirms.map((c) => c.code.split(':')[0])
+
+/** The note about the LoRA weights the source reported. */
+const earlier = (n: number, sample: string): string =>
+  `While the earlier sweep ran that images were copied from, ComfyUI reported ${n} LoRA weights it did not load (for example ${sample}). Its log does not say which LoRA or job they belong to: it can be a LoRA of that sweep (it may be for another model, or no longer in this sweep), a LoRA loader in the workflow, or another job on the same server.`
 
 /** Every file of a sweep's folder, with its time. */
 async function everything(id: string): Promise<Record<string, string>> {
@@ -492,8 +498,58 @@ describe('afterwards it is a sweep like any other', () => {
     restart()
     await change(old.id, (rec) => Object.assign(rec.job, { notes: ['Something about these images.', 5], loraNotLoaded: { count: 2, sample: ['x'] } }))
     const job = await add(old.id, more)
-    expect(job.notes).toEqual(['Something about these images.'])
-    expect(job.loraNotLoaded).toEqual({ count: 2, sample: ['x'] })
+    // The count is that of the earlier sweep, so it is told as a note and not as this sweep's own.
+    expect(job.notes).toEqual(['Something about these images.', earlier(2, 'x')])
+    expect(job.loraNotLoaded).toBeUndefined()
+    expect((await r.grids.getJob(job.id))?.notes).toEqual(job.notes)
+  })
+
+  it('counts the weights that are not loaded from zero, and checks its own LoRA files', async () => {
+    const recipe: MergeRecipe = { ...BASE, loras: [{ name: LORAS[1], strength: 1, clipStrength: 1 }] }
+    const old = await run(sweep({ recipe, axis: { kind: 'loraFile', loraIndex: 0, values: [0, 1], loraFiles: [LORAS[1], LORAS[2]] }, prompts: ['one'] }))
+    const listen = (l: (text: string) => void): (() => void) => {
+      r.first.on('log', l)
+      return () => void r.first.off('log', l)
+    }
+    restart({ onServerLog: listen })
+    await change(old.id, (rec) => Object.assign(rec.job, { notes: ["ep\\1.safetensors fits only 50% of model A's layers; the rest is skipped."], loraNotLoaded: { count: 30, sample: ['a', 'b', 'c', 'd'] } }))
+    // A text encoder part that a diffusion model has no use for.
+    await safetensors('loras/ep/3.safetensors', Object.fromEntries(['diffusion_model.blocks.0.proj', 'lora_te_text_model_encoder_layers_0_mlp_fc1'].flatMap((m) => ['lora_down', 'lora_up'].map((k) => [`${m}.${k}.weight`, { dtype: 'F16', shape: [4, 4], data_offsets: [0, 0] }]))))
+    r.comfy1.holdFrom = r.comfy1.seen.length + 1
+    const { id } = await r.grids.addTo(old.id, { files: [LORAS[2], LORAS[3]] }, [])
+    await until(() => r.comfy1.holding === 1, 'the new image')
+    for (let i = 0; i < 3; i++) r.first.emit('log', `lora key not loaded: diffusion_model.x.${i}.lora_up.weight\n`)
+    r.comfy1.release()
+    const job = await r.ended(id)
+    expect(job.loraNotLoaded).toMatchObject({ count: 3 })
+    expect(job.notes).toEqual([expect.stringMatching(/^ep\\3\.safetensors also changes the text encoder/), earlier(30, 'a, b, c')])
+  })
+
+  it('leaves the count of the earlier sweep out when no image made with a LoRA was copied', async () => {
+    const recipe: MergeRecipe = { ...BASE, loras: [{ name: LORAS[1], strength: 1, clipStrength: 1 }] }
+    const old = await run(sweep({ recipe, axis: { kind: 'loraFile', loraIndex: 0, values: [0, 1], loraFiles: [LORAS[1], LORAS[2]] }, axisY: { kind: 'loraStrength', loraIndex: 0, values: [0, 1] }, prompts: ['one'] }))
+    restart()
+    await change(old.id, (rec) => Object.assign(rec.job, { loraNotLoaded: { count: 30, sample: ['a'] } }))
+    // The one image that is copied has the LoRA at strength 0.
+    const without = await add(old.id, { files: [LORAS[1], LORAS[3]], valuesY: [0, 0.5] })
+    expect([reusedOf(without), without.notes, without.loraNotLoaded]).toEqual([['0/0'], undefined, undefined])
+    expect((await add(old.id, { files: [LORAS[1], LORAS[3]] })).notes).toEqual([earlier(30, 'a')])
+  })
+
+  it('takes the note about images that were made later along only with such an image', async () => {
+    const old = await run()
+    restart()
+    const why = 'ComfyUI 0.49.0 before, ComfyUI 0.50.0 later'
+    await change(old.id, (rec) => {
+      rec.job.notes = [laterNote([{ code: 'x', message: 'x', note: why }]) as string]
+      for (const c of rec.job.cells) if (c.col === 2) c.madeAt = 5
+    })
+    expect((await add(old.id, { values: [0, 0.5, 0.6] })).notes).toBeUndefined()
+    const job = await add(old.id, { values: [0.6, 1] })
+    expect(job.notes).toEqual([`Some of the copied images may have been made later, with Finish missing images, and not under the same conditions as the others: ${why}.`])
+    // Which of the copied images it is about is not in the record: it goes on with any of them, and not without.
+    expect((await add(job.id, { values: [0.7, 1] })).notes).toEqual(job.notes)
+    expect((await add(job.id, { values: [0.7, 0.6] })).notes).toBeUndefined()
   })
 
   it('damaged hints about the copy are dropped when it is read, not the sweep', async () => {
@@ -507,6 +563,56 @@ describe('afterwards it is a sweep like any other', () => {
       const read = await restart().getJob(job.id)
       expect([read?.status, read?.cells.length, read?.continuedFrom, read?.cells[0].reused, read?.cells[1].reused]).toEqual(['done', 10, undefined, undefined, true])
     }
+  })
+})
+
+describe('the notes that go along', () => {
+  const recipe: MergeRecipe = { ...BASE, loras: [{ name: 'l', strength: 1, clipStrength: 1 }] }
+  const notesOf = (over: Partial<GridJob>, cols: number[], workflowLoras = false, req: Partial<GridRequest> = { recipe }, unchecked?: string[]): string[] => {
+    const cells = [0, 1, 2].map((col) => ({ col, row: 0, status: 'done', file: `c${col}-r0.png`, error: null, seconds: 1, ...(col === 0 ? { reused: true } : col === 2 ? { madeAt: 5 } : {}) }) as GridJob['cells'][number])
+    const job = { request: { recipe: BASE, axis: ratio([0, 0.5, 1]), prompts: ['p'], seed: 1, templatePath: 't', ...req }, cells, ...over } as GridJob
+    return carriedNotes(job, cols.map((c) => cells[c]), workflowLoras, unchecked)
+  }
+
+  it('knows every note of the LoRA check, and no other', () => {
+    const info: LoraFileInfo = { name: 'x', size: 1, baseHint: null, readable: true, error: null, blockedReason: null, keyStyle: 'kohya', modules: 10, textEncoderModules: 0, match: 1 } as never
+    const all = [
+      loraRules([{ ...info, readable: false }, { ...info, readable: false, error: 'EIO' }], 'diffusion', 'sweep').warnings,
+      loraRules([{ ...info, modules: 0, textEncoderModules: 3 }], 'checkpoint', 'sweep').warnings,
+      loraRules([{ ...info, match: null, keyStyle: 'diffusers' }, { ...info, match: null, keyStyle: 'unknown' }], 'diffusion', 'sweep').warnings,
+      loraRules([{ ...info, match: 0.5, textEncoderModules: 3 }], 'diffusion', 'sweep').warnings
+    ].flat()
+    expect(all).toHaveLength(7)
+    expect(all.filter((n) => !isLoraCheckNote(n))).toEqual([])
+    for (const n of ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.', 'The app could not check whether the LoRAs fit model A, because model A could not be read (EIO).']) expect(isLoraCheckNote(n), n).toBe(true)
+    for (const n of ['Something else.', laterNote([{ code: '', message: '', note: 'x' }]) as string, earlier(2, 'x')]) expect(isLoraCheckNote(n), n).toBe(false)
+    expect(notesOf({ notes: [...all, 'Something else.'] }, [0, 1, 2])).toEqual(['Something else.'])
+    // The new sweep could not check its LoRAs: what is known about them stays, not what was about others.
+    const half = (n: string): string => `${n} fits only 50% of model A's layers; the rest is skipped.`
+    expect(notesOf({ notes: [half('l'), half('l2')] }, [1], false, undefined, ['l'])).toEqual([half('l')])
+  })
+
+  it('the note about a copy with other conditions goes along with an image that was not copied then', () => {
+    const notes = ['Some images were copied from an earlier sweep, and the others were not made under the same conditions: x.']
+    expect(notesOf({ notes }, [1])).toEqual(['Some of the copied images may have been made later, with Add to this sweep, and not under the same conditions as the others: x.'])
+    // Column 0 was copied itself, column 2 was made with Finish missing images, which has its own note.
+    expect(notesOf({ notes }, [0, 2])).toEqual([])
+  })
+
+  it('the count of weights goes along only with images that its run made with LoRAs', () => {
+    const loraNotLoaded = { count: 1, sample: [] }
+    const one = 'While the earlier sweep ran that images were copied from, ComfyUI reported 1 LoRA weight it did not load. '
+    expect(notesOf({ loraNotLoaded }, [1])).toEqual([expect.stringContaining(one)])
+    expect(notesOf({ loraNotLoaded }, [0])).toEqual([])
+    const off = { recipe: { ...recipe, loras: [{ name: 'l', strength: 0, clipStrength: 1 }] } }
+    expect(notesOf({ loraNotLoaded }, [1], false, off)).toEqual([])
+    expect(notesOf({ loraNotLoaded }, [1], false, { recipe: { ...off.recipe, kind: 'checkpoint' } })).toHaveLength(1)
+    // The LoRA can be one of the workflow, which stays.
+    expect(notesOf({ loraNotLoaded }, [1], true, off)).toHaveLength(1)
+    // One that was about a still earlier sweep stays with the images copied from there.
+    expect(notesOf({ notes: [earlier(2, 'x')] }, [0])).toEqual([earlier(2, 'x')])
+    expect(notesOf({ notes: [earlier(2, 'x')] }, [1])).toEqual([])
+    for (const bad of ['y', 5, { count: 'x' }, { count: 0 }, { count: 1.5 }]) expect(notesOf({ loraNotLoaded: bad as never, notes: 'x' as never }, [1])).toEqual([])
   })
 })
 
@@ -788,8 +894,25 @@ describe('while the images are copied', () => {
     expect(await folders()).toEqual([old.id])
   })
 
+  it('what is left of a cancelled copy never names an image that is gone: the record goes first', async () => {
+    const old = await run()
+    const removed = vi.spyOn(promises, 'unlink')
+    const copy = holdCopy(3)
+    const started = r.grids.addTo(old.id, more, [])
+    started.catch(() => undefined)
+    await until(copy.held, 'the copy')
+    r.grids.cancelStart()
+    copy.release()
+    await expect(started).rejects.toThrow(GRID_START_CANCELLED)
+    const gone = removed.mock.calls.map(([path]) => nativePath.basename(String(path)))
+    removed.mockRestore()
+    expect(gone[0]).toBe('grid.json')
+    expect(gone).toContain('c0-r0.png')
+  })
+
   it('a crash half way: the sweep reads as stopped without images, and can be made', async () => {
     const old = await run()
+    await r.grids.setFavourites(old.id, [{ col: 0, row: 0 }])
     const copy = holdCopy(3)
     const started = r.grids.addTo(old.id, more, [])
     started.catch(() => undefined)
@@ -806,6 +929,8 @@ describe('while the images are copied', () => {
     const id = (await folders()).find((f) => f !== old.id) as string
     expect(existsSync(join(dir(id), 'c0-r0.png'))).toBe(true)
     const cut = (await r.grids.getJob(id)) as GridJob
+    // A star is for an image, and there is none.
+    expect(cut.favourites).toBeUndefined()
     expect([cut.status, cut.continuedFrom, cut.cells.every((c) => c.status === 'cancelled' && c.file === null)]).toEqual(['cancelled', { id: old.id, reused: 0 }, true])
     await r.grids.finishMissing(id, [])
     const job = await r.ended(id)

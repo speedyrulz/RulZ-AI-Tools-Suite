@@ -16,6 +16,7 @@ import {
   gridYLabel,
   isFileAxis,
   loraFileLabels,
+  loraNotLoadedText,
   ratioHasEffect,
   type GridAxis,
   type GridAxisKind,
@@ -136,6 +137,13 @@ export function followLoraFileKey(before: LoraEntry[], after: LoraEntry[], key: 
   if (!slot) return key
   const at = loraPlace(before, after, Number(slot[1]))
   return at === null ? `${LORA_FILE_GONE_KEY}${before[Number(slot[1])]?.name ?? ''}` : `loraFile:${at}`
+}
+
+/** The key of a setting that is the strength of a LoRA, after the rows of the merge were moved. */
+export function followRow(before: LoraEntry[], after: LoraEntry[], key: string): string {
+  const lora = /^lora:(\d+)$/.exec(key)
+  const at = lora ? rowPlace(before, after, Number(lora[1])) : -1
+  return at < 0 ? key : `lora:${at}`
 }
 
 /** The same for a second setting that is the strength of a LoRA: off when that LoRA is gone. */
@@ -562,22 +570,34 @@ export interface SweepEstimate {
   cards?: 2
 }
 
-/** Median seconds of the images a grid made (done, with a time; not the ones copied from another sweep); null when there are none. */
-export function medianCellSeconds(job: GridJob): number | null {
-  const s = (job.cells ?? [])
-    .filter((c) => c.status === 'done' && !c.reused && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
+/** The times of a grid's finished images, shortest first. `copied`: also those copied from another sweep. */
+function cellTimes(job: GridJob, copied: boolean): number[] {
+  return (job.cells ?? [])
+    .filter((c) => c.status === 'done' && (copied || !c.reused) && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
     .map((c) => c.seconds as number)
     .sort((a, b) => a - b)
-  if (s.length === 0) return null
-  const mid = Math.floor(s.length / 2)
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
-/** How long `cells` images take, from the newest sweep that is no longer running and has finished images. null when there is none. */
+function median(sorted: number[]): number | null {
+  if (sorted.length === 0) return null
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/** Median seconds of the images a grid made (done, with a time; not the ones copied from another sweep); null when there are none. */
+export function medianCellSeconds(job: GridJob): number | null {
+  return median(cellTimes(job, false))
+}
+
+/** With fewer images the time to load the models, which the first one includes, would be most of the median. */
+const ENOUGH_TIMES = 3
+
+/** How long `cells` images take, from the newest sweep that is no longer running and has times. The times of copied images count
+ *  too when it made only a few itself. null when there is none. */
 export function estimateSweep(grids: GridJob[], cells: number, busiestCard?: number | null): SweepEstimate | null {
   const finished = grids.filter((g) => g.status !== 'running').sort((a, b) => b.createdAt - a.createdAt)
   for (const g of finished) {
-    const perCell = medianCellSeconds(g)
+    const perCell = median(cellTimes(g, cellTimes(g, false).length < ENOUGH_TIMES))
     // On two cards the cards work at the same time: the time is that of the card with the most images, not of all of them.
     if (perCell !== null) return { perCell, total: perCell * (busiestCard ?? cells), from: formatDate(g.createdAt), ...(busiestCard != null ? { cards: 2 as const } : {}) }
   }
@@ -1060,16 +1080,7 @@ export function gridBlockReason(s: GridBlockState): string | null {
  */
 export function sweepWarnings(job: Pick<GridJob, 'notes' | 'loraNotLoaded'>): string[] {
   const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string' && t !== '') : [])
-  const out = texts(job.notes)
-  const count = job.loraNotLoaded?.count
-  if (typeof count === 'number' && Number.isInteger(count) && count > 0) {
-    const sample = texts(job.loraNotLoaded?.sample).slice(0, 3)
-    const example = sample.length ? ` (for example ${sample.join(', ')})` : ''
-    out.push(
-      `While this sweep ran, ComfyUI reported ${count} LoRA ${count === 1 ? 'weight' : 'weights'} it did not load${example}. Its log does not say which LoRA or job they belong to: it can be a LoRA of this sweep (it may be for another model), a LoRA loader in the workflow, or another job on the same server.`
-    )
-  }
-  return [...new Set(out)]
+  return [...new Set([...texts(job.notes), ...texts([loraNotLoadedText(job.loraNotLoaded)])])]
 }
 
 export const GRID_STATUS: Record<GridStatus, { label: string; tone: 'ok' | 'warn' | 'danger' | 'idle'; busy: boolean }> = {

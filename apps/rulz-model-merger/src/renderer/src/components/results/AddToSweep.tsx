@@ -1,9 +1,7 @@
-import { Info, ListPlus, Loader2, OctagonAlert, Plus, RefreshCw, Shuffle, Undo2, X } from 'lucide-react'
+import { AlertTriangle, Info, ListPlus, Loader2, OctagonAlert, Plus, RefreshCw, Shuffle, Undo2, X } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
-import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, type GridJob } from '@shared/grid'
+import { GRID_MAX_VALUES, type GridJob } from '@shared/grid'
 import {
-  ADD_ONE_PROMPT,
-  ADD_ONE_SEED,
   ADD_SAME_TEXT,
   ADD_TEXT,
   addOffReason,
@@ -14,10 +12,12 @@ import {
   bigText,
   columnLabels,
   draftOf,
+  fieldsOff,
+  fullText,
   isChanged,
   planText
 } from '../../lib/addTo'
-import { addSeed, axisLabelShort, axisYLabelShort, filterModels, promptHeader } from '../../lib/grid'
+import { addSeed, axisLabelShort, axisYLabelShort, filterModels, loraFileNotes, promptHeader } from '../../lib/grid'
 import { useAddTo } from '../../stores/addTo'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
@@ -109,7 +109,7 @@ function AddField({ label, placeholder, value, off, button = 'Add', onType, onAd
         {children}
       </div>
       {off && <p className="text-xs text-muted">{off}</p>}
-      {error && (
+      {!off && error && (
         <p className="text-xs break-words text-danger-text" role="alert">
           {error}
         </p>
@@ -117,8 +117,6 @@ function AddField({ label, placeholder, value, off, button = 'Add', onType, onAd
     </>
   )
 }
-
-const fullText = (n: number, max: number, what: string): string | null => (n >= max ? `The list is full (${max} ${what}).` : null)
 
 /** The files of the server that can become a column. */
 function FilePicker({ kind, files, onAdd }: { kind: 'modelFile' | 'loraFile'; files: string[]; onAdd: (name: string) => void }) {
@@ -173,6 +171,9 @@ export function AddToSweepDialog() {
   const reason = job ? addStartReason({ ...s, job, grids, busy }) : null
   const changed = job !== null && isChanged(job, draft)
   const was = job ? draftOf(job) : null
+  const off = fieldsOff(draft)
+  // A new key gives the fields a fresh start, so an old "is in the list already" goes with the text it was about.
+  const [undone, setUndone] = useState(0)
   const kind = job?.request.axis.kind
   const yLabel = job ? axisYLabelShort(job) : null
   const big = plan ? bigText(plan.cells) : null
@@ -186,7 +187,7 @@ export function AddToSweepDialog() {
           label={`New values of ${name}`}
           placeholder="For example 0.25, 0.75"
           value={typed[side]}
-          off={fullText(draft[side].length, GRID_MAX_VALUES, 'values')}
+          off={off[side]}
           onType={(v) => s.type({ [side]: v })}
           onAdd={() => {
             const next = addTypedValues(draft[side], typed[side])
@@ -225,7 +226,7 @@ export function AddToSweepDialog() {
       {job && was && (
         <div className="space-y-4 text-[13px]">
           <p>{ADD_TEXT}</p>
-          <fieldset disabled={s.starting} className="min-w-0 space-y-4">
+          <fieldset key={undone} disabled={s.starting} className="min-w-0 space-y-4">
             <Section title={axisLabelShort(job)}>
               {kind === 'modelFile' || kind === 'loraFile' ? (
                 <>
@@ -233,6 +234,14 @@ export function AddToSweepDialog() {
                     chips={columnLabels(job, draft).map((text, i) => ({ text, full: draft.files[i], added: !was.files.includes(draft.files[i]) }))}
                     onRemove={(i) => s.edit({ files: without(draft.files, i) })}
                   />
+                  {kind === 'loraFile' &&
+                    // A file the server does not list is told by the check.
+                    loraFileNotes(draft.files, job.request.recipe, job.request.axis.loraIndex, null).map((n) => (
+                      <p key={n} className="flex items-start gap-1.5 text-xs break-words text-warn-text">
+                        <AlertTriangle size={14} className="mt-px shrink-0" />
+                        <span className="min-w-0">{n}</span>
+                      </p>
+                    ))}
                   <FilePicker kind={kind} files={draft.files} onAdd={(n) => s.edit({ files: [...draft.files, n] })} />
                 </>
               ) : (
@@ -249,7 +258,7 @@ export function AddToSweepDialog() {
                 label="New prompt"
                 placeholder="New prompt"
                 value={typed.prompt}
-                off={draft.seeds.length > 1 && draft.prompts.length > 0 ? ADD_ONE_PROMPT : fullText(draft.prompts.length, GRID_MAX_PROMPTS, 'prompts')}
+                off={off.prompt}
                 onType={(prompt) => s.type({ prompt })}
                 onAdd={() => {
                   const next = addTypedPrompt(draft.prompts, typed.prompt)
@@ -266,7 +275,7 @@ export function AddToSweepDialog() {
                 label="New seed"
                 placeholder="New seed"
                 value={typed.seed}
-                off={draft.prompts.length > 1 && draft.seeds.length > 0 ? ADD_ONE_SEED : fullText(draft.seeds.length, GRID_MAX_SEEDS, 'seeds')}
+                off={off.seed}
                 onType={(seed) => s.type({ seed })}
                 onAdd={() => {
                   const next = addTypedSeed(draft.seeds, typed.seed)
@@ -276,7 +285,7 @@ export function AddToSweepDialog() {
                   return null
                 }}
               >
-                {(draft.prompts.length <= 1 || draft.seeds.length === 0) && draft.seeds.length < GRID_MAX_SEEDS && (
+                {off.seed === null && (
                   <Button size="sm" onClick={() => s.edit({ seeds: addSeed(draft.seeds) })}>
                     <Shuffle size={14} />
                     Add random
@@ -285,7 +294,14 @@ export function AddToSweepDialog() {
               </AddField>
             </Section>
             {changed && (
-              <Button size="sm" variant="ghost" onClick={() => s.edit(was)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  s.undo()
+                  setUndone(undone + 1)
+                }}
+              >
                 <Undo2 size={14} />
                 Undo all changes
               </Button>

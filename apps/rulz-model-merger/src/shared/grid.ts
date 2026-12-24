@@ -220,8 +220,8 @@ export interface GridJob {
   loraNotLoaded?: { count: number; sample: string[] }
   /** The sweep this one zoomed in from ("Zoom in"); it may have been deleted since. */
   sourceId?: string
-  /** The sweep this one was added to ("Add to this sweep"), and how many images were copied from it. It may have been deleted
-   *  since. This sweep then has the versions, the server and the notes of that one: those of its oldest images. */
+  /** The sweep this one was made from ("Add to this sweep"), and how many images were copied from it (0: the copy was cut off).
+   *  It may have been deleted since. This sweep then has the versions and the server of that one: those of its oldest images. */
   continuedFrom?: { id: string; reused: number }
 }
 
@@ -468,6 +468,24 @@ export function lorasOfSweep(req: Pick<GridRequest, 'recipe' | 'axis'>): MergeRe
   const loras = req.recipe.loras ?? []
   const { kind, loraIndex, loraFiles } = req.axis
   return kind === 'loraFile' ? loras.flatMap((l, i) => (i === loraIndex ? (loraFiles ?? []).map((name) => ({ ...l, name })) : [l])) : loras
+}
+
+/** How that warning starts when it is about an earlier sweep. */
+export const EARLIER_SWEEP_RAN = 'While the earlier sweep ran that images were copied from'
+
+/**
+ * The warning about LoRA weights ComfyUI did not load (GridJob.loraNotLoaded; a saved file may hold anything), or null.
+ * `earlier`: it reported them while the sweep ran that images were copied from ("Add to this sweep").
+ */
+export function loraNotLoadedText(v: unknown, earlier = false): string | null {
+  const { count, sample } = (v ?? {}) as { count?: unknown; sample?: unknown }
+  if (typeof count !== 'number' || !Number.isInteger(count) || count <= 0) return null
+  const names = (Array.isArray(sample) ? sample : []).filter((t) => typeof t === 'string' && t !== '').slice(0, 3)
+  const example = names.length ? ` (for example ${names.join(', ')})` : ''
+  const [when, which] = earlier
+    ? [EARLIER_SWEEP_RAN, 'a LoRA of that sweep (it may be for another model, or no longer in this sweep)']
+    : ['While this sweep ran', 'a LoRA of this sweep (it may be for another model)']
+  return `${when}, ComfyUI reported ${count} LoRA ${count === 1 ? 'weight' : 'weights'} it did not load${example}. Its log does not say which LoRA or job they belong to: it can be ${which}, a LoRA loader in the workflow, or another job on the same server.`
 }
 
 /** The recipe of one column: the base recipe with the axis value applied. */

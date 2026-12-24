@@ -201,7 +201,7 @@ function sweepOmit(a: GridAxis | undefined): SweepOmit | null {
 /** Said of a sweep made with "Add to this sweep". */
 function addedSummary(job: GridJob): string {
   const n = job.continuedFrom?.reused
-  return typeof n === 'number' ? ` Added to an earlier sweep, with ${n} copied ${n === 1 ? 'image' : 'images'}.` : ''
+  return typeof n === 'number' && n > 0 ? ` Made from an earlier sweep with Add to this sweep: ${n} ${n === 1 ? 'image was' : 'images were'} copied from it.` : ''
 }
 
 /** A short recipe summary (sources and numbers) for any entry; '' when it cannot be read. */

@@ -451,6 +451,22 @@ describe('with the stores', () => {
       expect(useGrid.getState().axisKey).toBe('loraFile:1')
     })
 
+    it('the strength of a LoRA stays with it when rows are moved in between', async () => {
+      const { useGrid, useMerge } = await begin()
+      const { moveLora } = await merge()
+      useGrid.getState().setAxisKey('ratio')
+      useGrid.getState().setAxisKeyY('lora:1')
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      expect(useGrid.getState().axisYKey).toBe('lora:0')
+      useGrid.getState().setAxisKey('loraFile')
+      const req = await sent(useGrid)
+      expect([req.axis.loraIndex, req.axisY?.loraIndex]).toEqual([1, 0])
+      // Also as the first setting; two of them never end up on one LoRA.
+      useGrid.getState().setAxisKey('lora:1')
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      expect([useGrid.getState().axisKey, useGrid.getState().axisYKey]).toEqual(['lora:0', 'lora:1'])
+    })
+
     it('a second setting on another LoRA does not become the strength of the files', async () => {
       const { useGrid, useMerge } = await begin()
       const { moveLora } = await merge()

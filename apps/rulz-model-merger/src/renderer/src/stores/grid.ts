@@ -23,6 +23,7 @@ import {
   dropGridImages,
   estimateSweep,
   followLoraFileKey,
+  followRow,
   followStrengthKey,
   formFromRequest,
   formatValues,
@@ -936,17 +937,17 @@ function withFirstSetting(s: GridStore, axisKey: string): Pick<GridStore, 'axisY
   return { axisYKey, ...(slot ? { loraFileKey: loraFileKeyOf(slot) } : {}) }
 }
 
-// The slot of the LoRA files is a place in the Merge page's list. That list also changes while the Sweep page is closed, so the
+// The slot of the LoRA files, like the LoRA whose strength is swept, is a place in the Merge page's list. That list also changes while the Sweep page is closed, so the
 // places are followed here, at every change.
 useMerge.subscribe((now, was) => {
   const [before, after] = [was.recipe.loras, now.recipe.loras]
   if (before === after) return
   const s = useGrid.getState()
   const next = {
-    axisKey: followLoraFileKey(before, after, s.axisKey),
+    axisKey: followRow(before, after, followLoraFileKey(before, after, s.axisKey)),
     loraFileKey: followLoraFileKey(before, after, s.loraFileKey),
     // A place that moved must not turn the strength of another LoRA into that of the files.
-    axisYKey: isLoraFileKey(s.axisKey) ? followStrengthKey(before, after, s.axisYKey) : s.axisYKey
+    axisYKey: isLoraFileKey(s.axisKey) ? followStrengthKey(before, after, s.axisYKey) : followRow(before, after, s.axisYKey)
   }
   if (next.axisKey !== s.axisKey || next.loraFileKey !== s.loraFileKey || next.axisYKey !== s.axisYKey) useGrid.setState(next)
 })
