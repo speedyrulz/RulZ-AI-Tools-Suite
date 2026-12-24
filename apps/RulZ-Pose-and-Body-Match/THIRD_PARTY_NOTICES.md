@@ -2,13 +2,14 @@
 
 The packaged folder for RulZ Pose and Body Match bundles third-party software whose license
 texts are copied into its `licenses\` folder at build time, and uses pose and person-detection
-model files that are downloaded separately by `Setup models.cmd`.
+model files that are downloaded separately by `Setup models.cmd` (`Setup models.bat` in a source
+install).
 
 ## Model files
 
 These files are not included in the repository or the packaged folder; `Setup models.cmd`
-downloads them (or copies them from an existing local `models\` folder) and verifies each
-file's size and SHA-256.
+(`Setup models.bat` in a source install) downloads them (or copies them from an existing local
+`models\` folder) and verifies each file's size and SHA-256.
 
 | File | Source URL | Size | Terms | Notes |
 | --- | --- | --- | --- | --- |
@@ -20,6 +21,9 @@ file's size and SHA-256.
 
 In the built folder (`dist\RulZ Pose and Body Match\`), license texts are kept under
 `licenses\<name>\` (and `licenses\Python\LICENSE.txt` for Python itself).
+
+Versions are those of the build this list was made from. A newer build can hold other versions and
+packages: `licenses\_bundled-distributions.txt` in the built folder lists the packages of that build.
 
 | Name | Version | License | License text in built folder | Notes |
 | --- | --- | --- | --- | --- |

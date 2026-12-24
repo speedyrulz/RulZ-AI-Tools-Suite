@@ -35,6 +35,9 @@ POLL_S = 20
 READY_TIMEOUT_S = 25 * 60
 ARM_TIMEOUT_S = 6 * 60   # the watchdog's kill-switch check retries for up to ~3.5 minutes
 SSH_TRIES = 30
+# Unpack the upload. Safe to send again after a dropped connection: one unpack at a time, and none once it is done.
+UNPACK = (f"cd {vast.REMOTE}&&{{ [ -f ready ]||flock -w 240 unpack.lock sh -c "
+          "'[ -f ready ]||{ tar -xf upload.tar&&touch hb ready&&rm -f upload.tar; }'; }")
 CAP_MARGIN_S = 90        # the last pull starts this long before the hour cap
 NO_CONTACT_CHECK_S = 300  # without ssh this long, ask vast.ai whether the instance still runs
 REAPER_START_S = 30     # the detached reaper must say "watching" within this
@@ -120,6 +123,11 @@ class VastEngine(QObject):
             self._ended = False
             self._dropped, self._emitted, self._acked, self._unwritten = set(), set(), set(), set()
         self._hashes = {}
+
+    @property
+    def stopping(self):
+        """True while a run the user ended still destroys or stops its instance."""
+        return self.active and self._action is not None
 
     def cancel(self, action):
         """Stop pulling and destroy or stop the instance now (action "destroy" or "stop"). False when the run has
@@ -299,18 +307,24 @@ class VastEngine(QObject):
         api = self._api = self.api_factory(key)
         iid = run.get("instance_id")
         if iid is None:  # the app went away during the create call, or its answer was unclear
-            found = None
+            found, listed = None, False
             for n in range(FIND_TRIES):
                 if self._abandon or self._action:  # the run stays unresolved, as when nothing is found
                     self.stop_reason = (f"The look-up of instance {run['label']} was cancelled. The run stays listed "
                                         "under Server > vast.ai runs: look again later or check the vast.ai console.")
                     return
                 found = api.find_by_label(run["label"])
+                listed = listed or found is not None
                 if found:
                     break
                 if n + 1 < FIND_TRIES:
                     self.sleep(10)
             if not found:  # never closed from here: a late rental could still appear (Forget is the user's call)
+                if not listed:
+                    self.stop_reason = ("vast.ai's list of instances could not be read (no internet, or a wrong key?), "
+                                        f"so it is not known whether instance {run['label']} exists. It may still be "
+                                        "billing. The run stays listed under Server > vast.ai runs: look again.")
+                    return
                 self.stop_reason = (f"No instance labelled {run['label']} was found on vast.ai. The run stays listed "
                                     "under Server > vast.ai runs: check the vast.ai console for that label, then look "
                                     "again or forget the run.")
@@ -521,6 +535,9 @@ class VastEngine(QObject):
                     if rc == 0:
                         self._say("Connected over ssh")
                         return remote
+                    if rc == 127:  # ssh itself could not be started: it won't be there in 10 seconds either
+                        raise RuntimeError("ssh could not be started on this PC: "
+                                           + (err or b"").decode("utf-8", "replace").strip()[:300])
                     msg = (err or b"").decode("utf-8", "replace").strip().splitlines()
                     msg = msg[-1][:300] if msg else f"exit code {rc}"
                     if msg != last:  # say each new ssh error once, so a wrong key or address shows in the log
@@ -660,10 +677,15 @@ class VastEngine(QObject):
         # the boundary: from here the runner may caption, so the run must never be destroyed unchecked
         run["started"] = True
         self._save(run)
-        rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&tar -xf upload.tar&&rm -f upload.tar&&touch hb ready", 300,
-                                cancel=self._cancel_asked)
-        if rc != 0:
+        for left in (2, 1, 0):  # a dropped connection must not cost the whole upload
+            rc, _, err = remote.ssh(UNPACK, 300, cancel=self._cancel_asked)
+            if rc == 0:
+                break
             self._check_stop()  # cancelled: the user's choice, not an error (a finished unpack is still saved)
+            if left:
+                self.sleep(5)
+                self._check_stop()
+        else:
             raise RuntimeError("unpacking the images on the instance failed: "
                                + err.decode("utf-8", "replace")[-200:])
         run["uploaded"] = True
@@ -761,7 +783,10 @@ class VastEngine(QObject):
         if err:
             return "failed", backend.OUT_OF_TOKENS if err == "OUT_OF_TOKENS" else str(err), False
         try:
-            text = backend.clean_caption(rec.get("content") or "", s)
+            content = rec.get("content") or ""
+            if not isinstance(content, str):  # one odd line must not stop the ones after it, now and in a recovery
+                raise RuntimeError("the instance sent a result that is not text")
+            text = backend.clean_caption(content, s)
         except RuntimeError as e:
             return "failed", str(e), False
         return "caption", text, rec.get("finish_reason") == "length"

@@ -11,7 +11,7 @@ Both are sent for every image, together with the picture.
 
 ## Saved prompts
 
-The drop-down at the top lists your saved prompts. Four are included:
+The drop-down at the top lists your saved prompts. Six are included:
 
 | Name | Output |
 | --- | --- |
@@ -19,16 +19,56 @@ The drop-down at the top lists your saved prompts. Four are included:
 | **Short caption** | One sentence under 30 words |
 | **Booru tags** | Comma-separated lowercase tags (subject, attributes, clothing, pose, setting, style, composition) |
 | **Character / person LoRA** | Describes clothing, expression, pose, background and lighting but *not* permanent features such as hair colour or face shape, so the trigger word learns the identity |
+| **Style LoRA** (2.12.0) | Describes what is in the picture, never the style itself, so the trigger word learns the style |
+| **Object LoRA** (2.12.0) | Describes surroundings, pose and light, not the object's fixed features, so the trigger word learns the object |
 
 Buttons under the editor:
 
 - **Save**: overwrite the selected prompt with the current text
-- **Save As…**: store the current text under a new name (an existing name is replaced)
+- **Save As…**: store the current text under a new name (since 2.8.4 it asks before replacing another prompt)
 - **Delete**: remove the selected prompt (asks first)
+- **More** (new look: the **…** button) ▸ **Add built-in prompts** (since 2.12.0): adds the included prompts your list lacks. An update never adds them by itself
 
 Prompts live in `%APPDATA%\RulzCaptioner\prompts.json`. You can back them up or share the file. The last prompt you used is selected on the next start.
 
 > Changing the text without saving still works for the current run. It simply isn't stored until you press **Save** or **Save As…**.
+
+## Prompts that remember their settings (2.12.0)
+
+A prompt for tags often needs other settings than one for full sentences. Tick **Also remember these settings** in
+**Save As…** to keep these with the prompt: caption prefix and suffix, max new tokens, temperature, one line, image size
+and required words. Such a prompt shows "+ settings" behind its name.
+
+- **Picking** the prompt sets them all, and the status bar and the log say what changed. Picking it again sets them again.
+- **More** (new look: the **…** button) ▸ **Put back the settings from before** undoes that, until the app closes.
+- **Save** on such a prompt also updates its settings. If you did not pick it since the app started, it asks first. **Save As…** under the same name with the box unticked removes them.
+- Starting the app, saving or deleting a prompt never changes your settings, and neither does the mouse wheel.
+- The trigger word is not part of it: it belongs to the dataset.
+- **Re-caption flagged** takes only the prompt's max new tokens. **Compare prompts**, **Folder settings** and workflows in
+  other RulZ apps ignore remembered settings.
+- The launcher's settings backup keeps a prompt's text, not its remembered settings. Copy `prompts.json` to keep both.
+
+## Two prompts in one run (2.13.0)
+
+Ask the model twice about each image and get one caption. Pick a saved prompt under **Second prompt**, then choose **How**:
+
+| How | The caption is |
+| --- | --- |
+| **Refine the first answer** | The second answer. The second prompt sees the first answer where it says `{previous}` |
+| **Join, first prompt first** | Both answers on one line, such as a sentence followed by tags |
+| **Join, second prompt first** | The same, the other way round |
+
+Example for refining, saved as a prompt of its own: system prompt "You turn a caption into lowercase comma-separated tags.
+Output only the tags.", user message "The caption is: {previous}. Check it against the image and write the tags."
+
+- A run takes about twice as long. Time left, counts, undo, the restore point and **Review changes** work per image as always.
+- Without `{previous}` in a prompt that refines, the app asks before the run: that prompt would not see the first answer.
+- The saved text of the second prompt is used, not what you are typing. Its remembered settings are ignored.
+- A folder's own prompt replaces the first prompt only. Prefix and suffix are added once, around the whole caption.
+- If one of the two answers fails or is empty, or you press **Stop** in between, that image is not saved with half a caption.
+- Not for video clips, **Revise existing captions**, **Caption on vast.ai**, **Compare prompts** or **Re-caption flagged**. The
+  app asks or says so.
+- **Preview** shows both prompts as they are sent.
 
 ## Prefix and suffix
 
@@ -74,7 +114,7 @@ Tick **Override** next to a field to set it for that folder; a field left untick
   vast.ai** (also when results are read after a restart), **Preview** (which says which folder's settings apply)
   and the [caption check](Training-Captioner-Using-the-Grid#needs-review-caption-check).
 - They are kept in the app's own settings, keyed by the folder's path. Nothing is written into your dataset
-  folders. Moving or renaming a folder means setting it up again.
+  folders. Moving or renaming a folder means setting it up again. **Remove settings** takes a folder's settings off.
 
 ## Compare prompts (1.13.0)
 
@@ -86,7 +126,8 @@ caption a whole dataset.
    only) or **Same prompt, several tries** (2 or 3 tries; a temperature of 0 is raised to 0.8 for this run so the
    tries differ).
 3. **Run**, then pick **Keep this** for the caption you want per image, or **Use column for all**.
-4. **Save kept captions** writes them as one undo step. Nothing is written before that.
+4. **Save kept captions** writes them as one undo step. Nothing is written before that. A caption that could not be
+   saved is in **View ▸ Log**.
 
 Compare runs on the managed server or your external endpoints (not on vast.ai). If the model is not loaded it
 offers to load it. Each image's folder prefix, suffix and trigger word still apply, so every caption shown is

@@ -29,6 +29,7 @@ CHANGED, SAME, OTHER, GONE, UNREADABLE = "changed", "same", "other", "gone", "un
 META, META_TMP, LOG, LOCK = "meta.json", "meta.json.tmp", "log.jsonl", "point.lock"
 _ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}|vast-[A-Za-z0-9_-]{1,100}")  # any other folder is not ours: never touched
 TRIES, WAIT = 5, 0.05  # another window looking at a point blocks it for a moment (on the UI thread, so short)
+LOOKS, LOOK_WAIT = 3, 0.01  # and a look finds a point locked by another look, which takes no time
 BEING_MADE = 60        # seconds: a folder this new without a meta.json is one another window is making right now
 
 Info = namedtuple("Info", "id created label kind count active")
@@ -203,6 +204,10 @@ class Point:
         """How many captions have a logged change that was not skipped."""
         return len(self._lines)
 
+    def holds_change(self, path):
+        """Whether a change of `path` that was not skipped is logged here."""
+        return bool(self._lines[_key(str(path))])
+
     @property
     def info(self):
         """What points() says about it."""
@@ -246,7 +251,8 @@ class Point:
             self._lines[_key(c[0])] += 1
 
     def skip(self, path):
-        """The newest logged change of `path` was not made after all."""
+        """The newest logged change of `path` was not made after all. Not for a write that failed, unless holds() says
+        that the old caption is still there: the line may have the only copy of it."""
         key = _key(str(path))
         if not self._lines[key]:  # (a Counter: asking adds nothing)
             return
@@ -334,11 +340,14 @@ def begin(kind, label, total=0, run_id=None):
 
 # --------------------------------------------------------------------------- reading points
 def _in_use(folder):
-    try:
-        filelock.release(filelock.take(os.path.join(folder, LOCK), create=False))
-    except filelock.Held:
-        return True
-    return False
+    for attempt in range(LOOKS):
+        try:
+            filelock.release(filelock.take(os.path.join(folder, LOCK), create=False))
+            return False
+        except filelock.Held:  # maybe only by another look like this one (the window looks at its start too)
+            if attempt + 1 < LOOKS:
+                time.sleep(LOOK_WAIT)
+    return True
 
 
 def _look(id, folder):
@@ -405,6 +414,17 @@ def state(change):
     if _matches(change.after, change.has_file, now, exists):
         return CHANGED, now, exists
     return OTHER, now, exists
+
+
+def holds(path, text, has_file):
+    """True when the caption file of `path` can be read and still is the caption (text, has_file). Asked after a write
+    failed: it may have emptied the file or cut it short first."""
+    from .model import read_caption
+    try:
+        now, exists = read_caption(path)
+    except (OSError, ValueError):
+        return False
+    return _matches(text, has_file, now, exists)
 
 
 def put_file(path, text, has_file):

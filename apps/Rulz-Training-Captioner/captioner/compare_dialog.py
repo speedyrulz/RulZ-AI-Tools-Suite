@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QGridLa
                                QVBoxLayout, QWidget)
 
 from .compare import CompareRunner
+from .wheel import guard_combo
 
 CURRENT = "Current prompt"
 TRIES_TEMPERATURE = 0.8  # tries of one prompt must differ: used for the run when Temperature is 0
@@ -40,6 +41,7 @@ class _PromptBox(QFrame):
         head.setObjectName("section")
         lay.addWidget(head)
         self.combo = QComboBox()
+        guard_combo(self.combo)  # another entry replaces the text typed below
         self.combo.addItem(CURRENT, None)
         for i, p in enumerate(prompts):
             self.combo.addItem(p["name"], i)
@@ -66,7 +68,9 @@ class _PromptBox(QFrame):
 
 
 class CompareDialog(QDialog):
-    def __init__(self, paths, rows, current_captions, prompts, current_prompt, get_endpoints, apply, s, parent=None):
+    def __init__(self, paths, rows, current_captions, prompts, current_prompt, get_endpoints, apply, s, parent=None,
+                 second=""):
+        """`second`: the name of the second prompt set in the window. Compare does not use it, and says so."""
         super().__init__(parent)
         self.setWindowTitle("Compare prompts")
         self.setModal(True)
@@ -122,6 +126,12 @@ class CompareDialog(QDialog):
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
+        self.second_note = QLabel(f"Compare uses each prompt by itself. The second prompt ({second}) is not used here.")
+        self.second_note.setObjectName("hint")
+        self.second_note.setTextFormat(Qt.PlainText)
+        self.second_note.setWordWrap(True)
+        self.second_note.setVisible(bool(second))
+        lay.addWidget(self.second_note)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -132,6 +142,7 @@ class CompareDialog(QDialog):
         lay.addWidget(self.scroll, 1)
 
         self.message = QLabel("")
+        self.message.setTextFormat(Qt.PlainText)
         self.message.setWordWrap(True)
         lay.addWidget(self.message)
         btns = QHBoxLayout()
@@ -325,6 +336,7 @@ class CompareDialog(QDialog):
             cap = QLabel(self.current_captions[i] or "(no caption)")
             cap.setObjectName("hint")
             cap.setWordWrap(True)
+            cap.setTextFormat(Qt.PlainText)
             cap.setTextInteractionFlags(Qt.TextSelectableByMouse)
             keep = QRadioButton("Keep current")
             keep.setChecked(True)
@@ -339,8 +351,10 @@ class CompareDialog(QDialog):
                 cell_l = QVBoxLayout(cell)
                 cell_l.setContentsMargins(0, 0, 0, 0)
                 status = QLabel(status_text)
+                status.setTextFormat(Qt.PlainText)  # what a server or the model sent is never read as HTML
                 status.setWordWrap(True)
                 text = QLabel("")
+                text.setTextFormat(Qt.PlainText)
                 text.setWordWrap(True)
                 text.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 text.hide()
@@ -397,7 +411,8 @@ class CompareDialog(QDialog):
         if errors or skipped:
             lines = list(errors) + [f"{n} was changed by another program or got a new caption, so it was left as it is"
                                     for n in skipped]
-            QMessageBox.warning(self, "Compare prompts", f"{changed} caption(s) saved.\n\n" + "\n".join(lines))
+            QMessageBox.warning(self, "Compare prompts", f"{changed} caption(s) saved.\n\n" + "\n".join(lines)
+                                + "\n\nThe new captions that were not saved are in View ▸ Log.")
         self.accept()
 
     # ------------------------------------------------------------------ closing

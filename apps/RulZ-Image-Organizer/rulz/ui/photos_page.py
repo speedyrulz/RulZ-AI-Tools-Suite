@@ -1,6 +1,7 @@
 """The main timeline: every photo, grouped by month, searchable by person, expression and direction."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from datetime import time as dtime
@@ -45,10 +46,13 @@ class _TermCompleter(QCompleter):
     # The terms before the one being typed. Kept from the typing: when a name is chosen, Qt puts it in the box and
     # asks for it again, and the box can't tell a comma in that name from one between two terms.
     _head = ""
+    _QUOTED = re.compile(r"\b(?:album|place):\s*[\"\u201c][^\"\u201d]*[\"\u201d]?\s*$", re.IGNORECASE)
 
     def splitPath(self, path: str) -> list[str]:
-        self._head = path.rpartition(",")[0].strip()
-        return [path.rsplit(",", 1)[-1].strip()]
+        name = self._QUOTED.search(path)  # a comma in album:"Rome, May" is part of the name
+        cut = path.rfind(",", 0, name.start() if name else len(path))
+        self._head = path[:max(cut, 0)].strip()
+        return [path[cut + 1:].strip()]
 
     def pathFromIndex(self, index) -> str:
         name = super().pathFromIndex(index)
@@ -189,8 +193,8 @@ class PhotosPage(QWidget):
         row.addStretch(0)
         fl.addLayout(row)
         hint = label("Filters apply to the people you search for (or anyone, if the search is empty). "
-                     "All of these are estimated automatically and won't always be right. Pose needs the "
-                     "person's legs in the photo. People are found by their faces, so someone seen from behind can be missed.",
+                     "All of these are estimated automatically and won't always be right. Standing and "
+                     "sitting need the person's ankles in the photo. People are found by their faces, so someone seen from behind can be missed.",
                      "Muted", wrap=True)
         hint.setStyleSheet("font-size: 12px;")
         fl.addWidget(hint)
@@ -407,7 +411,7 @@ class PhotosPage(QWidget):
         if made_from == self._names_from:  # as at every search: only the list itself is given again
             self.names.setStringList(self._names)
             return
-        names = people | searches | {"favourites", "on this day"} | {_album_term(a) for a in albums}
+        names = people | {search_module.look_suggestion(t) for t in searches} | {"favourites", "on this day"} | {_album_term(a) for a in albums}
         # A place named like a person, an album, an expression or a date word is offered as place:Name, which
         # always means the place.
         taken = {places.norm(n) for n in people | set(albums)} | {w for n in people for w in places.norm(n).split()}

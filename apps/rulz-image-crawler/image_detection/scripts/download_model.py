@@ -7,7 +7,9 @@ again. Standard library only, so it works before anything else is installed.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
+import http.client
 import re
 import sys
 import time
@@ -141,5 +143,7 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
+        if getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112):
+            sys.exit(f"Download failed: the drive is full ({e}). Free some space and run it again; it resumes.")
         sys.exit(f"Download failed: {e}. Check your internet connection and run it again; it resumes.")
