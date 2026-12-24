@@ -5,14 +5,15 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// ws: and wss: let the app reach RulZ Coding Agent on the computer; nothing else leaves the phone.
+// ws: and wss: let the app reach RulZ Coding Agent on the computer. https://api.github.com is for asking whether a
+// newer app release exists (lib/update.ts); nothing else leaves the phone.
 const PROD_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' ws: wss:"
+  "connect-src 'self' ws: wss: https://api.github.com"
 ].join('; ')
 
 function productionCsp(): Plugin {

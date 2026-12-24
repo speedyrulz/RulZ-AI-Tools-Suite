@@ -2,6 +2,7 @@
 // model can be offered the LoRA adapters of its architecture. Ranged GET requests from this PC; the file is never downloaded.
 import type { RemoteModelArch } from '@shared/remote'
 import { readGgufArchitecture } from '../models/gguf'
+import { hfBearer } from './secrets'
 
 const MiB = 1024 * 1024
 /** Cumulative end of each read: the start of a file, then more while the architecture has not come. */
@@ -20,7 +21,7 @@ async function get(fetchFn: FetchFn, url: string, range: string, token: string |
   for (let hop = 0; ; hop++) {
     const headers: Record<string, string> = { 'User-Agent': 'rulz-llm-suite', Range: range }
     const here = parseUrl(at, at)
-    if (token && here && isHfHost(here)) headers.Authorization = `Bearer ${token}`
+    if (token && here && isHfHost(here)) headers.Authorization = hfBearer(token)
     const res = await fetchFn(at, { method: 'GET', redirect: 'manual', headers, signal })
     const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
     if (!loc) return res

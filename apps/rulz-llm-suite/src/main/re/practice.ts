@@ -327,12 +327,19 @@ export function parseHexAnswer(answer: string): Buffer | null {
   return bytes.length > MAX_FILE_ANSWER_BYTES ? null : bytes
 }
 
+/** Characters Windows does not allow in a file name. */
+const BAD_NAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/
+/** What writing a file into a new folder fails with when its name cannot be used; a full disk is another error. */
+const BAD_NAME_ERRORS = new Set(['EISDIR', 'ENAMETOOLONG', 'EINVAL', 'ENOENT'])
+
 /** Port of the kit's verify.check: does `answer` solve `task`? `exe` is the copy in the work folder. */
 export async function checkAnswer(task: KitTask, answer: string | null, exe: string): Promise<boolean> {
   if (!answer) return false
   const c = task.check
   switch (c.type) {
     case 'run': {
+      // No program can be given a NUL character, so such an answer is wrong.
+      if (answer.includes('\0')) return false
       const r = await run(exe, c.args.map((a) => a.replaceAll('{answer}', () => answer)))
       return r.code === c.expect_code && r.stdout.includes(c.expect_stdout)
     }
@@ -342,9 +349,15 @@ export async function checkAnswer(task: KitTask, answer: string | null, exe: str
       const fname = answer.slice(0, i).trim()
       const setting = answer.slice(i + 1).trim()
       if (!setting.includes('=') || !fname || basename(fname) !== fname) return false
+      if (fname === '.' || fname === '..' || fname.length > 255 || BAD_NAME_CHARS.test(fname)) return false
       const tmp = await fs.mkdtemp(join(tmpdir(), 'rulz-re-'))
       try {
-        await fs.writeFile(join(tmp, fname), setting + '\n', 'utf8')
+        try {
+          await fs.writeFile(join(tmp, fname), setting + '\n', 'utf8')
+        } catch (err) {
+          if (BAD_NAME_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) return false
+          throw err
+        }
         const r = await run(exe, [], tmp)
         return r.code === c.expect_code && r.stdout.includes(c.expect_stdout)
       } finally {
