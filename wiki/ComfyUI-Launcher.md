@@ -10,6 +10,8 @@ in one window.
 
 - **Configurations:** create, duplicate, reorder and delete them. Tick the ones that belong together and start them all
   with **Start checked**.
+- **Switch to this server:** from the right-click menu or the tray, stop the servers that share a GPU or the port and
+  start this one. It asks before a render is stopped. New in 2.7.0.
 - **WSL or Windows:** each configuration has a **Runs in** choice: ComfyUI inside a WSL distro, or ComfyUI installed
   on Windows (a folder with a `venv` or `.venv`, or the portable build). New in 2.1.0.
 - **GPUs by name:** pick one or more cards, all cards, CPU only, or the least used card at start. Memory use, load
@@ -78,20 +80,22 @@ in one window.
 
 ## What's new
 
-### 2.6.0
+### 2.7.0
 
-**Drive and folder check** before every start and restart.
+**Switch to this server.**
 
-- When a folder is on a drive that is not mounted (for example `/mnt/f` without drive F:), the start is refused and the message says what to do.
-- A missing folder, or less free space than set in **Preferences** (20 GB, 0 is off), is a warning: a start by hand asks first, the others write it in the server's log.
+- Right click a configuration (or use its submenu in the tray) to stop the servers that share a GPU or the port with it and start it.
+- A rendering server is asked about first: now, **When the queue is done**, or **Cancel**.
+- The same menus have **Start**, **Stop**, **Restart** and **Open in browser**.
 
 ### Earlier versions
 
 <details>
-<summary>1.0.0 to 2.5.0</summary>
+<summary>1.0.0 to 2.6.0</summary>
 
 | Version | Highlights |
 | --- | --- |
+| **2.6.0** | **Drive and folder check** before every start and restart. When a folder is on a drive that is not mounted (for example `/mnt/f` without drive F:), the start is refused and the message says what to do. A missing folder, or less free space than set in **Preferences** (20 GB, 0 is off), is a warning: a start by hand asks first, the others write it in the server's log. |
 | **2.5.0** | **Custom node start-up report.** When custom nodes fail to load, a line under the server's name says how many. **Start-up report** beside the tabs shows the failed ones with their reasons, the 10 slowest, what is new since the last start and the total import time, with **Copy**. Lines about failed nodes are red in the log. **Open folder** beside the tabs opens the Output, Input, Models or Custom nodes folder, following `--base-directory` and the folder options; for ComfyUI in WSL, WSL finds the folder. |
 | **2.4.0** | **Queue finished** and **job failed** messages. When a server's queue is done, a message says how it went, for example "Queue finished: 6 jobs, 1 failed, 2 h 10 min"; queues under a minute give none unless a job failed. A failed job is told at once, with the node and a short reason, at most one message a minute for each server. Both can be switched off in **Preferences** (on by default). The log gets a line for each finished job. Jobs from RulZ Render count too, so both apps may show a message. |
 | **2.3.0** | **Asks before a render is stopped.** **Stop**, **Restart** and **Stop all** ask first when a server is rendering: now, **When the queue is done**, or **Cancel**. **Stop when the queue is done** is also in the small menu next to **Stop**. What waits is shown in the list and the header, with a **Cancel** button. A waiting restart uses the settings of the moment you clicked, and if it cannot be done, the old server keeps running. The question on closing the launcher names the servers that would lose their job. **Keep the PC awake while a queue is running** (**Preferences**, on by default): Windows does not go to sleep by itself during a render. `rcl` and the control service still stop at once, without asking. The notice about changed settings and the server's status now stand under the header, so the buttons fit in a small window. |

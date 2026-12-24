@@ -19,6 +19,7 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 | | |
 | --- | --- |
 | **Configurations** | Create, duplicate, reorder and delete them. Changes are saved as you make them. Start one, or tick several and press **Start checked**. |
+| **Switch to this server** | [Stops the servers](#switching-to-another-server) that share a GPU or the port, then starts this one. |
 | **WSL or Windows** | Runs a ComfyUI inside a WSL distro or one [installed on Windows](#comfyui-on-windows). |
 | **GPUs by name** | One or more cards, all, CPU only, or the [least used one](#how-gpu-selection-works) at each start. Memory, load and temperature are shown live. |
 | **ComfyUI options** | Every command line option of your own ComfyUI, with its help text, grouped and searchable. |
@@ -88,6 +89,8 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 - **Asks before a render is stopped.** Stop, Restart and Stop all ask first when a server is rendering: now, when
   the queue is done, or not at all. **Stop when the queue is done** is also in the small menu next to Stop. What
   waits is shown in the list and in the header, with **Cancel**. See "Stopping when the queue is done" below.
+- **Switch to this server.** Right click a configuration (or use its menu in the tray) to stop the servers that share
+  a GPU or the port with it and then start it. See "Switching to another server" below.
 - **Keeps the PC awake.** While a server renders or has jobs waiting, Windows does not go to sleep by itself. On by
   default; it can be switched off in Preferences.
 - **RulZFlow page:** a configuration can open the RulZFlow page of its server instead of ComfyUI's own page. This needs
@@ -454,6 +457,36 @@ the launcher's other servers do not use. The log says which card and why.
 
 </details>
 
+### Switching to another server
+
+- **The menu.** Right click a configuration in the list (or press the menu key or Shift+F10), or open its submenu in
+  the tray menu: **Start**, **Stop**, **Restart**, **Open in browser** and **Switch to this server**. They do what the
+  buttons do, for the configuration you picked. The ticks do not change.
+- **In the way** are the running, starting, stopping, queued and waiting-to-restart servers that share a GPU or the
+  port. A server on all GPUs shares with every GPU server; a CPU server only shares its port. When nothing is in the
+  way, Switch just starts the server.
+
+<details>
+<summary>Switching, in detail</summary>
+
+- **Checks first.** The new configuration is checked before anything is stopped, as if the others were gone. A drive
+  that is not mounted refuses the switch. Warnings are asked about then. The low RAM warning is left out, because the
+  old servers still hold their memory; it is written in the log at the start.
+- **Rendering servers** get one question for all of them: **Switch now**, **When the queue is done** or **Cancel**.
+  Servers that are not rendering are stopped last, so they stay usable while you wait. One that starts to render
+  meanwhile is waited for too.
+- **Waiting** is shown on the configuration's row, in the header and in the tray menu, with **Cancel**.
+- **The start** uses the settings of the moment you clicked. Drives and folders are read once more right before it.
+- **What ends it.** **Cancel**, Stop, Force stop, Restart or Stop all on a server involved, the same from `rcl` or the
+  control service, a new server in the way, a stopped one started again, deleting the configuration, and closing the
+  launcher or signing out. **Stop when the queue is done** on a server in the way does not end it.
+- **If it fails,** nothing is started. A server that does not stop within its waiting time plus 30 seconds is not
+  forced; use **Force stop** and switch again. Servers already stopped stay stopped. The log and, while the window is
+  hidden, a tray message say why.
+- **One switch at a time.** Switch is not offered for **Least used GPU**, because the card is only picked at the start.
+
+</details>
+
 ## ComfyUI on Windows
 
 A configuration with **Runs in** set to **Windows** starts ComfyUI directly on Windows, with no `wsl.exe`. Two kinds of
@@ -611,6 +644,7 @@ RAM reading, no status, no log file).
 | `rulz_comfy_launcher/startcheck.py`, `ui/drive_check.py` | The drive and folder check: the reading in WSL or Windows and what it means; its place in the window. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
+| `rulz_comfy_launcher/switcher.py`, `ui/switch.py`, `ui/server_menu.py` | **Switch to this server**: what is in the way and the order of the steps; its place in the window; the menus of a configuration. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
 | `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions, `ui/report_ui.py` shows the start-up report, `ui/folder_menu.py` is the **Open folder** menu. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |

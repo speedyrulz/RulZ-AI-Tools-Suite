@@ -358,6 +358,9 @@ class InstanceManager(QObject):
         # start them again. Kept here because state_changed, on which the window drops its waiting stop, comes
         # before the crash is handled. Forgotten when the run ends.
         self._stop_when_done: set[str] = set()
+        # The same mark for a server that a switch to another server is about to stop (ui/switch.py).
+        self._held_for_switch: set[str] = set()
+        self._runs: dict[str, int] = {}     # profile id -> how many processes were started for it
         # Queued starts nobody is watching: each is checked again right before it really starts.
         self._unattended_ids: set[str] = set()
         self._unattended_check: Callable[[Profile], str | None] | None = None
@@ -400,6 +403,29 @@ class InstanceManager(QObject):
         waiting = {p.id: p for p, _c, _t in self._restart.values()}
         profiles = [waiting.pop(p.id, p) for p in profiles]
         return profiles + list(waiting.values())
+
+    def busy_ids(self) -> list[str]:
+        """Everything that is running, starting, stopping, queued or waiting to restart."""
+        ids = self.active_ids() + [p.id for p, _c, _t in self._queue] + list(self._restart)
+        return list(dict.fromkeys(ids))
+
+    def settings_of(self, profile_id: str) -> tuple[tuple[Profile, ...], int]:
+        """The settings of its process and those a queued start or a waiting restart will use (each may be
+        missing), and its stop timeout."""
+        inst = self._instances.get(profile_id)
+        found, timeout = [], 10
+        if inst is not None and inst.active and inst.profile is not None:
+            found.append(inst.profile)
+            timeout = inst.stop_timeout
+        for profile, _catalog, stop_timeout in self._queue + list(self._restart.values()):
+            if profile.id == profile_id:
+                found.append(profile)
+                timeout = stop_timeout
+        return tuple(found), timeout
+
+    def run_number(self, profile_id: str) -> int:
+        """Changes each time a process is started for this profile, and at no other time."""
+        return self._runs.get(profile_id, 0)
 
     def active_ids(self) -> list[str]:
         return [pid for pid, inst in self._instances.items() if inst.active]
@@ -491,6 +517,8 @@ class InstanceManager(QObject):
             inst = None
         if inst is None:
             inst = self._make_instance(profile.id, detached, windows)
+        if not inst.active:
+            self._runs[profile.id] = self.run_number(profile.id) + 1
         return inst.start(profile, catalog, stop_timeout)
 
     def _make_instance(self, profile_id: str, detached: bool, windows: bool = False):
@@ -598,6 +626,15 @@ class InstanceManager(QObject):
             self._stop_when_done.add(profile_id)
         else:
             self._stop_when_done.discard(profile_id)
+
+    def hold_for_switch(self, profile_id: str, on: bool) -> None:
+        """Whether this server, running now, is about to be stopped to switch to another one: it is not started
+        again if it crashes before that."""
+        inst = self._instances.get(profile_id)
+        if on and inst is not None and inst.active:
+            self._held_for_switch.add(profile_id)
+        else:
+            self._held_for_switch.discard(profile_id)
 
     def crash_restarted(self, profile_id: str) -> bool:
         """After a crash: it waits to be started again by itself, or its present run is such a restart. Any
@@ -753,6 +790,9 @@ class InstanceManager(QObject):
         if profile_id in self._stop_when_done:
             self._log(profile_id, "Not restarted: it was going to stop when its queue is done.")
             return
+        if profile_id in self._held_for_switch:
+            self._log(profile_id, "Not restarted: it was going to be stopped to switch to another server.")
+            return
         if not restart:
             self._log(profile_id, "Not restarted: it would fail the same way again.")
             return
@@ -822,6 +862,7 @@ class InstanceManager(QObject):
             self._handle_crash(inst, restart=not unknown)
         if inst is None or not inst.active:
             self._stop_when_done.discard(profile_id)   # that run has ended
+            self._held_for_switch.discard(profile_id)
 
 
 class PortWatcher(QObject):

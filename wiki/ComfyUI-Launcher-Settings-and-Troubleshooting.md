@@ -67,6 +67,10 @@
 - A restart that waits for the queue uses the settings of the moment you clicked, not later edits; click **Restart**
   again to use newer ones. If a check fails when it is due, the old server keeps running, and the log and a tray message
   say why.
+- **Switch to this server** (right click a configuration, or its submenu in the tray) stops the servers that share a GPU
+  or the port and then starts it. It checks the new configuration first, and asks once when some of them are rendering.
+  While it waits, the configuration's row, the header and the tray menu show it, with a way to cancel. If a server does
+  not stop, nothing is started and you are told which one. It is not offered for **Least used GPU**.
 - Waiting for a queue needs the launcher: exiting it or signing out of Windows drops what waits. If a server crashes
   while a stop waits, it is not restarted.
 - ComfyUI on Windows (**Runs in**: **Windows**) has not been tried yet against a real install with a GPU. A Windows
