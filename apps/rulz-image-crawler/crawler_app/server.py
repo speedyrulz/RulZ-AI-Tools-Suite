@@ -135,6 +135,9 @@ class RunIn(BaseModel):
     # 1.13.0: crawl with the saved sign-in of the start address's site (signin.py). Only this flag: the site is
     # always worked out from the address, never taken from the client. Folder scans ignore it.
     use_signin: StrictBool = False
+    # Follow each page's "next page" link, also past Max link depth. Off unless asked for, so that queued searches and
+    # past searches stored without it run as they did; the page always sends it.
+    follow_next: bool = False
 
     @field_validator("follow_include", "follow_exclude")
     @classmethod
@@ -264,6 +267,7 @@ def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
         follow_include=body.follow_include,
         follow_exclude=body.follow_exclude,
         use_signin=body.use_signin,
+        follow_next=body.follow_next,
         **extra,
     )
 

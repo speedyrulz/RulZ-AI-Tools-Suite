@@ -122,6 +122,9 @@ patterns)*. If that leaves only the start page read, Problems says so. Folder sc
 image file a thumbnail links to, or the address with the site's resize markers removed (Wikimedia,
 WordPress `-300x200`, Shopify, Google/Blogger, `?w=…` CDN parameters) — and falls back to the page's own copy,
 also when the site answers with a tiny or "not available" picture.
+It also finds the full-size file behind a background-picture tile that is a link, the addresses galleries keep in
+`data-full`, `data-zoom-image` and similar attributes, and plain text links that lead straight to a picture file.
+Of links that differ only by a size in the file name (`-1024x768`), only the largest is downloaded.
 At most two downloads per site run at once. If a site answers "too many requests" to a guessed original, the
 app uses the page's copies for that site until it says to try again; if it says so for the page's own copy,
 downloads from that site wait as long as it asks, then try once more. Either way it's noted under Problems.
@@ -132,6 +135,13 @@ Starting at `example.com/gallery/cats` (or `.../cats/`, or `.../cats/index.html`
 but never `/gallery/dogs/` or the site's home page. Off, the crawler follows any link on the same site.
 Either way, a link that redirects off the site (or out of the folder) is skipped once the crawler sees where
 it landed, and so is a page **Respect robots.txt** rules out at its new address; they count as *pages skipped*.
+
+**Follow Next page links** (ticked for a new search): when a page of a gallery or list has a "next page", "older
+posts" or "load more" link, the next page is read too, at the same link depth, so it works even with Max link depth 0.
+While both are waiting, the start page's next pages and the other links take turns. Max pages and Max images still
+apply, and so do the other limits above, robots.txt and your link patterns: an *Only follow links containing* pattern
+such as `/photos/` can stop the next pages at `/page/2`. Buttons that are not links are not pressed. *Next pages
+followed* counts them. Searches made before 1.18.0 are run again without it.
 
 **Respect robots.txt** (off by default): skips pages the site's robots.txt asks robots not to visit, and
 (since 1.8.0) pictures too: each picture address is checked against the robots.txt of the site that serves it,
@@ -279,7 +289,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 868 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 1064 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 179 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

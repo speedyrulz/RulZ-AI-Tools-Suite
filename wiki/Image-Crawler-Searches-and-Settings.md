@@ -81,6 +81,7 @@ Every setting of a search: how sure the model must be to save a picture, how far
 | Min size (megapixels, 0 = any) | Skip pictures smaller than this. 1 megapixel is about 1000 × 1000 pixels | 0 |
 | Get full-size originals | Website only: see below | On |
 | Stay in this folder | Website only: only visit pages in the start address's folder and below. See below | Off |
+| Follow Next page links | Website only: read on through a gallery's Next pages, whatever Max link depth says. See below | On |
 | Only follow links containing | Website only: see [Link patterns](#link-patterns) | Empty (every link) |
 | Never follow links containing | Website only: see [Link patterns](#link-patterns) | Empty |
 | Keep a picture when | With several descriptions: any or all must match. See [Several descriptions](#several-descriptions) | Any |
@@ -103,6 +104,10 @@ the ones used by Wikimedia, WordPress, Shopify, Google/Blogger and common image 
 saves the page's own copy. The same goes when the site answers with a tiny or "not available" picture instead of the
 original.
 
+Since 1.18.0 it also finds full-size pictures that no small copy on the page shows directly: files behind a plain text
+link such as "Download" or "Original", the file a background-picture tile links to, and the large versions that zoom and
+pop-up viewers keep in the page. These count toward **Max images** like any other picture.
+
 It downloads at most two pictures at a time from each site. If a site answers "too many requests" when asked for an
 original, the app uses the page's copies for that site until the site says it's fine again. If it answers that for
 the page's own copy, the app waits as long as the site asks before downloading more from it, then tries once more.
@@ -124,6 +129,21 @@ if the site stores them somewhere else.
 With or without this option, a link that turns out to redirect to another website (or, with it, out of the folder)
 is skipped as soon as the app sees where it landed, and so is a page **Respect robots.txt** rules out at its new
 address. These count as **pages skipped** and toward **Max pages**.
+
+## Follow Next page links
+
+Since 1.18.0. Many galleries are split over pages with a **Next** button. Each click normally counts toward **Max link
+depth**, so a gallery with only Next buttons used to stop after four pages. With this box ticked (the default for new
+searches), Next pages of the page you start at don't count toward the depth, so the gallery is read on until **Max
+pages** or **Max images** is reached.
+
+Next pages take turns with the other links, so a small **Max pages** still leaves room for the photo pages of the
+gallery. For a long gallery, raise **Max pages** (10 by default).
+
+**Stay in this folder**, [link patterns](#link-patterns), **Respect robots.txt** and the delay between pages apply to
+Next pages too. If you use **Only follow links containing**, include something that the Next addresses contain, such as
+`page=`. Searches made or queued before 1.18.0 keep it off, also when you run them again. "Load more" buttons that
+stay on the same page are not pressed.
 
 ## Link patterns
 
