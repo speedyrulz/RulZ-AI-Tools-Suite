@@ -7,6 +7,8 @@ checklists.json.bad-*
 checklists.json.part
 queue.json
 queue.json.*
+fingerprints.json
+fingerprints.json.*
 # Saved site sign-ins (cookies) and the training export's saved options
 sessions/
 export_settings.json

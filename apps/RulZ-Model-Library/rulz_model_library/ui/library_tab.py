@@ -26,6 +26,7 @@ from .common import (
     open_in_explorer,
     pickle_icon,
     preview_url,
+    show_links,
 )
 
 log = logging.getLogger(__name__)
@@ -1005,9 +1006,7 @@ class LibraryTab:
                 ui.label(f"{where}: {h.get('path', '')}{maybe}").classes('text-xs rulz-mono break-all')
             if item.get('not_same_place'):
                 ui.label('Not in the same place as ComfyUI').classes('text-xs rz-warn')
-            for link in item.get('links') or []:
-                ui.link(str(link.get('label') or ''), str(link.get('url') or ''), new_tab=True) \
-                    .classes('text-xs rz-link')
+            show_links(item.get('links'))
 
     # ---- pickle check (F8)
 
