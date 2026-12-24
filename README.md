@@ -217,8 +217,8 @@ them.
 
 **Settings backup** saves your apps' settings in one file and restores them on this PC or another one:
 
-- The file also lists your installed apps with their versions, so you can see what to install on a new PC. The launcher
-  can't install from that list yet.
+- The file also lists your installed apps. On a new PC, **Restore...** offers to install the missing ones to their default
+  folders, one after another. Apps you had held are switched to that version and held again.
 - Keys, tokens, commands, extra arguments, models, outputs, chats, photo libraries and run histories are never in the
   file.
 - **Restore...** shows what changes. Settings that belong to one PC, addresses outside the PC, and switches that let an

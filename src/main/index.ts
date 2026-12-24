@@ -793,13 +793,16 @@ async function main(): Promise<void> {
   handle('apps:updateAllSeen', (id, closed) => apps.updateAll.seen(id, closed === true))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
+  handle('apps:heldVersions', (items) => apps.heldVersions(items))
   handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
   handle('apps:setHold', (id, held) => apps.setHold(id, held))
   handle('apps:cancel', (id) => apps.cancel(id))
   /** Close-on-launch's wait after the Launch button (800 ms). */
   let launchCloseTimer: ReturnType<typeof setTimeout> | null = null
-  handle('apps:launch', async (id) => {
+  handle('apps:launch', async (id, stay) => {
     await apps.launch(id)
+    // The restore dialog asks for the app to be closed again and then goes on, so the launcher must still be there.
+    if (stay === true) return
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
     // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
     // Launch button: starts from the tray, the quick box or the jump list don't.
@@ -918,6 +921,11 @@ async function main(): Promise<void> {
     await looked()
     return settingsBackup.check(confirmId)
   })
+  handle('settingsBackup:again', async (backupId) => {
+    await looked()
+    return settingsBackup.again(backupId)
+  })
+  handle('settingsBackup:close', (backupId) => settingsBackup.close(backupId))
   handle('settingsBackup:restore', async (confirmId, choices) => {
     await looked()
     return settingsBackup.restore(confirmId, choices)

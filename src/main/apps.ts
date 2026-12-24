@@ -35,7 +35,7 @@ import {
   type ReopenInfo,
   type ReopenOutcome
 } from '@shared/updateReopen'
-import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, updatable, VERSIONS_LISTED } from '@shared/versions'
+import { chooseVersions, filesOnlyInInstalled, findHeld, heldAfterInstall, heldTag, installedRelease, listedTag, sourceTagFor, sourceTagPrefix, updatable, VERSIONS_LISTED, type HeldAsk, type HeldVersion } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppWork,
@@ -76,6 +76,7 @@ import { download, publishedSha256 } from './download'
 import { gitApply, gitPrepare, gitRollback, gitUntouched, gitUpdate, refuseDetachedHead, refuseLocalChanges, type GitPlan, type GitTools } from './gitVersions'
 import {
   appReleases,
+  releaseByTag,
   branchSha,
   commitsSince,
   compareVersions,
@@ -212,6 +213,8 @@ const VERSIONS_TTL_MS = 5 * 60_000
 interface VersionData {
   /** The tags were only looked at up to a budget: older releases may exist that are not in `releases`. */
   truncated: boolean
+  /** Every release of the app is in `releases`. */
+  complete: boolean
   releases: Release[]
   /** Source apps: tag name -> commit of each source tag; null for the other apps. */
   sourceTags: Map<string, string> | null
@@ -2521,17 +2524,29 @@ export class AppManager {
   private async fetchVersionData(app: CatalogApp): Promise<VersionData> {
     if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
     const spec = app.install
-    // A release whose files are still uploading (or failed to) isn't offered, as for the latest version.
-    const accept = spec.kind === 'source' ? () => true : (r: Release): boolean => !!findAsset(r, spec.asset)
+    const accept = this.installable(app)
     // One request for all of them: the source tags of every release of the app.
     const sourceTags = spec.kind === 'source' ? await matchingTags(app.repo, sourceTagPrefix(app.tagPrefix) ?? 'none') : null
     // A source release without a source tag can't be installed, so it doesn't count towards the ten the tag lookup is after.
     const usable = (r: Release): boolean => !sourceTags || sourceTags.has(sourceTagFor(app.tagPrefix, r.tag) ?? '')
-    const { releases, truncated } = await appReleases(app.repo, app.tagPrefix, accept, 40, usable)
-    return { releases, sourceTags, truncated }
+    const { releases, truncated, complete } = await appReleases(app.repo, app.tagPrefix, accept, 40, usable)
+    return { releases, sourceTags, truncated, complete }
   }
 
-  private offers(app: CatalogApp, info: InstalledInfo, data: VersionData, limit?: number): VersionOffer[] {
+  /** A release whose files are still uploading (or failed to) isn't offered, as for the latest version. */
+  private installable(app: CatalogApp): (r: Release) => boolean {
+    const spec = app.install
+    return spec.kind === 'source' ? () => true : (r) => !!findAsset(r, spec.asset)
+  }
+
+  /** The list with one release more, asked for by its tag: a backup's held version can be older than the list goes back. */
+  private async withRelease(app: CatalogApp, data: VersionData, tag: string | null): Promise<VersionData> {
+    if (!tag || !app.repo || data.complete || !listedTag(app.tagPrefix, tag) || data.releases.some((r) => r.tag === tag)) return data
+    const release = await releaseByTag(app.repo, tag)
+    return release && this.installable(app)(release) ? { ...data, releases: [...data.releases, release] } : data
+  }
+
+  private offers(app: CatalogApp, info: Pick<InstalledInfo, 'version' | 'versionLabel'>, data: VersionData, limit?: number): VersionOffer[] {
     return chooseVersions({
       releases: data.releases.map((r) => ({ tag: r.tag, date: r.date, notes: r.notes })),
       prefix: app.tagPrefix,
@@ -2559,6 +2574,45 @@ export class AppManager {
   }
 
   /**
+   * For a backup's held apps, installed or not: whether the saved version can still be installed. Only reads. The items
+   * come from the page, so anything malformed is dropped. Never throws: a list that can't be read is 'unknown'.
+   */
+  async heldVersions(asks: HeldAsk[]): Promise<HeldVersion[]> {
+    if (!Array.isArray(asks) || asks.length > 200) return []
+    const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 60 ? v : undefined)
+    const wanted = new Map<CatalogApp, HeldAsk>()
+    for (const item of asks as unknown[]) {
+      const { appId, version, label } = (item ?? {}) as { appId?: unknown; version?: unknown; label?: unknown }
+      const app = typeof appId === 'string' ? findApp(appId) : undefined
+      if (app) wanted.set(app, { appId: app.id, version: text(version) ?? null, label: text(label) })
+    }
+    return Promise.all(
+      [...wanted].map(async ([app, saved]): Promise<HeldVersion> => {
+        try {
+          const listed = await this.versionData(app)
+          const source = app.install.kind === 'source'
+          const data = await this.withRelease(app, listed, heldTag(source, saved, app.tagPrefix, listed.sourceTags))
+          const offers = this.offers(app, { version: saved.version, versionLabel: saved.label }, data, Number.MAX_SAFE_INTEGER)
+          const match = findHeld({
+            source,
+            saved,
+            offers,
+            sourceTags: data.sourceTags,
+            prefix: app.tagPrefix,
+            truncated: !data.complete,
+            latest: this.latest.get(app.id)?.info ?? null,
+            compare: compareVersions
+          })
+          return { appId: app.id, ...match }
+        } catch (e) {
+          console.warn('Held version not looked up:', errorText(e))
+          return { appId: app.id, found: 'unknown' }
+        }
+      })
+    )
+  }
+
+  /**
    * Installs one release of the app, older or newer than the installed one, through the same job as an update. Any
    * release but the newest turns Hold on, so the next check doesn't offer to undo the choice.
    */
@@ -2568,7 +2622,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
-      const data = await this.versionData(app)
+      const data = await this.withRelease(app, await this.versionData(app), typeof tag === 'string' ? tag : null)
       const offer = this.offers(app, info, data, Number.MAX_SAFE_INTEGER).find((o) => o.tag === tag)
       const rel = data.releases.find((r) => r.tag === tag)
       if (!offer || !rel) throw new Error('That version is not in the list any more. Open Other versions again.')
