@@ -15,6 +15,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -107,7 +108,7 @@ class BatchModel(QAbstractListModel):
             key = _same(path)
             if key not in self._known:
                 self._known.add(key)
-                fresh.append(Item(str(path)))
+                fresh.append(Item(str(Path(path))))  # Qt hands over C:/in/a.png on Windows
         if fresh:
             first = len(self.items)
             self.beginInsertRows(QModelIndex(), first, first + len(fresh) - 1)
