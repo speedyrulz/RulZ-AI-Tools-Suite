@@ -165,6 +165,9 @@ Every model, dataset, space and bucket of your account in one table: create, ren
 - Storage totals per type.
 - Create repos/buckets, rename or transfer them to an org, make them public/private, duplicate (the app says when
   the Hub is still copying large files), delete (delete asks you to type the name).
+- **Actions**: tick several repos and download them, make them private or public, or delete them in one go. You see
+  every repo that is meant before anything happens, a delete or **Make public** also asks you to type a confirmation,
+  and at the end you see what became of each one.
 - Favorites and recently opened repos for one-click access.
 - The search box at the top opens anything: `user/name`, a huggingface.co link (with or without `https://`), or
   an `hf://` path.
@@ -473,6 +476,7 @@ rulz_hf_manager/
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
   unfinished.py      the list of unfinished transfers, for Retry after a restart
+  bulk.py            one action on many repos: delete, make private or public, download
   search.py          searches a whole repo or bucket
   safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs
