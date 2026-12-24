@@ -508,6 +508,8 @@ class StartFile(unittest.TestCase):
             bat.write_bytes((APP / bat.name).read_bytes())
             (d / "run.py").write_text("import cv2, numpy, PySide6.QtWidgets\nopen('started.txt', 'w').close()\n")
             (d / "requirements.txt").write_text("./fake-1.0-py3-none-any.whl\n")
+            (d / "rulz").mkdir()  # the start file asks this part of the app whether HEIC pictures can be read
+            (d / "rulz" / "heif.py").write_text("def start_check():\n    pass\n")
             env = {**os.environ, "PATH": f"{Path(sys.executable).parent};{os.environ['PATH']}", "PIP_NO_INDEX": "1"}
 
             def start():
