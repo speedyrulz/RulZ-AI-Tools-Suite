@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -162,5 +162,72 @@ describe('ConversationStore search', () => {
     expect(r.results).toHaveLength(100)
     expect(r.truncated).toBe(true)
     expect((await store.search('last'))!.truncated).toBe(false)
+  })
+})
+
+describe('ConversationStore folder settings', () => {
+  const setup = () => {
+    const base = mkdtempSync(join(root, 'f-'))
+    return { base, file: join(base, 'folder-settings.json'), open: () => new ConversationStore(join(base, 'conversations')) }
+  }
+  const full = { instructions: 'Be brief.', presetId: 'p1', ragFolders: ['r1', 'r2'], modelId: 'm.gguf' }
+
+  it('saves settings in their own file and leaves folders.json a plain list', async () => {
+    const { base, open } = setup()
+    const store = open()
+    expect(await store.folderSettings()).toEqual([])
+    await store.saveFolders(['Work', 'Home'])
+    await Promise.all([store.saveFolderSettings('Work', full), store.saveFolderSettings('Home', { modelId: 'x' })])
+    expect(JSON.parse(readFileSync(join(base, 'folders.json'), 'utf8'))).toEqual(['Work', 'Home'])
+    expect(await open().folderSettings()).toEqual([['Work', full], ['Home', { modelId: 'x' }]])
+    await store.saveFolderSettings('Work', null)
+    await store.saveFolderSettings('Home', { instructions: '  ' })
+    expect(await open().folderSettings()).toEqual([])
+  })
+
+  it('keeps folder names such as __proto__ and constructor apart', async () => {
+    const { open } = setup()
+    const store = open()
+    for (const name of ['__proto__', 'constructor', 'toString']) await store.saveFolderSettings(name, { instructions: name })
+    const want = ['__proto__', 'constructor', 'toString'].map((n) => [n, { instructions: n }])
+    expect(await open().folderSettings()).toEqual(want)
+    await store.saveFolderSettings('__proto__', null)
+    expect(await open().folderSettings()).toEqual(want.slice(1))
+  })
+
+  it('drops bad entries and fields, and keeps the rest', async () => {
+    const { file, open } = setup()
+    writeFileSync(file, JSON.stringify({ a: { instructions: 5, modelId: 'm' }, b: 'text', c: null, d: { ragFolders: ['r', 3, 'r', ''] }, ' ': { modelId: 'm' }, e: { other: 1 } }))
+    expect(await open().folderSettings()).toEqual([['a', { modelId: 'm' }], ['d', { ragFolders: ['r'] }]])
+  })
+
+  it('moves a damaged file, or one of another kind, aside before anything is written', async () => {
+    for (const text of ['{"Work": {"instr', '[1, 2]', 'null']) {
+      const { base, file, open } = setup()
+      writeFileSync(file, text)
+      const store = open()
+      expect(await store.folderSettings()).toEqual([])
+      await store.saveFolderSettings('New', { modelId: 'm' })
+      const aside = readdirSync(base).filter((n) => n.startsWith('folder-settings.json.corrupt-'))
+      expect(aside).toHaveLength(1)
+      expect(readFileSync(join(base, aside[0]), 'utf8')).toBe(text)
+    }
+  })
+
+  it('never writes over a file it could not read, until it was read after all', async () => {
+    const { file, open } = setup()
+    // A folder in its place cannot be read as a file.
+    mkdirSync(file)
+    const store = open()
+    await expect(store.folderSettings()).rejects.toThrow(/couldn't be read/)
+    await expect(store.saveFolderSettings('Work', full)).rejects.toThrow(/weren't overwritten/)
+    expect(statSync(file).isDirectory()).toBe(true)
+    rmSync(file, { recursive: true })
+    writeFileSync(file, JSON.stringify({ Old: { modelId: 'm' } }))
+    // Readable again, but the window has not seen it yet.
+    await expect(store.saveFolderSettings('Work', full)).rejects.toThrow(/weren't overwritten/)
+    expect(await store.folderSettings()).toEqual([['Old', { modelId: 'm' }]])
+    await store.saveFolderSettings('Work', full)
+    expect(Object.keys(JSON.parse(readFileSync(file, 'utf8')))).toEqual(['Old', 'Work'])
   })
 })

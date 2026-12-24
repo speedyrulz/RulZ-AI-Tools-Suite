@@ -2,10 +2,11 @@ import { z } from 'zod'
 import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import type { EngineBuildRecord } from '@shared/engineUpdate'
+import { cleanModelRules, type ModelNameRule } from '@shared/modelRules'
 import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
 import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
-import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
+import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type FolderProject, type FolderProjectEntry, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
 
 // Every field falls back to its default on its own, so one bad value never resets the rest.
 const L = DEFAULT_LOAD_CONFIG
@@ -176,6 +177,7 @@ export const settingsSchema = z.object({
   rightPanelOpen: z.boolean().catch(D.rightPanelOpen),
   minimizeToTray: z.boolean().catch(D.minimizeToTray),
   closeToTray: z.boolean().catch(D.closeToTray),
+  notifyWhenDone: z.boolean().catch(D.notifyWhenDone),
   writingRoot: z.string().catch(D.writingRoot),
   guidedModels: z
     .object({ planModelId: z.string().catch(''), writingModelId: z.string().catch('') })
@@ -202,7 +204,8 @@ export const settingsSchema = z.object({
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
       unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
       autoUnloadIdle: z.boolean().optional().catch(false),
-      answerRoom: z.boolean().optional().catch(true)
+      answerRoom: z.boolean().optional().catch(true),
+      modelMap: z.preprocess(cleanModelRules, z.custom<ModelNameRule[]>().optional())
     })
     .catch(D.apiServer),
   promptCache: z
@@ -308,5 +311,28 @@ export function parsePresets(raw: unknown): Preset[] {
   return raw.flatMap((p) => {
     const r = presetSchema.safeParse(p)
     return r.success ? [r.data as Preset] : []
+  })
+}
+
+/** One folder's project settings: a bad field is dropped; null when nothing is left. */
+export function parseFolderProject(raw: unknown): FolderProject | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const p = raw as { [K in keyof FolderProject]: unknown }
+  const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
+  const ragFolders = Array.isArray(p.ragFolders) ? [...new Set(p.ragFolders.filter(text))] : []
+  const out: FolderProject = {
+    ...(text(p.instructions) ? { instructions: p.instructions } : {}),
+    ...(text(p.presetId) ? { presetId: p.presetId } : {}),
+    ...(ragFolders.length ? { ragFolders } : {}),
+    ...(text(p.modelId) ? { modelId: p.modelId } : {})
+  }
+  return Object.keys(out).length ? out : null
+}
+
+/** The whole folder-settings file. A bad entry never costs the others. */
+export function parseFolderSettings(raw: object): FolderProjectEntry[] {
+  return Object.entries(raw).flatMap(([folder, value]): FolderProjectEntry[] => {
+    const project = parseFolderProject(value)
+    return folder.trim() && project ? [[folder, project]] : []
   })
 }

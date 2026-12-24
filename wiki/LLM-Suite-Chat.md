@@ -8,7 +8,7 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 
 - **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go.
 - Each chat has a **⋯** button with rename (double-clicking the chat also renames it), pin, move to a folder, duplicate and delete. **Delete moves the chat to the Recycle Bin.**
-- Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Delete folder (keeps chats)**.
+- Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Project settings**, **Rename** (both 0.104.0+) and **Delete folder (keeps chats)**.
 - Click the chat's title above the conversation to rename it.
 
 ## Search
@@ -20,6 +20,22 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 - A reply still being written is found once it is finished.
 
 **Ctrl+F** searches the open chat: it counts the messages and blocks that match, and **Enter** and **Shift+Enter** go through them, including parts that are folded or not on screen yet. **Esc** closes it; while it is open, a reply being written is stopped by the next **Esc**.
+
+## Project folders
+
+*(0.104.0)* **Project settings** in a folder's **⋯** menu gives the folder:
+
+- **instructions**, added after the preset's or the model's own system prompt;
+- a **preset**, for the system prompt and sampling settings;
+- **[document folders](#document-folders-0800)** the chats draw on;
+- a **preferred model**.
+
+The **+** on the folder starts a chat with these settings. They are copied into the chat, so changing the project later doesn't change chats you already have (only an open, empty one that you haven't changed). **Apply project settings** in a chat's menu gives a chat the current ones, with **Undo**; its messages stay as they are.
+
+- Moving a chat with messages into a project changes only its folder. The pop-up offers **Apply project settings**.
+- With nothing loaded, a new project chat uses the preferred model, and your first message loads it. With another model loaded, the message box offers **Load** or **Use** instead of switching by itself. A preferred model at OpenRouter is never connected by itself: the message box offers **Connect**.
+- Renaming a folder takes its chats and settings along. Deleting it keeps the chats with the settings they have; only its project settings are gone.
+- The settings are kept in `folder-settings.json` beside the chats.
 
 ## Sending messages
 
@@ -90,6 +106,14 @@ Click the paperclip, drag files onto the window, or paste.
 ### Working with messages
 
 Hover a message for its actions: **copy**, **edit**, **regenerate** (or resend, for your own message), **continue** (keep going from where a reply stopped), **branch** (copy the chat up to that message into a new chat) and **delete**. Editing your own message can resend it from that point.
+
+### Versions of a reply
+
+*(0.98.0)* A reply you regenerated shows **2 of 3** with arrows. The arrows only show the other versions; nothing in the chat changes. On the last reply, **Use this reply** makes the version you are reading the chat's reply, and the others stay available. The model sees that version from then on, and the training data export treats it as the one you kept.
+
+- Each version keeps its own thinking, rating, sources and speed numbers. Token probabilities are not kept for earlier versions, because they would make the chat file very large. Versions regenerated away before 0.98.0 have only their text, thinking and rating.
+- Under later messages the versions are read-only, because those messages answer the text that is there. To go on from another version, **branch** at that reply and choose it in the new chat.
+- The newest eight other versions are kept, and always the one you just replaced.
 
 **Copy** copies the message's text without its reasoning. **Delete** on your own message also deletes the reply that answers it, so no answer is left without its question; on a reply it deletes only that reply. Since 0.6.0 a pop-up offers **Undo**, which puts the deleted messages back where they were. Delete is unavailable while a reply is being written.
 
