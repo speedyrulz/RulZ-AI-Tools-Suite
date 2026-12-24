@@ -60,6 +60,7 @@ static partial class WindowTests
         SlotTests(dir, files);
         FitWindowTests(dir);
         NumbersTests(dir);
+        SettingsTextTests(dir);
         FileTests(dir, files);
         ClipboardWindowTests(dir);
     }
