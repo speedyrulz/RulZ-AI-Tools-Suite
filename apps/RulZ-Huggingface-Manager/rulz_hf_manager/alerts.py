@@ -71,6 +71,10 @@ def job_finished(job: Any, error: BaseException | None = None) -> None:
             if isinstance(error, TransferCancelled):
                 return
             add('error', 'Transfer failed', f'{_clean(job.title, NAME_LIMIT)}: {job.error}')
+        elif job.status == 'done' and getattr(job, 'warning', ''):
+            # Also after a quick one: a user who is away may end the rental on the strength of this alert.
+            add('error', 'Some files were NOT saved',
+                f'{_clean(job.title, NAME_LIMIT)}: finished, but {job.warning}')
         elif job.status == 'done' and job.elapsed >= QUICK_SECONDS:
             add('ok', 'Transfer finished', job.title)
     except Exception:  # noqa: BLE001

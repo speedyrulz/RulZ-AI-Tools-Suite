@@ -15,6 +15,7 @@ Click **Settings** at the top.
 | Downloads | The folder **To my download folder** saves into (default `Downloads\HuggingFace`), with buttons to pick it and to open it. Files go in `<folder>\<type>s\<owner>\<name>\…`. |
 | Appearance & behaviour | **Look**: Dark or Light (same as the sun / moon button). **Show hidden files** (names starting with `.`; on by default). **Show when repo files were last updated** (on by default; the dates appear a moment after the list, a few seconds for a big folder). **Windows notification when a transfer finishes or fails** (on by default; needs the tray icon). **Keep this PC awake while files transfer** (on by default; Windows only, and the screen may still turn off). **Rows per page** in the file list: 50, 100 (default), 250 or 0 for all. |
 | vast.ai | Not here: the vast.ai API key, your ssh key file and the attached instance are on the **vast.ai** page (see [Sending to vast.ai](HF-Manager-Sending-to-vast.ai)). They are saved in the same settings file. |
+| Upload token for vast.ai | Optional (since 1.17.0). A second token that goes to the instance when you [save files from it](HF-Manager-Sending-to-vast.ai#save-files-from-the-instance), in place of your normal one. Make a *fine-grained* token on huggingface.co that can write only to the place you save to. |
 | Server | **Port** (8765; 1024 to 65535) and **Listen on** (who can reach the app), then **Save**. Changes apply the next time you start it. Below are the app version and the settings file's location. |
 
 **Keep "Listen on" at "This computer only".** "Whole network" lets anyone on your network use the app, and with it
@@ -28,6 +29,7 @@ your token.
 | --- | --- |
 | Settings and token (Windows) | `%APPDATA%\RulZ-HF-Manager\settings.json` |
 | Settings and token (WSL / Linux) | `~/.config/rulz-hf-manager/settings.json`, readable only by you |
+| Unfinished transfers, for **Retry** (since 1.20.0) | `transfers.json` next to the settings file. It holds repo names, file names and folders, never a token |
 | ssh known-hosts files for vast.ai instances | `ssh` folder next to the settings file, one file per instance |
 | The program (launcher install) | `%LOCALAPPDATA%\Programs\RulZ AI Tools\RulZ Huggingface Manager` |
 
