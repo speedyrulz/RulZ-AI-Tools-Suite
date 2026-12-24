@@ -33,7 +33,8 @@ namespace RulZImageGrid
         Border header;
         TextBlock titleText, lineText;
         StackPanel actions;
-        Button addButton, sortButton, removeButton, clearButton, exportButton;
+        Button addButton, sortButton, removeButton, clearButton, gridButton, exportButton;
+        Button[] headerButtons;
         double fullActionsWidth;
         bool compact;
 
@@ -193,8 +194,10 @@ namespace RulZImageGrid
             sortButton = ActionButton("arrow-down-a-z", "Sort A–Z", "Sort by file name (img2 before img10)", "GhostButton", (s, e) => W.SortByName());
             removeButton = ActionButton("image-minus", "Remove", "Remove the selected image (Del)", "GhostButton", (s, e) => W.RemoveSelected());
             clearButton = ActionButton("trash-2", "Clear all", "Remove every image from the grid", "GhostButton", (s, e) => W.ClearAll());
+            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
             exportButton = ActionButton("download", "Export image", "Save the grid as one image (Ctrl+E)", "PrimaryButton", (s, e) => W.ShowExport());
-            foreach (var b in new[] { addButton, sortButton, removeButton, clearButton, exportButton }) actions.Children.Add(b);
+            headerButtons = new[] { addButton, sortButton, removeButton, clearButton, gridButton, exportButton };
+            foreach (var b in headerButtons) actions.Children.Add(b);
             exportButton.Margin = new Thickness(12, 0, 0, 0);
             Grid.SetColumn(actions, 1);
             g.Children.Add(actions);
@@ -238,7 +241,7 @@ namespace RulZImageGrid
             bool want = fullActionsWidth > 0 && room - fullActionsWidth < 320;
             if (want == compact) return;
             compact = want;
-            foreach (var b in new[] { addButton, sortButton, removeButton, clearButton, exportButton })
+            foreach (var b in headerButtons)
             {
                 var sp = (StackPanel)b.Content;
                 sp.Children[1].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -398,7 +401,8 @@ namespace RulZImageGrid
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
-            p.Children.Add(Setting("Size", W.captionFontBox, "The file name under each image, without its extension."));
+            p.Children.Add(Setting("Size", W.captionFontBox, "The file name under each image, without its extension. Double-click it on the grid to write something else."));
+            p.Children.Add(Setting("Lines of text", W.captionLinesBox, "Longer text wraps onto up to this many lines, then ends in \"…\"."));
 
             p.Children.Add(Ui.Section("Row and column labels"));
             p.Children.Add(W.colLabelsCheck);
@@ -425,6 +429,7 @@ namespace RulZImageGrid
             AutomationProperties.SetName(W.columnsBox.Box, "Columns");
             AutomationProperties.SetName(W.paddingBox.Box, "Padding");
             AutomationProperties.SetName(W.captionFontBox.Box, "File name size");
+            AutomationProperties.SetName(W.captionLinesBox.Box, "Lines of text");
             AutomationProperties.SetName(W.labelFontBox.Box, "Label size");
             AutomationProperties.SetName(W.bgCombo, "Background");
             AutomationProperties.SetName(W.textColorCombo, "Text colour");
@@ -628,13 +633,16 @@ namespace RulZImageGrid
             Group("Mouse",
                 "Drop files or a folder", "Adds them. Dropped on the grid, they go in at the slot marked in red.",
                 "Drag a tile", "Moves it to another slot.",
-                "Right-click a tile", "Remove it, or show it in File Explorer.",
+                "Right-click a tile", "Edit its text, remove it, or show it in File Explorer.",
+                "Double-click a file name", "Change the text under that image. The file keeps its name.",
                 "Double-click a label", "Edit that row or column label.",
                 "Ctrl+wheel", "Zoom in and out.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
                 "Ctrl+E", "Export the grid as one image.",
                 "Delete", "Remove the selected image.",
+                "Ctrl+Z", "Undo the last change to the grid, up to 50 of them. In a box you type in, it undoes the typing.",
+                "Ctrl+Y or Ctrl+Shift+Z", "Redo what was undone.",
                 "Esc", "Cancel a tile drag, or close this panel.");
             Group("Saving",
                 "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.");

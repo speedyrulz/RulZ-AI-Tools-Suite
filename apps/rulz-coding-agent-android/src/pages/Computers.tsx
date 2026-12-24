@@ -4,6 +4,7 @@ import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
 import { QrScanner } from '../components/QrScanner'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
+import { UpdateNotice } from '../components/UpdateNotice'
 import { cleanHost, DEFAULT_PORT, parsePairingLink, typedName, validHost, validPort, type Computer } from '../lib/computers'
 import { agentState } from '../lib/agentState'
 import { cn } from '../lib/format'
@@ -27,6 +28,8 @@ export function Computers() {
           <LogoWordmark className="mx-auto h-12" />
           <p className="mt-3 text-[15px] text-muted">Watch and control RulZ Coding Agent on your computer from here.</p>
         </div>
+
+        <UpdateNotice />
 
         {computers.length > 0 && (
           <section className="rounded-2xl border border-border bg-panel p-2">
