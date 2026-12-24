@@ -7,8 +7,17 @@ Per source: rows read; refused by reason; kept (rows that became samples); sampl
 for text); cut at a turn, middle dropped, dropped for length; train / held out; assistant turns (total, trained, not
 prefix-stable, cut off); trained tokens; length statistics of the kept samples; and a histogram of every rendered
 row's whole length (before any cut) with bucket edges up to and past the limit, so the Data page can draw the limit
-line. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
+line. `first_task_row` is there only when `kind: auto` saw no task id in a file's first rows but a later row has one:
+with kind `re` the search (data.detect: all) found it, with kind `chat` (data.detect: head) the file's task ids are not
+used. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
 turns total == trained + not prefix-stable + cut off.
+
+`long_sessions: parts` adds `parts` to every conversation source and to the total (no other report has it): sessions
+that got later parts, the later parts trained, their trained turns, tokens and trained tokens, held-out sessions whose
+later parts are not used, and later parts left out as exact repeats. A row is still one `kept` and one `cut`, while
+`samples`, the tokens and the sample lengths take in the later parts. Its "cut off" turns are those in no training
+sample: too long for any part, in a repeat, in a held-out session after its cut, or an earlier answer of a chat-export
+row (which has a row of its own when it was rated).
 """
 from __future__ import annotations
 
@@ -20,6 +29,7 @@ from .cutting import CUT_AT_TURN, LENGTH_REASONS, MIDDLE_DROPPED
 COUNTS = ("read", "kept", "samples", "cut", "middle_dropped", "dropped", "train", "held_out")
 TURNS = ("total", "trained", "not_prefix_stable", "cut_off")
 TOKENS = ("total", "trained", "train_trained", "held_out_trained")
+PARTS = ("sessions", "samples", "turns", "tokens", "trained_tokens", "held_out_sessions", "repeats")
 
 
 def histogram_edges(limit: int) -> list[int]:
@@ -63,6 +73,8 @@ class SourceReport:
         self.full_lengths: list[int] = []      # every rendered row (or text document), before any cut
         self.sample_lengths: list[int] = []    # every kept sample (or window)
         self.extra: dict = {}
+        self.first_task_row: int | None = None  # the first task id is past the rows that decide the format
+        self.parts: Counter | None = None       # PARTS, only with long_sessions: parts
 
     def refuse(self, reason: str, full_length: int | None = None) -> None:
         """A row (or document) that gives no sample; its whole length still goes into the histogram when known."""
@@ -99,6 +111,22 @@ class SourceReport:
             self.tokens["total"] += length
             self.tokens["trained"] += trained
 
+    def keep_part(self, length: int, n_trained: int, trained: int, unstable: int) -> None:
+        """A later part of a training session: `trained` and `unstable` of its turns were cut off until now."""
+        self.counts["samples"] += 1
+        self.sample_lengths.append(length)
+        self.tokens["total"] += length
+        self.tokens["trained"] += n_trained
+        self.parts.update(samples=1, turns=trained, tokens=length, trained_tokens=n_trained)
+        self.take_turns(trained, unstable)
+        self.split(False, n_trained)
+
+    def take_turns(self, trained: int, unstable: int) -> None:
+        """Turns counted as cut off that a later part took after all."""
+        self.turns["trained"] += trained
+        self.turns["not_prefix_stable"] += unstable
+        self.turns["cut_off"] -= trained + unstable
+
     def split(self, held_out: bool, n_trained: int) -> None:
         """One of this source's samples went to the train or the held-out set."""
         self.counts["held_out" if held_out else "train"] += 1
@@ -112,6 +140,10 @@ class SourceReport:
                "tokens": {k: int(self.tokens[k]) for k in TOKENS},
                "lengths": length_stats(self.sample_lengths),
                "histogram": histogram(self.full_lengths, max_tokens)}
+        if self.first_task_row is not None:
+            out["first_task_row"] = int(self.first_task_row)
+        if self.parts is not None:
+            out["parts"] = {k: int(self.parts[k]) for k in PARTS}
         if self.extra:
             out[self.kind] = dict(self.extra)
         return out
@@ -132,5 +164,8 @@ def assemble(sources: list[SourceReport], *, settings: dict, held_out: dict, max
     total = {**{k: int(counts[k]) for k in COUNTS}, "refused": dict(sorted(refused.items())),
              "turns": {k: int(turns[k]) for k in TURNS}, "tokens": {k: int(tokens[k]) for k in TOKENS},
              "lengths": length_stats(kept), "histogram": histogram(full, max_tokens)}
+    parts = [s.parts for s in sources if s.parts is not None]
+    if parts:
+        total["parts"] = {k: int(sum(p[k] for p in parts)) for k in PARTS}
     return {"settings": dict(settings), "sources": [s.to_dict(max_tokens) for s in sources], "total": total,
             "held_out": dict(held_out)}

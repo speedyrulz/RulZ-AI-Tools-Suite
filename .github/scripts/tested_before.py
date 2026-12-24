@@ -39,6 +39,8 @@ SHARED = "tests/fixtures"
 DEPENDS = {
     "RulzTrainer": ["apps/RulZ-AI-Trainer-Optimizer"],
     "RulZ-AI-Trainer-Optimizer": ["apps/RulzTrainer"],
+    "RulZ-Image-Preparer": ["apps/RulzTrainer/rulztrainer/datacheck.py"],
+    "rulz-llm-trainer": ["apps/rulz-llm-suite/src/shared/tools.ts"],
     "rulz-music-trainer": ["apps/RulzTrainer"],
     "rulz-llm-suite": ["apps/rulz-writer-android/src/shared"],
     "rulz-studio-android": ["apps/rulz-studio/src"],

@@ -194,7 +194,7 @@ namespace RulZImageGrid
             removeButton = ActionButton("image-minus", "Remove", "Remove the selected image (Del)", "GhostButton", (s, e) => W.RemoveSelected());
             clearButton = ActionButton("trash-2", "Clear all", "Remove every image from the grid", "GhostButton", (s, e) => W.ClearAll());
             arrangeButton = ActionButton("move", "Arrange", "Make a grid from folders, swap rows and columns, or sort by file name", "GhostButton", (s, e) => W.ShowArrangeMenu(arrangeButton));
-            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo, save the grid and open it again", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
+            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo, copy and paste, save the grid and open it again", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
             exportButton = ActionButton("download", "Export image", "Save the grid as one image (Ctrl+E)", "PrimaryButton", (s, e) => W.ShowExport());
             headerButtons = new[] { addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton };
             foreach (var b in headerButtons) actions.Children.Add(b);
@@ -594,6 +594,14 @@ namespace RulZImageGrid
                 W.SetPageSize((int)Math.Round(slider.Value));
             };
 
+            p.Children.Add(Ui.Section("Pasted pictures"));
+            var kept = Hint("A picture you paste is kept as a file in the app's own folder. Saving the grid copies it to a folder beside the grid file, and saving under another name later keeps using that folder.", 0);
+            kept.Margin = new Thickness(0, 0, 0, 14); // as above the button of the next section
+            p.Children.Add(kept);
+            var clear = Ui.Button("Clear pasted pictures…", (s, e) => W.ClearPastedPictures());
+            clear.HorizontalAlignment = HorizontalAlignment.Left;
+            p.Children.Add(clear);
+
             p.Children.Add(Ui.Section("The new look"));
             p.Children.Add(Ui.Dim(new TextBlock
             {
@@ -648,6 +656,8 @@ namespace RulZImageGrid
                 "Keep rows and columns", "In the Layout panel, and on for a grid from folders. Removing leaves a gap, dragging swaps two images, and dropped files fill the empty slots or start a new row.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
+                "Ctrl+C", "Copy the finished grid as one image, to paste in another app.",
+                "Ctrl+V", "Add copied image files, or a picture that was copied in another app.",
                 "Ctrl+S", "Save the grid, to go on with it later.",
                 "Ctrl+E", "Export the grid as one image.",
                 "Delete", "Remove the selected image or gap.",
@@ -656,7 +666,7 @@ namespace RulZImageGrid
                 "Esc", "Cancel a tile drag, or close this panel.");
             Group("Saving",
                 "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.",
-                "Save grid", "In the Grid menu. Keeps the layout, labels, texts and gaps in a .rulzgrid file, with where the images are and not the images themselves. Move the file together with the images' folder and it still finds them.",
+                "Save grid", "In the Grid menu. Keeps the layout, labels, texts and gaps in a .rulzgrid file, with where the images are and not the images themselves. Only pasted pictures are copied, to a folder beside the file. Move the file together with the images' folder and it still finds them.",
                 "Open grid…", "Brings a saved grid back. Undo returns to the one before it. A * after the file name in the title bar means there are changes that aren't saved.",
                 "Find missing images…", "For images that were moved: looks for them by file name in a folder you pick and its subfolders.");
             return p;

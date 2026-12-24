@@ -68,6 +68,8 @@ it came from (0.29.0):
 - a verdict: **Better** or **Worse** when the best combined likeness moved 4 points or more (more when the probe seeds
   disagree with each other by more than that), **Too close to call** below that. It says so instead when a run has too
   few probes or the two runs' scores are on different scales. A run still going is compared as it is so far.
+- each flaw (0.41.0): **Gone**, **Still there**, **New**, **Not reviewed** or **Cannot be judged**, with the reason, and
+  your mark of both runs. A flaw found by a score is only called gone when the new run measured the same score
 - a Before / After / Change table for face, body, combined and the best step
 - the fixes applied, in words, and the settings that differ (40 rows at most)
 
@@ -191,6 +193,10 @@ For a race (several racers in one run), the app analyses the winner, or each rac
 Some flaws the numbers cannot show. Under **What do you see in the images?** tick the ones you see in the probe or
 sample images, for example plastic skin, washed colours, identity bleed or the same face for everyone. Hover a label for
 its description. Ticked flaws are added to the detected ones.
+
+Your ticks are saved on this PC as you click, and come back when you open the run again (0.41.0). When you have looked at
+the images, tick **I have looked at this run**. Only then does a flaw you did not tick count as not there in
+[Did the fix work?](#did-the-fix-work). If the run trains on after that, the box is empty again.
 
 ### Ask AI to look at your images
 

@@ -341,9 +341,13 @@ def _complete():
 
 def test_the_check_passes_an_install_and_notices_what_pip_can_repair(site):
     assert _complete() is True
+    # Python keeps a folder's package list until the folder's time changes, and two changes can fall in one tick of the
+    # Windows clock. The app checks once per process, so only this test needs the fresh look.
     shutil.rmtree(site / 'fakedep-1.0.dist-info')  # a package the library needs
+    importlib.invalidate_caches()
     assert _complete() is False
     _dist(site, 'fakedep')
+    importlib.invalidate_caches()
     assert _complete() is True
     (site / 'fakelib.py').unlink()
     (site / 'fakelib').mkdir()  # an interrupted uninstall leaves an empty folder: that is not the library

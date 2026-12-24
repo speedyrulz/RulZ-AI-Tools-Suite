@@ -17,8 +17,18 @@ The app also saves these by itself, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 
 The options of a grid you open aren't remembered for the next start unless you change them.
 
-To keep the settings file somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
+To keep the settings file and pasted pictures somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
 variable to a folder before starting the app; it then uses `RULZ_IMAGEGRID_DATA\RulZ Image Grid`.
+
+## Pasted pictures
+
+A picture you paste is kept as a file in `%APPDATA%\RulZ Image Grid\Pasted`. The app doesn't delete these by itself.
+Saving a grid puts copies of its pasted pictures in a `<name> pictures` folder beside the grid file, so move both together.
+
+**Clear pasted pictures…** deletes them, after telling you how many there are and how much room they take. It is in
+**Settings** in the new look, and at the end of the side panel in the old look. Pictures that the grid or an undo uses are
+kept. **A grid that isn't saved to a file may still need the others**, also one in another window of the app. A saved
+grid uses copies, so it doesn't need them. Deleting can't be undone.
 
 ## The new look (preview)
 
@@ -26,7 +36,7 @@ Since 1.5.0, **Try the new UI** at the right end of the status bar switches to t
 pictures, their order, the labels, every layout option, the selection and the zoom stay as they are, and the app
 remembers which look you used last. In the new look:
 
-- The buttons are in the header: **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** (undo and redo, save and open) and
+- The buttons are in the header: **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** (undo and redo, copy and paste, save and open) and
   **Export image**. In a narrow window they show only their icons; hold the mouse over one to see its name.
 - The layout options are in the **Layout** panel on the right, most with a line saying what they do.
 - Zoom, **Fit** and **100%** are in the bar under the grid.
@@ -41,6 +51,8 @@ The keys below work the same in both looks.
 | Keys | What it does |
 | --- | --- |
 | Ctrl+O | Add images |
+| Ctrl+C | Copy the finished grid as one picture (in a box you're typing in, it copies the text) |
+| Ctrl+V | Paste copied files or a picture (in a box you're typing in, it pastes text) |
 | Ctrl+S | Save the grid |
 | Ctrl+E | Export |
 | Delete | Remove the selected picture or gap from the grid (not while you're typing in a box) |
@@ -77,6 +89,12 @@ or use **Grid** > **Find missing images…** to pick the folder it is in now.
 **"Look for images on the network?"** Some of the grid's pictures are on a network share, and looking there can send your
 Windows sign-in details to that computer. Say yes only if you know it. If you say no, open the grid again to be asked
 again.
+
+**"Nothing was pasted".** The bar at the bottom says why: for example the picture is over 100 megapixels, or another
+app is using the clipboard (try again in a moment). *There is no image or file on the clipboard to paste* means what you
+copied is something else, such as text or a link.
+
+**"The grid was not copied".** The bar at the bottom says why. A picture that can't be found is listed, as for an export.
 
 **Export says a picture's shape changed.** It was cropped, turned on its side or replaced by a picture of another shape
 after you added it. Remove it from the grid and add it again.

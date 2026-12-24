@@ -5,17 +5,23 @@ plus the adapter on the same set (two runs one after the other, the adapter give
 never saves it in the model's settings), then the two scoreboards side by side. Nothing runs on this app's GPU; LLM Suite
 loads the model and runs the tasks. Needs LLM Suite open with its API server on (LLM Suite 0.49.0 or newer).
 
+Several variants (an adapter at a strength, up to 6) can be compared with one base run: give --adapter once per variant.
+The base runs once, then the variants one after the other. All adapters are checked before the base run starts. A
+variant that LLM Suite cannot start, or whose run ends unfinished on its own, is recorded and the next one goes on.
+Stop, Ctrl+C, LLM Suite gone or a timeout ends the whole job; the variants finished by then stay readable.
+
   --model M            the base model: an LLM Suite model id, file name, or a part of it (as listed by `/v1/models`)
   --adapter A          the adapter: its LLM Suite name (the GGUF file name without .gguf, as in the model's adapter
                        choices) or the path of the GGUF file (its file name is used). The file must be in LLM Suite's
-                       models folder: copy it there from the Export page.
+                       models folder: copy it there from the Export page. Give it again for another variant.
   --set-id ID          score on this task set (see LLM Suite's New session page); default: generate a new set
   --per-family N       with a new set: tasks per family (default 3)       --seed N   its seed (default: random)
   --attempts N         tries per task (default 2; also --tries)
   --minutes-per-task M a task still running after this long is stopped (default 30; also --minutes)
   --max-tasks N        at most this many tasks per try, spread over the families (default: all)
   --out FILE           the comparison file (default <job>/taskscores/<id>.json)
-  --scale S            the adapter's strength (default 1.0)
+  --scale S            the adapter's strength (default 1.0). Give it once for all adapters, or once per --adapter in
+                       the same order. The same adapter at the same strength twice is refused.
   --url / --api-key    where LLM Suite listens (default: read from its settings.json, else http://127.0.0.1:1234)
 
 The comparison file `<job>/taskscores/<id>.json` is written when the work starts and after every poll, so a page can
@@ -40,9 +46,21 @@ follow it. Fields:
                          tool-round limit or option; a run that did not finish), else None
   pairs                  {paired, counts {both, neither, adapter_only, base_only, unpaired}, tasks [{taskId, attempt,
                          family, base, adapter, outcome}]}
+  variants               only with more than one variant: a list of {adapter_name, scale, label, status (waiting |
+                         running | done | failed | stopped), error, adapter (its arm), comparable, refusal_reason,
+                         pairs}. comparable, refusal_reason and pairs are filled when that variant's run is done.
 
-Exit codes: 0 done, 1 other errors, 2 LLM Suite not running, 3 unknown model, adapter or set, 4 another run is going on
-in LLM Suite, 5 a run did not finish.
+With more than one variant the fields adapter_name, adapter, comparable, refusal_reason and pairs above hold the FIRST
+variant's (adapter once its run has begun; comparable, refusal_reason and pairs only when status is done, so only when
+every variant finished), phase is `adapter` while any variant runs, and base is the one base run all of them are
+compared with. Read `variants` for the others. status is done when every variant is done; when some did not finish it is
+stopped (error says which), and the finished ones in `variants` are still whole.
+
+At the end of a comparable run the command line also says which of the tasks the run was trained on and whether the
+difference is more than chance (rulzllm.taskstats); the file does not keep that, it is worked out when shown.
+
+Exit codes: 0 done (every variant), 1 other errors, 2 LLM Suite not running, 3 unknown model, adapter or set, 4 another
+run is going on in LLM Suite, 5 a run did not finish (with several variants: at least one of them did not).
 """
 from __future__ import annotations
 
@@ -54,24 +72,37 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from . import keepawake, taskstats
 from .suite import (MAX_SCALE, SuiteBusy, SuiteClient, SuiteError, SuiteNotFound, SuiteNotRunning, SuiteTimeout, arm_of,
                     compare, models_dir_hint, suite_connection)
 
 
 REPLACE_TRIES = 6
+MAX_VARIANTS = 6  # adapters at a strength that one job compares with one base run
 # LLM Suite's own limits (src/main/re/batchApi.ts and generate.ts): checked here before a new task set is generated
 MAX_ATTEMPTS, MAX_MINUTES, MAX_TASKS, MAX_PER_FAMILY = 10, 1440, 100000, 50
 
 
 class TaskScoresError(Exception):
-    """A problem to tell the user; `code` is the exit code."""
+    """A problem to tell the user; `code` is the exit code. `doc`: the file's content when several variants were asked
+    for, so that the finished ones can still be judged."""
 
-    def __init__(self, message: str, code: int = 1) -> None:
+    def __init__(self, message: str, code: int = 1, doc: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.doc = doc
+
+
+class _NotStarted(Exception):
+    """LLM Suite answered a start with an error (`error`), so there is no run. One that did not answer at all is not
+    this: it ends the job."""
+
+    def __init__(self, error: SuiteError) -> None:
+        super().__init__(str(error))
+        self.error = error
 
 
 def adapter_name_of(arg: str) -> str:
@@ -149,6 +180,40 @@ def pick_adapter(client: SuiteClient, model: dict, arg: str, log: Callable[[str]
     raise TaskScoresError(f"LLM Suite has no adapter called {name!r} for {model.get('name')} (its adapters: {listing}).{hint}", 3)
 
 
+def pick_variants(client: SuiteClient, model: dict, wanted: list[tuple[str, float]],
+                  log: Callable[[str], None] = print) -> list[tuple[str, float]]:
+    """`(LLM Suite adapter name, strength)` for every `(--adapter, strength)` asked for. All are looked at first,
+    so that one TaskScoresError lists every problem and no run starts for a list that cannot be finished."""
+    picked: list[tuple[str, float]] = []
+    seen: dict[tuple[str, float], str] = {}
+    files: dict[str, Path] = {}  # LLM Suite name -> the GGUF file here that it stands for
+    problems: list[str] = []
+    code = 1
+    for arg, scale in wanted:
+        try:
+            name = pick_adapter(client, model, arg, log)
+        except TaskScoresError as e:
+            code = e.code
+            if str(e) not in problems:
+                problems.append(str(e))
+            continue
+        local = Path(arg.strip())
+        if local.suffix.lower() == ".gguf" and local.is_file():
+            other = files.setdefault(name, local)
+            # Two different files cannot both be LLM Suite's one adapter: a score would pass for the wrong export
+            if other != local and not filecmp.cmp(other, local, shallow=False):
+                problems.append(f"{other} and {local} differ, but both would be LLM Suite's adapter {name}: copy each "
+                                "into LLM Suite's models folder under its own name (Export page), then rescan there.")
+        if (name, scale) in seen:
+            problems.append(f"The adapter {name} at strength {scale:g} is asked for twice "
+                            f"({seen[name, scale]} and {arg}).")
+        seen.setdefault((name, scale), arg)
+        picked.append((name, scale))
+    if problems:
+        raise TaskScoresError(" ".join(problems), code)
+    return picked
+
+
 def write_json(path: Path, data: dict) -> None:
     """Writes `data` as JSON next to its final place and renames it, so a page never reads half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,15 +263,16 @@ def exit_code_of(e: SuiteError) -> int:
     return 1
 
 
-def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str | None = None, per_family: int = 3,
-                   seed: int | None = None, attempts: int = 2, minutes_per_task: float = 30.0, max_tasks: int = 0,
-                   scale: float = 1.0, client: SuiteClient | None = None, out: str | Path | None = None,
-                   poll: float = 5.0, timeout: float | None = None, log: Callable[[str], None] = print,
-                   now: Callable[[], float] = time.time) -> dict:
-    """Base run, then base + adapter run, then the comparison file. Returns the final file's content. Raises
-    TaskScoresError (with its exit code) when something stops the work; the file then says so too (status error,
+def run_taskscores(job_dir: str | Path, *, model: str, adapter: str | Sequence[str], set_id: str | None = None,
+                   per_family: int = 3, seed: int | None = None, attempts: int = 2, minutes_per_task: float = 30.0,
+                   max_tasks: int = 0, scale: float | Sequence[float] = 1.0, client: SuiteClient | None = None,
+                   out: str | Path | None = None, poll: float = 5.0, timeout: float | None = None,
+                   log: Callable[[str], None] = print, now: Callable[[], float] = time.time) -> dict:
+    """Base run, then base + adapter run (one per variant), then the comparison file. Returns the final file's content.
+    Raises TaskScoresError (with its exit code) when something stops the work; the file then says so too (status error,
     stopped or failed, never left at running).
 
+    `adapter` and `scale`: one value, or a list with one per variant (one strength also serves all of them).
     `timeout`: seconds each run may take from its start; default is every try's time limit (minutes per task x tasks x
     tries) plus 15 minutes for the model to load."""
     job = Path(job_dir)
@@ -214,8 +280,17 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         raise TaskScoresError(f"The job folder {job} does not exist.", 1)
     if not (isinstance(poll, (int, float)) and math.isfinite(poll) and poll > 0):
         raise TaskScoresError("The polling interval (--poll) must be above 0 seconds.", 1)
-    if not (isinstance(scale, (int, float)) and math.isfinite(scale) and scale != 0 and abs(scale) <= MAX_SCALE):
+    adapters = [adapter] if isinstance(adapter, (str, os.PathLike)) else list(adapter)
+    scales = list(scale) if isinstance(scale, (list, tuple)) else [scale]
+    if not 1 <= len(adapters) <= MAX_VARIANTS:
+        raise TaskScoresError(f"Give 1 to {MAX_VARIANTS} adapters (--adapter), not {len(adapters)}.", 1)
+    if len(scales) not in (1, len(adapters)):
+        raise TaskScoresError(f"Give --scale once for all adapters or once per --adapter ({len(adapters)} adapters, "
+                              f"{len(scales)} strengths).", 1)
+    if not all(isinstance(s, (int, float)) and math.isfinite(s) and s != 0 and abs(s) <= MAX_SCALE for s in scales):
         raise TaskScoresError(f"The adapter strength (--scale) must be a number other than 0, within +-{MAX_SCALE:g}.", 1)
+    scales = scales * len(adapters) if len(scales) == 1 else scales
+    wanted = [(str(a), s) for a, s in zip(adapters, scales)]
     if timeout is not None and not (math.isfinite(timeout) and timeout > 0):
         raise TaskScoresError("--timeout must be above 0 seconds.", 1)
     if not (isinstance(minutes_per_task, (int, float)) and 0 < minutes_per_task <= MAX_MINUTES):
@@ -245,12 +320,21 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         doc["updated"] = now()
         write_json(path, doc)
 
+    def close_variants(message: str, status: str) -> None:
+        """The job ends: no variant may stay waiting or running in the file."""
+        for v in doc.get("variants") or []:
+            if v["status"] == "running":
+                v.update(status="stopped" if status == "stopped" else "failed", error=message)
+            elif v["status"] == "waiting":
+                v.update(status="stopped", error="Not started: the job ended before this run.")
+
     def fail(message: str, code: int, status: str = "error") -> TaskScoresError:
+        close_variants(message, status)
         try:
             save(status=status, error=message, active_batch_id=None)
         except OSError as e:  # what went wrong first is what the user needs to read
             message += f" (And {path} could not be written: {e}.)"
-        return TaskScoresError(message, code)
+        return TaskScoresError(message, code, doc if "variants" in doc else None)
 
     def stop_active() -> None:
         active = doc.get("active_batch_id")
@@ -260,19 +344,72 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
             except SuiteError:
                 pass
 
+    def one_run(phase: str, tag: str, label: str, adapters: list[dict], options: dict, run_timeout: float,
+                keep: Callable[[dict], None]) -> tuple[dict, bool]:
+        """Starts one LLM Suite run and waits for it; `keep` takes its arm for the file. Returns the run's last state
+        and whether a stop was seen. Raises _NotStarted when LLM Suite refuses the start."""
+        log(f"Starting the {tag} run ({label}) ...")
+        try:
+            run_id = cli.start_batch(label, str(doc["set_id"]), str(doc["model"]["id"]), adapters, options)
+        except (SuiteNotRunning, SuiteTimeout):
+            raise
+        except SuiteError as e:
+            if many and e.status is None:  # the connection broke off: LLM Suite is gone, not refusing this variant
+                raise
+            raise _NotStarted(e) from None
+        save(active_batch_id=run_id)
+        asked = False
+        if stop_marker(path).exists():  # Stop pressed while LLM Suite was still loading the model
+            asked = True
+            try:
+                cli.stop_batch(run_id, "after")
+            except SuiteError:
+                pass
+
+        def on_update(run: dict) -> None:
+            nonlocal asked
+            asked = asked or bool(run.get("stopping"))  # LLM Suite forgets it when the run ends
+            items = run.get("items") or {}
+            log(f"  {tag}: {items.get('finished', 0)} / {items.get('total', 0)} tries, "
+                f"{(run.get('summary') or {}).get('solved', 0)} solved")
+            try:
+                keep(arm_of(run, "Base" if phase == "base" else "Base + adapter"))
+                save()
+            except OSError as e:  # a progress save that cannot be written now must not stop a healthy run
+                log(f"  (could not save the progress file this time: {e})")
+
+        final = cli.wait_batch(run_id, poll=poll, timeout=run_timeout, on_update=on_update)
+        keep(arm_of(final, "Base" if phase == "base" else "Base + adapter"))
+        save(active_batch_id=None)
+        if final.get("status") == "done":
+            log(f"The {tag} run is done: {final.get('summary', {}).get('solved', 0)} of "
+                f"{final.get('summary', {}).get('scored', 0)} solved.")
+        return final, asked
+
+    def unfinished(phase: str, final: dict) -> TaskScoresError:
+        why = final.get("stopReason") or f"the run ended as {final.get('status')}"
+        return fail(f"The {phase} run did not finish ({why}). It is in LLM Suite's run list; the partial scoreboard is "
+                    "in this file.", 5, status="stopped")
+
     try:
         try:
             cli.health()
         except SuiteNotRunning as e:
             raise fail(str(e), 2) from None
-        # What LLM Suite knows: the model, the adapter in its models folder, the set.
+        # What LLM Suite knows: the model, the adapters in its models folder, the set.
         base_model = cli.find_model(model)
         doc["model"] = {"id": base_model["id"], "name": base_model["name"]}
         try:
-            adapter_name = pick_adapter(cli, base_model, adapter, log)
+            picked = pick_variants(cli, base_model, wanted, log)
         except TaskScoresError as e:
             raise fail(str(e), e.code) from None
-        doc["adapter_name"] = adapter_name
+        doc["adapter_name"] = picked[0][0]
+        variants = [{"adapter_name": n, "scale": x, "label": f"{n} (strength {x:g})", "status": "waiting",
+                     "error": None, "adapter": None, "comparable": None, "refusal_reason": None, "pairs": None}
+                    for n, x in picked]
+        many = len(variants) > 1
+        if many:
+            doc["variants"] = variants
         busy = cli.active_batch()
         if busy:
             raise fail(f"Another batch run is already running in LLM Suite (run {busy}). Wait for it or stop it there first.", 4)
@@ -298,58 +435,89 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         # Each try may use its time limit; the model loads before the first. No set size known: a generous day.
         run_timeout = timeout if timeout is not None else (tries * minutes_sent * 60 + 900 if tries else 86400.0)
         save(status="running")
+        if stop_marker(path).exists():
+            raise fail("Stopped before the base run: nothing was started.", 5, status="stopped")
 
-        arms: dict[str, dict] = {}
-        stop_asked = False
-        for phase, label, adapters in (("base", f"{job.name} base", []),
-                                       ("adapter", f"{job.name} + {adapter_name}", [{"name": adapter_name, "scale": scale}])):
-            label = label[:80]  # LLM Suite's limit; checked here so a long job name cannot fail the second run
-            save(phase=phase)
-            log(f"Starting the {phase} run ({label}) ...")
-            try:
-                run_id = cli.start_batch(label, str(task_set["id"]), str(base_model["id"]), adapters, options)
-            except SuiteBusy as e:
+        save(phase="base")
+        try:
+            base_run, stop_asked = one_run("base", "base", f"{job.name} base"[:80], [], options, run_timeout,
+                                           lambda arm: doc.update(base=arm))
+        except _NotStarted as e:
+            if isinstance(e.error, SuiteBusy):
                 raise fail(str(e), 4) from None
-            except (SuiteNotRunning, SuiteTimeout):
-                raise
-            except SuiteError as e:
-                raise fail(f"LLM Suite could not start the {phase} run: {e}", 5) from None
-            save(active_batch_id=run_id)
+            raise fail(f"LLM Suite could not start the base run: {e}", 5) from None
+        if base_run.get("status") != "done":
+            raise unfinished("base", base_run)
 
-            def on_update(run: dict, phase: str = phase) -> None:
-                nonlocal stop_asked
-                stop_asked = stop_asked or bool(run.get("stopping"))  # LLM Suite forgets it when the run ends
-                items = run.get("items") or {}
-                log(f"  {phase}: {items.get('finished', 0)} / {items.get('total', 0)} tries, "
-                    f"{(run.get('summary') or {}).get('solved', 0)} solved")
-                try:
-                    save(**{phase: arm_of(run, "Base" if phase == "base" else "Base + adapter")})
-                except OSError as e:  # a progress save that cannot be written now must not stop a healthy run
-                    log(f"  (could not save the progress file this time: {e})")
+        for index, v in enumerate(variants):
+            if stop_asked or stop_marker(path).exists():
+                if not index:
+                    raise fail("Stopped after the base run: the adapter run was not started.", 5, status="stopped")
+                raise fail("Stopped: the remaining variants were not started.", 5, status="stopped")
+            tag = f"adapter {index + 1}/{len(variants)}" if many else "adapter"
+            name = v["adapter_name"]
+            # LLM Suite takes 80 characters. With several variants the end of the label says which one it is, so the job
+            # name is what gets cut.
+            tail = f" + {name} x{v['scale']:g}" if many else f" + {name}"
+            label = (job.name[:max(0, 80 - len(tail))] + tail if many else job.name + tail)[:80]
 
-            final = cli.wait_batch(run_id, poll=poll, timeout=run_timeout, on_update=on_update)
-            arms[phase] = final
-            save(**{phase: arm_of(final, "Base" if phase == "base" else "Base + adapter")}, active_batch_id=None)
+            def keep(arm: dict, v: dict = v, first: bool = not index) -> None:
+                v["adapter"] = arm
+                if first:
+                    doc["adapter"] = arm
+
+            v["status"] = "running"
+            save(phase="adapter")
+            try:
+                final, asked = one_run("adapter", tag, label, [{"name": name, "scale": v["scale"]}], options,
+                                       run_timeout, keep)
+            except _NotStarted as e:
+                if not many:
+                    if isinstance(e.error, SuiteBusy):
+                        raise fail(str(e), 4) from None
+                    raise fail(f"LLM Suite could not start the adapter run: {e}", 5) from None
+                v.update(status="failed", error=f"LLM Suite could not start this run: {e}")
+                log(f"{v['label']}: {v['error']}")
+                save(active_batch_id=None)
+                continue
             if final.get("status") != "done":
+                if not many:
+                    raise unfinished("adapter", final)
                 why = final.get("stopReason") or f"the run ended as {final.get('status')}"
-                raise fail(f"The {phase} run did not finish ({why}). It is in LLM Suite's run list; the partial "
-                           "scoreboard is in this file.", 5, status="stopped")
-            log(f"The {phase} run is done: {final.get('summary', {}).get('solved', 0)} of "
-                f"{final.get('summary', {}).get('scored', 0)} solved.")
-            if phase == "base" and (stop_asked or stop_marker(path).exists()):
-                raise fail("Stopped after the base run: the adapter run was not started.", 5, status="stopped")
+                # A run that stopped without a reason of its own was stopped by somebody: that ends the job
+                if stop_marker(path).exists() or (not final.get("stopReason")
+                                                  and (asked or final.get("status") == "stopped")):
+                    v.update(status="stopped", error=f"Stopped: {why}.")
+                    raise fail(f"Stopped during {v['label']}: the remaining variants were not started.", 5,
+                               status="stopped")
+                v.update(status="failed", error=f"The run did not finish ({why}). It is in LLM Suite's run list.")
+                log(f"{v['label']}: {v['error']}")
+                save()
+                continue
+            result = compare(base_run, final)
+            v.update(status="done", adapter=result["adapter"], comparable=result["comparable"],
+                     refusal_reason=result["refusal_reason"], pairs=result["pairs"])
+            stop_asked = asked and not final.get("stopReason")
+            save()
 
-        result = compare(arms["base"], arms["adapter"])
-        save(status="done", phase="done", comparable=result["comparable"], refusal_reason=result["refusal_reason"],
-             pairs=result["pairs"], base=result["base"], adapter=result["adapter"], active_batch_id=None)
+        missing = [v for v in variants if v["status"] != "done"]
+        if missing:
+            doc["phase"] = "done"
+            raise fail(f"{len(missing)} of {len(variants)} variants did not finish: "
+                       + ", ".join(v["label"] for v in missing) + ".", 5, status="stopped")
+        first = variants[0]
+        save(status="done", phase="done", comparable=first["comparable"], refusal_reason=first["refusal_reason"],
+             pairs=first["pairs"], adapter=first["adapter"], active_batch_id=None)
         log(f"Done: {path}")
-        if not result["comparable"]:
-            log(str(result["refusal_reason"]))
+        for v in variants:
+            if not v["comparable"]:
+                log(f"{v['label']}: {v['refusal_reason']}" if many else str(v["refusal_reason"]))
         return doc
     except TaskScoresError:
         raise
     except KeyboardInterrupt:
         stop_active()
+        close_variants("Stopped.", "stopped")
         save(status="stopped", error="Stopped.", active_batch_id=None)
         raise TaskScoresError("Stopped.", 5) from None
     except SuiteError as e:
@@ -366,12 +534,35 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         clear_stop(path)
 
 
+def _log_assessment(job: str, doc: dict) -> None:
+    """The honest reading of the comparable results (rulzllm.taskstats). The comparison file is complete by now, so
+    nothing here, not even Ctrl+C while the data files are read, changes it or the exit code."""
+    variants = doc.get("variants") or []
+    if not (any(v.get("comparable") for v in variants) if variants else doc.get("comparable")):
+        return
+    try:
+        print("Checking which tasks this run was trained on ...", flush=True)
+        training = taskstats.training_tasks(job)
+        m = taskstats.compared(variants)
+        for v in variants or [doc]:
+            if variants:
+                print(f"{v['label']}:", flush=True)
+                if not v.get("comparable"):
+                    print(f"Not compared. {v.get('error') or v.get('refusal_reason')}", flush=True)
+                    continue
+            result = taskstats.assess((v.get("pairs") or {}).get("tasks"), training, m)
+            for line in taskstats.report_lines(result) if result else []:
+                print(line, flush=True)
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
+        print(f"The training tasks were not checked ({type(e).__name__}: {e}).", flush=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m rulzllm.taskscores", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("job", help="the job (run) folder; the result goes to <job>/taskscores/")
     p.add_argument("--model", required=True)
-    p.add_argument("--adapter", required=True)
+    p.add_argument("--adapter", required=True, action="append", help="give it once per variant to compare")
     p.add_argument("--set-id", "--set", dest="set_id", default=None)
     p.add_argument("--new-set", action="store_true", help="generate a new set (the default without --set-id)")
     p.add_argument("--per-family", type=int, default=3)
@@ -379,13 +570,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--attempts", "--tries", dest="attempts", type=int, default=2)
     p.add_argument("--minutes-per-task", "--minutes", dest="minutes", type=float, default=30.0)
     p.add_argument("--max-tasks", type=int, default=0)
-    p.add_argument("--scale", type=float, default=1.0)
+    p.add_argument("--scale", type=float, action="append", help="once for all adapters or once per --adapter")
     p.add_argument("--out", default=None)
     p.add_argument("--url", default=None)
     p.add_argument("--api-key", default=None)
     p.add_argument("--poll", type=float, default=5.0)
     p.add_argument("--timeout", type=float, default=None,
                    help="seconds each run may take (default: its tasks' time limits plus 15 minutes)")
+    p.add_argument("--no-verdict", action="store_true",
+                   help="do not say at the end which tasks the run was trained on and whether the difference is more "
+                        "than chance (that can read the training data again)")
     return p
 
 
@@ -404,16 +598,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         client = SuiteClient(args.url, args.api_key)
-        run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id, per_family=args.per_family,
-                       seed=args.seed, attempts=args.attempts, minutes_per_task=args.minutes, max_tasks=args.max_tasks,
-                       scale=args.scale, client=client, out=args.out, poll=args.poll, timeout=args.timeout,
-                       log=lambda text: print(text, flush=True))
+        with keepawake.hold():  # LLM Suite does the work, but this process has to live to collect it
+            doc = run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id,
+                                 per_family=args.per_family, seed=args.seed, attempts=args.attempts,
+                                 minutes_per_task=args.minutes, max_tasks=args.max_tasks, scale=args.scale or 1.0,
+                                 client=client, out=args.out, poll=args.poll, timeout=args.timeout,
+                                 log=lambda text: print(text, flush=True))
     except TaskScoresError as e:
         print(str(e), file=sys.stderr)
+        if e.doc is not None and not args.no_verdict:
+            _log_assessment(args.job, e.doc)
         return e.code
     except SuiteError as e:  # the address
         print(str(e), file=sys.stderr)
         return 1
+    if not args.no_verdict:
+        _log_assessment(args.job, doc)
     return 0
 
 

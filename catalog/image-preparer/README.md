@@ -16,7 +16,8 @@ slider per image (click a photo) to override it for just that one. Overridden im
 | **↺** next to a slider | Sends the open image back to the global value |
 | **Use global for all** | The same, for all three sliders |
 | **Set all to 0** | Moves the global sliders to 0 (main screen), or gives the open image its own 0 on all three (single-image view) |
-| **Reset all to global** (main screen) | Clears every image's own values |
+| **Reset all to global** (main screen) | Clears every image's own values. While a filter is on it reads **Reset shown to global** and leaves hidden pictures alone |
+| Right-click a card: **Copy settings** (`Ctrl+C`), **Paste settings** (`Ctrl+V`) | Copies one picture's three values (its own or the global ones) and gives them to the selected pictures as their own. Painted areas are not copied |
 
 | Adjustment | What it does |
 |---|---|
@@ -52,8 +53,8 @@ Open a photo and paint over a shadow to brighten it to the light level around it
 - **Shadow lift** — how far the shadow is brightened (100 matches its surroundings).
 - **Edge blend** — how softly the painted area fades into the rest of the picture.
 
-**Painted areas are per photo and aren't kept after the app closes.** **Save all** and Auto crop's clean-up
-option apply them.
+**Painted areas are per photo and are kept after you close the app** (see [The list is kept](#the-list-is-kept)).
+**Save all** and Auto crop's clean-up option apply them.
 
 It doesn't just raise brightness: it undoes the shadow the way extra light would, so texture and contrast are kept.
 
@@ -87,7 +88,8 @@ in it).
 ## Auto crop
 
 Crops pictures to something you describe, such as `face` or `dog`, found by AI. Select pictures
-(Ctrl+click or Shift+click; with none selected, all are used) and click **Auto crop…**:
+(Ctrl+click or Shift+click; with none selected, all are used, or all shown ones while a
+[filter](#sizes-filters-and-look-alikes) is on) and click **Auto crop…**:
 
 1. Type what to crop.
 2. **Preview** finds it with [SAM 3.1](https://ai.meta.com/sam3/) (Meta's Segment Anything 3.1) and
@@ -137,6 +139,8 @@ ComfyUI node exactly.
   (except a TIFF that is saved as PNG, which is written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
   restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
   WebP and TIFF files, so it looks the same in other apps.
+- **Save selected…** (right-click a card) does the same for the selected pictures only. The files of the others in the
+  list are not written over either. **Save all** saves every picture, also those a filter hides, and says so first.
 - **File types** (beside **Save all…**, and on the Auto crop screen under **Saving**; one setting, remembered):
   - **Training-ready** (the default): `.tif` and `.tiff` are saved as `.png`, and `.jpe` and `.jfif` become
     `.jpg`, because RulZ Trainer skips those types. Other types stay. 16-bit stays 16-bit, and transparency and
@@ -163,6 +167,38 @@ Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/W
   is then saved as 8-bit.
 - Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved, or turned into a PNG.
 - A floating-point TIFF is read only when its values are about 0 to 1.
+
+## Sizes, filters and look-alikes
+
+Each card shows its picture's full size. The row under the sliders has:
+
+- **Training size** (512, 768, 1024, 1280, 1536 or 2048; 1024 at first, remembered): a picture is marked **Small**
+  when training at that size would have to enlarge it by more than a quarter in area, as RulZ Trainer counts it.
+- **Show**: **All**, **Too small**, **Look-alikes**, **Own settings** (own values or painted areas) or **Could not
+  open** (also files that are not found). The other pictures are only hidden: they stay in the list, in the same
+  order, and are not selected. The arrows, `Ctrl+A`, Remove, Reset and Auto crop keep to the shown ones. A picture
+  that stops matching stays until you choose the filter again or leave the editor. The filter is not remembered.
+
+**Look-alikes** shows pictures that look like another one, marked with their group and place ("Alike 3 · 2 of 4";
+number 1 is the largest). Resized or re-compressed versions of a picture are found; turned ones are not, and cropped
+ones mostly not. Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can
+look alike too, so look before you remove any. **Select all but the largest** selects them; **Remove from list** then
+takes them off the list. No file is deleted.
+
+## The list is kept
+
+Close the app and start it again: the list comes back, with each picture's own values and painted areas.
+
+- It is saved as you work in `%LOCALAPPDATA%\RulZ\Image Preparer\session.json`, which holds file paths and settings,
+  never pictures. Your picture files are not touched. To start empty, use **Clear** (the list is cleared, after a
+  question).
+- **Not found** on a card: the file isn't there now. Its settings are kept, and it is looked for again when you come
+  back to the window. **Save all** and Auto crop leave these out and say how many.
+- **Changed** on a card: the file changed since you last had it here. Check its painted areas; opening it removes
+  the mark.
+- A second window opened while one is running starts empty and is not remembered.
+- When pictures arrive from another RulZ app and you haven't touched the restored list yet, the app asks: **Add to
+  the list** (the default) or **Start fresh with these**.
 
 ## Send to other RulZ apps
 
