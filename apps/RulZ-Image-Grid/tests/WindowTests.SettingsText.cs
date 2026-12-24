@@ -196,8 +196,8 @@ static partial class WindowTests
     {
         var w = WithImages(new[] { files[0], plain, files[2] });
         PumpUntil(() => PreviewsLoaded(w), 10000);
-        w.captionsCheck.IsChecked = false;
-        Check(!Now(w).ShowCaptions, "the texts are off");
+        w.captionsCheck.IsChecked = w.colLabelsCheck.IsChecked = w.rowLabelsCheck.IsChecked = false;
+        Check(!Now(w).ShowCaptions && !Now(w).ShowColLabels && !Now(w).ShowRowLabels, "the texts and labels are off");
         Call(w, "SetText", Cells(w)[1].Id, "my words");
         Call(w, "Select", 2);
         var ids = Cells(w).Select(c => c.Id).ToList();
