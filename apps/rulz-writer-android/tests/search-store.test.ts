@@ -256,8 +256,9 @@ describe('search', () => {
     await m.search.useSearch.getState().search()
     expect(reads()).toBe(5)
     expect(m.search.useSearch.getState().result!.scenes.map((s) => s.sceneTitle)).toEqual(['Gull', 'Night'])
-    // A reconnect drops them all.
+    // A reconnect drops them all. (The app then opens the project again: until it has, nothing is read from the computer.)
     for (const l of h.s.stateListeners) if (l.proc === h.s.proc) l.fn({ kind: 'connected' })
+    m.project.useProject.setState({ state: projectState() })
     await m.search.useSearch.getState().search()
     expect(reads()).toBe(9)
   })

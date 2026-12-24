@@ -5,13 +5,17 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.55.7**, which corrects what RulZ ComfyUI Launcher's page says about closing it.
+**Latest version: 1.59.0**, which shows why a workflow step failed.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.59.0**: a failed step of a workflow shows its error and the end of its log.
+- **1.58.0**: a settings backup also lists your installed apps with their versions.
+- **1.57.0**: warns you before an install, and when an update starts, that a drive may be too full.
+- **1.56.0**: says when an app closed right after starting, and offers a check and a repair.
 - **1.55.7**: the page of RulZ ComfyUI Launcher says what really happens to your servers when you close it.
 - **1.55.5**: only repairs a script that makes screenshots; the launcher works as before.
 - **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
