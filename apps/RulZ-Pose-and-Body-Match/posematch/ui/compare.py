@@ -237,6 +237,7 @@ class CompareWindow(QDialog):
     # Whether the flipped reference is shown, each time it is (re)applied: the window starts the
     # flipped copy a drag needs as soon as the flipped view is on.
     flipped_shown = Signal(bool)
+    dragged_out = Signal(object)  # the result whose picture was dragged out and dropped
     _input_decoded = Signal(int, object, int, int)  # token, QImage or None, original width, height
     _reference_decoded = Signal(int, object, int, int)
 
@@ -886,7 +887,8 @@ class CompareWindow(QDialog):
         if image is not None and not image.isNull():
             side = DRAG_PIXMAP_SIDE
             drag.setPixmap(QPixmap.fromImage(image.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
-        drag.exec(Qt.DropAction.CopyAction)
+        if drag.exec(Qt.DropAction.CopyAction) != Qt.DropAction.IgnoreAction:
+            self.dragged_out.emit(entry)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

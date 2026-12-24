@@ -76,12 +76,14 @@ class Marks:
     """The marks as they were read, unchangeable, so any thread may read it. `change` and `clear`
     write to the file and return a new object; this one stays as it was.
 
-    ``len()`` is the number of pictures with at least one mark."""
+    ``len()`` is the number of pictures with at least one mark. ``unread``: `load` could not read
+    the file, so these are not its marks; it is worth another try later."""
 
-    __slots__ = ("_data_dir", "_keys", "_count")
+    __slots__ = ("_data_dir", "_keys", "_count", "unread")
 
     def __init__(self, data_dir: str | Path, content: dict[str, Any] | None = None) -> None:
         self._data_dir = Path(data_dir)
+        self.unread = False
         files = content.get("files") if content else None
         found: dict[str, set[str]] = {mark: set() for mark in MARKS}
         if isinstance(files, dict):
@@ -112,10 +114,14 @@ class Marks:
                     except _Damaged as exc:
                         return cls(data), [f"{MARKS_NAME} is damaged ({exc}){_set_aside(path)}."]
         except MarksError:  # the lock for moving a damaged file aside could not be had
-            return cls(data), [f"{MARKS_NAME} is damaged and another window is using it; "
-                               "no marks are shown."]
+            marks = cls(data)
+            marks.unread = True
+            return marks, [f"{MARKS_NAME} is damaged and another window is using it; "
+                           "no marks are shown."]
         except OSError as exc:
-            return cls(data), [f"The marks could not be read ({exc})."]
+            marks = cls(data)
+            marks.unread = True
+            return marks, [f"The marks could not be read ({exc})."]
         warnings = []
         if content["version"] > _VERSION:
             warnings.append(f"{MARKS_NAME} was written by a newer version of the app. Its marks are "
