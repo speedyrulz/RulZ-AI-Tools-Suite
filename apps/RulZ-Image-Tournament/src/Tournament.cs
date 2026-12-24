@@ -21,24 +21,35 @@ namespace RulZ.ImageTournament
         public sealed class Snapshot
         {
             internal List<string> Round, Winners;
-            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played;
+            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept, Results, Culled;
         }
 
         List<string> _round = new List<string>();
         List<string> _winners = new List<string>();
+        List<MatchResult> _results = new List<MatchResult>(); // every match played, oldest first
         int _pos; // index of the left image of the current match
+        int _kept; // 1 + the place in _winners of a kept pair that stands together (see KeepBoth), 0 for none
         // How many times each path is still in the running (_round from _pos, plus _winners),
         // so Contains stays O(1) for large sets. Paths compare case-insensitively.
         Dictionary<string, int> _alive = NewAliveMap();
 
         public int Round { get; private set; }
         public int MatchesPlayed { get; private set; }
+        public int Culled { get; private set; } // how many images Cull took out, for the standings
 
         // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
         // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
         // and a file saved without it gets a new one when loaded). Settable for tests.
         internal int Id { get; set; }
         static readonly Random IdSource = new Random();
+
+        public IList<MatchResult> Results { get { return _results; } }
+
+        // The results file the saved tournament names (see ResultsFile); 0 for none.
+        internal int ResultsNumber { get; set; }
+
+        // The matches read from it.
+        internal void SetResults(List<MatchResult> results) { _results = results; }
 
         public Tournament()
         {
@@ -66,9 +77,10 @@ namespace RulZ.ImageTournament
             Id = NewId();
             _round = images.ToList();
             _winners = new List<string>();
-            _pos = 0;
+            _results = new List<MatchResult>();
+            _pos = _kept = 0;
             Round = 1;
-            MatchesPlayed = 0;
+            MatchesPlayed = Culled = 0;
             RebuildAlive();
             Advance();
         }
@@ -91,17 +103,61 @@ namespace RulZ.ImageTournament
         }
 
         // Records the current match and returns the losing image's path.
-        public string Choose(bool keepLeft)
+        public string Choose(bool keepLeft) { return Choose(keepLeft, LoserFate.Unknown, null); }
+
+        // fate, movedTo: what became of the loser's file, for the standings.
+        public string Choose(bool keepLeft, LoserFate fate, string movedTo)
         {
             if (!HasMatch) throw new InvalidOperationException("No match in progress.");
             string winner = keepLeft ? Left : Right;
             string loser = keepLeft ? Right : Left;
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = keepLeft ? MatchOutcome.Left : MatchOutcome.Right, Fate = fate, MovedTo = movedTo });
             _winners.Add(winner);
             _pos += 2;
             MatchesPlayed++;
             MarkGone(loser);
             Advance();
             return loser;
+        }
+
+        // True while another match of this round is still to come.
+        public bool CanDecideLater { get { return _round.Count - _pos >= 4; } }
+
+        // Puts the current pair at the end of the round's matches, before an image with a bye: nobody else's pairing or bye
+        // changes. False if this is the round's last match. A new list, for the undo snapshots.
+        public bool DecideLater()
+        {
+            if (!CanDecideLater) return false;
+            int end = _round.Count - _round.Count % 2; // _pos is always even, so what is after it is an image with a bye
+            var round = _round.GetRange(0, _pos);
+            round.AddRange(_round.GetRange(_pos + 2, end - _pos - 2));
+            round.Add(Left);
+            round.Add(Right);
+            round.AddRange(_round.GetRange(end, _round.Count - end));
+            _round = round;
+            return true;
+        }
+
+        // False in the final: keeping both there could never end.
+        public bool CanKeepBoth { get { return HasMatch && Remaining > 2; } }
+
+        // Sends both images of the current match to the next round. Nobody is knocked out, so it isn't counted as a decided
+        // match. One goes before and one after the winners so far, so they don't meet again right away. In the round's first match
+        // nobody is in between: _kept marks the pair, and Advance parts it if it would be a match.
+        public bool KeepBoth()
+        {
+            if (!CanKeepBoth) return false;
+            var winners = new List<string>(_winners.Count + 2);
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = MatchOutcome.Both });
+            winners.Add(Right);
+            winners.AddRange(_winners);
+            winners.Add(Left);
+            if (_winners.Count == 0) _kept = 1;
+            else if (_kept > 0) _kept++; // moved up by the one put first
+            _winners = winners;
+            _pos += 2;
+            Advance();
+            return true;
         }
 
         // Drops an image that is still in the running (e.g. its file disappeared).
@@ -121,6 +177,8 @@ namespace RulZ.ImageTournament
                 if (i < 0) return false;
                 _winners = new List<string>(_winners);
                 _winners.RemoveAt(i);
+                if (i == _kept - 1 || i == _kept) _kept = 0;
+                else if (i < _kept - 1) _kept--;
             }
             MarkGone(path);
             Advance();
@@ -138,10 +196,29 @@ namespace RulZ.ImageTournament
             for (int i = 0; i < _round.Count; i++)
                 if (i < _pos || !drop.Contains(_round[i])) round.Add(_round[i]);
             _round = round;
+            if (_kept > 0)
+                _kept = drop.Contains(_winners[_kept - 1]) || drop.Contains(_winners[_kept]) ? 0 : _kept - _winners.Take(_kept - 1).Count(drop.Contains);
             _winners = _winners.Where(p => !drop.Contains(p)).ToList();
             RebuildAlive();
             Advance();
             return before - Remaining;
+        }
+
+        // Before anything was decided, with an image to spare: two must stay.
+        public bool CanCull
+        {
+            get { return MatchesPlayed == 0 && Round == 1 && _pos == 0 && _winners.Count == 0 && _results.Count == 0 && _round.Count >= 3; }
+        }
+
+        // Takes images out before the first pick (Quick cull). False, with nothing changed, if fewer than two would stay or none
+        // of them is in the tournament. RemoveAll builds new lists, for the undo snapshots.
+        public bool Cull(IList<string> rejects)
+        {
+            if (!CanCull) return false;
+            int drop = rejects.Where(Contains).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            if (drop == 0 || Remaining - drop < 2) return false;
+            Culled += RemoveAll(rejects);
+            return true;
         }
 
         public IEnumerable<string> AliveImages()
@@ -165,7 +242,7 @@ namespace RulZ.ImageTournament
             {
                 Round = _round, RoundCount = _round.Count,
                 Winners = _winners, WinnersCount = _winners.Count,
-                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed,
+                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept, Results = _results.Count, Culled = Culled,
             };
         }
 
@@ -180,6 +257,9 @@ namespace RulZ.ImageTournament
             _pos = s.Pos;
             Round = s.RoundNumber;
             MatchesPlayed = s.Played;
+            _kept = s.Kept;
+            Culled = s.Culled;
+            _results = _results.GetRange(0, Math.Min(s.Results, _results.Count));
             RebuildAlive();
             foreach (var p in now)
                 if (!Contains(p))
@@ -198,10 +278,29 @@ namespace RulZ.ImageTournament
                 _winners = new List<string>(_winners),
                 _pos = _pos,
                 _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
+                _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
+        }
+
+        // Puts the images still to come in this round in a random order. Only before the first pick, when no match depends on it.
+        // False if there is nothing to shuffle. Builds a new list, for the undo snapshots.
+        public bool ShuffleBeforeFirstPick(Random random)
+        {
+            if (MatchesPlayed > 0 || !HasMatch) return false;
+            var round = new List<string>(_round);
+            for (int i = round.Count - 1; i > _pos; i--)
+            {
+                int j = random.Next(_pos, i + 1);
+                string tmp = round[i]; round[i] = round[j]; round[j] = tmp;
+            }
+            _round = round;
+            return true;
         }
 
         // What Save writes, as it is now: saving it on another thread isn't disturbed by the picks made meanwhile.
@@ -211,9 +310,13 @@ namespace RulZ.ImageTournament
             {
                 _round = new List<string>(_round),
                 _winners = new List<string>(_winners),
+                _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 _pos = _pos,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
         }
@@ -253,6 +356,17 @@ namespace RulZ.ImageTournament
                 var next = new List<string>();
                 if (_pos < _round.Count) next.Add(_round[_pos]); // the bye goes first
                 next.AddRange(_winners);
+                if (_kept > 0)
+                {
+                    int at = _kept - 1 + next.Count - _winners.Count;
+                    if (at % 2 == 0 && next.Count > 2) // the kept pair would be a match: the second one changes places with a neighbour
+                    {
+                        int other = at + 2 < next.Count ? at + 2 : at - 1;
+                        int mine = at + 2 < next.Count ? at + 1 : at;
+                        string tmp = next[mine]; next[mine] = next[other]; next[other] = tmp;
+                    }
+                    _kept = 0;
+                }
                 _round = next;
                 _winners = new List<string>();
                 _pos = 0;
@@ -274,6 +388,9 @@ namespace RulZ.ImageTournament
             w.WriteLine("played=" + MatchesPlayed);
             w.WriteLine("pos=" + _pos);
             w.WriteLine("id=" + Id);
+            if (_kept > 0) w.WriteLine("kept=" + _kept); // older versions skip it
+            if (ResultsNumber > 0) w.WriteLine("results=" + ResultsNumber); // older versions skip it
+            if (Culled > 0) w.WriteLine("culled=" + Culled); // older versions skip it
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
@@ -308,6 +425,9 @@ namespace RulZ.ImageTournament
                     case "round": t.Round = value; break;
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
+                    case "kept": t._kept = value; break;
+                    case "culled": t.Culled = Math.Max(0, value); break;
+                    case "results": t.ResultsNumber = value; break;
                     case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }
             }
@@ -318,6 +438,7 @@ namespace RulZ.ImageTournament
             // The app only ever writes an even position (it steps two images per match), a round of at
             // least 1, and each image once; anything else is a damaged or hand-edited file.
             if (t._pos < 0 || t._pos > t._round.Count || t._pos % 2 != 0 || t.Round < 1 || t.MatchesPlayed < 0) return null;
+            if (t._kept < 0 || t._kept >= t._winners.Count) t._kept = 0;
             t.RebuildAlive();
             if (t._alive.Values.Any(n => n > 1)) return null;
             t.Advance();

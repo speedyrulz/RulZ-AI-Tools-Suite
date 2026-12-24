@@ -344,7 +344,8 @@ def test_used_by_lists_each_workflow_once_with_yes_over_possible_and_sorts_by_na
 
 def test_a_ref_url_on_an_allowed_host_over_https_is_the_link():
     for url in ('https://huggingface.co/a/b/resolve/main/x.safetensors', 'https://civitai.com/api/download/models/1',
-                'https://github.com/a/b/releases/x', 'https://www.github.com/a'):
+                'https://github.com/a/b/releases/x', 'https://www.github.com/a', 'https://huggingface.co',
+                'https://HuggingFace.co:443/a?download=true', 'https://huggingface.co/a/b@main/My File (1).safetensors'):
         links = workflows.missing_links({'name': 'x.safetensors', 'url': url})
         assert [l['url'] for l in links] == [url], url
 
@@ -355,6 +356,20 @@ def test_any_other_url_gives_the_two_search_links_with_the_stem():
         links = workflows.missing_links({'name': 'sub/My Model v1.safetensors', 'url': url})
         assert [l['url'] for l in links] == ['https://civitai.com/search/models?query=My%20Model%20v1',
                                               'https://huggingface.co/models?search=My%20Model%20v1'], url
+
+
+def test_a_url_a_browser_opens_on_another_site_is_not_a_link():
+    # Python's urlsplit names an allowed host for most of these; a browser opens evil.example or refuses the address
+    for url in ('https://evil.example\\@huggingface.co/x', 'https://evil.example\\.huggingface.co/x',
+                'https:\\\\evil.example\\@civitai.com/x', 'https://evil.example@huggingface.co/x',
+                'https://huggingface.co@evil.example/x', 'https://huggingface.co\\@evil.example/x',
+                'https://evil.example%2f.huggingface.co/x', 'https://evil.example%5c@github.com/x',
+                'https://evil.example/\t@huggingface.co/x', 'https://hugging\nface.co/x', ' https://huggingface.co/x',
+                'https://huggingface.co\n', 'https://huggingface.co/x\x00', 'https://huggingface.co:8443/x',
+                'https://evil.example\uff0f.huggingface.co/x', 'https://evilhuggingface.co/x', 'https:///huggingface.co/x',
+                'https://[huggingface.co/x'):
+        links = workflows.missing_links({'name': 'x.safetensors', 'url': url})
+        assert [l['label'] for l in links] == ['Search on Civitai', 'Search on Hugging Face'], repr(url)
 
 
 def test_check_refs_status_possible_match_and_the_same_place_note():

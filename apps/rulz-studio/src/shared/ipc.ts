@@ -1,6 +1,7 @@
 // The renderer's API: exposed by the preload as `window.studio`. Every call is an ipcRenderer.invoke on the
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
+import type { GalleryQuery, TournamentFolder } from './gallery'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
 import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
@@ -20,7 +21,6 @@ import type {
   JobSettings,
   LibraryItem,
   LibraryPage,
-  LibraryQuery,
   LoraInfo,
   OtherJob,
   PreviewFrame,
@@ -86,7 +86,7 @@ export interface StudioApi {
     clearFinished(): Promise<void>
   }
   library: {
-    query(q: LibraryQuery): Promise<LibraryPage>
+    query(q: GalleryQuery): Promise<LibraryPage>
     get(id: string): Promise<LibraryItem | null>
     setRating(id: string, rating: number): Promise<LibraryItem>
     setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -100,7 +100,12 @@ export interface StudioApi {
   }
   handoff: {
     targets(): Promise<HandoffTargets>
+    /** Hands over copies (see TournamentFolder): Image Tournament moves the losing pictures away. */
     imageTournament(ids: string[]): Promise<void>
+    /** Where those copies are and what they take up; zeros while there are none. Window only. */
+    tournamentFolder(): Promise<TournamentFolder>
+    /** Opens that folder in Explorer (made first when it is not there). Window only. */
+    openTournamentFolder(): Promise<void>
     imageGrid(ids: string[]): Promise<void>
     /** Opens the item's server page in the browser and shows the picture in Explorer to drop on it. */
     openInComfy(id: string): Promise<void>
