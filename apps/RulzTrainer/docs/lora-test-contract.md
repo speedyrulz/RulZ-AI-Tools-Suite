@@ -58,7 +58,14 @@ keys as below; unknown keys are kept and ignored.
 - `devices`: the GPUs to render on (`cuda:N`); two or more use `renderpool.RenderPool`.
 - `without_once` (optional, `true`): strength 0 is the base model without any LoRA, the same picture for every
   contestant, so only the first contestant renders it (the cell count and `status.json`'s `total` drop to match). A
-  workflow's `lora-test` step writes it (`rulztrainer/jobs_test.py`); the tab does not.
+  workflow's `lora-test` step writes it (`rulztrainer/jobs_test.py`), and so does the tab's **Also render without the
+  LoRA** (ticked for a new test), which also adds strength 0 to `strengths` when it is not listed.
+- `companions` (optional, the form's **Also load**): `[{"path", "strength"}]`, at most 4, other LoRAs on at a fixed
+  strength in every picture, strength 0 included. `path` as `lora` above, `strength` 0..2. Refused before any GPU work:
+  a missing or unreadable file, not `.safetensors`, a file listed twice or also a contestant, an OFT / BOFT / combined /
+  DoRA or GLoRA file (the loader of extras would leave out their rotation or scale), and two or more `devices` (the
+  pool's workers only take the tested LoRA's state). This PC only: the tab and the routes (`lt_remote_precheck`) and
+  `rulz_remote.py test-start` refuse it for an instance, where the files would not be found.
 
 **Refusals before any GPU work** (the run writes `status.json` with `state: "refused"` and a `reason`, exit status 1):
 a missing LoRA or config file (named); contestants whose configs differ in base model (`model_type` / `arch`,
@@ -74,9 +81,16 @@ a missing LoRA or config file (named); contestants whose configs differ in base 
   Renderer (`renderhelper.load_renderer` with the first contestant's config) → for each contestant: put its file in
   the Renderer's slots (plain LoRA / LoKr files and soups as a state built from the file, which `mirror_lora` copies in
   and resizes where the rank differs; OFT / DoRA through `lora.load_lora_weights`; layers a file lacks are zeroed),
-  then for each strength: `set_multiplier`, render every prompt x seed → score every picture → write `results.json` →
-  `state: "done"`. With two or more devices the strength is folded into each layer's scale in the state sent to the
+  then for each strength: `set_multiplier`, render every prompt x seed → score every picture → measure framing,
+  clarity and copies of training photos (section 4) → write `results.json` → `state: "done"`. With two or more devices the strength is folded into each layer's scale in the state sent to the
   pool workers (plain LoRA / LoKr only), and a STOP waits for the round (one contestant at one strength) in hand.
+- Companions: right after the Renderer is loaded, each file is checked (`arch.check_lora_file`) and attached with
+  `lora.attach_extra_lora` (with the architecture's key rename and converter), as turbo and sample LoRAs are, then
+  `set_extras_enabled(True)`. `set_multiplier` and the contestants' files never touch them. A file the model refuses,
+  or one that matches no layer, ends the test `refused` with the file's name; nothing is rendered. A file that matches
+  only part, has entries of a kind the loader cannot apply, or is also the run's turbo or sample LoRA warns: the text is
+  in the log, `status.json`'s `notes` and `results.json`. The attach is a method of the one-GPU runner; a runner without
+  it refuses the test, so companions are never dropped silently.
 - More refusals (before any GPU work), beyond section 2's: contestants whose configs differ in LoRA layout
   (`lora_targets`, `lora_blocks`, `lora_rank`, `lokr_factor`, `oft_block_size`); a duplicate seed, or two strengths equal
   at two decimals (their pictures would overwrite each other); a soup with a kohya (`lora_unet_*`), OFT or DoRA
@@ -99,7 +113,9 @@ a missing LoRA or config file (named); contestants whose configs differ in base 
   (`{"version", "cells": [{"contestant", "strength", "prompt", "seed", "image", "sha256"}]}`, `sha256` the contestant's
   file) as soon as it is made, and a second run of the same folder renders only what is missing: a picture of an earlier
   run counts when it is listed there or in `results.json`, its image is still there and its contestant's file has the
-  same SHA-256. Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be
+  same SHA-256, and the companions of that run (their SHA-256 and strengths, listed in both files) are the same as
+  now. A run that renders removes first (keep or not) a `results.json` or `done_cells.json` made with other companions,
+  so that pictures it overwrites are never taken for that run's. Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be
   removed before the second run. Without the flag a run renders everything, as before.
 - Other commands: `python -m rulztrainer.loratest new --spec <file>` (validates, creates the folder, prints the
   `test_id`; `spec.json`'s `test_id` is filled when missing) and `python -m rulztrainer.loratest list` (one JSON line per
@@ -146,6 +162,57 @@ died: readers show it as failed.
   highest column `combined`; `winner`: the highest column `combined` overall. Ties: the lower strength, then the earlier
   contestant.
 
+A test with companions also has `companions`, in the spec's order; without them the key is absent:
+
+```json
+"companions": [{"name": "detail.safetensors", "sha256": "...", "strength": 0.6,
+                "matched": 190, "missed": 4, "unread": 0, "warning": "Partial match: ..."}]
+```
+
+`matched`: modules of the model the file was added to; `missed`: entries of the file no module took; `unread`: keys of
+kinds the loader cannot apply; `warning`: `null` when there is nothing to say. The file's name only, never its folder.
+
+### The extra measures and the suggestion (`rulztrainer/testmeasures.py`)
+
+Added keys; `version` stays 1, and `winner` and `best_strength` keep their meaning. A test of an older Trainer has none
+of them: readers show and export it as before. Each measure runs on its own after the scoring and never fails a test.
+
+```json
+{
+  "cells":   [{"clarity": 41.3, "frame": "upper", "kept": true, "copy": 0.31, "copy_of": "photo_07.jpg"}],
+  "columns": [{"clarity": 40.1, "soft": false, "framing": {"kept": 7, "counted": 8, "base_miss": 0},
+               "copy": 0.42, "copied": 0, "copy_limit": 0.5}],
+  "measures": {"clarity": {"ok": true, "note": null}, "framing": {"ok": true, "note": null},
+               "copy": {"ok": true, "note": null, "limit": 0.5, "baseline": 0.31}},
+  "suggested": {"contestant": "c1", "strength": 0.8, "why": "Framing kept 7 of 8, not soft, no copies.",
+                "not_checked": []}
+}
+```
+
+(Each cell and column keeps the keys shown above it in this section.) A value that was not measured is `null`; a
+measure that did not run has `ok: false` and says why in `note`.
+
+- **Framing** (`promptcheck.py`): only prompts that name a framing count. `frame` is `headshot`, `upper`, `full` or
+  `null`, read from the scorer's face boxes and body pose inside the scoring loop, while the face model is loaded; no
+  face reference, no framing. With a strength 0 column it is the reference, as step 0 is for the training probes: a
+  picture counts only when the same prompt and seed kept its framing without the LoRA (`base_miss` counts those it did
+  not). Without one, pictures are judged against the prompt alone and `note` says so. `kept` is `null` for a picture
+  left out.
+- **Clarity** (`clarity.py`): `soft` compares the complete columns above strength 0 only (below 0.7 of the crispest);
+  `null` for strength 0, a part-rendered column and a column with nothing to compare with.
+- **Copies** (`copycheck.py`, SSCD, a 99 MB download to `models/sscd/` the first time): `copy` is each picture's closest
+  training photo of its own run's dataset folders (a soup: its ingredients'). The limit is
+  `copy_limit(copy_max, baseline)`, `baseline` being how alike the training photos are among themselves, as in
+  training. `limit` / `baseline` in `measures.copy` are `null` when LoRAs have different ones (`copy_limit` on each
+  column). Not run when the run's `copy_check` is `off`, or when its dataset folders are not on the machine (a test of
+  copied LoRA files on an instance).
+- **`suggested`** (advice; the thresholds are not yet checked against many real tests): among the complete, scored
+  columns above strength 0 that beat the best strength 0 column (when there is one), keep at least 75% of the counted
+  framings, are not `soft` and have no `copied` picture, the highest `combined`; of those within 2.0 points of it, the
+  lowest strength. A measure that did not run holds nothing back and is listed in `not_checked`. With nothing to
+  suggest, `contestant` and `strength` are `null` and `why` says so ("No save made the pictures more alike than the
+  model without a LoRA."; a stopped test says so instead, naming only the finished columns).
+
 ## 5. Exports (`rulztrainer/loratest_export.py`, into `<test_dir>/export/`)
 
 Read only `spec.json`, `results.json` and the pictures; need no GPU and no model.
@@ -158,6 +225,16 @@ Read only `spec.json`, `results.json` and the pictures; need no GPU and no model
   as missing.
 - `scores.xlsx`: sheet `Cells` (one row per cell), sheet `Columns` (one row per column, winner bold), sheet `Test`
   (the spec's settings).
+- With the extra measures (section 4): `grid.jpg` headers add the framing count, `soft` and `copy`, and cells their
+  marks; `Cells` adds Clarity, Framing, Framing kept, Copy score and Closest photo; `Columns` adds Framing kept,
+  Clarity, Soft, Copy score, Copies and Suggested; `Test` adds the suggestion and the measures' notes; the PDF table
+  adds Framing, Clarity and Copy and the first page the suggestion; strength 0 is labelled "No LoRA". A test without
+  them exports as before.
+- A winner at strength 0 is named "no LoRA (strength 0)" in the `Test` sheet and on the PDF's first page, never as a
+  LoRA; "No save scored higher." is added only when the test is complete.
+- With companions: `grid.jpg` adds a band under the grid listing them, `Test` adds `also_load.N` rows and a note, the
+  PDF's first page lists them with the note, and strength 0 is named "No tested LoRA" (a winner there: "no tested LoRA
+  (strength 0)").
 - `report.pdf`: first page the winner and the column table, then the grid, in `runreport.py`'s style.
 
 ## 6. On a vast.ai instance (`scripts/vast/rulz_agent.py`)

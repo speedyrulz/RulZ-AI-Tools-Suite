@@ -356,14 +356,18 @@ def _lookup_cards(lister: Callable[[], list], token: object, relay: _CardRelay) 
 
 CLEAR_NOT_ANALYSING = "Not while an analysis is running"
 CLEAR_NOT_REMOVING = "Not while a library is being removed"
+NEW_FILES_LABEL = "Look for new images"
+NEW_FILES_HINT = ("Counts new and changed images when you choose a library or come back to the window. "
+                  "Nothing is analysed by itself.")
 
 
 class SettingsDialog(BaseDialog):
-    """Engine, card, idle-unload minutes and theme.
+    """Engine, card, idle-unload minutes, theme and the new-files check.
 
     The fields start from what is running (``running``: ``engine``, ``device``, ``idle_minutes``,
-    ``theme``), not from the saved file, so pressing Apply changes nothing that was not touched.
-    ``applied(changed)`` carries only the fields the user changed; ``values()`` has all four."""
+    ``theme``, ``check_new_files``), not from the saved file, so pressing Apply changes nothing that
+    was not touched.
+    ``applied(changed)`` carries only the fields the user changed; ``values()`` has all of them."""
 
     applied = Signal(dict)
     clear_results_requested = Signal()  # the "Clear saved results" button; the dialog stays open
@@ -378,7 +382,8 @@ class SettingsDialog(BaseDialog):
     ) -> None:
         super().__init__("Settings", parent, 500)
         run = {"engine": settings.engine, "device": settings.device,
-               "idle_minutes": settings.idle_minutes, "theme": settings.theme}
+               "idle_minutes": settings.idle_minutes, "theme": settings.theme,
+               "check_new_files": settings.check_new_files}
         run.update(running or {})
         self._settings = settings
         self._running = run
@@ -417,6 +422,16 @@ class SettingsDialog(BaseDialog):
         self.theme_combo.setCurrentIndex(self.theme_combo.findData(run["theme"]))
         self.body.addWidget(self.theme_combo)
 
+        new_files_row = QHBoxLayout()
+        new_files_row.addWidget(Label(NEW_FILES_LABEL, "ui", "text"))
+        new_files_row.addStretch(1)
+        self.new_files_switch = Switch(NEW_FILES_LABEL, bool(run["check_new_files"]))
+        new_files_row.addWidget(self.new_files_switch)
+        self.body.addLayout(new_files_row)
+        hint = Label(NEW_FILES_HINT, "caption", "faint")
+        hint.setWordWrap(True)
+        self.body.addWidget(hint)
+
         self.body.addWidget(Label("Saved results", "caption", "faint"))
         self.add_text(
             "The poses and thumbnails saved when libraries were analysed. "
@@ -445,6 +460,16 @@ class SettingsDialog(BaseDialog):
         self.engine_combo.currentIndexChanged.connect(self._engine_changed)
         self._engine_changed()
         self._initial = self.values()  # what the dialog showed when it opened
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Qt opens a dialog no taller than two thirds of the screen, which would cut the wrapped
+        texts: keep it as tall as they need. (Not in the side panel, which scrolls.)"""
+        if self.isWindow():
+            self.setMinimumHeight(self.outer.totalHeightForWidth(self.width()))
 
     def set_clear_enabled(self, enabled: bool, why_not: str = CLEAR_NOT_ANALYSING) -> None:
         """An analysis or a removal started or ended while the dialog is open."""
@@ -530,6 +555,8 @@ class SettingsDialog(BaseDialog):
             self.card_note.setVisible(True)
         elif not self._cards_pending:
             self.card_note.setVisible(False)  # the "looking up" note is done
+        if self.isVisible():
+            self._fit_height()
 
     def selected_engine(self) -> str:
         return self.engine_combo.currentData()
@@ -549,6 +576,7 @@ class SettingsDialog(BaseDialog):
             "device": device,
             "idle_minutes": self.idle_spin.value(),
             "theme": self.theme_combo.currentData(),
+            "check_new_files": self.new_files_switch.isChecked(),
         }
 
     def changed(self) -> dict:

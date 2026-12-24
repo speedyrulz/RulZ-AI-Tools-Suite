@@ -2,8 +2,9 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
-import { newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
-import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepResult } from '@shared/flow/window'
+import { cleanError, cleanLines } from '@shared/flow/redact'
+import { attemptName, newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
+import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
 import { insideRoot, readResult } from '../runner/result'
 
 // The run folders as the Workflows window sees them (src/shared/flow/window.ts): a RunId for each folder of runs.json,
@@ -138,6 +139,106 @@ export async function readLog(folder: string, most = 200): Promise<LogLine[]> {
     out.push({ at: x.at, level: LEVELS[String(x.level)], text: x.text.slice(0, 2000), step: typeof x.step === 'string' ? x.step : null })
   }
   return out
+}
+
+// ---------- Why a step stopped ----------
+
+/** At most this much of the end of a step's log and of runner.log is read (a log may hold 20 MB). */
+export const REPORT_TAIL = 64 * 1024
+export const REPORT_LINES = 60
+export const RUNNER_LINES = 40
+
+interface Tail {
+  text: string
+  /** The file goes on before `text`. */
+  cut: boolean
+}
+
+/**
+ * The end of a file of the run folder: 'none' when there is none, 'unreadable' when it cannot be read or is no plain file
+ * inside the run folder (a link must not show a file from somewhere else). One byte more than REPORT_TAIL is read, so
+ * that dropping the first line never drops a whole one.
+ */
+async function tailOf(file: string, folder: string): Promise<Tail | 'none' | 'unreadable'> {
+  try {
+    const real = await realpath(file)
+    if (!(await insideReal(real, folder)) || !(await stat(real)).isFile()) return 'unreadable'
+    const f = await open(real, 'r')
+    try {
+      const { size } = await f.stat()
+      const from = Math.max(0, size - REPORT_TAIL - 1)
+      const buffer = Buffer.alloc(size - from)
+      // (the file may grow or shrink meanwhile: only what was really read is used)
+      let got = 0
+      while (got < buffer.length) {
+        const { bytesRead } = await f.read(buffer, got, buffer.length - got, from + got)
+        if (!bytesRead) break
+        got += bytesRead
+      }
+      return { text: buffer.toString('utf8', 0, got), cut: from > 0 }
+    } finally {
+      await f.close()
+    }
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unreadable'
+  }
+}
+
+/** Of a progress bar, which writes over itself with a lone \r, only the last state of the line stays. */
+const lastState = (row: string): string => row.split('\r').filter((x) => x.trim() !== '').pop() ?? ''
+
+/** The whole lines of a tail. `endOnly`: one line is longer than all that was read, and this is its end. */
+function linesOf({ text, cut }: Tail): { lines: string[]; endOnly: boolean } {
+  const rows = text.split(/\r\n|\n/)
+  if (cut) {
+    // the first line is only the end of one; what a progress bar wrote after its first \r is whole
+    const r = rows[0].indexOf('\r')
+    if (r >= 0) rows[0] = rows[0].slice(r + 1)
+    else rows.shift()
+  }
+  const lines = rows.map(lastState)
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  if (lines.length || !cut) return { lines, endOnly: false }
+  return { lines: [lastState(text.replace(/[\r\n]+$/, '').split('\n').pop() ?? '')], endOnly: true }
+}
+
+const ENTRY = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) /
+
+/** The runner's lines from `since` on; a line without a time belongs to the entry above it. */
+function runnerSince(lines: string[], since: number): string[] {
+  let wanted = false
+  return lines.filter((line) => {
+    const at = ENTRY.exec(line)
+    if (at) wanted = Date.parse(at[1]) >= since
+    return wanted
+  })
+}
+
+/** What a begun job step left behind, cleaned for the window; a sentence when it has nothing of that kind. */
+export async function stepReportOf(run: LoadedRun, step: string, home: string): Promise<StepReport | string> {
+  const def = run.workflow.steps.find((x) => x.id === step)
+  if (!def) return 'There is no such step in this workflow.'
+  if (def.type !== 'job') return 'A review step has no log.'
+  const at = stateOf(run).steps[step]
+  if (!at || at.attempt < 1) return 'This step has not begun yet.'
+  // A step made again keeps its number until it really begins: without this, an error from before that ("Update the app
+  // first") would be shown with the log of the attempt before.
+  const begun = at.out !== null
+  const [log, runner] = await Promise.all([
+    begun ? tailOf(join(run.folder, 'logs', `${attemptName(step, at.attempt)}.log`), run.folder) : ('none' as const),
+    tailOf(join(run.folder, 'runner.log'), run.folder)
+  ])
+  const found = typeof log === 'string' ? null : linesOf(log)
+  const error = at.error?.message || at.verdict?.reasons.join(' ') || null
+  return {
+    step,
+    attempt: begun ? at.attempt : at.attempt + 1,
+    error: error === null ? null : cleanError(error, home),
+    log: found ? cleanLines(found.lines, home, REPORT_LINES, found.endOnly) : [],
+    logCut: typeof log !== 'string' && (log.cut || (found?.lines.length ?? 0) > REPORT_LINES),
+    logState: typeof log === 'string' ? log : 'ok',
+    runner: typeof runner === 'string' || at.startedAt === null ? [] : cleanLines(runnerSince(linesOf(runner).lines, at.startedAt), home, RUNNER_LINES)
+  }
 }
 
 // ---------- Results ----------
