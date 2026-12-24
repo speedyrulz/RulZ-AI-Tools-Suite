@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..prep.store import fields_to_prepare, song_in_dataset, wanted_fields
-from ..runsettings import scan_dataset
+from ..runsettings import scan_dataset, song_edits
 
 FIELDS = ("caption", "lyrics", "bpm", "keyscale")  # the fields the page shows and edits
 FIELD_LABELS = {"caption": "caption", "lyrics": "lyrics", "bpm": "BPM", "keyscale": "key"}
@@ -277,12 +277,16 @@ def run_form(form: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def unprepared(dataset: str | Path, form: dict[str, Any]) -> list[str]:
+def unprepared(dataset: str | Path, form: dict[str, Any], exclude: list[str] | None = None) -> list[str]:
     """The songs a finished preparation with these choices did not get done, each with what is missing: "a.mp3
-    (caption)". The job itself ends as done when single songs failed."""
+    (caption)". The job itself ends as done when single songs failed. Songs the run leaves out do not count
+    (`exclude`: its config's list; None: the dataset file's)."""
     wanted = wanted_fields(bool(form.get("lyrics")), bool(form.get("captions")), bool(form.get("analysis")))
+    excluded, _ = song_edits(dataset, exclude, {})
     out = []
     for audio in scan_dataset(dataset):
+        if audio.relative_to(dataset).as_posix() in excluded:
+            continue
         need = fields_to_prepare(safe_load(dataset, audio), audio, wanted)
         missing = [FIELD_LABELS.get(f, f) for f in sorted(need)]
         if form.get("stems") and not stem_files(dataset, audio):

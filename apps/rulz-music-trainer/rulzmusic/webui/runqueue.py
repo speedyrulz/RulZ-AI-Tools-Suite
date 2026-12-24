@@ -307,7 +307,7 @@ class RunQueue:
         """The state and note after a preparation that ended as done, and the songs that miss something: it ends as
         done too when single songs failed."""
         try:
-            songs = prep.unprepared(item["config"]["dataset"], item["prepare"])
+            songs = prep.unprepared(item["config"]["dataset"], item["prepare"], item["config"].get("exclude"))
         except (OSError, ValueError) as e:
             return "failed", f"The prepared songs could not be checked: {e}", []
         if not songs:
