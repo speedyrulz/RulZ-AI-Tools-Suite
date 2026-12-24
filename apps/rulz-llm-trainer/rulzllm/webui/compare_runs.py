@@ -55,12 +55,14 @@ LABELS = {
     "train.lr": "Learning rate", "train.warmup_steps": "Warmup steps", "train.schedule": "Schedule",
     "train.weight_decay": "Weight decay", "train.max_grad_norm": "Gradient clip", "train.seed": "Seed",
     "train.eval_every": "Held-out loss every (steps)", "train.save_every": "Save every (steps)",
-    "train.keep_checkpoints": "Checkpoints kept",
+    "train.keep_checkpoints": "Checkpoints kept", "train.keep_best": "Keep the best checkpoint",
+    "train.early_stop": "Stop early after",
     "memory.tile_mlp": "MLP tile (tokens)", "memory.activation_offload": "Activation offload",
     "memory.keep_blocks": "Layers that keep activations", "memory.block_swap": "Block swap (layers)",
     "memory.loss": "Loss kernel", "memory.ce_chunk": "Loss chunk (tokens)",
     "memory.vram_limit_gb": "Memory limit (GiB)",
     "export.gguf": "Write the GGUF adapter", "export.logits_check": "Check the GGUF adapter",
+    "export.best": "Also export the best checkpoint",
     "gpus.mode": "GPU mode", "gpus.devices": "Cards", "gpus.balance": "Balance", "gpus.split_plan": "Split plan",
     "eval.probes": "Probes file", "eval.probe_every": "Probe every (checkpoints)",
     "eval.max_new_tokens": "Max answer tokens", "eval.pairs": "Preference pairs files",
@@ -73,7 +75,7 @@ CHOICES = {
     "memory.loss": runconfig.LOSS_CHOICES, "memory.keep_blocks": {"auto": "Auto"},
     "gpus.mode": runconfig.GPU_MODE_CHOICES, "gpus.balance": runconfig.BALANCE_CHOICES,
 }
-# Where things are, not what is done: never a difference. (model.path counts, and data files count by their names.)
+# Where things are, not what is done: never a difference. (model.path counts, and so do data files: see _paths_apart.)
 NOT_COMPARED = ("name", "output_dir", "model.prepared_dir", "export.llama_cpp_dir")
 
 
@@ -238,12 +240,6 @@ def place_runs(runs: list[Run]) -> tuple[Run | None, dict[str, str], dict[str, s
 # Settings
 # ------------------------------------------------------------------------------------------------------------------
 
-def _file_name(path: Any) -> str:
-    """The last part of a path written on any system."""
-    text = str(path or "").rstrip("\\/")
-    return re.split(r"[\\/]", text)[-1]
-
-
 def _flatten(d: dict, prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in d.items():
@@ -257,13 +253,9 @@ def _flatten(d: dict, prefix: str = "") -> dict[str, Any]:
 def setting_text(key: str, value: Any) -> str:
     """One setting as the table shows it."""
     if key == "data.sources":
-        return ", ".join(_file_name(s.get("path")) + ("" if s.get("kind") in (None, "auto") else f" ({s['kind']})")
+        return ", ".join(str(s.get("path") or "") + ("" if s.get("kind") in (None, "auto") else f" ({s['kind']})")
                          for s in value or []) or "none"
-    if key == "eval.probes":
-        value = _file_name(value)
-    elif key == "eval.pairs":
-        value = [_file_name(p) for p in value or []]
-    elif key == "model.path":
+    if key == "model.path":
         value = str(value or "").replace("\\", "/").rstrip("/")
     if value is None or value == "":
         return "not set"
@@ -276,19 +268,54 @@ def setting_text(key: str, value: Any) -> str:
     return format(value, ".12g") if isinstance(value, float) else str(value)
 
 
-def setting_differences(configs: list[dict]) -> list[tuple[str, list[str]]]:
+def _tail(path: Any, parts: int) -> str:
+    """The last parts of a path written on any system."""
+    return "/".join([p for p in re.split(r"[\\/]+", str(path or "")) if p][-parts:])
+
+
+def _paths_apart(key: str, values: list[Any], *, apart: bool) -> list[Any]:
+    """The files of a setting under their names only, or with as many folders in front as it takes to tell different
+    files with the same name `apart` (june/train.jsonl, july/train.jsonl)."""
+    def shortened(value: Any, n: int) -> Any:
+        if key == "data.sources":
+            return [{**s, "path": _tail(s.get("path"), n)} for s in value or []]
+        return [_tail(p, n) for p in value or []] if key == "eval.pairs" else _tail(value, n)
+
+    if not apart:
+        return [shortened(v, 1) for v in values]
+    whole = [shortened(v, 1000) for v in values]
+    for n in range(1, 50):
+        short = [shortened(v, n) for v in values]
+        if all((short[i] == short[j]) == (whole[i] == whole[j]) for i in range(len(values)) for j in range(i)):
+            return short
+    return whole
+
+
+def setting_differences(configs: list[dict], data_differs: bool = False) -> list[tuple[str, list[str]]]:
     """(label, one text per config) for every setting that is not the same in all `configs` (each as read_config
-    gives it), in the config's own order. Empty when they agree."""
+    gives it), in the config's own order. Empty when they agree. `data_differs`: the runs trained on other data, so
+    data files of the same name are told apart by their folders (else the same file may just have moved)."""
     flat = [_flatten(c) for c in configs]
     keys = list(dict.fromkeys(k for f in flat for k in f))
     out = []
     for key in keys:
         if key in NOT_COMPARED:
             continue
-        texts = [setting_text(key, f.get(key)) for f in flat]
+        values = [f.get(key) for f in flat]
+        if key in ("data.sources", "eval.probes", "eval.pairs"):
+            values = _paths_apart(key, values, apart=data_differs or key != "data.sources")
+        texts = [setting_text(key, v) for v in values]
         if len(set(texts)) > 1:
             out.append((LABELS.get(key, key), texts))
     return out
+
+
+def data_difference(runs: list[Run]) -> list[tuple[str, list[str]]]:
+    """A row for the data as it was built, when runs differ in it: files of one name and path can have been replaced
+    between two runs."""
+    if len({r.fingerprint for r in runs} - {None}) < 2:
+        return []
+    return [("Data fingerprint", [(r.fingerprint or "not known")[:12] for r in runs])]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -454,7 +481,8 @@ def build_section(st, look: PageLook) -> None:
             if len(readable) < 2:
                 ui.label("At least two runs with readable settings are needed.").classes("rz-hint")
                 return
-            rows = setting_differences([r.config for r in readable])
+            data = data_difference(readable)
+            rows = data + setting_differences([r.config for r in readable], bool(data))
             if not rows:
                 ui.label("The settings of these runs are the same.").classes("text-sm")
                 return

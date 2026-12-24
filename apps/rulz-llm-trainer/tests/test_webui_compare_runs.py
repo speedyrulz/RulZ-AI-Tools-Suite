@@ -186,6 +186,23 @@ def test_only_the_settings_that_differ_with_missing_keys_at_their_defaults(tmp_p
     }
 
 
+def test_other_data_under_the_same_file_name_is_a_difference():
+    def of(path, probes="C:/p/probes.jsonl"):
+        return {"data": {"sources": [{"path": path, "kind": "auto"}]}, "eval": {"probes": probes}}
+
+    june, july = of("D:/exports/june/train.jsonl"), of("D:\\exports\\july\\train.jsonl", "C:/q/probes.jsonl")
+    assert cr.setting_differences([june, july], True) == [("Data files", ["june/train.jsonl", "july/train.jsonl"]),
+                                                          ("Probes file", ["p/probes.jsonl", "q/probes.jsonl"])]
+    assert [label for label, _ in cr.setting_differences([june, july])] == ["Probes file"]  # the file may have moved
+
+    def run(fingerprint):
+        return cr.Run(path=str(fingerprint), name="r", readable=True, fingerprint=fingerprint)
+
+    assert cr.data_difference([run("a" * 64), run("b" * 64), run(None)]) == [
+        ("Data fingerprint", ["a" * 12, "b" * 12, "not known"])]
+    assert cr.data_difference([run("a" * 64), run("a" * 64), run(None)]) == []
+
+
 def test_a_config_that_cannot_be_read_gives_none(tmp_path):
     make_run(tmp_path, "a", cfg={"name": "a", "a_newer_key": 1})
     assert cr.read_config(tmp_path / "a") is None
