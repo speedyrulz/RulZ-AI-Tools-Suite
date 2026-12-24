@@ -35,10 +35,12 @@
 
 ## Good to know
 
-- **Exiting the launcher stops the servers it started.** It asks first while something runs: **Stop all and exit**,
+- **Exiting the launcher stops the servers it started**, except the ones in WSL with **Keep running when the launcher
+  closes** ticked (see [Servers that keep running](ComfyUI-Launcher-Keep-Running)). It asks first while something runs: **Stop all and exit**,
+  **Exit** (only when a server is set to keep running: it leaves those running and stops the others),
   **Keep running in the tray** (when Windows offers a system tray) or Cancel. If the launcher crashes or is ended from Task Manager, Windows ends the
-  servers with it. There is no "detach and come back later". When you sign out of Windows or shut down, the
-  launcher saves its configuration, sends Ctrl+C to its servers (a forced stop after a few seconds) and closes without
+  other servers with it. When you sign out of Windows or shut down, the
+  launcher saves its configuration, sends Ctrl+C to all its servers (a forced stop after a few seconds) and closes without
   asking.
 - **Stop** sends Ctrl+C to ComfyUI. After the waiting time from **Preferences** it sends a stronger stop, and the button
   reads **Force stop** while it waits.
