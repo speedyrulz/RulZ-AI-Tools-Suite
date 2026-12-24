@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSy
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  CAPTION_MAX, findPicture, folderOf, itemsOf, loadRun, readLog, ResultCache, rowOf, RunCache, runIdOf, stateOf, ThumbCache, type PictureDeps
+  CAPTION_MAX, findPicture, folderOf, itemsOf, loadRun, readLog, REPORT_TAIL, ResultCache, rowOf, RunCache, runIdOf, stateOf, stepReportOf, ThumbCache,
+  type PictureDeps
 } from '../src/main/flowFiles'
 import { makeRun, picture, PNG, tempDir, type TestRun } from './flowMainRun'
 
@@ -296,5 +297,108 @@ describe('the thumbnail cache', () => {
     const cache = new ThumbCache(1000, 1)
     await expect(cache.get(join(run.out, 'a1.png'), () => Promise.reject(new Error('bad')))).rejects.toThrow('bad')
     expect(await cache.get(join(run.out, 'b2.png'), async () => thumb(3))).toEqual(thumb(3))
+  })
+})
+
+describe('why a step stopped', () => {
+  const HOME = 'C:\\Users\\Jeff'
+  const logs = (name: string, data: string | Buffer): void => {
+    mkdirSync(join(run.folder, 'logs'), { recursive: true })
+    writeFileSync(join(run.folder, 'logs', name), data)
+  }
+  const report = async () => {
+    run.save()
+    const r = await stepReportOf((await loadRun(run.folder))!, '4-caption', HOME)
+    if (typeof r === 'string') throw new Error(r)
+    return r
+  }
+
+  it('reads the file of the attempt the state names', async () => {
+    logs('4-caption.log', 'first\n')
+    logs('4-caption-3.log', 'third\n')
+    expect(await report()).toMatchObject({ attempt: 1, log: ['first'], logCut: false, logState: 'ok', error: null, runner: [] })
+    run.state.steps['4-caption'].attempt = 3
+    expect((await report()).log).toEqual(['third'])
+  })
+
+  it('does not show the log of the attempt before for one that failed before it began', async () => {
+    logs('4-caption.log', 'it all went well\n')
+    Object.assign(run.state.steps['4-caption'], { out: null, startedAt: null, error: { code: 'old', message: 'Update the app first.' } })
+    expect(await report()).toMatchObject({ attempt: 2, error: 'Update the app first.', log: [], logState: 'none', runner: [] })
+  })
+
+  it('gives the error, else what the check said', async () => {
+    run.state.steps['4-caption'].verdict = { verdict: 'stop', reasons: ['Too few.', 'Twice the same.'] }
+    expect((await report()).error).toBe('Too few. Twice the same.')
+    run.state.steps['4-caption'].error = { code: 'failed', message: 'No room in C:\\Users\\Jeff\\x' }
+    expect((await report()).error).toBe('No room in %USERPROFILE%\\x')
+  })
+
+  it('keeps the last 60 lines of the last 64 KB and drops a cut first line', async () => {
+    logs('4-caption.log', Array.from({ length: 5000 }, (_, i) => `line ${i} ${'.'.repeat(20)}`).join('\n') + '\n\n\n')
+    const r = await report()
+    expect(r.log).toHaveLength(60)
+    expect(r.log[59]).toMatch(/^line 4999 /)
+    expect(r.logCut).toBe(true)
+    // (few lines, long ones: the first is cut and goes, a whole one right at the edge stays)
+    const whole = 'z '.repeat(50) + 'end'
+    logs('4-caption.log', `${'a '.repeat(REPORT_TAIL)}\n${whole}\n`)
+    expect(await report()).toMatchObject({ log: [whole], logCut: true })
+  })
+
+  it('uses the end of one huge line, marked as cut', async () => {
+    logs('4-caption.log', `${'word '.repeat(40_000)}the end\n`)
+    const r = await report()
+    expect(r.log).toHaveLength(1)
+    expect(r.log[0].startsWith('…')).toBe(true)
+    expect(r.log[0].endsWith('word the end')).toBe(true)
+    expect(r.log[0].length).toBeLessThanOrEqual(501)
+    expect(r.logCut).toBe(true)
+  })
+
+  it('keeps the last state of a progress bar and drops colour codes', async () => {
+    logs('4-caption.log', '\u001b[32mok\u001b[0m\r\n 10%\r 50%\r100%\r\nlast\r')
+    expect((await report()).log).toEqual(['ok', '100%', 'last'])
+    // (also a bar longer than all that is read)
+    logs('4-caption.log', `${' 1%\r'.repeat(30_000)}99%`)
+    expect((await report()).log).toEqual(['99%'])
+  })
+
+  it('takes bytes that are no UTF-8', async () => {
+    logs('4-caption.log', Buffer.from([0x61, 0xff, 0xfe, 0xc3, 0x0a, 0x62]))
+    const r = await report()
+    expect(r.log).toHaveLength(2)
+    expect(r.log[1]).toBe('b')
+  })
+
+  it('says when there is no log, and reads nothing from outside the run folder', async () => {
+    expect(await report()).toMatchObject({ log: [], logState: 'none', logCut: false, runner: [] })
+    const outside = join(dir, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, '4-caption.log'), 'private\n')
+    symlinkSync(outside, join(run.folder, 'logs'), 'junction')
+    expect(await report()).toMatchObject({ log: [], logState: 'unreadable' })
+    rmSync(join(run.folder, 'logs'))
+    mkdirSync(join(run.folder, 'logs', '4-caption.log'), { recursive: true })
+    expect(await report()).toMatchObject({ log: [], logState: 'unreadable' })
+  })
+
+  it('takes the runner\'s lines from the start of the attempt, a stack trace with its entry', async () => {
+    const at = (ms: number): string => new Date(ms).toISOString()
+    run.state.steps['4-caption'].startedAt = 5000
+    writeFileSync(join(run.folder, 'runner.log'), [`${at(4000)} old`, '    at old (a.js:1)', `${at(5000)} Ended by an error: Error: no`, '    at C:\\Users\\Jeff\\b.js:2', `${at(6000)} after`].join('\n') + '\n')
+    expect((await report()).runner).toEqual([`${at(5000)} Ended by an error: Error: no`, '    at %USERPROFILE%\\b.js:2', `${at(6000)} after`])
+    writeFileSync(join(run.folder, 'runner.log'), Array.from({ length: 100 }, (_, i) => `${at(6000)} n${i}`).join('\n'))
+    const r = await report()
+    expect(r.runner).toHaveLength(40)
+    expect(r.runner[39]).toBe(`${at(6000)} n99`)
+  })
+
+  it('is refused for a review step and a step never begun', async () => {
+    const loaded = (await loadRun(run.folder))!
+    expect(await stepReportOf(loaded, '2-review', HOME)).toMatch(/review step/)
+    expect(await stepReportOf(loaded, '9-none', HOME)).toMatch(/no such step/)
+    loaded.state!.steps['4-caption'].attempt = 0
+    expect(await stepReportOf(loaded, '4-caption', HOME)).toMatch(/not begun/)
   })
 })
