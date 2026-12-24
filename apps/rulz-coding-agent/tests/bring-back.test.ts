@@ -104,7 +104,8 @@ async function refuses(p: Project, point: UndonePoint, reason: string, files: st
   expect(tree(p.root)).toEqual(before)
 }
 
-describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () => {
+// On Windows its longest tests do over a minute of work with files, more on a slow computer.
+describe.runIf(await gitInstalled())('Bring it back', { timeout: 300_000 }, () => {
   describe('never loses a file that restore points leave out', () => {
     it('a video over 50 MB that now sits where a file would come back', async () => {
       const p = project({ 'a.txt': 'a' })
