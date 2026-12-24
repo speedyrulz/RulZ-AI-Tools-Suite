@@ -465,6 +465,9 @@ describe('with the stores', () => {
       useGrid.getState().setAxisKey('lora:1')
       useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
       expect([useGrid.getState().axisKey, useGrid.getState().axisYKey]).toEqual(['lora:0', 'lora:1'])
+      // The first one is removed and the other takes its place.
+      useMerge.getState().patchLoras((l: Lora[]) => l.slice(1))
+      expect([useGrid.getState().axisKey, useGrid.getState().axisYKey]).toEqual(['lora:0', 'none'])
     })
 
     it('a second setting on another LoRA does not become the strength of the files', async () => {
