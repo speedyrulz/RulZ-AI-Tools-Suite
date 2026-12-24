@@ -21,8 +21,9 @@ Added in RulZ Image Preparer 0.3.0.
 **Save all** writes the brightened pictures, and so does Auto crop when **Also remove noise and JPEG damage
 first** is ticked.
 
-**Painted areas aren't kept after you close the app**, so save before you close. They belong to the picture you
-painted them on.
+**Painted areas are kept after you close the app** (see
+[The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)). They belong to the picture you painted
+them on.
 
 ## Controls
 
