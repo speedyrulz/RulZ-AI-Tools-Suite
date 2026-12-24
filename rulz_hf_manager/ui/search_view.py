@@ -20,11 +20,12 @@ from .common import KeySelectTable, notify_error, replace_rows
 RERUN_FILES = 20_000  # after a change a search of up to this many files (20 requests) simply runs again
 REST = 5  # and not before this many times as long as the last look took has passed
 
-# The table's filter while results are shown: the numbers of the rows to show ("#0-4,9"), worked out here. So page and
-# app never differ on what is shown, and * and ? work as in the search.
-_FILTER_JS = '''(rows, terms) => {
+# The table's filter while results are shown: it holds the numbers of the rows to show ("0-4,9"), worked out here. So
+# page and app never differ on what is shown, and * and ? work as in the search. The numbers are not in the filter's
+# text: they change with every change of the rows, and the table goes to its first page when that text changes.
+_FILTER_JS = '''(rows) => {
     const shown = new Set();
-    for (const part of terms.slice(1).split(',').filter((p) => p)) {
+    for (const part of 'NUMBERS'.split(',').filter((p) => p)) {
         const [first, last] = part.split('-').map(Number);
         for (let n = first; n <= (last ?? first); n++) shown.add(n);
     }
@@ -33,14 +34,14 @@ _FILTER_JS = '''(rows, terms) => {
 
 
 def ranges(numbers: Iterable[int]) -> str:
-    """Ascending numbers as "#0-4,9". Never empty, which would mean no filter at all."""
+    """Ascending numbers as "0-4,9"."""
     out: list[list[int]] = []
     for n in numbers:
         if out and out[-1][1] == n - 1:
             out[-1][1] = n
         else:
             out.append([n, n])
-    return '#' + ','.join(f'{a}-{b}' if b > a else f'{a}' for a, b in out)
+    return ','.join(f'{a}-{b}' if b > a else f'{a}' for a, b in out)
 
 
 def amount(sizes: list[int | None]) -> str:
@@ -93,20 +94,22 @@ def is_count(text: str | None, count: int) -> bool:
 class SearchView:
     """``state``: the page's own, with the folder that is open and the entries of the table's rows. ``to_row``: a row of
     an entry. ``dates``: shows the date columns the rows need. ``changed``: something the toolbar shows is different.
-    ``open_folder``: leaves the results for a folder."""
+    ``open_folder``: leaves the results for a folder. ``on_top``: whether the page shows the table now."""
 
     def __init__(self, fs: hub.RemoteFS, state: dict, table: KeySelectTable, box: ui.input, banner: ui.element, *,
                  to_row: Callable[[hub.Entry], dict], hidden: Callable[[], bool], dates: Callable[[list[dict]], None],
-                 changed: Callable[[], None], open_folder: Callable[[str], Awaitable[None]]) -> None:
+                 changed: Callable[[], None], open_folder: Callable[[str], Awaitable[None]],
+                 on_top: Callable[[], bool]) -> None:
         self.fs, self.state, self.table, self.box, self.banner = fs, state, table, box, banner
         self.to_row, self.hidden, self.dates = to_row, hidden, dates
-        self.changed, self.open_folder = changed, open_folder
+        self.changed, self.open_folder, self.on_top = changed, open_folder, on_top
         self.found: Search | None = None  # its matches are the table's rows
         self.running: Search | None = None  # one the user started
         self._again: Search | None = None  # one that brings the results up to date
         self._ticket = 0  # moves when the user asks for something else: what is on its way then is dropped
         self._visible: set[int] | None = None  # the rows the filter box lets through; None: all
-        self._stale = False  # the repo changed while a search ran
+        self._changes = 0  # of the repo, by jobs of this app
+        self._shown_at = 0  # how many of them the results on the screen can know of
         self._due = False  # a look after a change is waiting
         self._one = asyncio.Lock()
         self._rest_until = 0.0
@@ -117,6 +120,7 @@ class SearchView:
                js_handler='(e) => { if (!e.repeat && !e.isComposing) emit(e.target.value) }')
         box.on('keydown.esc', self.close)
         self.client.on_disconnect(self._left)
+        self.client.on_connect(lambda: self._pause(False))
 
     # ---------------------------------------------------------------- searching
 
@@ -136,11 +140,14 @@ class SearchView:
 
     async def search_again(self) -> None:
         old = self.found
-        await self._run(Search(self.fs, old.query, old.folder, self.hidden()), keep=True)
+        if not old or self.running:  # its results come in a moment, and are newer than these
+            return
+        with self.table:  # not in the slot of the banner's own button, which goes when the banner is drawn again
+            await self._run(Search(self.fs, old.query, old.folder, self.hidden()), keep=True)
 
     async def _run(self, new: Search, keep: bool = False) -> None:
         self._drop()
-        ticket, self.running, self._stale = self._ticket, new, False
+        ticket, self.running, changes = self._ticket, new, self._changes
         self._draw()
         await self._ended(new)
         if ticket != self._ticket or self.table.is_deleted:
@@ -149,10 +156,9 @@ class SearchView:
             self.running = None
             self._draw()
             notify_error(new.error, prefix='Could not search: ')
-            if self.found and self._stale:  # those that are still there
-                await self.after_change()
+        elif not await self._show(new, keep, changes):
             return
-        if await self._show(new, keep) and self._stale:
+        if self._behind:  # (after a failure: the old results, whose own look this search has stopped)
             await self.after_change()
 
     @staticmethod
@@ -162,7 +168,8 @@ class SearchView:
         while not search.ended and not thread.done():
             await asyncio.wait({thread}, timeout=0.1)
 
-    async def _show(self, new: Search, keep: bool) -> bool:
+    async def _show(self, new: Search, keep: bool, changes: int) -> bool:
+        """``changes``: how many there had been when ``new`` was started."""
         ticket = self._ticket
 
         def make() -> list[dict]:
@@ -172,13 +179,14 @@ class SearchView:
             return False
         table, state = self.table, self.state
         before = {e.path: self._content(e) for e in self.found.found} if keep and self.found else {}
-        self.found, self.running, self._again = new, None, None
+        if not keep and (dropped := len(table.selected)):  # Enter comes easily, as if it belonged to the filter
+            ui.notify(f'These are new results: your {dropped:,} tick(s) were dropped', type='info')
+        self.found, self.running, self._again, self._shown_at = new, None, None, changes
         state['listing'] = state.get('listing', 0) + 1  # a folder listing or dates still on their way are dropped
         state['entries'], state['entries_folder'] = {e.path: e for e in new.found}, None
         if (self.box.value or '').split() == new.query.split() and not keep:
             self.box.value = ''  # it was the query, and filters the results from now on
         table.row_filter = self._filter
-        table.props[':filter-method'] = _FILTER_JS
         table.props[':selected-rows-label'] = '() => ""'  # Quasar's counts the hidden ticks too; see ``toolbar``
         table.props['no-data-label'] = 'Nothing found.'
         table.set_loading(False)
@@ -191,7 +199,6 @@ class SearchView:
             table.pagination = {**table.pagination, 'page': 1}
         table.update()
         self._draw()
-        self.changed()
         return True
 
     @staticmethod
@@ -203,10 +210,16 @@ class SearchView:
             self.running.stop()
 
     async def _left(self) -> None:
-        """The page lost its browser: gone for good, or back in a moment."""
+        """The page lost its browser: gone for good, or back in a moment. Nobody knows until NiceGUI gives the page up
+        (10 s, see main.py; ``leave`` then stops the search), so until then it only makes no more requests."""
         await asyncio.sleep(3)
         if not self.client.has_socket_connection:
-            self.stop()
+            self._pause(True)
+
+    def _pause(self, on: bool) -> None:
+        for search in (self.running, self._again):
+            if search:
+                search.pause(on)
 
     # ---------------------------------------------------------------- leaving
 
@@ -241,18 +254,26 @@ class SearchView:
 
     async def close(self) -> None:
         if self.found:
-            await self.open_folder(self.state['folder'])  # (which calls leave)
+            with self.table:  # not in the slot of the banner's own button: ``leave`` deletes it
+                await self.open_folder(self.state['folder'])  # (which calls leave)
         elif self.running:
             self.leave()
 
     # ---------------------------------------------------------------- the repo changed
 
+    def repo_changed(self) -> None:
+        """A job changed the repo. The page asks for a refresh right after that."""
+        self._changes += 1
+
+    @property
+    def _behind(self) -> bool:
+        return self.found is not None and self._shown_at != self._changes
+
     async def takes_refresh(self) -> bool:
         """The page is to show what is there now. False when that is the folder's business."""
-        self._stale = True
         if not self.found:
             return False
-        if not self.running:  # else its results come in a moment
+        if self._behind and not self.running:  # else its results come in a moment
             await self.after_change()
         return True
 
@@ -263,10 +284,12 @@ class SearchView:
             return
         self._due = True
         async with self._one:
+            if self._behind and not self.running and not self.table.is_deleted:
+                self.table.set_loading(True)  # during the wait too: files that are gone are still in the list
             await asyncio.sleep(max(0.0, self._rest_until - time.monotonic()))
             self._due = False
-            old, ticket, start = self.found, self._ticket, time.monotonic()
-            if not old or self.running or self.table.is_deleted:
+            old, ticket, start, changes = self.found, self._ticket, time.monotonic(), self._changes
+            if not self._behind or self.running or self.table.is_deleted:
                 return
             self.table.set_loading(True)
             try:
@@ -279,7 +302,7 @@ class SearchView:
                 return
             self._again = None
             if new:
-                await self._show(new, keep=True)
+                await self._show(new, True, changes)
             else:
                 old.outdated = True
                 self.table.set_loading(False)
@@ -295,15 +318,15 @@ class SearchView:
     # ---------------------------------------------------------------- the filter box and the ticks
 
     def _filter(self, text: str | None) -> str:
-        """The box's text as what the table filters by (see _FILTER_JS)."""
-        self._visible = None
-        if (text or '').strip() and self.found:
+        """The box's text as the table gets it, with a filter for the rows it lets through (see _FILTER_JS)."""
+        text, self._visible, shown = (text or '').strip(), None, []
+        if text:
             match = matcher(text)  # on the whole path, which is what the row shows
             shown = [n for n, e in enumerate(self.found.found) if match(e.path)]
             self._visible = set(shown)
-        if self.found:
-            self.changed()
-        return '' if self._visible is None else ranges(shown)
+        self.table.props[':filter-method'] = _FILTER_JS.replace('NUMBERS', ranges(shown))
+        self.changed()
+        return text
 
     def _shown(self) -> list[dict]:
         return [r for r in self.table.rows if self._visible is None or r['n'] in self._visible]
@@ -380,6 +403,7 @@ class SearchView:
                 close = ui.button(icon='close', on_click=self.close).props('flat round dense')
                 close.props['aria-label'] = 'Close the search'
                 close.tooltip('Back to the folder (Esc)')
+        self.changed()  # Tick all is a new button
 
     def _so_far(self) -> str:
         return f'{self.running.scanned:,} files, {self.running.matched:,} match(es)' if self.running else ''
@@ -389,6 +413,6 @@ class SearchView:
             self._progress.set_text(self._so_far())
 
     async def _key(self, e: events.KeyEventArguments) -> None:
-        if e.action.keydown and e.key.escape and not any(
+        if e.action.keydown and e.key.escape and self.on_top() and not any(
                 isinstance(x, (ui.dialog, ui.menu)) and x.value for x in list(self.client.elements.values())):
             await self.close()  # an open dialog or menu closes first, and only that

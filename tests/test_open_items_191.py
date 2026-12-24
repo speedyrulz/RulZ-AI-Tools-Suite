@@ -16,7 +16,7 @@ from nicegui import app, ui
 from rulz_hf_manager import config, vast
 from rulz_hf_manager.ui import pickers, theme
 
-from test_audit_1213_ui import Page, events_expect_args
+from test_audit_1213_ui import Page, events_expect_args, own_slot
 from test_vast_183 import A, B, PageHarness
 
 
@@ -208,7 +208,7 @@ async def open_picker(page, monkeypatch, scan=None, mode='any'):
 async def type_filter(page, search, text: str) -> None:
     """Type into the Filter box and run its change handlers (a test client has no server loop to run them)."""
     from nicegui.events import ValueChangeEventArguments
-    with page.client:
+    with own_slot(search):
         search.value = text
         for handler, _ in list(search._change_handlers):
             r = handler(ValueChangeEventArguments(sender=search, client=search.client, value=text,
@@ -275,7 +275,7 @@ def test_o2_a_big_folder_is_cut_in_the_order_the_table_sorts(monkeypatch, tmp_pa
         assert 'file-00110.bin' not in [r['name'] for r in table.rows]
         table._props['pagination'] = {'rowsPerPage': 0, 'sortBy': 'size', 'descending': True}
         from nicegui.events import ValueChangeEventArguments
-        with page.client:
+        with own_slot(table):
             for handler in list(table._pagination_change_handlers):
                 r = handler(ValueChangeEventArguments(sender=table, client=table.client, value=table.pagination,
                                                       previous_value=None))
@@ -338,7 +338,7 @@ def hide(page, dialog) -> None:
     """The browser says the dialog is hidden: every 'hide' listener runs."""
     from nicegui import events
     for listener in [l for l in dialog._event_listeners.values() if l.type == 'hide']:
-        with page.client:
+        with own_slot(dialog):
             fn = listener.handler
             fn(events.GenericEventArguments(sender=dialog, client=dialog.client, args=None)) \
                 if events_expect_args(fn) else fn()
@@ -359,7 +359,7 @@ def test_o3_the_look_dialog_is_deleted_after_it_hides(monkeypatch, continued, li
             cards = [c for c in dialog.descendants() if isinstance(c, ui.column) and 'rz-look' in c.classes]
             light_card = cards[1]
             handler = next(l for l in light_card._event_listeners.values() if l.type == 'click').handler
-            with page.client:
+            with own_slot(light_card):
                 handler(None)
             await page.press(page.button('Continue'))
         hide(page, dialog)

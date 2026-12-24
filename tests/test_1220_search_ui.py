@@ -4,9 +4,13 @@ closed tabs, changes of the repo. The real page and the real RepoFS / BucketFS o
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -48,7 +52,8 @@ class Tab(Page):
         monkeypatch.setattr(hub, 'current_token', lambda: 'hf_x')
         monkeypatch.setattr(hub, 'account', lambda token: 'bob')
         monkeypatch.setattr(browser, 'disk_room', lambda folder: platform_utils.Room(50 * GB, 100 * GB, '7'))
-        monkeypatch.setattr(ui, 'notify', lambda text, **kw: self.said.append(str(text)))
+        # As the real one: it fails in the slot of an element that is gone.
+        monkeypatch.setattr(ui, 'notify', lambda text, **kw: self.said.append(str(text)) if ui.context.client else None)
         monkeypatch.setattr(jobs.background_tasks, 'create',
                             lambda coro, name=None: self.tasks.append(asyncio.ensure_future(coro)))
         for name, value in {'jobs': [], 'store': None, '_sem': None}.items():
@@ -82,17 +87,28 @@ class Tab(Page):
 
     def shown(self) -> list[str]:
         """The rows the browser shows, as its filter method picks them from the filter it was sent."""
-        text = self.table._props.get('filter') or ''
-        if ':filter-method' not in self.table._props:
-            assert not text.startswith('#')
-            return self.paths()
-        if not text:
+        if ':filter-method' not in self.table._props or not self.table._props.get('filter'):
             return self.paths()
         numbers = set()
-        for part in filter(None, text[1:].split(',')):
+        for part in filter(None, re.search("'([0-9,-]*)'", self.table._props[':filter-method'])[1].split(',')):
             first, _, last = part.partition('-')
             numbers |= set(range(int(first), int(last or first) + 1))
         return sorted(r['path'] for r in self.table.rows if r['n'] in numbers)
+
+    def view(self) -> search_view.SearchView:
+        return next(h.__self__ for h in self.client.disconnect_handlers if getattr(h, '__name__', '') == '_left')
+
+    def loading(self) -> bool:
+        return bool(self.table._props.get('loading'))
+
+    async def refresh(self) -> None:
+        await self.press(self.find(ui.button, lambda e: e.props.get('icon') == 'refresh')[0])
+
+    async def delete(self, button: str = 'Delete') -> None:
+        task = asyncio.ensure_future(self.press(self.starts(button)))
+        await self.answer(await self.question(), 'Delete')
+        await task
+        await self.done()
 
     def tick(self, *paths: str) -> None:
         self.table.selected = [r for r in self.table.rows if r['path'] in paths]
@@ -309,7 +325,7 @@ def test_tick_all_ticks_what_the_filter_shows_and_actions_touch_only_that(tab):
         page.box.value = ''
         assert page.shown() == KREA and page.starts('Delete 2 (7 B)'), 'the hidden ones kept their ticks'
         page.box.value = 'nothing like it'
-        assert page.shown() == [] and page.table._props['filter'] == '#', 'not empty: that would show everything'
+        assert page.shown() == [] and page.table._props['filter'], 'not empty: that would show everything'
         assert not page.starts('Tick all').enabled and page.starts('Delete').text == 'Delete'
         for text in ('Add to the vast.ai transfer list', 'Send to my vast.ai instance...', 'To my download folder',
                      'Through the browser (single file / zip)'):
@@ -525,24 +541,46 @@ def test_only_the_last_of_two_searches_counts(tab):
     run(main)
 
 
-@pytest.mark.parametrize('back', [True, False])
-def test_a_tab_that_loses_its_browser_stops_searching(tab, monkeypatch, back):
-    real = asyncio.sleep
-    monkeypatch.setattr(search_view.asyncio, 'sleep', lambda s, *a: real(min(s, 0.01), *a))
-
-    async def main():
-        page = tab([f'd/f{i:03d}' for i in range(30)], page=10)
-        page.api.hold = 1
-        await page.start()
-        task = page.searching('f')
-        await page.held()
-        page.online = back
+async def lose(page: Tab, monkeypatch) -> None:
+    """The browser is gone, and 3 s have passed."""
+    real, page.online = asyncio.sleep, False
+    with monkeypatch.context() as m:
+        m.setattr(search_view.asyncio, 'sleep', lambda s, *a: real(0, *a))
         for handler in page.client.disconnect_handlers:
             if getattr(handler, '__name__', '') == '_left':
                 await handler()
+
+
+@pytest.mark.parametrize('again', [False, True])
+@pytest.mark.parametrize('back', [True, False])
+def test_a_lost_tab_makes_no_more_requests_and_one_that_comes_back_goes_on(tab, monkeypatch, back, again):
+    """``again``: not the user's search, but the one that brings the results up to date after a change."""
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)], page=10)
+        await page.start()
+        if again:
+            await page.search('f')
+            page.api.files['d/f999'] = b'new'
+            changed_file(page)
+        page.api.hold = 1
+        page.api.calls.clear()
+        task = asyncio.ensure_future(page.settle()) if again else page.searching('f')
+        await page.held()
+        await lose(page, monkeypatch)
         page.api.gate.set()
+        await asyncio.sleep(0.2)
+        assert page.api.calls == ['page', 'page'] and not task.done(), 'only the page that was on its way'
+        if back:
+            page.online = True
+            with page.client:
+                for handler in page.client.connect_handlers:
+                    handler()
+        else:
+            page.client.delete()  # what NiceGUI does after 10 s
         await asyncio.wait_for(task, 5)
-        assert len(page.api.calls) == (5 if back else 3), page.api.calls  # one for the folder; 4 or 2 pages
+        assert len(page.api.calls) == (4 if back else 2), page.api.calls
+        if back:
+            assert len(page.paths()) == (31 if again else 30) and 'Stopped' not in page.banner()
     run(main)
 
 
@@ -675,7 +713,320 @@ def test_results_that_cannot_be_checked_stay_and_say_so(tab):
     run(main)
 
 
+def test_a_search_that_fails_does_not_hide_a_change(tab, monkeypatch):
+    """It stops the look at the old results that was on its way."""
+    said = []
+
+    async def main():
+        page = tab()
+        await page.start()
+        await page.search('krea')
+
+        def back(e, prefix=''):
+            said.append(prefix + str(e))
+            page.api.broken_page = None  # the line is there again
+        monkeypatch.setattr(search_view, 'notify_error', back)
+        page.api.hold = 0
+        del page.api.files['a/krea.safetensors']
+        changed_file(page)
+        look = asyncio.ensure_future(page.settle())
+        await page.held()
+        page.api.broken_page = 0
+        failing = page.searching('zzz')
+        await asyncio.sleep(0.05)
+        page.api.gate.set()
+        await failing
+        await look
+        assert said == ['Could not search: the line is down']
+        assert page.paths() == [KREA[0], KREA[2]] and not page.loading()
+    run(main)
+
+
+def test_a_search_that_fails_leaves_the_old_results_marked_as_old(tab):
+    async def main():
+        page = tab()
+        await page.start()
+        await page.search('krea')
+        page.api.broken_page = 0  # and it stays down
+        changed_file(page)
+        with page.client:
+            page.view().repo_changed()  # (the page's timer for the refresh has not come yet)
+        await page.search('zzz')
+        assert 'Files were changed since this search' in page.banner() and 'searched' not in page.banner()
+        await page.press(page.button('Search again'))
+        assert page.said[-1] == 'Could not search: Network problem: the line is down'
+        page.api.broken_page = None
+        await page.press(page.button('Search again'))
+        assert '6 file(s) searched' in page.banner()
+    run(main)
+
+
+def test_refresh_during_a_first_search_is_no_change(tab, monkeypatch):
+    monkeypatch.setattr(search_view, 'RERUN_FILES', 5)
+
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)], page=10)
+        page.api.hold = 1
+        await page.start()
+        task = page.searching('f')
+        await page.held()
+        await page.refresh()
+        page.api.hold = None
+        page.api.gate.set()
+        await task
+        assert '30 file(s) searched' in page.banner() and 'changed' not in page.banner()
+        assert page.api.calls.count('page') == 4 and 'info' not in page.api.calls, 'one search'
+    run(main)
+
+
+def test_refresh_during_a_second_search_leaves_it_alone(tab):
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)], page=10)
+        await page.start()
+        await page.search('f')
+        page.api.hold = 1
+        task = page.searching('f00')
+        await page.held()
+        await page.refresh()
+        page.api.gate.set()
+        await asyncio.wait_for(task, 5)
+        assert '"f00"' in page.banner() and len(page.paths()) == 10
+    run(main)
+
+
+def test_a_search_that_was_stopped_is_not_run_again_after_a_change(tab):
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)], page=10)
+        page.api.hold = 1
+        await page.start()
+        task = page.searching('f')
+        await page.held()
+        await page.press(page.button('Stop'))
+        await task
+        page.api.gate.set()
+        page.api.hold = None
+        await asyncio.sleep(0.05)
+        page.api.calls.clear()
+        changed_file(page)
+        await page.done()
+        assert 'page' not in page.api.calls and len(page.paths()) == 9
+        assert 'Stopped after 9 files' in page.banner() and 'New ones are not in the list' in page.banner()
+    run(main)
+
+
+def test_the_list_shows_that_it_is_old_while_the_next_look_waits(tab, monkeypatch):
+    """The pause between two looks can be long, and the rows can still be ticked and pressed."""
+    async def main():
+        page = tab()
+        await page.start()
+        await page.search('krea')
+        page.view()._rest_until = time.monotonic() + 0.5
+        page.api.calls.clear()
+        changed_file(page)
+        look = asyncio.ensure_future(page.settle())
+        await asyncio.sleep(0.15)
+        assert page.loading() and page.api.calls == ['folder'] * page.api.calls.count('folder'), 'it waits'
+        await look
+        assert not page.loading() and page.api.calls.count('page') == 1
+        monkeypatch.setattr(search_view, 'REST', 5)
+        page.api.wait = 0.1
+        changed_file(page)
+        await page.settle()
+        assert page.view()._rest_until - time.monotonic() > 0.2, 'as long as the last look took, five times'
+        changed_file(page)
+        look = asyncio.ensure_future(page.settle())
+        await asyncio.sleep(0.15)
+        assert page.loading()
+        page.api.wait, page.api.hold = 0, 0
+        page.api.held.clear()
+        other = page.searching('notes')  # its own spinner says that something is on its way
+        await page.held()
+        assert not page.loading()
+        page.api.gate.set()
+        await other
+        await look
+        assert page.paths() == ['b/notes.txt'] and not page.loading()
+    run(main)
+
+
+def test_tick_all_keeps_its_count_when_the_banner_is_drawn_again(tab):
+    async def main():
+        page = tab()
+        await page.start()
+        await page.search('krea')
+        page.box.value = 'nothing like it'
+        page.api.broken_page = 0
+        changed_file(page)
+        await page.done()
+        assert 'changed since' in page.banner() and page.starts('Tick all').text == 'Tick all'
+        assert not page.starts('Tick all').enabled
+        await page.search('zzz')
+        assert not page.starts('Tick all').enabled
+        page.box.value = ''
+        assert page.starts('Tick all 3').enabled
+        await page.search('zzz')
+        assert page.starts('Tick all 3').enabled
+    run(main)
+
+
+def test_a_change_does_not_send_a_filtered_list_to_its_first_page(tab):
+    """The table in the browser goes there whenever the filter's text changes."""
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)])
+        await page.start()
+        await page.search('d')
+        page.box.value = 'f'
+        before = page.table._props['filter']
+        page.tick('d/f003')
+        page.view().changed()
+        await page.delete()
+        assert page.table._props['filter'] == before and len(page.shown()) == 29 and 'd/f003' not in page.shown()
+        page.box.value = 'f00'
+        assert page.table._props['filter'] != before and len(page.shown()) == 9
+    run(main)
+
+
+# ---------------------------------------------------------------- a delete that fails, and other tabs
+
+def test_a_commit_in_the_middle_of_a_delete_is_told_and_delete_works_again(tab):
+    async def main():
+        page = tab()
+        await page.start()
+        await page.search('krea')
+        await page.press(page.starts('Tick all 3'))
+        page.api.before_commit = lambda: page.api.files.update({'c/krea.new': b'new'})
+        await page.delete()
+        assert page.said[-1] == ('Delete 3 item(s) from u/r failed: The repo got a new commit meanwhile, so nothing '
+                                 'was deleted. Press Delete again.')
+        assert set(page.api.files) == {*FILES, 'c/krea.new'} and page.paths() == sorted([*KREA, 'c/krea.new'])
+        page.api.before_commit = lambda: None
+        await asyncio.sleep(0.65)  # the guard against a double click
+        await page.delete('Delete 3')
+        assert page.paths() == ['c/krea.new'] and 'Deleted 3 file(s)' in page.said
+    run(main)
+
+
+def test_a_bucket_delete_that_breaks_off_updates_the_results(tab, monkeypatch):
+    async def main():
+        page = tab(kind='bucket')
+        await page.start()
+        await page.search('krea')
+        await page.press(page.starts('Tick all 3'))
+
+        def half(bucket_id, *, delete=None, **kw):
+            del page.api.files[KREA[0]]
+            raise ConnectionError('the line is down')
+        monkeypatch.setattr(page.api, 'batch_bucket_files', half)
+        await page.delete()
+        assert 'failed: ' in page.said[-1] and page.paths() == KREA[1:] and page.starts('Delete 2')
+    run(main)
+
+
+@both_kinds
+def test_one_file_deleted_from_its_row_must_be_as_it_was_found(tab, kind):
+    async def main():
+        page = tab(kind=kind)
+        await page.start()
+        await page.search('krea')
+        page.api.files['a/krea.safetensors'] = b'other'
+        for path in ('a/krea.safetensors', 'b/krea.safetensors'):
+            task = asyncio.ensure_future(page.row('delete', path))
+            await page.answer(await page.question(), 'Delete')
+            await task
+            await asyncio.sleep(0.65)  # the guard against a double click
+        await page.done()
+        assert page.api.files['a/krea.safetensors'] == b'other' and 'b/krea.safetensors' not in page.api.files
+        assert any('changed on the Hub since the search' in t for t in page.said)
+    run(main)
+
+
+@pytest.mark.parametrize('how', ['folder', 'row', 'results', 'fails', 'closed tab'])
+def test_a_delete_tells_every_tab_that_shows_the_repo_once(tab, monkeypatch, how):
+    async def main():
+        told = []
+        page = tab()
+        await page.start()
+        for name, repo in (('same', 'u/r'), ('other', 'u/x')):
+            with Client(ui.page(f'/t-1220-{name}')):
+                common.shows_repo('model', repo, lambda name=name: told.append(name))
+        if how in ('results', 'fails'):
+            await page.search('krea')
+        if how == 'fails':
+            page.api.before_commit = lambda: page.api.files.update({'c/new': b'new'})
+        page.api.calls.clear()
+        if how == 'row':
+            task = asyncio.ensure_future(page.row('delete', 'README.md'))
+        else:
+            page.tick(page.table.rows[0]['path'])
+            page.view().changed()
+            task = asyncio.ensure_future(page.press(page.starts('Delete')))
+        await page.answer(await page.question(), 'Delete')
+        await task
+        if how == 'closed tab':
+            page.client.delete()
+        await page.done()
+        assert told == ['same']
+        looks = page.api.calls.count('page' if page.view().found else 'folder') if how != 'closed tab' else 1
+        assert looks == 1, page.api.calls
+    run(main)
+
+
 # ---------------------------------------------------------------- keys, speed
+
+def test_a_new_search_says_that_it_dropped_the_ticks(tab):
+    async def main():
+        page = tab()
+        await page.start()
+        page.tick('a')
+        await page.search('krea')
+        assert page.said == ['These are new results: your 1 tick(s) were dropped']
+        await page.press(page.starts('Tick all 3'))
+        await page.search('notes')
+        assert page.said[1:] == ['These are new results: your 3 tick(s) were dropped']
+        assert not page.table.selected and page.paths() == ['b/notes.txt']
+        await page.search('krea')
+        await page.press(page.starts('Tick all 3'))
+        await page.refresh()
+        assert len(page.said) == 2 and len(page.table.selected) == 3, 'the same search keeps them'
+    run(main)
+
+
+node = pytest.mark.skipif(not shutil.which('node'), reason='needs node to run the JavaScript')
+
+
+def in_node(code: str):
+    return json.loads(subprocess.run([shutil.which('node'), '-e', f'console.log(JSON.stringify({code}))'],
+                                     capture_output=True, text=True, check=True, timeout=30).stdout)
+
+
+@node
+def test_the_browser_shows_the_rows_the_app_counts(tab):
+    async def main():
+        page = tab([f'd/f{i:03d}' for i in range(30)])
+        await page.start()
+        await page.search('f')
+        for text in ('f00', '*5', 'zzz', 'f029'):
+            page.box.value = text
+            got = in_node(f"({page.table._props[':filter-method']})({json.dumps(page.table.rows)}, 'x', [], null)")
+            assert sorted(r['path'] for r in got) == page.shown() and len(got) == len(page.view()._shown()), text
+    run(main)
+
+
+@node
+def test_enter_sends_the_text_of_the_box_itself(tab):
+    """The box tells its text a quarter of a second later (debounce): Enter must not search for the one before."""
+    async def main():
+        page = tab()
+        await page.start()
+        keys = next(x for x in page.box._event_listeners.values() if x.type == 'keydown.enter').js_handler
+        got = in_node(f"""(() => {{ const sent = [], emit = (x) => sent.push(x), handler = {keys};
+            for (const e of [{{}}, {{repeat: true}}, {{isComposing: true}}])
+                handler({{...e, target: {{value: 'krea'}}}});
+            return sent; }})()""")
+        assert got == ['krea']
+    run(main)
+
+
 
 def test_escape_closes_the_results_but_an_open_dialog_first(tab):
     def key(page):
@@ -693,6 +1044,12 @@ def test_escape_closes_the_results_but_an_open_dialog_first(tab):
         await key(page)(press)
         assert page.banner(), 'the dialog closes, not the results behind it'
         dialog.value = False
+        tabs = page.find(ui.tab_panels)[0]
+        tabs._change_handlers = []  # (it would load the history)
+        tabs.value = 'history'
+        await key(page)(press)
+        assert page.banner(), 'on the History tab nobody sees what Esc would close'
+        tabs.value = 'files'
         with page.client:
             await key(page)(press)
         assert page.banner() == '' and page.paths() == ['README.md', 'a', 'b', 'loras']
@@ -714,9 +1071,9 @@ def test_ticks_and_filters_of_5000_results_do_not_send_the_rows(tab):
         assert 'rows' not in sent and sent['selected'][0] == {'path': page.table.rows[0]['path']}
         assert len(sent['selected']) == 5000
         page.box.value = '*7'
-        assert len(page.table._props['filter']) < 4000 and len(page.shown()) == 500
+        assert len(page.table._props[':filter-method']) < 4400 and len(page.shown()) == 500
     run(main)
 
 
 def test_ranges():
-    assert search_view.ranges([]) == '#' and search_view.ranges([0, 1, 2, 5, 7, 8]) == '#0-2,5,7-8'
+    assert search_view.ranges([]) == '' and search_view.ranges([0, 1, 2, 5, 7, 8]) == '0-2,5,7-8'

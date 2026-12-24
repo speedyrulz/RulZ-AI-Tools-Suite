@@ -271,7 +271,7 @@ def test_a_double_click_starts_one_save_with_what_the_dialog_showed(world):
         assert world.shown('Your normal Hugging Face token goes to the instance')
         await world.set(world.one(ui.input, 'Folder there'), 'runs/1')
         assert world.save.enabled
-        await double_click(world.page.client, world.save)
+        await double_click(world.save)
         await asyncio.wait_for(task, 5)
         (conn, args), = world.sent('start')
         job = args['job']
@@ -454,7 +454,7 @@ def test_a_new_bucket_is_private_and_chosen(world, monkeypatch):
     async def main():
         task = await world.dialog(None)
         assert not world.save.enabled and world.shown('Choose where to save.')
-        await double_click(world.page.client, world.page.button('New private bucket...'))
+        await double_click(world.page.button('New private bucket...'))
         await world.wait(lambda: world.save.enabled)
         assert world.created == [('bucket', 'me/new', True)]
         assert world.one(ui.select, 'Your models').value == 'bucket:me/new'
@@ -555,7 +555,7 @@ def test_check_again_after_a_change_in_settings(world, monkeypatch):
         world.role = 'write'
         broken.clear()
         forced.clear()
-        await double_click(world.page.client, world.page.button('Check again'))
+        await double_click(world.page.button('Check again'))
         await world.wait(lambda: world.save.enabled)
         assert forced.count(True) == 1 and len(world.sent('scan')) == 2  # one more look, and one that asks the Hub anew
         assert world.shown('2 file(s)') and world.shown('Your normal Hugging Face token goes')
@@ -754,7 +754,7 @@ def test_retry_of_a_save_asks_again_and_starts_once(world):
         assert 'me/bucket is public' in world.page.asked[0][1] and 'normal Hugging Face token' in world.page.asked[0][1]
         await asyncio.sleep(0.7)  # the guard against the second click of a double click
         world.page.answer = True
-        await double_click(world.page.client, world.page.button('Retry'))
+        await double_click(world.page.button('Retry'))
         (conn, args), = world.sent('retry')
         assert conn == A and args['public_ok'] is True and args['token_kind'] == 'normal' and args['token'] == NORMAL
         assert world.page.follows == ['u1'] and len(world.page.asked) == 2
@@ -898,7 +898,7 @@ def test_the_page_has_the_way_in_and_one_picker_opens(world, look):
     async def main():
         vast.save_attached(A)
         await world.page.open(f'/t-1170-page-{look}')
-        clicks = [asyncio.ensure_future(double_click(world.page.client, world.page.button(text)))
+        clicks = [asyncio.ensure_future(double_click(world.page.button(text)))
                   for text in ('Pick files to save...', 'Save files')]
         await asyncio.sleep(0.05)
         await world.page.settle()

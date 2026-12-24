@@ -9,6 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx2
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, hf_api
 from huggingface_hub import _buckets as hf_buckets
 from huggingface_hub import errors as hf_errors
@@ -98,7 +99,8 @@ class MemHub:
     def create_commit(self, repo_id, operations, *, commit_message, parent_commit=None, **kw):
         self.before_commit()
         if parent_commit not in (None, self.head()):
-            raise RuntimeError('412: a commit has happened since')
+            answer = httpx2.Response(412, request=httpx2.Request('POST', f'{self.endpoint}/commit'))
+            raise hf_errors.HfHubHTTPError('a commit has happened since', response=answer)
         self.commits.append(list(operations))
         if kw.get('create_pr'):
             return

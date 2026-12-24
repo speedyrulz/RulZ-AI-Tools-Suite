@@ -694,7 +694,7 @@ class PageHarness:
             for cell in listener.handler.__closure__ or ():
                 fn = cell.cell_contents
                 if callable(fn) and not isinstance(fn, self.ui.element):
-                    with self.client:
+                    with button.parent_slot:  # as NiceGUI does
                         r = fn()
                         if inspect.isawaitable(r):
                             await r

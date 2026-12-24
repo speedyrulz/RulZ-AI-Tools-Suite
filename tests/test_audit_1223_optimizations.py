@@ -22,7 +22,7 @@ from nicegui import Client, ui
 from rulz_hf_manager import config, hub, platform_utils, vast
 from rulz_hf_manager.jobs import Job
 from rulz_hf_manager.ui import browser, common, pickers, vast_page
-from test_audit_1213_ui import Browse, Page, event, fresh_settings, fresh_warnings  # noqa: F401 (fixtures)
+from test_audit_1213_ui import Browse, Page, event, fresh_settings, fresh_warnings, own_slot  # noqa: F401 (fixtures)
 from test_ui_new_look import _frame_of
 from test_audit_1222_ui import dest_box, open_send, send_page
 from test_vast_183 import A, PageHarness
@@ -344,7 +344,7 @@ def test_an_image_preview_does_not_ask_for_the_commit(monkeypatch, name, lookups
     async def main():
         await page.open_browser()
         asked.clear()
-        with page.client:
+        with own_slot(page.table):
             await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': name}}))
         assert page.dialogs() and len(asked) == lookups
     asyncio.run(main())
@@ -483,7 +483,7 @@ def test_the_note_about_another_tabs_instance_still_comes_while_followed(monkeyp
 
 async def deliver(page, element, event_type: str) -> None:
     handler = next(l for l in element._event_listeners.values() if l.type == event_type).handler
-    with page.client:
+    with own_slot(element):
         r = handler(event(element, None)) if inspect.signature(handler).parameters else handler()
         if inspect.isawaitable(r):
             await r
