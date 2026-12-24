@@ -16,6 +16,26 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
   what to reject). You can edit it before starting.
 - **Confidence for every match**, a slider to hide the less certain ones, and **Download shown as zip**.
 - **Past searches** are kept, so you can reopen any earlier run.
+- **Several things at once:** look for up to 8 descriptions in one search
+  ([how](Image-Crawler-Searches-and-Settings#several-descriptions)).
+- **Saved checklists:** keep a checklist you have tuned and use it again
+  ([how](Image-Crawler-Searches-and-Settings#saved-checklists)).
+- **Near-duplicates:** skips resized or re-saved copies of the same picture
+  ([how](Image-Crawler-Searches-and-Settings#near-duplicates)).
+- **Link patterns:** choose which links a website search follows
+  ([how](Image-Crawler-Searches-and-Settings#link-patterns)).
+- **Sign-ins:** search a site that shows its pictures only to members
+  ([how, and the limits](Image-Crawler-Searches-and-Settings#sites-that-need-a-sign-in)).
+- **Search queue:** line up several searches to run one after another
+  ([how](Image-Crawler-Results-and-Past-Searches#search-queue)).
+- **Run again, new images only:** skips the pictures an earlier search already saw
+  ([how](Image-Crawler-Results-and-Past-Searches#run-again-new-images-only)).
+- **Review and teach:** mark what the model got right or wrong and let it suggest a tighter checklist
+  ([how](Image-Crawler-Results-and-Past-Searches#review-and-teach)).
+- **Export as training dataset:** the pictures with a caption for each
+  ([how](Image-Crawler-Results-and-Past-Searches#export-as-training-dataset)).
+- **Send to Image Preparer:** opens a search's pictures in RulZ Image Preparer
+  ([how](Settings-and-Launcher-Updates#send-to)).
 - **Uses every NVIDIA card** that has room for the model, so two cards check pictures about twice as fast.
 
 ## Start here
@@ -46,10 +66,17 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.17.9 | **Fixes from an audit.** One odd page can no longer end a whole website search. Windows a site opens by itself (ad popups) are blocked or closed at once instead of piling up in memory. If the browser's helper program stops, the next search starts it again, so the app needs no restart. An output folder that cannot be used (an unplugged drive, for example) gives a message instead of a search that never starts. Your **Right** and **Wrong** marks are no longer lost when another program holds their file for a moment. A damaged answer store is replaced while the app runs. Messages are clearer when the queue file cannot be read, a folder cannot be opened or the drive is full during the model download, and an emoji in a long description no longer gives "HTTP 500". Another website can no longer show the app inside its own page. |
 | 1.17.8 | **Less graphics memory.** The program that runs the model now reserves graphics memory only for the picture size the app really sends: about 260 MB less per card, measured on an RTX 3090. Same yes/no answers and the same speed. |
 | 1.17.7 | **Lighter on memory, from an audit.** Same results. The cards of a search with large JPEG photos show small previews, so the browser tab needs about half the memory (80 photos of 12 MP: about 510 MB instead of 1,040 MB); a click and **Download** still give the original. Very large PNG and WebP pictures are no longer all unpacked at the same moment, and looking for near-duplicates and the training export need up to 45% less memory for them. Downloading a zip, saving a search with thousands of matches and opening many big past searches one after another take much less memory too. |
 | 1.17.6 | **Searches with two or more descriptions are a little faster.** The model now answers all questions about a picture while it still has that picture in memory, so it reads each picture about once instead of about twice. Measured on an RTX 3090: 7 to 10% more pictures per minute with two or three descriptions, with the same yes/no answers. A search with one description is as fast as before. |
 | 1.17.5 | **Faster searches, from an audit.** Same results. A picture host that is slow, down or asks for a pause no longer holds up the pictures of all other hosts. Folder searches and re-checks look for near-duplicates in several pictures at once: a folder of PNG or WebP pictures that was searched before is done about three times sooner. With **Respect robots.txt** on, the hosts of a page's pictures are asked at the same time. Searches with thousands of matches open, scroll and switch tabs faster, and a zip of many small pictures downloads several times faster. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.17.4 | **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started while it was shutting down. Before, such a program could stay running after the app was gone. |
 | 1.17.3 | **Faster, and lighter on memory, from an audit.** Same results with less repeated work. With several descriptions, each picture is prepared once instead of once per description. Pages that repeat one background hundreds of times are read without copying it each time. Saving stays quick in searches with thousands of matches, and big past searches, their Review tab and the training export's estimate open sooner. A finished search and a finished sign-in no longer hold on to memory. If one of two graphics cards' model servers hangs, the other one is no longer kept waiting. Starting the app from its console window while it is already running no longer loads the AI model first. |
 | 1.17.2 | **Fixes from an audit.** Finding pictures: a page with a link inside an SVG drawing no longer ends the whole search; pages that move on by themselves (language start pages) are read; pictures whose addresses differ only in a part such as `?q=` or `?h=` are all found; a "not available" picture no longer takes the place of the page's own copy; the large version is taken from pages that also offer a phone version; more late-loading pictures are found. **Run again, new images only** now tries pictures again that failed to download or were still waiting when you cancelled, and gets past the first Max images files of a folder. **Sign-ins**: the sign-in window no longer opens extra tabs while you type, which could swallow letters of a password. **Dataset export**: GIF pictures become PNG so the trainer reads them, and a full disk stops the export with a message. `-Gpu 0,1` works from the start file, and a crash shows a message instead of a vanishing icon. After reloading the page, the crawl limits, robots.txt switch and link patterns come back too. Past searches lists every search, not only the newest 300. |
@@ -75,12 +102,6 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 | 1.4.0 | Links that redirect to another site (or out of **Stay in this folder**) are skipped instead of crawled; a robots.txt with an accented comment no longer stops the search; reloading the page brings a running search back with its controls; **Problems** show as they happen; zip downloads start at once (the zip is made while it downloads); a full disk pauses the search instead of ending it; 16-bit grey pictures are no longer judged as almost white; a graphics card that stops answering is skipped and its picture tried on another; the start window copes with odd `nvidia-smi` output and refuses a port taken by another program |
 | 1.3.0 | Keeps AVIF pictures, which were thrown away before; one huge picture no longer stops the whole search; matches appear one at a time as they're checked; past searches with many matches open quickly; zip downloads no longer clash or leave copies on disk; waits when a site says "too many requests"; Pause pressed while starting now works; only pages from this PC can use the app |
 | 1.2.0 | New **Stay in this folder** option keeps a website search inside the folder you started in and below |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | What changed |
-| --- | --- |
 | 1.1.1 | **Respect robots.txt** starts off; tick it to follow a site's robots.txt |
 | 1.1.0 | Uses about 1.8 GB less graphics memory per card (cards with 12 GB now qualify); pictures are shrunk while they load and ones already checked aren't decoded again; pages load faster |
 | 1.0.0 | First release in the RulZ AI Tools Suite: the launcher installs, updates and starts it |

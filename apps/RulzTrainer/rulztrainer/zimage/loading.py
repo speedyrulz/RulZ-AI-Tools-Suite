@@ -259,9 +259,8 @@ def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int 
         ids[i, : len(r)] = torch.tensor(r, dtype=torch.long)
         mask[i, : len(r)] = 1
     device = _input_device(text_encoder)
-    out = text_encoder(input_ids=ids.to(device), attention_mask=mask.to(device), output_hidden_states=True,
-                       use_cache=False)
-    hidden = out.hidden_states[-1].to(torch.bfloat16).cpu()  # the 35th layer's raw output (see the module docstring)
+    out = text_encoder(input_ids=ids.to(device), attention_mask=mask.to(device), use_cache=False)
+    hidden = out.last_hidden_state.to(torch.bfloat16).cpu()  # the 35th layer's raw output (see the module docstring)
     return [hidden[i, : len(r)].clone() for i, r in enumerate(rows)]
 
 

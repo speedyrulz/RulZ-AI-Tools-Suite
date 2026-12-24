@@ -5,6 +5,7 @@ import { VAST_INSTANCES_URL, type DestroyOutcome, type RentalsState, type Rental
 import { DestroyRentalDialog, ToneStatus } from '../components/DestroyRentalDialog'
 import { Badge, Button } from '../components/ui'
 import { errorMessage, invoke, on } from '../lib/api'
+import { openLink } from '../stores/apps'
 import {
   ACCOUNT_LINE,
   acceptState,
@@ -304,7 +305,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
               {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
               {busy ? 'Reading…' : 'Refresh'}
             </Button>
-            <Button variant="secondary" onClick={() => void invoke('shell:openExternal', VAST_INSTANCES_URL)}>
+            <Button variant="secondary" onClick={() => openLink(VAST_INSTANCES_URL)}>
               <ExternalLink className="size-4" /> Open vast.ai
             </Button>
           </div>

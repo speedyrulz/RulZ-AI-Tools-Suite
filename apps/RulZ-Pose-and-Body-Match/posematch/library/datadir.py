@@ -1,4 +1,5 @@
-"""Where the app keeps its data. Only the command line reads the default folder."""
+"""Where the app keeps its data. Only the command line and the window's start-up
+(posematch/ui/app.py) read the default folder."""
 
 from __future__ import annotations
 
@@ -8,6 +9,8 @@ from pathlib import Path
 APP_FOLDER_NAME = "RulZ Pose and Body Match"
 DB_NAME = "library.sqlite"
 THUMBS_NAME = "thumbs"
+HANDOVER_NAME = "handover"  # pictures the window made to hand over (posematch/ui/handover.py)
+INPUTS_NAME = "inputs"  # pasted input images (posematch/ui/inputs.py)
 LOCK_NAME = "index.lock"
 
 

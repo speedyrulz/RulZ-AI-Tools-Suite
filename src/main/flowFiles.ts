@@ -209,14 +209,20 @@ export const CAPTION_MAX = 4000
 /** Enough bytes for CAPTION_MAX characters of any kind. */
 const CAPTION_BYTES = CAPTION_MAX * 4
 
+interface CaptionText {
+  text: string
+  /** The caption goes on after `text`. */
+  cut: boolean
+}
+
 /** The beginning of a text file, at most CAPTION_MAX characters; null when it cannot be read. */
-async function captionText(file: string): Promise<string | null> {
+async function captionText(file: string): Promise<CaptionText | null> {
   try {
     const f = await open(file, 'r')
     try {
-      const buffer = Buffer.alloc(CAPTION_BYTES)
-      const { bytesRead } = await f.read(buffer, 0, CAPTION_BYTES, 0)
-      return [...buffer.subarray(0, bytesRead).toString('utf8')].slice(0, CAPTION_MAX).join('')
+      const buffer = Buffer.alloc(CAPTION_BYTES + 1)
+      const { bytesRead } = await f.read(buffer, 0, CAPTION_BYTES + 1, 0)
+      return cut(buffer.subarray(0, bytesRead).toString('utf8'))
     } finally {
       await f.close()
     }
@@ -242,7 +248,10 @@ export async function eachOf<T, R>(items: readonly T[], work: (item: T) => Promi
   return made
 }
 
-const cut = (t: string): string => [...t].slice(0, CAPTION_MAX).join('')
+function cut(t: string): CaptionText {
+  const characters = [...t]
+  return { text: characters.slice(0, CAPTION_MAX).join(''), cut: characters.length > CAPTION_MAX }
+}
 
 /** The URL of a picture: run, step, attempt and item, behind the token of this launcher session. */
 export function pictureUrl(token: string, id: RunId, step: string, attempt: number, item: JobItem, size: 'thumb' | 'full'): string {
@@ -292,7 +301,7 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
   return eachOf(
     result.items,
     async (i): Promise<ItemView> => {
-      let caption: string | null = null
+      let caption: CaptionText | null = null
       if (Object.hasOwn(fixed, i.id)) caption = cut(fixed[i.id])
       else if (i.caption) {
         const file = root && (await realFileOf(root, out, i.caption.file))
@@ -304,7 +313,8 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
         state: i.state,
         reason: i.reason ?? null,
         from: i.from,
-        caption,
+        caption: caption?.text ?? null,
+        captionCut: caption?.cut ?? false,
         problems: problemsOf(i),
         thumb: i.state === 'done' ? pictureUrl(token, id, step, attempt, i, 'thumb') : '',
         full: i.state === 'done' ? pictureUrl(token, id, step, attempt, i, 'full') : '',

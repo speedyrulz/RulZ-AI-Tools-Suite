@@ -18,15 +18,15 @@ from __future__ import annotations
 
 import json
 import logging
-from contextlib import contextmanager
 from pathlib import Path
 
 import torch
 
 from .. import quant as Q
 from ..config import TrainConfig
-from ..familycommon import auto_quant
+from ..familycommon import auto_quant, select_hidden_states
 from ..familycommon import gpu_gb as _gpu_gb
+from ..familycommon import still_vae_cache_disabled as _still_vae_cache_disabled
 from ..fibo.loading import place_text_encoder
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -127,9 +127,9 @@ def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int 
     device = _input_device(text_encoder)
     b, n = ids.shape
     position_ids = torch.arange(n, device=device).view(1, 1, n).expand(3, b, n)
-    out = text_encoder(input_ids=ids.to(device), attention_mask=mask.to(device), position_ids=position_ids,
-                       output_hidden_states=True)
-    hidden = torch.stack([out.hidden_states[i] for i in SELECT_LAYERS], dim=2).to(torch.bfloat16).cpu()
+    states = select_hidden_states(text_encoder, SELECT_LAYERS, input_ids=ids.to(device),
+                                  attention_mask=mask.to(device), position_ids=position_ids, use_cache=False)
+    hidden = torch.stack([states[i].to(torch.bfloat16).cpu() for i in SELECT_LAYERS], dim=2)  # [B, S, 12, D]
     return [hidden[i, PREFIX_TOKENS: r.numel()].clone() for i, r in enumerate(rows)]
 
 
@@ -171,26 +171,6 @@ def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 # ---------------------------------------------------------------- VAE (Qwen-Image), the trainer's latent layout
-
-
-@contextmanager
-def _still_vae_cache_disabled(vae, component):
-    """Don't retain causal features during this one-frame operation, including spatial tiles."""
-    from diffusers import AutoencoderKLQwenImage
-
-    if not isinstance(vae, AutoencoderKLQwenImage):
-        yield
-        return
-
-    def no_cache(_module, args, kwargs):
-        kwargs["feat_cache"] = None
-        return args, kwargs
-
-    handle = getattr(vae, component).register_forward_pre_hook(no_cache, with_kwargs=True)
-    try:
-        yield
-    finally:
-        handle.remove()
 
 
 def _stats(vae, like: torch.Tensor):

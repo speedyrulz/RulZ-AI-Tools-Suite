@@ -39,7 +39,7 @@ describe('words and numbers', () => {
   })
 })
 
-import { readDraft, reviewKey, shouldReset, writeDraft, type DraftStore } from '../src/renderer/src/flow/model'
+import { DRAFT_DAYS, dropOldDrafts, readDraft, reviewKey, shouldReset, writeDraft, type DraftStore } from '../src/renderer/src/flow/model'
 
 function memory(): DraftStore & { map: Map<string, string> } {
   const map = new Map<string, string>()
@@ -48,22 +48,22 @@ function memory(): DraftStore & { map: Map<string, string> } {
 
 describe('what the user did on a review screen', () => {
   it('the key tells one review from another', () => {
-    expect(reviewKey(ID, 'look-pictures', 1)).not.toBe(reviewKey(ID, 'look-pictures', 2))
-    expect(reviewKey(ID, 'look-pictures', 1)).not.toBe(reviewKey(ID, 'look-captions', 1))
+    expect(reviewKey(ID, 'look-pictures', 1, 5)).not.toBe(reviewKey(ID, 'look-pictures', 2, 5))
+    expect(reviewKey(ID, 'look-pictures', 1, 5)).not.toBe(reviewKey(ID, 'look-captions', 1, 5))
   })
   it('the selection is reset only for another review, never on a refresh of the same one', () => {
-    const k = reviewKey(ID, 'look-pictures', 1)
+    const k = reviewKey(ID, 'look-pictures', 1, 5)
     expect(shouldReset(k, k)).toBe(false)
-    expect(shouldReset(k, reviewKey(ID, 'look-pictures', 2))).toBe(true)
+    expect(shouldReset(k, reviewKey(ID, 'look-pictures', 2, 5))).toBe(true)
     expect(shouldReset(null, k)).toBe(true)
   })
   it('a draft is written and read back, left-out pictures and captions both', () => {
     const s = memory()
-    const k = reviewKey(ID, 'look-captions', 1)
+    const k = reviewKey(ID, 'look-captions', 1, 5)
     expect(readDraft(s, k)).toEqual({ out: null, typed: {} })
     writeDraft(s, k, { out: ['a', 'b'], typed: { a: 'text' } })
     expect(readDraft(s, k)).toEqual({ out: ['a', 'b'], typed: { a: 'text' } })
-    expect(readDraft(s, reviewKey(ID, 'look-captions', 2))).toEqual({ out: null, typed: {} })
+    expect(readDraft(s, reviewKey(ID, 'look-captions', 2, 5))).toEqual({ out: null, typed: {} })
   })
   it('an empty selection is a draft too (the user ticked everything again)', () => {
     const s = memory()
@@ -78,5 +78,21 @@ describe('what the user did on a review screen', () => {
     expect(readDraft(s, 'k')).toEqual({ out: null, typed: { b: 'x' } })
     expect(readDraft(null, 'k')).toEqual({ out: null, typed: {} })
     expect(() => writeDraft(null, 'k', { out: [], typed: {} })).not.toThrow()
+  })
+  it('another run in a folder of the same name does not get the draft of the one before', () => {
+    expect(reviewKey(ID, 'look-pictures', 1, 5)).not.toBe(reviewKey(ID, 'look-pictures', 1, 6))
+  })
+  it('old and damaged drafts are dropped, others and what is not a draft stay', () => {
+    const s = memory()
+    const store = { ...s, get length() { return s.map.size }, key: (i: number) => [...s.map.keys()][i] ?? null, removeItem: (k: string) => void s.map.delete(k) }
+    const now = 1_800_000_000_000
+    const [fresh, old, damaged] = [1, 2, 3].map((n) => reviewKey(ID, 'look-pictures', n, 5))
+    writeDraft(s, fresh, { out: ['a'], typed: {} }, now - 86_400_000)
+    writeDraft(s, old, { out: ['a'], typed: {} }, now - (DRAFT_DAYS + 1) * 86_400_000)
+    s.map.set(damaged, '{not json')
+    s.map.set('other', 'kept')
+    dropOldDrafts(store, now)
+    expect([...s.map.keys()]).toEqual([fresh, 'other'])
+    expect(() => dropOldDrafts(null)).not.toThrow()
   })
 })
