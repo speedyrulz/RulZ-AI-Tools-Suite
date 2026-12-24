@@ -728,9 +728,9 @@ class SendToCaptionerTests(_Base):
         self.assertNotIn("no explorer", self.warnings[0][1])
 
     def test_closing_during_the_save_shows_nothing_and_sends_nothing(self):
-        self.win._closing = True
         self.press = "Send to Training Captioner"
-        self.save_all(3)
+        with mock.patch.object(FakeSaver, "start", lambda _: setattr(self.win, "_closing", True)):
+            self.save_all(3)
         self.assertEqual((self.boxes, self.requests()), ([], []))
 
 
