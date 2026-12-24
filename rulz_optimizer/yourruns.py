@@ -294,9 +294,10 @@ def _reason(best: YourRun, ranked: list[YourRun], primary: tuple | None) -> str:
     return ', '.join(parts) or (_votes_text(best) if best.share is not None else 'your only run of this subject')
 
 
-def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidence:
+def evidence(history: dict, marks: dict, model_id: str, subject: str, others: set[str] = frozenset()) -> Evidence:
     """Your runs of `model_id` on `subject`, ranked (see the module text). history: bridge.history_runs' answer;
-    marks: marks.load_marks(). Never raises on odd entries (they are skipped)."""
+    marks: marks.load_marks(). others: ids of runs known to be of other people though they may share the trigger word
+    (otherpeople.Pool.others). Never raises on odd entries (they are skipped)."""
     subject = clean_subject(subject)
     entries = [e for e in ((history or {}).get('runs') or []) if isinstance(e, dict) and e.get('id')]
     marks = marks if isinstance(marks, dict) else {}
@@ -319,9 +320,9 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
             candidates.append((run, votes))
         except Exception:  # noqa: BLE001 - an odd entry is skipped
             continue
-    group = [(r, v) for r, v in candidates if subject and r.subject == subject]
+    group = [(r, v) for r, v in candidates if subject and r.subject == subject and r.id not in others]
     # runs of another KNOWN subject (a record without its whole config has no subject: counted nowhere)
-    other = sum(1 for r, _ in candidates if r.subject and r.subject != subject)
+    other = sum(1 for r, _ in candidates if r.subject and (r.subject != subject or r.id in others))
     ids = {r.id for r, _ in group}
     runs = []
     for run, votes in group:

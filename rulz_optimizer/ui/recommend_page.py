@@ -985,9 +985,11 @@ def build(state: AppState) -> None:
                 rec = state.rec
                 if mine != yours["gen"] or rec is None:
                     return
-                ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject_for(rec))
-                others = await common.io(otherpeople.collect, history, saved, rec.model_id, trigger_for(rec),
-                                         [str(f) for f in state.folders])
+                # without a scan the folders field still says who is on the page
+                folders = [str(f) for f in state.folders or common.parse_folders(folders_box.value)]
+                subject = subject_for(rec)
+                others = await common.io(otherpeople.collect, history, saved, rec.model_id, trigger_for(rec), folders)
+                ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject, others.others)
                 arch_of = yourruns.arch_map(history)
         except Exception as e:  # noqa: BLE001
             message = f"Could not read your runs: {e}"
