@@ -7,6 +7,7 @@ import {
   PROMPT_STYLE_MAX,
   PROMPT_VARIATIONS_MAX,
   PROMPT_VARIATIONS_MIN,
+  TEST_MAX_CELLS,
   type BatchRequest,
   type GpuChoice,
   type JobSettings,
@@ -22,6 +23,7 @@ import {
 } from '@shared/types'
 import { DATASET_MAX, type DatasetOptions, type DatasetRequest } from '@shared/datasetExport'
 import type { GalleryQuery } from '@shared/gallery'
+import type { RetryRequest } from '@shared/ipc'
 import type { Person } from '@shared/likeness'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, type LookInput } from '@shared/looks'
 import { PROMPT_BATCH_MAX, WILDCARD_NAME_MAX, cleanLines, wildcardLinesProblem, wildcardNameProblem } from '@shared/wildcards'
@@ -167,6 +169,15 @@ export function parseBatchRequest(v: unknown): BatchRequest {
   }
 }
 
+export function parseRetryRequest(v: unknown): RetryRequest {
+  if (!isRecord(v)) throw new Error('The retry request is missing.')
+  const { jobIds } = v
+  if (!Array.isArray(jobIds) || jobIds.length < 1 || jobIds.length > TEST_MAX_CELLS) throw new Error(`The jobs must be a list of 1 to ${TEST_MAX_CELLS} items.`)
+  const ids = jobIds.map((x) => id(x, 'The job id'))
+  if (new Set(ids).size !== ids.length) throw new Error('A job can be retried only once.')
+  return { jobIds: ids, gpu: parseGpu(v.gpu) }
+}
+
 export function parseLibraryQuery(v: unknown): GalleryQuery {
   if (!isRecord(v)) throw new Error('The query is missing.')
   const q: GalleryQuery = {}
@@ -252,6 +263,11 @@ export function parseTestSpec(v: unknown): TestSpec {
     spec.prompts = prompts
   }
   return spec
+}
+
+/** How many pictures the page said an extended test renders. */
+export function expectedRender(v: unknown): number {
+  return int(v, 'The number of pictures to render', 0, TEST_MAX_CELLS)
 }
 
 export function parsePromptSet(v: unknown): Omit<PromptSet, 'id'> & { id?: string } {

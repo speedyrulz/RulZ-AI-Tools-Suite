@@ -28,6 +28,7 @@ function makeDeps() {
       order.push('run')
       return { run: { id: 't1' }, cells: [], needsGrid: false }
     }),
+    list: vi.fn(() => []),
     saveGrid: vi.fn(async () => 't1-1')
   }
   const h = createHandlers({ tests, likeness: gate } as unknown as IpcDeps)
