@@ -316,8 +316,10 @@ def test_one_lost_while_the_tries_for_another_run_gets_all_of_them(world, monkey
     asyncio.run(main())
 
 
-def test_one_lost_while_the_instance_answers_is_asked_for_again(world, monkeypatch):
-    """The answer may be older than that follow, so it is not used for it; but the round goes on."""
+@pytest.mark.parametrize('clock_off', [0, -3600])
+def test_one_lost_while_the_instance_answers_is_asked_for_again(world, monkeypatch, clock_off):
+    """The answer may be older than that follow, so it is not used for it, whatever the time of day says; but the round
+    goes on."""
     lose_sight(monkeypatch, TIMEOUT)
 
     async def main():
@@ -327,6 +329,7 @@ def test_one_lost_while_the_instance_answers_is_asked_for_again(world, monkeypat
         follows.begin()
         await until(lambda: world.asked)
         lost = follows.start('t1', 'To vast.ai: x', A, False)
+        lost.created += clock_off
         await until(lambda: lost.status == 'interrupted')
         await asyncio.sleep(0.02)
         world.gate.set()
@@ -397,7 +400,7 @@ def test_following_again_does_not_make_an_entry_younger(world):
         assert entries() == before
         await asyncio.sleep(0.02)
         world.jobs.update(t1=status('t1'), t2=status('t2'))
-        follows.heard(A, list(world.jobs.values()), time.monotonic())  # and followed again
+        follows.heard(A, list(world.jobs.values()), time.perf_counter())  # and followed again
         assert entries() == before and jobs.manager.active_count == 2
         world.end(done('t1'), done('t2'))
         await ended()
@@ -433,7 +436,7 @@ def test_all_are_asked_for_in_one_call_and_each_gets_its_true_outcome(world):
                         ('Transfer failed', 'stopped'), ('Transfer finished', 'fine')]
         assert remembered() == ['elsewhere', 'running']
         # Each alert comes once: what is heard again starts nothing.
-        follows.heard(A, list(world.jobs.values()), time.monotonic())
+        follows.heard(A, list(world.jobs.values()), time.perf_counter())
         await follows._ask_again()
         assert len(jobs.manager.jobs) == 6 and len(alerts.recent()) == 4
         world.end(done('running'))
@@ -449,10 +452,10 @@ def test_on_another_instance_nothing_is_asked_and_the_entries_wait(world, attach
         vast.save_attached(attached)
         await follows._ask_again()
         if attached is not None:
-            follows.heard(attached, [done('t1')], time.monotonic())  # it even has one of that name
+            follows.heard(attached, [done('t1')], time.perf_counter())  # it even has one of that name
         assert world.asked == [] and jobs.manager.jobs == [] and remembered() == ['t1']
         # A list of the instance that comes when another one is attached already is not used either.
-        follows.heard(A, [done('t1')], time.monotonic())
+        follows.heard(A, [done('t1')], time.perf_counter())
         assert jobs.manager.jobs == [] and remembered() == ['t1']
     asyncio.run(main())
 
@@ -461,7 +464,7 @@ def test_on_another_instance_nothing_is_asked_and_the_entries_wait(world, attach
 def test_a_late_list_of_the_instance_before_says_nothing_about_this_one(world, listed):
     async def main():
         note('t1')
-        follows.heard(B, listed, time.monotonic())  # A is attached by now
+        follows.heard(B, listed, time.perf_counter())  # A is attached by now
         assert jobs.manager.jobs == [] and remembered() == ['t1']
     asyncio.run(main())
 
@@ -480,7 +483,7 @@ def test_the_same_instance_attached_again_later_at_a_new_port(world):
         await follows._ask_again()
         vast.save_attached(A_MOVED)
         world.end(done('t1'))
-        follows.heard(A_MOVED, [status('t1')], time.monotonic())
+        follows.heard(A_MOVED, [status('t1')], time.perf_counter())
         await ended()
         assert world.asked == [('watch', '1.1.1.9')] and cards()[0][1] == 'done' and remembered() == []
     asyncio.run(main())
@@ -499,7 +502,7 @@ def test_an_instance_that_is_off_is_asked_a_few_times_then_the_card_says_so(worl
         assert alerts.recent() == [] and remembered() == ['t1', 't2']  # the next answer of it tells
         await asyncio.sleep(0.02)
         world.end(done('t1'), done('t2'))
-        follows.heard(A, list(world.jobs.values()), time.monotonic())
+        follows.heard(A, list(world.jobs.values()), time.perf_counter())
         assert len(jobs.manager.jobs) == 2  # in the place of the interrupted ones
         await ended()
         assert {state for _t, state, _m in cards()} == {'done'} and len(alerts.recent()) == 2 and not remembered()
@@ -569,8 +572,8 @@ def test_a_page_that_opens_at_the_same_moment_makes_no_second_follow(world):
         world.gate = threading.Event()
         task = asyncio.ensure_future(follows._ask_again())
         await until(lambda: world.asked)
-        follows.heard(A, [status('t1')], time.monotonic())  # tab 1, tab 2
-        follows.heard(A, [status('t1')], time.monotonic())
+        follows.heard(A, [status('t1')], time.perf_counter())  # tab 1, tab 2
+        follows.heard(A, [status('t1')], time.perf_counter())
         world.gate.set()
         await task
         assert len(jobs.manager.jobs) == 1
@@ -582,18 +585,36 @@ def test_a_page_that_opens_at_the_same_moment_makes_no_second_follow(world):
     asyncio.run(main())
 
 
+def test_a_list_shared_between_tabs_says_when_it_was_asked_for(world, monkeypatch):
+    """Not when it came: a call can take a minute, and a transfer that began meanwhile is not in it."""
+    began, call, before = [], vast.Remote.call, time.perf_counter()
+    monkeypatch.setattr(vast.Remote, 'call', lambda *a, **kw: began.append(time.perf_counter()) or call(*a, **kw))
+    first = vast.shared_jobs(A, fresh=True)
+    assert before <= first['asked'] <= began[0] and vast.shared_jobs(A)['asked'] == first['asked']
+    assert world.asked == [('jobs', '1.1.1.1')]  # the second one was shared
+    world.watch_fails = vast.KeyRefused('no')
+
+    async def main():
+        job = follows.start('t1', 'To vast.ai: x', A, False)
+        await ended()
+        for asked in (vast.shared_jobs(A)['asked'], float('-inf')):
+            follows.heard(A, [], asked)
+            assert jobs.manager.jobs == [job] and remembered() == ['t1']
+    asyncio.run(main())
+
+
 def test_a_list_from_before_a_follow_says_nothing_about_it(world):
     """The page asked for the list, a send started and lost its connection, then the list came: not "unknown"."""
     world.watch_fails = vast.KeyRefused('no')
 
     async def main():
-        asked = time.monotonic() - 5
+        asked = time.perf_counter() - 5
         job = follows.start('t1', 'To vast.ai: x', A, False)
         await ended()
         follows.heard(A, [], asked)
         assert jobs.manager.jobs == [job] and job.message == follows.NOT_REACHED and remembered() == ['t1']
         await asyncio.sleep(0.05)
-        follows.heard(A, [], time.monotonic())
+        follows.heard(A, [], time.perf_counter())
         await ended()
         assert [j.message for j in jobs.manager.jobs] == [follows.UNKNOWN] and remembered() == []
     asyncio.run(main())
@@ -725,13 +746,17 @@ def test_attached_or_tested_again_later_the_page_catches_up(monkeypatch, world):
     asyncio.run(main())
 
 
-def test_a_list_another_tab_read_a_moment_ago_says_nothing_about_a_newer_follow(monkeypatch, world):
+@pytest.mark.parametrize('kept', [False, True])  # it came along with the answer to Test or Attach
+def test_a_list_another_tab_read_a_moment_ago_says_nothing_about_a_newer_follow(monkeypatch, world, kept):
     page = vast_harness(monkeypatch)
     page.jobs = [status('other')]
     lose_sight(monkeypatch, vast.KeyRefused('no'))
 
     async def main():
         await page.open('/t-1250-shared')
+        if kept:
+            vast.keep_jobs(A, time.monotonic(), [status('other')])
+            assert 'asked' not in vast.shared_jobs(A)
         job = follows.start('t1', 'To vast.ai: x', A, False)
         await ended()
         refresh = next(cb for cb in page.repeating if getattr(cb, '__name__', '') == 'auto_refresh')

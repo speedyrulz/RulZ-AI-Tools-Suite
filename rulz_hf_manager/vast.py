@@ -584,7 +584,8 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
     """The instance's transfer list (``Remote.call('jobs')``), blocking: run it in a worker thread. ``fresh=False``
     (a timer refresh) reuses a result fetched less than JOBS_SHARE_SECONDS ago, or waits for a call that is already
     running, instead of starting an ssh call. ``fresh=True`` (the user or an action asked) always makes a new call
-    that starts now, never joins an earlier one, and its result refreshes the shared entry."""
+    that starts now, never joins an earlier one, and its result refreshes the shared entry. ``asked`` in the result:
+    when its call began (perf_counter, see ``Job.clock``)."""
     key = (conn.host.lower(), int(conn.port), conn.user)
     mine: Future = Future()
     with _jobs_lock:
@@ -606,7 +607,8 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
     if joined is not None:
         return copy.deepcopy(joined.result())
     try:
-        result = Remote(conn).call('jobs', timeout=timeout)
+        asked = time.perf_counter()
+        result = {**Remote(conn).call('jobs', timeout=timeout), 'asked': asked}
     except BaseException as e:
         with _jobs_lock:
             if entry['call'] is mine:

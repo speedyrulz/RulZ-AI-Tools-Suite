@@ -425,7 +425,8 @@ def test_the_list_is_not_read_again_while_a_follow_reports_every_transfer(monkey
     monkeypatch.setattr(vast, 'JOBS_SHARE_SECONDS', 0)
     clock = [1000.0]
     # Only the page's clock: patching time.monotonic itself would stop asyncio's.
-    monkeypatch.setattr(vast_page, 'time', NS(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep))
+    monkeypatch.setattr(vast_page, 'time', NS(monotonic=lambda: clock[0], perf_counter=time.perf_counter, time=time.time,
+                                              sleep=time.sleep))
 
     def reads() -> int:
         return sum(1 for c in page.calls if c[0] == 'jobs')
