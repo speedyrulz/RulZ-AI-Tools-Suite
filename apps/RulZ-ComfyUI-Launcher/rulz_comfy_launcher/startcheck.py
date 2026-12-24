@@ -118,17 +118,13 @@ def request_for(profile: Profile, catalog: Catalog) -> Request:
     by its own rules (``folders.folder_rule``)."""
     join = ntpath.join if profile.is_windows else posixpath.join
 
-    def literal(path: str) -> str:
-        # The launcher hands option values over as they are: "~" in one is a folder called "~".
-        return "./" + path if path.startswith("~") else path
-
     targets = [Target("ComfyUI folder", ".", "comfy")]
     base = folders.folder_rule(profile, catalog, "")[0]
     if base:
-        targets.append(Target("base folder", literal(base), "base"))
+        targets.append(Target("base folder", base, "base"))
     for kind, label in _FOLDERS:
         path, inside = folders.folder_rule(profile, catalog, kind)
-        full = literal(path)
+        full = path
         if inside:
             full = join(full, inside) if full else inside
         # An input or user folder of its own (no "inside") is one ComfyUI does not make.

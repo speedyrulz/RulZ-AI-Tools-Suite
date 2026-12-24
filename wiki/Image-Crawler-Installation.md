@@ -49,6 +49,7 @@ Everything lives in the app's folder (by default `%LOCALAPPDATA%\Programs\RulZ A
 | `logs\` | Log files, useful when something goes wrong |
 | `checklists.json` | Your saved checklists |
 | `queue.json` | The search queue |
+| `fingerprints.json` | Fingerprints of older saved pictures, so each is worked out only once. Safe to delete |
 | `sessions\` | Your saved sign-ins, one file per site. Keep this folder private: the files can sign in as you |
 | `export_settings.json` | The saved options and caption prompt of the training dataset export |
 

@@ -3,6 +3,7 @@ import { gridPageCount, type GridJob } from '@shared/grid'
 import { sameReference } from '@shared/scores'
 import { referenceCardsText } from '../../lib/twoGpu'
 import { PURE_A_NOTE, SCORE_HELP, choiceReference, jobText, lpipsAbsentText, referenceOptions, scoreAction, serverNote, NO_REFERENCE } from '../../lib/scores'
+import { unscoredText } from '../../lib/finish'
 import { gridIsActive } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
@@ -31,6 +32,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
   const mine = run && run.gridId === job.id ? run : null
   const action = ref ? scoreAction({ job, reference: ref, scores, hasEntry: !!entry, busy: !!running || calling, sweepRunning, connected }) : null
   const absent = lpipsAbsentText(entry?.lpipsAbsent ?? null)
+  const unscored = unscoredText(job, entry)
   const note = serverNote(job, entry?.pureA, scores?.sweepServerVersion)
 
   return (
@@ -95,6 +97,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
       {entry && (
         <div className="mt-3 space-y-1 text-xs text-muted">
           <p>{SCORE_HELP}</p>
+          {unscored && <p>{unscored}</p>}
           {absent && <p>{absent}</p>}
           {(entry.lpipsAbsent?.code === 'notInstalled' || entry.lpipsAbsent?.code === 'noWeights') && <LpipsInstall />}
           {note && <p>{note}</p>}

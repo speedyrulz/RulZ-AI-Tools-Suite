@@ -26,6 +26,21 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 </details>
 
+## A picture of your app on the phone
+
+*New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first. The phone app needs a version that can ask for it: see [Android App](Coding-Agent-Android-App).
+
+<details>
+<summary>More details</summary>
+
+- The computer opens the page in a hidden window and sends a picture of the first screen. It is a fresh visit: you aren't signed in, and nothing you did in your own browser is there.
+- The page is the first local address your app prints (the one **Open in browser** uses), or the web page **Run my app** opened. An app with its own window has no page to show.
+- It works while the agent is busy with a task. When the agent is checking a page itself, or starts to, the phone says so: try again in a moment. It doesn't work during a [Coding practice](Coding-Agent-Coding-Practice) run.
+- A plain HTML page can only show files from inside the project, and none with a sensitive name such as `.env` or `secret.png` (the same names as in [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone)). Such a picture is missing on the phone, even though your own browser shows it. Background scripts (web workers) of a plain HTML page don't run there either. A running app's page shows whatever the app itself serves. A plain HTML page in a network folder can't be shown.
+- The narrow picture is a narrow window, not a real phone: the page doesn't know about touch.
+
+</details>
+
 ## Fix this
 
 When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. It's greyed out while a task is running.

@@ -32,8 +32,8 @@ hashing and file actions carry on while the page is drawn again.
 ![The new look: the left rail with the places, the free space on the drive and search; the Library with the selected file's panel beside the table](docs/screenshots/07-new-look.png)
 
 - **A left rail** with five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (Duplicates
-  and Problems, each with a count, and Runs), **Space** and **Holding**. At its foot: Help, the theme and Settings. Under 1240
-  pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
+  and Problems, each with a count, Missing and Runs), **Space** and **Holding**. At its foot: Help, the theme and
+  Settings. Under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
   **Cancel**. Under it, the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
   click it for the text and the buttons.
@@ -183,6 +183,26 @@ lists every model the workflow names and whether you have it.
 
 The links only open in a new tab when you click them: the app sends no request itself. The file is read in memory and
 never saved, and nothing is changed.
+
+</details>
+
+### Missing
+
+A tab (under **Clean up** in the new look) with every model your saved workflows name that ComfyUI may not find, and the
+workflows that need it. Each one says why and offers one step.
+
+<details>
+<summary>More details</summary>
+
+- **Only on the other side** (Windows or WSL) than ComfyUI: **Show in Library**.
+- **In Holding:** **Restore**.
+- **In your Downloads inbox:** **Open the Inbox**.
+- **In another folder:** **Show in Library**.
+- **Not found** in the scanned folders: the same links as **Check a workflow**.
+- A banner says when the list may be incomplete, for example when a folder was not read or WSL did not answer.
+- The list is read when you open the tab, with **Refresh**, and after a scan or a file action.
+- `.bin`, `.pt` and `.pth` files under 1 MB are not listed by the app, and switched-off nodes still count, so a model can
+  be listed that you do not need.
 
 </details>
 
@@ -454,6 +474,9 @@ ComfyUI install on Windows, is scanned but cannot be the destination.
 - A file that may not be finished shows **Maybe unfinished** and is left unticked. That is also every `.onnx` file and
   every PyTorch file in the old format, because nothing in them shows that the whole file is there.
 - A file without a suggestion needs a folder before it can be ticked.
+- When a saved workflow is missing a model with the same file name, the row says **Needed by** and suggests the folder
+  that workflow names, such as `loras/flux`. The file is left unticked, with the reason, when workflows name different
+  folders, when the folder does not fit the kind of model, or when nothing else tells what kind it is.
 - **Put models into** (Settings) picks the ComfyUI source when there is more than one.
 
 **Move ticked**

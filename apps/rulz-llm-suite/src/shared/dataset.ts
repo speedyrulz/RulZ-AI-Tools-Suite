@@ -8,6 +8,8 @@ export const DATASET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 export const MAX_DATASET_INPUTS = 5000
 export const MAX_DATASET_MODELS = 4
 export const MAX_DATASET_SAMPLES = 4
+/** The most outputs a run can have. */
+export const MAX_DATASET_ITEMS = MAX_DATASET_INPUTS * MAX_DATASET_MODELS * MAX_DATASET_SAMPLES
 export const MAX_INPUT_CHARS = 20000
 export const MAX_TEMPLATE_CHARS = 20000
 
@@ -289,11 +291,21 @@ export interface DatasetPairRow {
   meta: { id: string; source: 'dataset' | 'edit'; rejectedId?: string }
 }
 
+const whyUnusable = (i: DatasetItem): string => (i.stopReason === 'length' ? 'cutOff' : i.state !== 'done' ? 'notFinished' : i.error ? 'error' : 'empty')
+
 /**
  * The training rows of a run. Train: every kept item (its edited text if edited); with `undecided`, also finished items
  * not rejected. Pairs: for each input, every kept item over every rejected one, and an edit over the model's own text.
+ *
+ * Texts are compared within one input only, and exactly (trimmed): the same short answer to many inputs is good data. A
+ * text is one train row per input, the kept item's if there is one. A text the user kept is never the rejected side of a
+ * pair, and an undecided copy of a text the user rejected is not exported. No pair is written twice.
+ *
+ * `dropped` counts outputs by the reason they were left out, and under 'badPair' the edits that gave no pair.
+ *
+ * `asWritten` is what the export does to a text when it writes it: texts are compared after it, the rows hold them before.
  */
-export function datasetRows(run: DatasetRun, opts: { undecided: boolean }): { train: DatasetTrainRow[]; pairs: DatasetPairRow[]; dropped: Record<string, number> } {
+export function datasetRows(run: DatasetRun, opts: { undecided: boolean }, asWritten: (text: string) => string = (t) => t): { train: DatasetTrainRow[]; pairs: DatasetPairRow[]; dropped: Record<string, number> } {
   const train: DatasetTrainRow[] = []
   const pairs: DatasetPairRow[] = []
   const dropped: Record<string, number> = {}
@@ -302,36 +314,82 @@ export function datasetRows(run: DatasetRun, opts: { undecided: boolean }): { tr
     ...(run.config.systemPrompt.trim() ? [{ role: 'system' as const, content: run.config.systemPrompt }] : []),
     { role: 'user' as const, content: fillTemplate(run.config.template, run.inputs[input] ?? {}) }
   ]
+  const keyOf = (i: DatasetItem): string => asWritten(itemText(i))
   const byInput = new Map<number, DatasetItem[]>()
   for (const i of run.items) byInput.set(i.input, [...(byInput.get(i.input) ?? []), i])
   for (const [input, items] of [...byInput.entries()].sort((a, b) => a[0] - b[0])) {
     const prompt = promptOf(input)
-    const chosen: DatasetItem[] = []
+    const written = new Set<string>()
+    const addPair = (chosen: string, rejected: string, meta: DatasetPairRow['meta']): void => {
+      const key = JSON.stringify([asWritten(chosen), asWritten(rejected)])
+      if (written.has(key)) return
+      written.add(key)
+      pairs.push({ prompt, chosen, rejected, meta })
+    }
+    const rejected = items.filter((x) => x.verdict === 'reject')
+    const rejectedTexts = new Set(rejected.map(keyOf))
+    const wanted: DatasetItem[] = []
+    /** The one item that is exported for each text. */
+    const byText = new Map<string, DatasetItem>()
+    /** Texts the user kept or wrote: never the worse side of a pair. */
+    const good = new Set<string>()
     for (const it of items) {
-      const wanted = it.verdict === 'keep' || (opts.undecided && it.verdict === null)
-      if (!wanted) continue
+      if (it.verdict !== 'keep' && !(opts.undecided && it.verdict === null)) continue
       if (!usable(it)) {
-        drop(it.stopReason === 'length' ? 'cutOff' : it.state !== 'done' ? 'notFinished' : it.error ? 'error' : 'empty')
+        drop(whyUnusable(it))
         continue
       }
-      chosen.push(it)
-      train.push({ messages: [...prompt, { role: 'assistant', content: itemText(it) }], tools: [], meta: { id: it.id, run: run.id, model: it.modelId, sample: it.sample, edited: it.edited !== null, verdict: it.verdict ?? 'undecided' } })
-      if (it.edited !== null && it.edited.trim() && it.output.trim() && it.edited.trim() !== it.output.trim()) {
-        pairs.push({ prompt, chosen: it.edited.trim(), rejected: it.output.trim(), meta: { id: it.id, source: 'edit' } })
+      const key = keyOf(it)
+      if (it.verdict === null && rejectedTexts.has(key)) {
+        drop('rejectedCopy')
+        continue
+      }
+      wanted.push(it)
+      const first = byText.get(key)
+      if (!first || (first.verdict !== 'keep' && it.verdict === 'keep')) byText.set(key, it)
+      if (it.verdict === 'keep' || it.edited !== null) good.add(key)
+    }
+    for (const it of wanted) {
+      const text = itemText(it)
+      if (byText.get(keyOf(it)) === it) train.push({ messages: [...prompt, { role: 'assistant', content: text }], tools: [], meta: { id: it.id, run: run.id, model: it.modelId, sample: it.sample, edited: it.edited !== null, verdict: it.verdict ?? 'undecided' } })
+      else drop('duplicate')
+      const own = it.output.trim()
+      if (it.edited !== null && own && text !== own) {
+        if (good.has(asWritten(own))) drop('badPair')
+        else addPair(text, own, { id: it.id, source: 'edit' })
       }
     }
-    for (const bad of items.filter((x) => x.verdict === 'reject' && x.state === 'done' && itemText(x))) {
-      for (const good of chosen.filter((x) => x.verdict === 'keep')) {
-        // Two samples that came out the same say nothing about which text is better.
-        if (itemText(good) === itemText(bad)) {
-          drop('samePair')
-          continue
-        }
-        pairs.push({ prompt, chosen: itemText(good), rejected: itemText(bad), meta: { id: good.id, source: 'dataset', rejectedId: bad.id } })
-      }
+    const kept = wanted.filter((x) => x.verdict === 'keep' && byText.get(keyOf(x)) === x)
+    if (!kept.length) continue
+    for (const bad of rejected) {
+      if (!usable(bad)) drop(whyUnusable(bad))
+      // The user kept this very text elsewhere, so it is no bad example.
+      else if (good.has(keyOf(bad))) drop('samePair')
+      else for (const k of kept) addPair(itemText(k), itemText(bad), { id: k.id, source: 'dataset', rejectedId: bad.id })
     }
   }
   return { train, pairs, dropped }
+}
+
+const DROP_WORDS: Record<string, string> = {
+  cutOff: 'cut off at the reply limit',
+  notFinished: 'not finished',
+  error: 'failed',
+  empty: 'without text',
+  duplicate: 'with the same text as another one',
+  rejectedCopy: 'with a text you rejected',
+  samePair: 'rejected with a text you also kept'
+}
+
+/** What an export left out, in words; '' when nothing. */
+export function droppedText(dropped: Record<string, number>): string {
+  const { badPair = 0, ...outputs } = dropped
+  const parts = Object.entries(outputs).filter(([, n]) => n > 0)
+  const total = parts.reduce((n, [, x]) => n + x, 0)
+  const out: string[] = []
+  if (total) out.push(`Left out ${total.toLocaleString()} output${total === 1 ? '' : 's'}: ${parts.map(([k, n]) => `${n.toLocaleString()} ${DROP_WORDS[k] ?? k}`).join(', ')}.`)
+  if (badPair) out.push(`Left out ${badPair.toLocaleString()} pair${badPair === 1 ? '' : 's'}: you kept both texts, or they came out the same.`)
+  return out.join(' ')
 }
 
 /** A run read from disk, or null when it does not look like one. */
@@ -392,6 +450,8 @@ export interface DatasetIpcInvoke {
   'dataset:stop': (id: string, now: boolean) => void
   /** Sets a verdict and/or an edit (null edit = back to the model's text). */
   'dataset:mark': (id: string, itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }) => DatasetItem
+  /** Gives the finished items among `itemIds` whose verdict is `from` the verdict `to`; the ids of those it changed. */
+  'dataset:markMany': (id: string, itemIds: string[], from: DatasetVerdict, to: DatasetVerdict) => string[]
   /** Writes the item again (new seed), keeping nothing of the old output. */
   'dataset:retry': (id: string, itemIds: string[]) => DatasetRun
   'dataset:delete': (id: string) => void

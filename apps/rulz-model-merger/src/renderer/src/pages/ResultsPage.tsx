@@ -3,20 +3,25 @@ import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
 import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { shownGridId } from '../lib/blind'
+import { FinishMissingButton } from '../components/grid/FinishMissing'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { SweepWarnings } from '../components/grid/SweepWarnings'
+import { BlindPick } from '../components/results/BlindPick'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
+import { ZoomInButton } from '../components/results/ZoomIn'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
 import { Button, Card, Checkbox, Field, PageTitle, SELECT_CLASS, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
+import { useBlind } from '../stores/blind'
 import { protectImages, useGrid } from '../stores/grid'
 import { useVerify } from '../stores/quantVerify'
 import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
@@ -68,17 +73,21 @@ function GridResults() {
   const pendingStars = usePendingStars((s) => s.pending)
   const [saving, setSaving] = useState(false)
 
-  const shownId = defaultGridId(grids, selectedId)
+  const pinned = useBlind((s) => s.pinned)
+  const shownId = shownGridId(grids, selectedId, pinned)
+  // Leaving the list of grids ends the pin of Blind pick.
+  useEffect(() => () => useBlind.getState().pin(null), [])
   // The page belongs to the grid it was picked for: another grid starts on its first page from the first draw.
   const gridPage = useResults((s) => pageForGrid({ id: s.gridPageId, page: s.gridPage }, shownId))
   const job = grids.find((g) => g.id === shownId) ?? null
   const page = job ? clampPage(job.request, gridPage) : 0
   const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
-  // The saved scores of the grid shown (read again when it ends a scoring job).
+  // The saved scores of the grid shown (read again when it ends a scoring job, and when its missing images were made).
+  const endedAt = job?.finishedAt
   useEffect(() => {
     if (shownId) void useScores.getState().load(shownId)
-  }, [shownId])
+  }, [shownId, endedAt])
 
   // Another grid: forget the picks, the open cell and the zoom.
   useEffect(() => {
@@ -149,6 +158,7 @@ function GridResults() {
             <span className="text-xs text-faint tabular-nums">
               {done} / {job.cells.length} images
             </span>
+            <FinishMissingButton job={job} />
             {hasFailedImages(failedImages, job.id) && (
               <Button
                 size="sm"
@@ -170,10 +180,12 @@ function GridResults() {
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
               Save grid image
             </Button>
+            <BlindPick key={job.id} job={job} />
             <Button size="sm" onClick={() => void call('grid:openFolder', job.id)}>
               <FolderOpen size={14} />
               Open folder
             </Button>
+            <ZoomInButton job={job} picks={picks} />
             <Button
               size="sm"
               variant="primary"
@@ -193,7 +205,10 @@ function GridResults() {
                 aria-label="Grid to show"
                 className={SELECT_CLASS}
                 value={job.id}
-                onChange={(e) => select(e.target.value)}
+                onChange={(e) => {
+                  useBlind.getState().pin(null)
+                  select(e.target.value)
+                }}
               >
                 {list.map((g) => (
                   <option key={g.id} value={g.id}>
