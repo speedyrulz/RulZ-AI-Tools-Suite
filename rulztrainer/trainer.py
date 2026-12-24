@@ -57,7 +57,7 @@ from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
-                      batch_loss_mask,
+                      batch_loss_mask, ignore_cells, train_batch, trained_parts,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
@@ -2935,7 +2935,7 @@ class Trainer(RaceParallelMixin):
             watch = self.region_watch
             parts = [rm.parts for rm in regions.meta] if regions is not None else None
             if watch is not None and parts is not None:  # read before any region weighting
-                region_obs = regionwatch.region_losses(sq, parts)
+                region_obs = regionwatch.region_losses(sq, regions.watched_parts())  # (never the ignored areas)
             if parts is not None and not self.region_watch_off:  # fixed class weights and this epoch's steered ones
                 fixed = regionwatch.parse_class_weights(cfg.region_class_weights)
                 steered = watch.gains([it.key for it in batch]) if watch is not None and watch.steering else None
@@ -2953,10 +2953,15 @@ class Trainer(RaceParallelMixin):
             elif class_w is not None:
                 sq = sq * class_w
             pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
-            if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
-                sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
+            # subject's half trains whole), and so do a photo's ignored areas, with or without region_weights; the DOP
+            # pass below is the plain preservation loss (towards the base model, not the photo) and is not masked
+            if pair_masks is not None:
+                if keep is not None:  # background_kept: sq holds the kept cells alone, so the mask must too
+                    pair_masks = thinning.take(pair_masks, keep)
+                sq = apply_loss_mask(sq, pair_masks)
                 if feature_per is not None:  # (Ostris MGIT's feature loss sees the whole side-by-side picture, so a
-                    whole = pair_masks.flatten(1).amin(1) >= 1.0  # picture with a masked part takes no part in it)
+                    whole = pair_masks.flatten(1).amin(1) >= 1.0  # picture with a masked part takes no part in it;
+                    # nor does a photo with ignored areas)
                     feature_per = feature_per * whole.to(feature_per.device)
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
@@ -2978,6 +2983,9 @@ class Trainer(RaceParallelMixin):
             prior_cells = None
             if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0:
                 prior_cells = regions.prior if keep is None else thinning.take(regions.prior, keep)  # (kept cells)
+                trains = getattr(regions, "trains", None)
+                if trains is not None:  # a photo's ignored areas are left out of it too
+                    prior_cells = prior_cells * (trains if keep is None else thinning.take(trains, keep))
             if prior_cells is not None and bool(prior_cells.any()):
                 # prior preservation: keep background cells close to what the base model (LoRA off) predicts
                 base_pred = lora_off_pred()
@@ -2985,7 +2993,7 @@ class Trainer(RaceParallelMixin):
                 prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
                 per = per + cfg.region_prior_weight * prior
             if watch is not None and watch.prior_weight > 0 and parts is not None and self.ft is None:
-                bg = regionwatch.background_mask(parts, sq)  # region steering's prior: the parser's background cells
+                bg = regionwatch.background_mask(regions.watched_parts(), sq)  # region steering's prior: the parser's background cells
                 if bg is not None:
                     base_pred = lora_off_pred() if base_pred is None else base_pred
                     prior = ((pred - base_pred).pow(2) * bg).sum(dim=(1, 2, 3)) / (bg.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
@@ -3179,6 +3187,7 @@ class Trainer(RaceParallelMixin):
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
                     loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
+                    batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
                     latents, embeds, mask, regions = loaded
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
@@ -6549,9 +6558,14 @@ class Trainer(RaceParallelMixin):
         try:
             def probe(it, held: bool) -> dict:
                 rm = load_region_map(it.region_path) if it.region_path is not None else None
+                parts = None if rm is None else rm.parts
+                ignore = getattr(it, "ignore_mask", None)
+                if ignore is not None:  # (what is painted over never trains: a sweep reads the rest alone, or its
+                    # region would look as if it lagged; the photo is read unmirrored here)
+                    parts = trained_parts(parts, ignore_cells(ignore, it.width, it.height, it.src_box))
 
                 # (the paths: the second GPU's process rebuilds `load` from them, maps_async / sweep_async)
-                return {"key": str(it.key), "held": held, "parts": None if rm is None else rm.parts,
+                return {"key": str(it.key), "held": held, "parts": parts,
                         "load": lambda: regionsweep.load_picture(self.arch, it.latent_path, it.text_path),
                         "latent_path": str(it.latent_path), "text_path": str(it.text_path)}
 
@@ -7212,6 +7226,15 @@ class Trainer(RaceParallelMixin):
             if people is None:
                 people = iso.strangers(cfg.models_dir)
             photos = sorted({it.image for it in items if it.dataset == d and it.category == "image"})
+            painted = {it.image for it in items if it.ignore_mask is not None}  # (a pair would show the ignored parts:
+            if painted & set(photos):  # its loss mask covers the stranger's half alone)
+                n_all, photos = len(photos), [p for p in photos if p not in painted]
+                if photos:
+                    log.info("LoRA Isolation: %d of %s's %d pictures have ignored areas and are left out of the "
+                             "side-by-side pairs", n_all - len(photos), s.trigger, n_all)
+                else:
+                    log.warning("LoRA Isolation: every picture of %s has ignored areas, so it gets no side-by-side "
+                                "pairs. Leave a few pictures unpainted to have them", s.trigger)
             cache = cfg.dataset_cache_dir(Path(d))
             pairs = iso.build_pairs(s, photos, cache / "isolation" / s.fused, people, cfg.isolation_pairs, cfg.seed,
                                     getattr(self, "face_analysis", None))
@@ -7937,6 +7960,11 @@ class Trainer(RaceParallelMixin):
         sample had what they need)."""
         from . import alignment as A
 
+        painted = [getattr(it, "ignore_mask", None) is not None for it in batch]
+        if any(painted):  # photos with ignored areas: these losses read the whole subject, painted parts included
+            regions = dataclasses.replace(regions, meta=[
+                dataclasses.replace(rm, face_cells=None, has_person=False) if off else rm
+                for rm, off in zip(regions.meta, painted)])
         terms = []
         if use_attn:
             hh, ww = regions.prior.shape[-2:]  # a pair's subject is its own panel; the stranger's counts as leakage

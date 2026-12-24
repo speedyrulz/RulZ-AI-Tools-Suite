@@ -32,6 +32,8 @@ import shutil
 import statistics
 from pathlib import Path
 
+from . import ignoremask
+
 log = logging.getLogger("rulztrainer")
 
 SCORES_FILE = "look_scores.json"
@@ -311,9 +313,29 @@ def _move_captions(p: Path, target: Path, done: list | None = None) -> list[str]
     return errors
 
 
+def _move_mask(folder: Path, p: Path, target: Path, done: list) -> list[str]:
+    """The ignored areas (ignoremask.py) of image `p` (just moved to `target`) go along, under the name it has there.
+    Returns what could not go along; `done` as in _move_captions."""
+    src = ignoremask.mask_path(folder, p.relative_to(folder))
+    if not src.is_file():
+        return []
+    dest = ignoremask.mask_path(folder, target.relative_to(folder))
+    home = folder.resolve()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not src.resolve().is_relative_to(home) or not dest.parent.resolve().is_relative_to(home):
+            return [f"{p.name}: its ignored areas are a link out of the dataset; they stayed where they were"]
+        dest.unlink(missing_ok=True)  # (a mask left there by hand: no picture had this name, or it would not be free)
+        _rename(src, dest)
+        done.append((src, dest, "move"))
+    except OSError as e:
+        return [f"{p.name}: its ignored areas could not go along: {e}"]
+    return []
+
+
 def _undo(p: Path, target: Path, done: list) -> list[str]:
-    """Put a picture moved to `target` and its captions (`done`, as _move_captions filled it) back. Returns what could
-    not be put back."""
+    """Put a picture moved to `target` and what went along (`done`, as _move_captions and _move_mask filled it) back.
+    Returns what could not be put back."""
     errors: list[str] = []
     for cap, dest, how in reversed(done):
         try:
@@ -379,8 +401,9 @@ def _note_origin(folder: Path, place: str, was: str | None) -> None:
 
 
 def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> tuple[list[str], list[str]]:
-    """Move images and their captions into <folder>/excluded_by_look/ (same sub-folders); nothing is deleted.
-    Returns (moved images, errors). `places` is filled with {image as moved: where it went} (the name may be numbered).
+    """Move images, their captions and their ignored areas into <folder>/excluded_by_look/ (same sub-folders); nothing
+    is deleted. Returns (moved images, errors). `places` is filled with {image as moved: where it went} (the name may
+    be numbered).
     `whole` (one picture set aside by the person): a picture whose caption cannot go along stays where it is, and the
     name it had is remembered when it had to take another, so that it comes back under its own."""
     folder = Path(folder)
@@ -402,13 +425,16 @@ def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> 
             errors.append(f"{p.name}: {e}")
             continue
         done: list = []
-        problems = _move_captions(p, target, done)
+        own = p if p.is_relative_to(folder) else folder / rel
+        problems = _move_captions(p, target, done) + _move_mask(folder, own, target, done)
         errors += problems
         if problems and whole:
             errors += _undo(p, target, done)
+            ignoremask.drop_empty(folder, ignoremask.mask_path(folder, target.relative_to(folder)))
             if p.is_file():
                 continue
         moved.append(str(p))  # (moved as soon as the image moved: a caption that could not follow is an error)
+        ignoremask.drop_empty(folder, ignoremask.mask_path(folder, own.relative_to(folder)))
         if places is not None:
             places[str(p)] = target
         place = target.relative_to(folder / EXCLUDED_DIR).as_posix()
@@ -447,13 +473,15 @@ def move_back(folder, names=None) -> tuple[list[str], list[str]]:
             errors.append(f"{p.name}: {e}")
             continue
         done: list = []
-        problems = _move_captions(p, target, done)
+        problems = _move_captions(p, target, done) + _move_mask(folder, p, target, done)
         errors += problems
         if problems and names is not None:
             errors += _undo(p, target, done)
+            ignoremask.drop_empty(folder, ignoremask.mask_path(folder, target.relative_to(folder)))
             if p.is_file():
                 continue
         moved.append(str(target))
+        ignoremask.drop_empty(folder, ignoremask.mask_path(folder, p.relative_to(folder)))
         _note_origin(folder, place, None)
     for d in sorted((d for d in root.rglob("*") if d.is_dir()), reverse=True) if root.is_dir() else []:
         try:
