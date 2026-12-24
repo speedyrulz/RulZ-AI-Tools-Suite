@@ -137,7 +137,8 @@ def test_each_input_gets_a_row_then_the_summary(qapp, tmp_path, start):
     summary = ev.summary()
     assert (summary.total, summary.done, summary.stopped) == (6, 6, False)
     assert summary.counts == {"ok": 3, "no_person": 1, "unreadable": 2} and summary.seconds > 0
-    assert not host.batch_running and host.status == "loaded"
+    assert not host.batch_running
+    pump(qapp, lambda: host.status == "loaded", what="the status")  # sent just after the end
     names = ev.names()
     assert names.index("batch_row") < names.index("batch_progress") < names.index("batch_finished")
 
@@ -258,8 +259,8 @@ def test_rows_keep_no_ranking_and_no_image(qapp, tmp_path, start, monkeypatch):
         assert not [v for v in vars(row).values() if isinstance(v, np.ndarray)]
     refset = weakref.ref(host._batch_kept.refset)
     host.forget_batch()
-    gc.collect()
-    assert refset() is None
+    # (the engine thread lets go of it just after the end of the batch)
+    pump(qapp, lambda: gc.collect() >= 0 and refset() is None, what="the reference set to be freed")
 
 
 # -- searches, stop, unload, engine change, shutdown ----------------------------------------------
