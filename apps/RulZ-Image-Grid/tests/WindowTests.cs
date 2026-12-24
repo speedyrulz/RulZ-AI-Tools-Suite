@@ -59,6 +59,7 @@ static partial class WindowTests
         UndoTests(dir, files);
         SlotTests(dir, files);
         NumbersTests(dir);
+        SettingsTextTests(dir);
         FileTests(dir, files);
         ClipboardWindowTests(dir);
     }

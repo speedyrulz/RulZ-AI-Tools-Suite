@@ -18,9 +18,11 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **Copy and paste**: Ctrl+V adds copied files or a copied picture; Ctrl+C copies the finished grid as one image.
 - **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
 - **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *By numbers in the
-  names…*, *Sort A–Z*). Delete removes the selected tile.
+  names…*, *Text from generation settings…*, *Sort A–Z*). Delete removes the selected tile.
 - **Grids by file name**: line images up by what changes in their names, such as the steps across and the sample number
   down.
+- **Text from generation settings**: write the seed, steps, model and more under the images, as RulZ Studio, ComfyUI or
+  Automatic1111/Forge stored them.
 - **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
 - **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
 - **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
@@ -39,8 +41,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
 - Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
-- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns*, *By numbers in the names…* and *Sort A–Z*
-  (img2 before img10 too).
+- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns*, *By numbers in the names…*,
+  *Text from generation settings…* and *Sort A–Z* (img2 before img10 too).
 - Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
   text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
@@ -104,6 +106,26 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - It sets *Columns*, replaces the row and column labels and switches *Keep rows and columns* on. Undo brings the old
   grid back.
 - A grid has at most 100 columns and 10,000 slots.
+
+</details>
+
+<details>
+<summary>Text from generation settings</summary>
+
+- **Arrange** > *Text from generation settings…* writes how each image was made under it, such as
+  `seed 1234 · 20 steps · CFG 4 · euler · simple`, then the model and the LoRAs with their strengths.
+- You tick which of seed, steps, CFG, sampler, scheduler, model and LoRA to show. Those that differ between the images
+  are ticked at first; if none differ, all that were found.
+- The settings are read from the `.json` file RulZ Studio saves beside a picture, or from the data ComfyUI or
+  Automatic1111/Forge store inside a PNG. That data is read from PNG files only, and pictures re-saved by another program,
+  or passed through a chat or a website, have usually lost it.
+- A value that isn't certain is left out, not guessed: for example when two samplers used different settings.
+- *Also use for labels* turns a setting that is the same in a whole column or row, and differs between them, into that
+  column or row label and leaves it out of the texts. It needs the setting for every image. It switches
+  *Keep rows and columns* on, so the images stay under their labels.
+- Images with no settings that can be read keep their text. It is all one undo step.
+- A long text may need more *Lines of text*.
+- The image files are never changed. Prompts are never shown or kept; they are only searched for LoRA tags.
 
 </details>
 
@@ -219,7 +241,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, grid files, copy and paste, arranging by file names, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, arranging by file names, reading generation settings, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -235,6 +257,12 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
 | `src/NameParts.cs` | Reads the parts that differ in file names, and lines the images up by them |
 | `src/NumbersWindow.cs` | The *By numbers in the names* window |
+| `src/MainWindow.SettingsText.cs` | *Text from generation settings*: reads the images' settings and puts the texts and labels on the grid |
+| `src/GenerationSettings.cs` | Reads an image's settings from RulZ Studio's `.json` or the Automatic1111/Forge text |
+| `src/ComfyGraph.cs` | Reads them from the ComfyUI graph |
+| `src/PngText.cs` | Reads the texts stored in a PNG |
+| `src/SettingsPlan.cs` | Which settings differ, which can be labels, and what goes under each image |
+| `src/SettingsTextWindow.cs` | The *Text from generation settings* window |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
 | `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
 | `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
@@ -257,6 +285,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
 | `tests/ClipboardTests.cs`, `tests/WindowTests.Clipboard.cs` | Tests for copy and paste and the pasted pictures |
 | `tests/NamePartsTests.cs`, `tests/WindowTests.Numbers.cs` | Tests for arranging by numbers in the names |
+| `tests/GenerationTests.cs`, `tests/GenerationGraphs.cs`, `tests/WindowTests.SettingsText.cs` | Tests for text from generation settings |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
