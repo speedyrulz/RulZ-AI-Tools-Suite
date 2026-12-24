@@ -148,6 +148,10 @@ export class QuickBox {
         setQuietWindow(null)
       }
     })
+    // A page that crashed would come up empty at each press: the next one makes a new box.
+    win.webContents.on('render-process-gone', () => {
+      if (this.win === win) this.destroy()
+    })
     // Only the session that really ends (a query can be cancelled by the user; see index.ts).
     win.on('session-end', () => this.o.sessionEnding())
 

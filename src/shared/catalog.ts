@@ -171,7 +171,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.12' },
+      { id: 'python', minVersion: '3.12', keepsVenv: 'venv', note: 'Python 3.12' },
       { id: 'nvidia', note: 'NVIDIA CUDA GPU with 16 GB of VRAM' },
       { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
     ],
@@ -295,7 +295,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.11 or newer' },
+      { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Model Library',
@@ -703,7 +703,7 @@ export const CATALOG: CatalogApp[] = [
     },
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
     requirements: [
-      { id: 'python', note: 'Python 3.12' },
+      { id: 'python', minVersion: '3.12', keepsVenv: '.venv', viaPy: true, note: 'Python 3.12' },
       { id: 'nvidia', optional: true, note: 'The NLF engine needs an NVIDIA card; the RTMW3D-x engine runs on the CPU' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
@@ -763,7 +763,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Huggingface Manager',
@@ -847,7 +847,7 @@ export const CATALOG: CatalogApp[] = [
     notes: [
       'Needs Windows 10 or 11 and a ComfyUI that is already installed, in a WSL 2 distro or on Windows itself. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
-      'Closing the launcher stops the servers it started, unless you turned on close to tray.'
+      'Closing the launcher asks first, then stops the servers it started. A server in WSL can keep running (Keep running when the launcher closes), and Preferences can keep the launcher in the tray instead.'
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },

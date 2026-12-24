@@ -28,6 +28,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from .runfolder import checkpoint_dir, checkpoints, run_config
+
 log = logging.getLogger("rulzmusic")
 
 MAX_PROMPTS = 8
@@ -103,31 +105,6 @@ def check_request(req: Any) -> dict[str, Any]:
             "device": str(req.get("device") or "cuda"), "hf_cache_dir": str(req.get("hf_cache_dir") or "")}
 
 
-def run_config(run: Path):
-    from .runsettings import RunConfig
-
-    path = run / "run_config.json"
-    if path.is_file():
-        return RunConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
-    if (run / "config.yaml").is_file():
-        return RunConfig.from_yaml(run / "config.yaml")
-    raise FileNotFoundError(f"{run} is not a run folder (no run_config.json or config.yaml)")
-
-
-def checkpoints(run: str | Path) -> list[int]:
-    """The steps of a run's complete checkpoints, oldest first."""
-    folder = Path(run) / "checkpoints"
-    steps = []
-    for p in folder.glob("checkpoint-*") if folder.is_dir() else []:
-        try:
-            step = int(p.name.split("-", 1)[1])
-        except ValueError:
-            continue
-        if (p / "state.json").is_file():
-            steps.append(step)
-    return sorted(steps)
-
-
 def local_model(model: dict, device: str, hf_cache_dir: str) -> dict:
     """The run's model section for this computer: the device, and model folders only where they exist here."""
     out = dict(model or {})
@@ -182,7 +159,7 @@ def render_job(job: str | Path, build=None) -> dict:
         step = req["step"] if req["step"] is not None else steps[-1]
         if step not in steps:
             raise FileNotFoundError(f"checkpoint {step} is not in this run (it has {', '.join(map(str, steps))})")
-        weights = checkpoint_weights_file(run / "checkpoints" / f"checkpoint-{step:06d}")
+        weights = checkpoint_weights_file(checkpoint_dir(run, step))
         model = local_model(cfg.model, req["device"], req["hf_cache_dir"])
         if build is None:
             from .train import RunConfig, build_family

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -12,6 +13,12 @@ using System.Windows.Media.Imaging;
 
 namespace RulZImageGrid
 {
+    /// <summary>The limits of the grid's options, for their boxes and for what is read from a file.</summary>
+    static class Limits
+    {
+        public const int Columns = 100, Padding = 5000, MinFont = 4, MaxFont = 2000, CaptionLines = 6;
+    }
+
     /// <summary>All user-adjustable grid options. Sizes are in output pixels at 100% scale.</summary>
     public class GridSettings
     {
@@ -19,6 +26,7 @@ namespace RulZImageGrid
         public int Padding = 20;
         public bool ShowCaptions = true;
         public double CaptionFont = 24;
+        public int CaptionLines = 1; // the most lines a text under an image wraps onto before it ends in "…"
         public bool ShowColLabels = true;
         public bool ShowRowLabels = true;
         public double LabelFont = 30;
@@ -28,6 +36,7 @@ namespace RulZImageGrid
         public bool Transparent;
         public int TextColorMode; // 0 auto, 1 black, 2 white, 3 gray
         public bool Upscale = true;
+        public bool UserSized; // the padding and text sizes were set by hand, so automatic sizing leaves them alone
 
         public string ColLabel(int c) => c < ColLabels.Count ? ColLabels[c].Trim() : "";
         public string RowLabel(int r) => r < RowLabels.Count ? RowLabels[r].Trim() : "";
@@ -54,6 +63,21 @@ namespace RulZImageGrid
         }
 
         /// <summary>
+        /// True when every option is the same. Compares all fields, so one added later can't be forgotten here (undo would
+        /// then not notice it change).
+        /// </summary>
+        public bool SameAs(GridSettings other) => Fields.All(f =>
+        {
+            object a = f.GetValue(this), b = f.GetValue(other);
+            // An empty label box is one empty line, a box never typed in is none: the same labels.
+            if (a is List<string> x && b is List<string> y) return string.Join("\n", x) == string.Join("\n", y);
+            return Equals(a, b);
+        });
+
+        static readonly System.Reflection.FieldInfo[] Fields =
+            typeof(GridSettings).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+
+        /// <summary>
         /// The settings as saved. The editor keeps room for faint "Column 1" / "Row 1" placeholders, but a label
         /// set with nothing typed for any of the grid's columns (or rows) takes no space in the saved image.
         /// </summary>
@@ -68,13 +92,21 @@ namespace RulZImageGrid
         }
     }
 
+    /// <summary>
+    /// One image ready to be drawn: what the loader returns and the renderer takes. The window keeps <see cref="Cell"/>s
+    /// and makes these from them.
+    /// </summary>
     public class ImageItem
     {
         public string Path;
         public string Name;
+        public string Text;          // typed over the file name; null: not
         public int PixelW, PixelH;   // display size (after EXIF orientation)
         public int Orientation = 1;  // EXIF orientation tag
         public BitmapSource Thumb;
+
+        /// <summary>What is written under the image.</summary>
+        public string Caption => Text ?? Name;
     }
 
     public static class TextMetrics
@@ -101,18 +133,78 @@ namespace RulZImageGrid
             return ft;
         }
 
-        /// <summary>Draws a file name under its tile. The export and the editor both use this, so they match.</summary>
-        public static void DrawCaption(DrawingContext dc, GridLayout layout, int index, string name, double size,
+        /// <summary>
+        /// The text under an image: wrapped onto as many as <paramref name="lines"/> lines, then ended in "…". Measuring
+        /// and drawing, on screen and in the export, all use this one, so they match.
+        /// </summary>
+        public static FormattedText Caption(string text, double size, Brush brush, double width, int lines, double pixelsPerDip = 1.0)
+        {
+            var ft = Line(lines > 1 ? Breakable(text, size, width) : text, size, false, brush, width, TextAlignment.Center, pixelsPerDip);
+            ft.MaxLineCount = Math.Max(1, lines);
+            return ft;
+        }
+
+        /// <summary>
+        /// Lets words wider than the line break anywhere, by putting zero-width spaces in them: FormattedText wraps only
+        /// between words when it trims, and a file name like ComfyUI_portrait_00012_ is one long word.
+        /// </summary>
+        static string Breakable(string text, double size, double width)
+        {
+            if (string.IsNullOrEmpty(text) || Width(text, size, false) <= width) return text;
+            var words = text.Split(' ');
+            for (int i = 0; i < words.Length; i++)
+            {
+                if (words[i].Length < 2 || Width(words[i], size, false) <= width) continue;
+                // Only between plain letters, digits and signs (Latin, Greek, Cyrillic…), and never before an accent. A break
+                // inside a joined emoji or between Arabic or Indian letters would change how they are drawn.
+                var word = new StringBuilder();
+                string before = null;
+                for (var e = StringInfo.GetTextElementEnumerator(words[i]); e.MoveNext();)
+                {
+                    string part = e.GetTextElement();
+                    if (before != null && before[0] < '\u0590' && part[0] < '\u0590') word.Append('\u200B');
+                    word.Append(before = part);
+                }
+                words[i] = word.ToString();
+            }
+            return string.Join(" ", words);
+        }
+
+        // The heights measured for one size, width and number of lines: a rebuild asks for the same few hundred again.
+        [ThreadStatic] static Dictionary<string, double> heights;
+        [ThreadStatic] static (double size, double width, int lines) heightsFor;
+
+        /// <summary>The height of a text under an image, as <see cref="Caption"/> lays it out.</summary>
+        public static double CaptionHeight(string text, double size, double width, int lines)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            if (heights == null || heights.Count > 5000 || heightsFor != (size, width, lines))
+            {
+                heights = new Dictionary<string, double>();
+                heightsFor = (size, width, lines);
+            }
+            if (!heights.TryGetValue(text, out double h)) heights[text] = h = Caption(text, size, null, width, lines).Height;
+            return h;
+        }
+
+        /// <summary>Draws the text under a tile. The export and the editor both use this, so they match.</summary>
+        public static void DrawCaption(DrawingContext dc, GridLayout layout, int index, string text, double size,
             Brush brush, double pixelsPerDip = 1.0)
         {
             var cr = layout.CaptionRect(index);
-            dc.DrawText(Line(name, size, false, brush, cr.Width, TextAlignment.Center, pixelsPerDip), cr.TopLeft);
+            dc.DrawText(Caption(text, size, brush, cr.Width, layout.CaptionLines, pixelsPerDip), cr.TopLeft);
         }
 
         public static double LineHeight(double size, bool bold) => Make("Ag", size, bold, null).Height;
 
         public static double Width(string text, double size, bool bold) =>
             Make(text, size, bold, null).WidthIncludingTrailingWhitespace;
+    }
+
+    /// <summary>An image's file has another shape than when it was added.</summary>
+    class ShapeChangedException : IOException
+    {
+        public ShapeChangedException(string message) : base(message) { }
     }
 
     public static class ImageLoader
@@ -199,8 +291,8 @@ namespace RulZImageGrid
             return (results.Where(r => r != null).ToList(), errors.Where(e => e != null).ToList());
         }
 
-        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
-        public static ImageItem ReadInfo(string path)
+        /// <summary>Reads the size as shown (after the EXIF orientation) and the orientation, without decoding the picture.</summary>
+        static (int w, int h, int orientation) ReadHeader(string path)
         {
             int w, h, orient = 1;
             using (var fs = File.OpenRead(path))
@@ -231,8 +323,32 @@ namespace RulZImageGrid
                 catch { }
             }
             if (orient < 1 || orient > 8) orient = 1;
-            if (Rotated90(orient)) { var t = w; w = h; h = t; }
+            return Rotated90(orient) ? (h, w, orient) : (w, h, orient);
+        }
 
+        /// <summary>
+        /// The orientation the image's file has now. An editor that turns the pixels resets the tag, and turning by the
+        /// old one would turn the picture twice. A file that has another shape by now (cropped, replaced) is an error:
+        /// drawn in its old place it would be stretched. The same shape in another size is fine.
+        /// </summary>
+        internal static int CurrentOrientation(ImageItem it) => CurrentOrientation(it.Path, it.PixelW, it.PixelH);
+
+        /// <param name="wasW">The size as shown when the image was added.</param>
+        internal static int CurrentOrientation(string path, int wasW, int wasH)
+        {
+            var (w, h, orientation) = ReadHeader(path);
+            // The same shape: the height that goes with the width (or the other way round) is right to a pixel.
+            double sameH = (double)w * wasH / wasW, sameW = (double)h * wasW / wasH;
+            if (Math.Abs(h - sameH) > 1 && Math.Abs(w - sameW) > 1)
+                throw new ShapeChangedException($"its shape changed after it was added (from {wasW} × {wasH} to {w} × {h} px). " +
+                    "Remove it from the grid and add it again.");
+            return orientation;
+        }
+
+        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
+        public static ImageItem ReadInfo(string path)
+        {
+            var (w, h, orient) = ReadHeader(path);
             var item = new ImageItem
             {
                 Path = path,
@@ -241,9 +357,15 @@ namespace RulZImageGrid
                 PixelH = h,
                 Orientation = orient,
             };
-            double s = Math.Min(1.0, (double)ThumbSide / Math.Max(w, h));
-            item.Thumb = Load(path, orient, s < 1 ? Math.Max(1, (int)Math.Round(w * s)) : 0);
+            item.Thumb = Load(path, orient, PreviewWidth(w, h));
             return item;
+        }
+
+        /// <summary>The width to load an image's preview in; 0 for full size, when the image is no bigger than a preview.</summary>
+        public static int PreviewWidth(int w, int h)
+        {
+            double s = Math.Min(1.0, (double)ThumbSide / Math.Max(w, h));
+            return s < 1 ? Math.Max(1, (int)Math.Round(w * s)) : 0;
         }
 
         /// <summary>
@@ -330,15 +452,19 @@ namespace RulZImageGrid
     /// </summary>
     public class GridLayout
     {
-        public int Cols, Rows, Count;
+        public int Cols, Rows, Count, CaptionLines = 1;
         public double P, CellW, CellH, CaptionGap, CaptionH, LabelGap, LabelLineH, ColHeaderH, RowHeaderW;
         public double X0, Y0, Width, Height;
         public bool Upscale;
 
         public static GridLayout Compute(GridSettings s, IList<ImageItem> items) =>
-            Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+            Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList(), i => items[i].Caption);
 
-        public static GridLayout Compute(GridSettings s, IList<Size> sizes)
+        public static GridLayout Compute(GridSettings s, IList<Cell> cells) =>
+            Compute(s, cells.Select(c => new Size(c.Image.PixelW, c.Image.PixelH)).ToList(), i => cells[i].Caption);
+
+        /// <param name="caption">The text under each image, asked for only when it can take more than one line.</param>
+        public static GridLayout Compute(GridSettings s, IList<Size> sizes, Func<int, string> caption = null)
         {
             var L = new GridLayout();
             L.Count = sizes.Count;
@@ -352,7 +478,13 @@ namespace RulZImageGrid
             if (s.ShowCaptions)
             {
                 L.CaptionGap = Math.Round(s.CaptionFont * 0.3);
-                L.CaptionH = L.CaptionGap + Math.Ceiling(TextMetrics.LineHeight(s.CaptionFont, false));
+                L.CaptionLines = Math.Max(1, Math.Min(Limits.CaptionLines, s.CaptionLines));
+                double textH = TextMetrics.LineHeight(s.CaptionFont, false);
+                // The same for every row, and no more than the longest text needs. One line needs no measuring.
+                if (L.CaptionLines > 1 && caption != null)
+                    for (int i = 0; i < sizes.Count; i++)
+                        textH = Math.Max(textH, TextMetrics.CaptionHeight(caption(i), s.CaptionFont, L.CellW, L.CaptionLines));
+                L.CaptionH = L.CaptionGap + Math.Ceiling(textH);
             }
 
             L.LabelGap = Math.Max(L.P, Math.Round(s.LabelFont * 0.4));
@@ -410,6 +542,13 @@ namespace RulZImageGrid
             if (p.X > ColX(c) + CellW || p.Y > RowY(r) + CellH + CaptionH) return -1;
             int i = r * Cols + c;
             return i < Count ? i : -1;
+        }
+
+        /// <summary>Index of the tile whose text is under the point, or -1.</summary>
+        public int CaptionAt(Point p)
+        {
+            int i = CaptionH > 0 ? HitTest(p) : -1;
+            return i >= 0 && p.Y > RowY(i / Cols) + CellH ? i : -1;
         }
 
         /// <summary>Nearest grid slot to the point, clamped to [0, maxIndex].</summary>

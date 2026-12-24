@@ -7,6 +7,7 @@ import { defaultGridId, pickerLabel, saveGridImageReason, starredCells, validSel
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
+import { SweepWarnings } from '../components/grid/SweepWarnings'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
@@ -212,6 +213,7 @@ function GridResults() {
           </div>
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+        <SweepWarnings job={job} className="mt-3" />
         {job.lanes && (
           <div className="mt-3">
             <LanesPanel job={job} />

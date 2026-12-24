@@ -16,6 +16,7 @@ from typing import Any
 from . import settings as settings_mod
 from .jobs import EncodeJob, JobManager, PrepJob, RaceJob, TryJob
 from .runconfig import form_defaults
+from .runqueue import RunQueue
 
 
 _GPU_PROBE = ("import json\n"
@@ -77,6 +78,7 @@ class AppState:
     race: RaceJob = field(default_factory=RaceJob)
     encoder: EncodeJob = field(default_factory=EncodeJob)
     tryit: TryJob = field(default_factory=TryJob)
+    queue: RunQueue = field(default_factory=RunQueue)  # the runs that wait for this PC's GPU (watchers.py advances it)
     prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""

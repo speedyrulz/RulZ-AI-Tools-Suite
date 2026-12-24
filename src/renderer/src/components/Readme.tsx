@@ -6,6 +6,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import { resolveReadmeUrl } from '@shared/readme'
 import type { ReadmeDoc } from '@shared/types'
 import { invoke } from '../lib/api'
+import { openLink } from '../stores/apps'
 import { readmeTree } from '../lib/readmeTrees'
 
 /** A section heading of the README, for the page's "On this page" list. */
@@ -55,7 +56,7 @@ export const Readme = memo(function Readme({
         return
       }
       const url = /^https?:\/\//i.test(href) ? href : loaded.doc.linkBase ? resolveReadmeUrl(href, loaded.doc.linkBase) : null
-      if (url && /^https?:\/\//i.test(url)) void invoke('shell:openExternal', url)
+      if (url && /^https?:\/\//i.test(url)) openLink(url)
     }
     return toJsxRuntime(loaded.tree, {
       Fragment,

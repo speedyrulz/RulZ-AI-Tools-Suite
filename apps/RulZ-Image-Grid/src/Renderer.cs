@@ -163,7 +163,7 @@ namespace RulZImageGrid
                 {
                     dc.PushTransform(Zoom(top));
                     dc.DrawImage(bmp, Layout.ImageRect(i, it.PixelW, it.PixelH));
-                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Name, s.CaptionFont, textBrush);
+                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Caption, s.CaptionFont, textBrush);
                 }
                 rtb.Render(tile);
                 return bytes;
@@ -231,9 +231,9 @@ namespace RulZImageGrid
                     var r = Layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
                     top = Math.Min(top, r.Top);
                     bottom = Math.Max(bottom, r.Bottom);
-                    if (!s.ShowCaptions) continue;
+                    if (!s.ShowCaptions || string.IsNullOrEmpty(items[i].Caption)) continue;
                     var cr = Layout.CaptionRect(i); // the same text as TextMetrics.DrawCaption draws
-                    var ink = Ink(TextMetrics.Line(items[i].Name, s.CaptionFont, false, textBrush, cr.Width, TextAlignment.Center), cr.Y);
+                    var ink = Ink(TextMetrics.Caption(items[i].Caption, s.CaptionFont, textBrush, cr.Width, Layout.CaptionLines), cr.Y);
                     top = Math.Min(top, ink.top);
                     bottom = Math.Max(bottom, ink.bottom);
                 }
@@ -580,12 +580,12 @@ namespace RulZImageGrid
         }
 
         /// <summary>
-        /// Loads one source image for a render. A file moved, deleted or broken since it was added falls back to the
+        /// Loads one source image for a render. A file moved, deleted, broken or cropped since it was added falls back to the
         /// in-memory preview when drawing a preview, and otherwise fails with the file's name in the message.
         /// </summary>
         static BitmapSource LoadForRender(ImageItem it, int width, bool previewOk)
         {
-            try { return ImageLoader.LoadForDrawing(it.Path, it.Orientation, width); }
+            try { return ImageLoader.LoadForDrawing(it.Path, ImageLoader.CurrentOrientation(it), width); }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
                 if (previewOk && it.Thumb != null) return it.Thumb;

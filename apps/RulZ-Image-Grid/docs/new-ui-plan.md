@@ -43,7 +43,7 @@ uses (`Back` = comfortable-bg, `Panel`, `Control` = panel-2, `Dim` = muted…), 
 `comfortable-rail` in dark and `comfortable-hover` in light. Type in pixels (WPF): 14 / 15 / 16 / 18 / 22 / 24 / 28,
 Segoe UI Variable Text and Display, nothing under 14px.
 
-## Step 2: the controls (`src/NewUi/NewTheme.xaml`, `src/NewUi/NewControls.cs`)
+## Step 2: the controls (`src/NewUi/NewTheme.xaml`, `src/NewUi/Icons.cs`, `src/Ui.cs`)
 
 - **Buttons** 40 / 48 / 58px, radius 10 / 12; primary, secondary, ghost and danger; dark-theme primary hover darkens
   (86% accent over the page); a disabled primary uses the accent-disabled colours, not a fade.

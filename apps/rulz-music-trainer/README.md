@@ -48,7 +48,9 @@ The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both c
    to the song; nothing changes until you press it), and say where the music comes from under **Rights**.
 3. **Train:** check the settings and press **Start training**.
 4. **Monitor:** follow the loss, listen to the samples as they come in, and press **Stop** to end early (it saves a
-   checkpoint and exports the LoRA first).
+   checkpoint and exports the LoRA first). **Continue** goes on later, see [Continue a run](#continue-a-run).
+
+To train several runs one after another, use the [run queue](#run-queue).
 
 The LoRA is written to the run folder as `<name>.safetensors` (for ComfyUI's LoRA loader) and `<name>_peft/` (a PEFT
 adapter folder for ACE-Step's own tools), with `<name>.workflow.json` next to it: a ComfyUI workflow to drag into
@@ -77,7 +79,9 @@ ACE-Step's sidecar files next to it:
 | `song.json` | Optional: `caption`, `bpm`, `keyscale`, `timesignature`, `language`, `custom_tag` (a caption or lyrics file wins over the same field here) |
 
 Files and folders whose names start with a dot are skipped. The trainer keeps its encoded copy of the songs in
-`.rulz_cache` inside the folder, and encodes a song again when the song or its sidecars change.
+`.rulz_cache` inside the folder, and encodes a song again when the song or its sidecars change. When a cache is out of
+date, only the files the cache itself names are deleted, so a `cache_dir` you set by hand may hold other files. (The
+cache still writes its own `manifest.json` there.)
 
 ## Preparing a dataset
 
@@ -134,8 +138,16 @@ would train badly, on the CPU, without changing anything:
 | Severity | What it finds |
 | --- | --- |
 | Problem | A file that does not decode or holds samples that are not numbers, a song under 5 s, a song that is silent all through, a JSON sidecar that does not parse |
-| Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs |
+| Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs, a caption or lyrics too long for the chosen family |
 | Note | Mono or fake stereo, a song longer than ACE-Step 1.5 encodes (240 s: the rest is not used), no lyrics (trains as an instrumental) |
+
+**Text that is too long.** ACE-Step 1.5 reads 256 tokens of the prompt (the caption inside its template, then BPM,
+key, time signature and length) and 512 of the lyrics; Stable Audio 3 reads 256 of the caption. The rest is cut off.
+The check follows the family and settings on the Train page (with **Section crops** and lyric timings, the lines of each
+crop are what counts). It counts with the model's tokenizer when that is already in the Hugging Face cache (it never
+downloads it), and otherwise estimates from the number of characters and says so. The trainer also logs a warning when
+it encodes a text that is cut. YuE2 and HeartMuLa are not checked. From the command line: `--family stableaudio3`
+(the default is `acestep15`, without section crops).
 
 The results are kept in `.rulz_health.json` in the folder, so a second check only reads songs that changed. The wizard
 says what the last check found, or that the folder was never checked.
@@ -195,6 +207,61 @@ the lines sung in it:
 
 Each section adds about 3 MB to the song's cache entry, and turning the setting on or off encodes the songs again.
 Whether it trains better LoRAs has **not been measured** yet.
+
+## Continue a run
+
+**Continue** on the Monitor goes on from a run on this PC that was stopped, crashed or finished, as long as it saved a
+checkpoint. It always makes a new run folder (`my-style` becomes `my-style-2`) and never writes to the old one.
+
+- **Finish it** is offered when the run ended early. It trains to the original number of steps with the same settings.
+  Weights, optimizer, learning rate and random numbers come from the checkpoint, so with the same songs the result is
+  what the run would have given without the stop.
+- **Train more** takes a new total number of steps (50% more is filled in) and, if you like, an older checkpoint, another
+  learning rate or the constant schedule. The total must be above the checkpoint's step.
+- **The learning rate can go up again.** A `cosine` or `linear` schedule covers the new total: a finished cosine run of
+  1,000 steps (50 of them warm-up) starts again at about 27% of its rate when extended to 1,500 steps, and at about 52%
+  when extended to 2,000. The dialog shows the rate it starts at. To train on gently, choose **Constant** and a low rate.
+- **After a crash** it goes on from the last saved checkpoint; the steps after that are trained again.
+- **The songs are read as they are now.** The new run keeps the held-out songs of the old one. If your Held out ticks
+  would now put one of them into training, the dialog says so and does not start. Songs you ticked since then are held
+  out too.
+- **A full fine-tune** has no checkpoints, so it trains on from its saved delta file: you give the steps to add, and it
+  starts a new schedule with a fresh optimizer (not an exact resume).
+- A run of a race can be continued by itself; the race is not extended. Runs trained on vast.ai cannot be continued
+  here, and neither can a run whose dataset folder is gone.
+
+The new run's Monitor page says which step and run it continued from (for a full fine-tune: which delta file). This was
+checked with tests on a tiny model on the CPU, where a stopped and finished run gave exactly the same weights as an
+uninterrupted one. It has **not been tried yet** with a real model, on a GPU or on Windows.
+
+## Run queue
+
+**Add to the queue** on the Train page puts a run in a queue on this PC, also while something else is running. The runs
+train one after another. The app has to stay open; the browser can be closed.
+
+- **The settings are fixed when you add a run**, so you can change the form and add the next one. The dataset is read when
+  the run starts. A name that is taken gets a number (`my-style-2`): no two runs share a folder and none is overwritten.
+- **Prepare the dataset first** fills in what is missing before the run, with the choices on the Dataset page's Prepare
+  card. Stems and lyric timings are added when the run trains on them. **The text it writes is trained on before you have
+  read it.** If songs could not be prepared, the run is marked failed and names them, unless you ticked **Train anyway
+  when songs could not be prepared**; then the card keeps naming them after the run. Songs that were added while a
+  prepared run waited are prepared before it starts.
+- **The Monitor's Run queue card** shows each run and why the queue waits. Runs can be moved up or down and removed there,
+  and **Pause** keeps new runs from starting (the one that trains or is being prepared goes on). **Stop** on a run that is
+  being prepared ends its preparation.
+- **It waits for the GPU.** The next run starts when no training, race, encode, preparation, Try it render or Compare
+  export runs here and Render on this PC has no model loaded. With **Also start while Render on this PC works on another
+  GPU** ticked, only a render on the GPU that trains is waited for, or on one that cannot be told apart from it.
+- **A failed run is marked and the next one starts.** To try it again, add it again.
+- **Stop on a queued run pauses the queue**, and so does a restart of the app. Press **Resume** to go on. A run that was
+  training when the app closed is looked up in its own folder: it is followed if it still trains, else marked done,
+  stopped or failed, and never started a second time.
+- **When all work is done** (below) waits until the queue is empty. A paused queue does not hold it back.
+- Windows is kept from going to sleep by itself while a queued run or preparation works.
+
+Races cannot be queued, and runs do not train side by side on several GPUs. The list is `.webui_queue.json` in the app
+folder; a damaged one is kept under another name and the card says so. The queue was checked with tests and stand-in jobs
+on the CPU only. It has **not been tried yet** with a real training, on a GPU or on Windows.
 
 ## Stable Audio 3
 
@@ -339,10 +406,18 @@ The **Try it** page renders a run's LoRA from your own prompts without a trainin
 (the latest by default), write up to four prompts (caption and lyrics), and press **Render**. Every prompt is rendered
 without the LoRA first (strength 0, the base model) and then at each strength, all with the same seed, so the only
 difference is the LoRA. **Strength sweep** fills in 0.5, 0.75, 1 and 1.25: a LoRA that sounds best below 1 was
-trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder, and
-**ComfyUI workflow at X** writes a workflow with that strength next to the LoRA. A checkpoint with a weight average
-(EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has not yet been run
-with real models.
+trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder. A checkpoint
+with a weight average (EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has
+not yet been run with real models.
+
+**ComfyUI workflow at X** (one button per prompt and strength, for ACE-Step 1.5 and Stable Audio 3) writes a workflow
+for what you heard: that checkpoint at that strength, with that prompt, seed, length, sampler steps and guidance. When
+the checkpoint is not the run's final one, it is exported first, next to the run's other files, as
+`<name>-step000150.safetensors` (**Keep this one**'s `-chosen` files and the final export are left alone). Copy the LoRA
+the message names into `ComfyUI/models/loras`. It is refused like **Keep this one**: while the run trains, without the
+checkpoint on this PC, or for Stable Audio 3 without its base model. ComfyUI runs its own sampler, so its song is close,
+not identical; ACE-Step's node also needs a BPM, key and time signature, which the render did not have, so the first
+training song's are filled in. These workflows have so far only been checked on the CPU, not loaded into ComfyUI.
 
 ### Publish to Hugging Face
 
@@ -382,7 +457,8 @@ layers. It needs much more GPU memory than a LoRA, so the weights are trained **
   RulZ AI Trainer's measurements on an image model and has not been measured for music). **Anchor** pulls the weights
   a little toward the original model after each step (0 turns it off).
 - LoRA rank, alpha, LoKr, DoRA and races do not apply and are switched off. `resume_from` is refused (checkpoints
-  hold adapters): to continue, pick a saved **delta** under *Continue from a delta*. That starts a new schedule with
+  hold adapters): to continue, press **Continue** on the run's Monitor page, or pick a saved **delta** under *Continue
+  from a delta*. That starts a new schedule with
   a fresh optimizer; it is not an exact resume. Remote render is off for such a run (a PC would not have the weights).
 - A run writes **no checkpoint folders**. It writes `finetune-delta.safetensors` in the run folder (the change of the
   weights from the base model, bf16, several GB; replaced at each save), and, from it, one LoRA per **extract rank**
@@ -465,6 +541,10 @@ then be the one on the account.
   race counts as finished only when every one of its runs is downloaded, so an after-run stop or destroy never comes
   between runs.
 - One send runs per instance at a time.
+- **An interrupted instance** (a lost bid or a host reboot) is watched until it is back. When it comes back with no run
+  going, the send fails and says what **Retry** on it does: before the run started, it goes on from the step that
+  failed; after it, it never starts the training again. Saved checkpoints stay on the instance's disk until you destroy
+  it: get them with **Download files** on the Fleet tab.
 - **Spend** (Rent GPUs page) keeps a record of what vast.ai costs, from the account reads the page already makes once a
   minute (plus vast.ai's own billed charges, read at most every 15 minutes; Refresh at most once a minute). It shows
   today, 7 and 30 days for the whole account, and tables per instance (7 days) and per run (30 days) for this app's
@@ -571,8 +651,9 @@ runs. A note has no error text and no path, and needs the launcher but no channe
 
 **When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
 shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no
-vast.ai run training or starting, no Try it render or Compare export, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
-no download running or still due, and Render on this PC not rendering. Anything it cannot read counts as not done.
+vast.ai run training or starting, no Try it render or Compare export, no run waiting in this PC's run queue (unless
+it is paused) or in the Fleet queue, no send or instance stop or destroy in progress, no download running or still due,
+and Render on this PC not rendering. Anything it cannot read counts as not done.
 
 - **Arm** it while work runs. Armed with nothing running, it waits for the next work to finish; it never acts on a
   state it found at start-up.
@@ -609,6 +690,10 @@ behaviour.
 
 ## What has been checked
 
+- 0.26.0 adds the [run queue](#run-queue), checked with tests and stand-in jobs on the CPU only. Keeping Windows awake was
+  checked against a stand-in for the Windows call, not on Windows.
+- 0.25.0 adds [Continue](#continue-a-run) and records step, sample and encoding times and the GPU's name in
+  `status.json` (for a time estimate later; nothing shows them yet). Both were checked with tests on the CPU only.
 - 0.20.0 adds YuE2, checked with tests on a tiny model only (see [YuE2](#yue2)).
 - 0.21.0 adds HeartMuLa, checked with tests on a tiny model only (see [HeartMuLa](#heartmula)).
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,

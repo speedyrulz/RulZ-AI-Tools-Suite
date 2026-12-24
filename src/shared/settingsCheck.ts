@@ -43,7 +43,8 @@ export function hasControl(text: string, lines = false): boolean {
 
 // ---------- What looks like a key ----------
 
-const KEY_FORMS: readonly RegExp[] = [
+/** The keys that are known by how they begin: the form says where one is, so a report can hide just that word. */
+export const TOKEN_FORMS: readonly RegExp[] = [
   // Hugging Face: short bodies only with a digit or a capital in them, so that "hf_transformers" stays a name.
   /(?<![A-Za-z0-9])hf_(?:[A-Za-z0-9]{20,}|(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{10,})/,
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/,
@@ -55,7 +56,11 @@ const KEY_FORMS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{10,}/,
   /(?<![A-Za-z0-9])r8_[A-Za-z0-9]{16,}/,
   /(?<![A-Za-z0-9])(?:npm_|gsk_|pypi-)[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}/,
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}/
+]
+
+const KEY_FORMS: readonly RegExp[] = [
+  ...TOKEN_FORMS,
   /PRIVATE KEY/,
   /AGE-SECRET-KEY-/,
   // "Bearer" is also a word in a prompt, so what follows must look made up.
@@ -335,13 +340,16 @@ const URL_LIST_MAX = 8000
 
 /** A name from a file, for one line of text: no line breaks, nothing that turns the writing direction, cut when long. */
 export function shownName(text: string, max = 60): string {
-  const t = text
+  // The key check's time grows with the square of the length, and the text comes from a file: only a beginning is read,
+  // far longer than what is shown.
+  const head = text.slice(0, Math.max(2000, max * 4))
+  const t = head
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\p{Surrogate}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   // The whole text too: "Bearer ..." is only a key with its first word.
   if (looksLikeKey(t) || t.split(' ').some((word) => looksLikeKey(word))) return '(hidden: it looks like a key)'
-  return t.length > max ? `${t.slice(0, max - 3)}...` : t
+  return t.length > max || head.length < text.length ? `${t.slice(0, max - 3)}...` : t
 }
 
 /** Hides a login, a query and a fragment of an address inside a text. */

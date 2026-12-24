@@ -34,7 +34,7 @@ Double-click **`install.bat`** in the same folder. It doesn't need admin rights.
 - adds Start Menu and Desktop shortcuts
 - adds a **Send to** shortcut, so you can right-click images or a folder and choose *Send to → RulZ Image Tournament*. If the app is already open, the images join its tournament instead of opening a second window.
 
-Run `install.bat` again to update the installed copy later. To remove everything, run `uninstall.bat`. It asks before deleting your settings, and it never touches your images or Losers folders.
+Run `install.bat` again to update the installed copy later. To remove everything, run `uninstall.bat` from the same folder. It asks before deleting your settings, and it never touches your images or Losers folders.
 
 ## First launch
 

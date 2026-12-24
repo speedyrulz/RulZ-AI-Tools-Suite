@@ -439,8 +439,8 @@ def recorded_in(path) -> list[dict] | None:
 
 class _Change:
     """One change a file makes to one layer: what "delta" (entry: (kind, first, second, scale) as
-    lora.parse_comfy_lora gives it, dora: its dora_scale or None), "diff" (tensor: a weight offset) or "bias" (tensor:
-    a bias offset). name: the layer's name as the file has it (prefix stripped)."""
+    lora.parse_comfy_lora gives it with keep_half, dora: its dora_scale or None), "diff" (tensor: a weight offset) or
+    "bias" (tensor: a bias offset). name: the layer's name as the file has it (prefix stripped)."""
 
     __slots__ = ("file", "name", "what", "entry", "dora", "tensor")
 
@@ -520,7 +520,9 @@ def _read_file(idx: int, row: dict, arch) -> _File:
     if convert is not None:
         state = _converted(state, convert(state), label)
     peft = L.read_peft_metadata(str(Path(row["path"]).expanduser()))
-    entries = L.parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))
+    # keep_half: the entries wait in RAM while the whole base model loads, and _delta casts each to fp32
+    entries = L.parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"),
+                                 keep_half=True)
     stem_of = {}
     for k in state:
         s = _stem_of(k, _LORA_PARTS + _LOKR_PARTS + _LOHA_PARTS)

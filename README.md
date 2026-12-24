@@ -16,7 +16,7 @@ click, keep it up to date and start it, all from one window.
 1. Download `RulZ-AI-Tools-Suite-Setup-<version>.exe` from the
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/latest) and run it.
 2. Click an app and press **Install**. If it needs Python, Git, FFmpeg or another program, the launcher installs it
-   first or shows you how.
+   first or shows you how. The dialog also warns you when the drive is short of space.
 
 The launcher keeps itself and your apps up to date. How to use it, and a guide for every app, are in the
 **[wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki)**.
@@ -69,12 +69,13 @@ Update one app or all of them, read what changed first, or go back to an older r
 <summary>More details</summary>
 
 - **Updates** (a chip on the home page) lists each app with an update: your version and the new one, its date and size,
-  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub. Apps
-  installed from git show **New commits** instead.
+  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub; for apps
+  installed from source, **New commits** lists every change since your copy.
 - **Other versions**, on an app's page, lists its 10 newest releases. **Install this version** puts one in place of
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
   held app is left out of the Updates chip, the tray count and Update all until you press **Release hold**.
+- **Free space:** a message says when a drive may be too full for an update. The update goes on all the same.
 - Apps installed from source can go back to a release that has a source tag (`<app>-src-v<version>`).
 
 </details>
@@ -90,6 +91,9 @@ memory and load.
 **Running**
 
 - The launcher looks every 10 seconds while its window is showing, and finds apps whoever started them.
+- **Closed right after starting:** when an app you started from the launcher ends with an error within a minute, its page
+  says so, with the exit code and the buttons **Check** and **Repair** (or **Reinstall latest**). With the launcher in
+  the tray you get a notification.
 - An app it installed is recognised by its folder, which must lie at least two levels below a drive (such as
   `D:\Apps\X`). One you added by hand is recognised by its own .exe and what that started inside its folder.
 
@@ -182,7 +186,8 @@ settings.
 
 - The install folder and program file are there, setup finished, and the Python environment runs.
 - PyTorch's CUDA is not newer than your NVIDIA driver's, and `onnxruntime` and `onnxruntime-gpu` are not both installed.
-- WSL has `Ubuntu-24.04` for the ComfyUI apps.
+- For RulZ ComfyUI Launcher, whether WSL has `Ubuntu-24.04`. It is only a warning: WSL is needed only for a ComfyUI that
+  runs there.
 - The drive has room: a warning below 20 GB, a problem below 5 GB.
 
 **Repair** appears when setup is unfinished or the Python environment does not run; nothing else is fixed for you. **Copy
@@ -203,6 +208,8 @@ them.
 
 **Settings backup** saves your apps' settings in one file and restores them on this PC or another one:
 
+- The file also lists your installed apps with their versions, so you can see what to install on a new PC. The launcher
+  can't install from that list yet.
 - Keys, tokens, commands, extra arguments, models, outputs, chats, photo libraries and run histories are never in the
   file.
 - **Restore...** shows what changes. Settings that belong to one PC, addresses outside the PC, and switches that let an
@@ -238,6 +245,12 @@ The cloud button lists the GPUs you rent on vast.ai with their cost and use, and
 More in the wiki: [Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Settings-and-Launcher-Updates#rentals).
 
 </details>
+
+### Workflows (preview)
+
+Runs several apps one after the other: collect pictures, prepare and caption them, train a LoRA and test it. Off at first;
+turn on **Workflows (preview)** in Settings. It has not yet been tried with real models. More in the wiki:
+[Workflows](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflows).
 
 ### Keys and tokens
 
@@ -289,7 +302,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Simple Video Clip Extractor](apps/rulz-simple-video-clip-extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) |
 | [RulZ LLM Suite](apps/rulz-llm-suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) |
 | [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
-| [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
+| [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
 | [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
 | [RulZ Render](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Render) |
 | [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |

@@ -162,6 +162,35 @@ def held_out_songs(dataset: str | Path, config_value: list | None = None) -> lis
     return sorted(seen)
 
 
+def resume_held_out(dataset: str | Path, config_value: list | None, state: dict | None) -> list[str]:
+    """The held-out songs of a run that continues another one. `state` is that run's `probes_state.json` (read_state);
+    without one this is `held_out_songs`. The earlier run's list is kept, less the songs that are gone, and songs the
+    user has named as held out since then are added. A ValueError when the user named a list (config or dataset file)
+    that now leaves one of the earlier run's held-out songs in training. The trainer and the Monitor's Continue dialog
+    both ask here, so that the dialog refuses exactly what the run would."""
+    from .runsettings import scan_dataset
+
+    resolved = held_out_songs(dataset, config_value)
+    if state is None:
+        return resolved
+    songs = {p.relative_to(Path(dataset)).as_posix() for p in scan_dataset(dataset)}
+    held = [h for h in state["held_out"] if h in songs]  # a song deleted since then is simply gone
+    if held_out_explicit(dataset, config_value):
+        back = [h for h in held if h not in resolved]
+        if back:
+            raise ValueError(f"cannot resume: held-out song(s) {', '.join(back)} would now be trained on; the run "
+                             "being continued held them out (keep them in probes.held_out or the Dataset page's "
+                             "Held out ticks)")
+        added = [h for h in resolved if h not in held]
+        if added:
+            log.warning("also holding out %s from now on (the run being continued may have trained on them)",
+                        ", ".join(added))
+            held = sorted([*held, *added])
+    elif resolved != held:
+        log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
+    return held
+
+
 # ---------------------------------------------------------------------------------------------------- probe prompts
 
 def is_instrumental_text(lyrics: str | None) -> bool:

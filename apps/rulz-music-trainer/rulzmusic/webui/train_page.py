@@ -7,8 +7,8 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from . import dataset, settings, state
-from .frame import confirm, frame, notify_error
+from . import dataset, prep, settings, state
+from .frame import confirm, frame, notify_error, notify_ok
 from .jobs import JobError, job_taken, suggest_free_name
 from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
 from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
@@ -256,6 +256,8 @@ def build() -> None:
             start.set_text("Send to vast.ai" if remote else "Start training")
             start.props(f"icon={'cloud_upload' if remote else 'play_arrow'}")
             start.set_enabled(not errors if remote else (not errors and not busy))
+            queue_box.set_visibility(vast_ui is not None and not remote)
+            queue_btn.set_enabled(not errors)
             if fleet_btn is not None:
                 fleet_btn.set_visibility(remote)
                 fleet_btn.set_enabled(not errors)
@@ -666,6 +668,32 @@ def build() -> None:
                 fleet_btn = button("Add to the fleet queue", icon="dns", kind="secondary").mark("add-to-fleet")
                 fleet_btn.set_visibility(False)
             running_note = ui.label("").classes("text-sm rz-warn")
+        queue_box = ui.column().classes("w-full gap-1")  # not on a vast.ai instance: the queue is this PC's
+        with queue_box:
+            with ui.row().classes("w-full items-center gap-3"):
+                queue_btn = button("Add to the queue", icon="playlist_add").mark("add-to-queue")
+                queue_prepare = ui.checkbox("Prepare the dataset first. The text it writes is trained on before you "
+                                            "read it.").mark("queue-prepare")
+                queue_anyway = ui.checkbox("Train anyway when songs could not be prepared").mark("queue-anyway")
+                queue_anyway.bind_visibility_from(queue_prepare, "value")
+            ui.label("Prepare fills in what is missing, with the choices on the Dataset page's Prepare card, and never "
+                     "replaces your own text.").classes("rz-hint").bind_visibility_from(queue_prepare, "value")
+
+        async def add_to_queue() -> None:
+            errors, cfg = validate(form, st.settings.hf_cache_dir)
+            if errors or cfg is None:
+                notify_error("Fix the settings first.")
+                return
+            choices = prep.run_form(st.prep_form, cfg) if queue_prepare.value else None
+            try:
+                name, paused = await run.io_bound(st.queue.add, cfg, choices, bool(queue_anyway.value))
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                return
+            notify_ok(f"Added {name} to the queue."
+                      + (" The queue is paused: press Resume on the Monitor." if paused else ""))
+
+        queue_btn.on_click(add_to_queue)
 
         async def start_training() -> None:
             errors, cfg = validate(form, st.settings.hf_cache_dir)

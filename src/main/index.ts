@@ -21,7 +21,8 @@ import {
 } from '@shared/launchRequest'
 import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
-import type { Settings, ThemeName } from '@shared/types'
+import { earlyCloseText } from '@shared/running'
+import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
 import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -44,13 +45,14 @@ import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { sendFolder, SendTo } from './sendTo'
+import { knownFolder } from './shortcuts'
 import { Store } from './store'
 import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, createCoverState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, createCoverState, pageReloads, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -146,10 +148,14 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
     }
   })
 
-  // The theme goes in the URL so the first paint already has the right colors.
+  loadPage(win, theme)
+  return win
+}
+
+/** The theme goes in the URL so the first paint already has the right colors. */
+function loadPage(win: BrowserWindow, theme: ThemeName): void {
   if (isDev) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL!}?theme=${theme}`)
   else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
-  return win
 }
 
 async function main(): Promise<void> {
@@ -202,6 +208,8 @@ async function main(): Promise<void> {
   })
   /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
   let workflows: Workflows | null = null
+  /** Tells of an app that closed right after starting; set once the notifications and the window are set up. */
+  let tellClosedEarly: ((appId: string, info: ClosedEarly) => void) | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -218,7 +226,12 @@ async function main(): Promise<void> {
       viewsChanged()
     },
     emitJob: (job) => broadcast('job:update', job),
-    emitLog: (lines) => broadcast('job:log', lines)
+    emitLog: (lines) => broadcast('job:log', lines),
+    // A background start is a coding agent testing the app: it is not the user's to hear about.
+    onClosedEarly: (id, info, background) => {
+      if (!background) tellClosedEarly?.(id, info)
+    },
+    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings)
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
   await apps.init()
@@ -427,7 +440,7 @@ async function main(): Promise<void> {
   workflows = setUpWorkflows({
     isDev,
     userData,
-    documents: app.getPath('documents'),
+    documents: knownFolder('documents'),
     flow,
     jobApps: () => CATALOG.flatMap((a) => (a.jobs ? [{ id: a.id, name: a.name, kinds: a.jobs.kinds }] : [])),
     installed: (id) => store.getInstalled(id),
@@ -568,6 +581,15 @@ async function main(): Promise<void> {
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
+  // Seen on the app's page and card when the window can be seen; a Windows notification says it otherwise.
+  tellClosedEarly = (appId, info) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    const name = findApp(appId)?.name ?? appId
+    showNotification(`${name} closed right after starting`, `${earlyCloseText(name, info)} Open its page for help.`, () =>
+      requests.showApp(appId)
+    )
+  }
+
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
   handle('settings:get', () => store.getSettings())
@@ -683,6 +705,7 @@ async function main(): Promise<void> {
   handle('apps:readme', (id) => apps.readme(id, store.getSettings().liveReadme))
   handle('apps:defaultDir', (id) => apps.defaultDir(id))
   handle('apps:install', (id, opts) => apps.install(id, opts))
+  handle('apps:space', (items) => apps.space(items))
   handle('apps:update', (id) => apps.update(id))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
@@ -710,6 +733,7 @@ async function main(): Promise<void> {
       }, 800)
     }
   })
+  handle('apps:dismissClosed', (id) => apps.dismissClosedEarly(id))
   handle('usage:clear', () => {
     // Apps taken off the jump list come back with a cleared history. First, so the list rebuilt after it has them.
     jumpList?.clearRemoved()
@@ -753,6 +777,10 @@ async function main(): Promise<void> {
     await looked()
     return maintenance.check()
   })
+  handle('maintenance:checkOne', async (id) => {
+    await looked()
+    return maintenance.checkOne(id)
+  })
   handle('maintenance:report', (rows) => maintenance.report(rows))
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
@@ -778,7 +806,7 @@ async function main(): Promise<void> {
     saveDialog: async (name) => {
       const r = await dialog.showSaveDialog(mainWindow!, {
         title: 'Save your settings',
-        defaultPath: join(app.getPath('documents'), name),
+        defaultPath: join(knownFolder('documents'), name),
         filters: [{ name: 'RulZ settings', extensions: ['json'] }]
       })
       return r.canceled || !r.filePath ? null : r.filePath
@@ -786,7 +814,7 @@ async function main(): Promise<void> {
     openDialog: async () => {
       const r = await dialog.showOpenDialog(mainWindow!, {
         title: 'Open a settings backup',
-        defaultPath: app.getPath('documents'),
+        defaultPath: knownFolder('documents'),
         filters: [{ name: 'RulZ settings', extensions: ['json'] }],
         properties: ['openFile']
       })
@@ -997,7 +1025,24 @@ async function main(): Promise<void> {
       uncovered()
     }
     win.webContents.on('did-navigate', pageGone)
-    win.webContents.on('render-process-gone', pageGone)
+    // A crashed page is loaded again (jobs run on here, in the main process). Without this the window stays empty, and
+    // with the tray on it comes back empty each time. Not reload(): the theme in the URL may be an older one.
+    const mayReload = pageReloads()
+    win.webContents.on('render-process-gone', (_e, details) => {
+      pageGone()
+      log(`the launcher's page ended (${details.reason})`)
+      if (details.reason === 'clean-exit') return
+      setImmediate(() => {
+        if (realQuit || quitting || sessionEnding || win.isDestroyed()) return
+        if (mayReload()) return loadPage(win, store.getSettings().theme ?? 'dark')
+        void dialog.showMessageBox({
+          type: 'error',
+          title: 'RulZ AI Tools Suite',
+          message: 'The launcher window keeps closing down',
+          detail: 'Its page stopped several times within a minute. Quit the launcher and start it again; restart the PC if that does not help.'
+        })
+      })
+    })
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -1098,6 +1143,8 @@ async function main(): Promise<void> {
         launchCloseTimer = null
         // Hidden by the tray: shown again.
         if (!win.isVisible()) win.show()
+        // Its page crashed too often to be loaded again by itself: the user asking for the window is a new try.
+        if (win.webContents.isCrashed()) loadPage(win, store.getSettings().theme ?? 'dark')
         if (win.isMinimized()) win.restore()
         win.focus()
       },

@@ -15,6 +15,10 @@ models. Everything runs on this PC; renting a vast.ai machine comes in a later v
 The apps a workflow uses must be installed: Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and
 RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
+To crop around words, first add a picture in RulZ Image Preparer and open **Auto crop** once, so that it can
+[set itself up](Image-Preparer-Auto-Crop#setting-it-up). In a workflow, cropping around words needs an NVIDIA
+graphics card.
+
 ## The steps
 
 | Step | App | What it does |
@@ -23,8 +27,8 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 | Look at the pictures | (you) | Optional: untick the pictures you do not want |
 | Prepare | Image Preparer | Crops and cleans the pictures |
 | Caption | Training Captioner | Writes a caption for each picture, with your trigger word |
-| Look at the captions | (you) | Optional: correct captions or leave pictures out |
-| Check | RulZ AI Trainer | Checks that the dataset is good enough; it may ask you to look |
+| Look at the captions | (you) | Optional: correct captions |
+| Check | RulZ AI Trainer | Checks that the dataset is good enough; it may ask you to look. You can then correct captions or leave pictures out, and the dataset is made again |
 | Train | RulZ AI Trainer | Trains the LoRA with a training config you saved in the Trainer |
 | Test | RulZ AI Trainer | Makes test pictures of each save at several strengths, and scores them against reference photos |
 
@@ -32,6 +36,12 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
+- When a step fails, **Why it stopped** on the run's page shows the error, the last 60 lines of that step's log and what the
+  launcher noted about it. **Copy report** copies all of it, **Open folder** opens the step's files. Your user folder, logins and
+  anything that looks like a key are hidden. Other folders, web addresses and captions are not, so look the text over
+  before you share it.
+- What you untick or type while a step waits for you is kept until you press the button, also when you close the window or the
+  launcher. After 90 days without a change it is dropped.
 - When a step waits for you, a Windows notification says so while the launcher runs (also from the tray).
 - **Keep this PC awake while a workflow works** (in the Workflows window's settings, on by default) stops Windows from going
   to sleep by itself while a step runs. Closing the lid or pressing the sleep button still puts it to sleep.

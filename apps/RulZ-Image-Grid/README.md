@@ -6,18 +6,84 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 ## Run
 
-Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v<version>-win64.zip` from the suite's Releases page, unzip it anywhere and double-click `RulZ Image Grid.exe`. It runs on any Windows 10/11 PC (it uses .NET Framework 4.8, built into Windows 10 version 1903 and later, and Windows 11). You can also drag images or a folder onto the .exe.
+**Needs** Windows 10 or 11 with .NET Framework 4.8 (built into Windows 10 version 1903 and later, and Windows 11).
+
+1. Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v<version>-win64.zip` from the
+   [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and unzip it anywhere.
+2. Double-click `RulZ Image Grid.exe`. You can also drag images or a folder onto the .exe.
 
 ## Features
 
-- **Add images**: click *Add Images…* (Ctrl+O), or drag files/folders onto the window. A folder's images are added in name order (img2 before img10). Dropping onto the grid inserts them at the slot marked in red. Big batches load several images at once, with progress in the status bar.
-- **Rearrange**: drag a tile to a new slot. Right-click a tile to remove it or show it in Explorer; Delete removes the selected tile. *Sort A–Z* sorts by file name (img2 comes before img10).
-- **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*. Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
-- **File names**: shown under each image without the extension. Turn them off with *Show file name under each image*.
-- **Row/column labels**: type them in the side panel (one per line), or double-click a header on the grid. Each set can be turned off. A set of labels you leave completely empty takes no space in the saved image (one empty label in a set that has others still keeps its space); the faint *Column 1* / *Row 1* placeholders only show in the editor.
-- **Layout**: columns, padding, text sizes, background (white/gray/black/transparent), text color, and whether smaller images are enlarged to fill their tile.
-- **Dark or light look**: black and red (the default) or white and red, matching the other RulZ apps. You choose on first launch; switch any time with the *Light mode* checkbox at the right end of the toolbar. The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`.
-- **Export** (Ctrl+E): set a scale from 1–200% of full resolution and see the exact output size in pixels before saving. Save as PNG or JPG (with a quality setting); the file name you type decides which, so `grid.png` is always a real PNG. There's a live preview. Images are drawn in one at a time, so they are never all in memory at once. When they all go in at the exact size they are loaded in (images of one size at 100% or 50%, for example), the picture is drawn a few rows at a time while it is saved, so it is never in memory as a whole either; otherwise saving needs memory for the finished picture plus a few source images. The memory shown takes this into account. If an image was moved or deleted after you added it, the export lists it instead of failing partway. A long save can be stopped with *Stop* (or Esc); nothing is written and any existing file is left as it was. A folder you can't write to is reported before the image is drawn, and the grid won't save over one of its own source images.
+- **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
+- **Rearrange**: drag a tile to a new slot, or *Sort A–Z* by file name. Delete removes the selected tile.
+- **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
+- **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
+- **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
+- **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
+- **Export** (Ctrl+E): one PNG or JPG (with a quality setting) at 1–200% of full resolution, with a live preview and the
+  exact size in pixels.
+- **Dark or light look**: chosen on first launch; switch any time.
+
+<details>
+<summary>Adding and arranging images</summary>
+
+- A folder's images are added in name order (img2 before img10). Its subfolders are skipped.
+- Dropping onto the grid inserts the images at the slot marked in red.
+- Big batches load several images at once, with progress in the status bar.
+- Right-click a tile to edit its text, remove it or show it in File Explorer. *Sort A–Z* puts img2 before img10 too.
+- Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
+  text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
+- Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
+
+</details>
+
+<details>
+<summary>Labels, tile sizes and layout</summary>
+
+- File names are shown without the extension. Turn them off with *Show file name under each image*.
+- To write something else under an image, double-click the text, or right-click the tile > *Edit text*. The file keeps its
+  name, and *Use the file name again* puts it back. *Lines of text* (1–6) lets longer text wrap before it ends in "…".
+- Type row and column labels in the side panel (one per line), or double-click a header on the grid. Each set can be
+  turned off.
+- A set of labels you leave completely empty takes no space in the saved image. One empty label in a set that has others
+  still keeps its space. The faint *Column 1* / *Row 1* placeholders only show in the editor.
+- Sizes (padding, text) are in output pixels at 100%, so what you see on screen is a scaled-down version of the export.
+- Tiles are as wide as the widest image and as tall as the tallest, so a 100% export never shrinks a picture: the largest
+  keep their original resolution. Smaller ones are enlarged to fit their tile while **Enlarge smaller images to fill
+  tiles** is on.
+
+</details>
+
+<details>
+<summary>Dark or light look, and what is remembered</summary>
+
+- Black and red (the default) or white and red, matching the other RulZ apps.
+- Switch with the *Light mode* checkbox at the right end of the toolbar.
+- The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
+  only if you set them by hand; *Auto-size text & padding* forgets them. Labels and the text under images aren't saved.
+
+</details>
+
+### Good to know when exporting
+
+- **The file name decides the format**, so `grid.png` is always a real PNG. Only PNG and JPG names are accepted.
+- **Your images are safe**: the grid won't save over one of its own source images.
+- **Images moved or deleted** after you added them are listed before anything is saved.
+- **An image cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
+  Remove it from the grid and add it again.
+- **A folder you can't write to** is reported before the image is drawn.
+- ***Stop* (or Esc) ends a long save**: nothing is written, and any existing file is left as it was.
+
+<details>
+<summary>How much memory saving needs</summary>
+
+- Images are drawn in one at a time, so they are never all in memory at once.
+- When they all go in at the exact size they are loaded in (images of one size at 100% or 50%, for example), the picture
+  is drawn a few rows at a time while it is saved, so it is never in memory as a whole either.
+- Otherwise saving needs memory for the finished picture plus a few source images.
+- The memory shown in the Export window takes this into account.
+
+</details>
 
 ## The new look (preview)
 
@@ -28,15 +94,16 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 
 ![The new look](docs/screenshots/05-new-look-preview.jpg)
 
-In the new look:
+<details>
+<summary>What is different in the new look</summary>
 
 - A narrow bar on the left holds the RulZ mark, a turning ring while images load, and **Help**, the theme and
   **Settings** at its foot.
 - The header names the grid ("12 images in a 4 × 3 grid") and says how big the tiles and the saved image are.
   **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image** sit at its right; in a narrow window
   they show only their icons, with tooltips.
-- The **Layout** panel at the right holds the grid, file-name and label options, each with a line saying what it
-  does. The number boxes have − and + buttons.
+- The **Layout** panel at the right holds the grid, file-name and label options, most with a line saying what
+  they do. The number boxes have − and + buttons.
 - The zoom slider, **Fit** and **100%** are in a bar under the grid, with the status line. 100% still shows one image
   pixel per screen pixel, whatever the page size.
 - **Settings** opens a panel with *Light mode*, a **page size** slider (75% to 110% in 5% steps, 90% until you choose
@@ -45,7 +112,7 @@ In the new look:
   dialogs instead of Windows message boxes. The Export window takes the new look's controls and text sizes.
 - Keyboard focus shows as a red outline when you move with the keyboard, not after a click.
 
-Sizes (padding, text) are in output pixels at 100%, so what you see on screen is a scaled-down version of the export. Tiles are as wide as the widest image and as tall as the tallest, so a 100% export never shrinks a picture: the largest keep their original resolution, and smaller ones are enlarged to fit their tile while **Enlarge smaller images to fill tiles** is on.
+</details>
 
 ## Build
 
@@ -53,7 +120,11 @@ Sizes (padding, text) are in output pixels at 100%, so what you see on screen is
 .\build.ps1
 ```
 
-Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.exe` compiler). No NuGet packages or .NET SDK needed. The .exe lands in `bin\`. `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews, background threads, and the main window shown off screen); the release workflow does this.
+- **Needs** Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.exe` compiler). No NuGet packages or
+  .NET SDK needed.
+- The .exe lands in `bin\`.
+- `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
+  background threads, undo, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -65,12 +136,17 @@ Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.e
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
+| `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
 | `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
+| `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
+| `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
+| `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
 
 `build.ps1` embeds the logos, the R mark, the icon and both style sheets in the .exe, so it runs as a single file.
@@ -82,18 +158,44 @@ Open source under the [MIT License](LICENSE).
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
 
-The new look's icons are from [Lucide](https://lucide.dev) 0.544.0, drawn from their path data:
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0 (ISC, and MIT for the parts from Feather), drawn from
+their path data.
 
-> ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
-> other copyright (c) for Lucide are held by Lucide Contributors 2022.
->
-> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
-> granted, provided that the above copyright notice and this permission notice appear in all copies.
->
-> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
-> ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
-> DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-> WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
-> USE OR PERFORMANCE OF THIS SOFTWARE.
+<details>
+<summary>Lucide's license notices</summary>
 
-`assets/logo-source.webp` is the original artwork; `tools/make_logo.py` (needs Pillow) regenerates the transparent wordmarks and the icon from it.
+> ISC License
+>
+> Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c)
+> for Lucide are held by Lucide Contributors 2025.
+>
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+> provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+> INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+> ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+> THIS SOFTWARE.
+>
+> The MIT License (MIT) (for portions derived from Feather)
+>
+> Copyright (c) 2013-2023 Cole Bemis
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+</details>
+
+`assets/logo-source.webp` is the original artwork; `tools/make_logo.py` (needs Pillow) regenerates the transparent
+wordmarks from it. The app icon comes from the suite's `tools/make_app_icons.py`.

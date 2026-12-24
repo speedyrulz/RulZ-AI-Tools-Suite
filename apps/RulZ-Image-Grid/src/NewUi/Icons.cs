@@ -22,6 +22,21 @@ namespace RulZImageGrid
     //   ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
     //   DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
     //   CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+    //
+    //   The MIT License (MIT) (for portions derived from Feather)
+    //   Copyright (c) 2013-2023 Cole Bemis
+    //   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    //   documentation files (the "Software"), to deal in the Software without restriction, including without
+    //   limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+    //   Software, and to permit persons to whom the Software is furnished to do so, subject to the following
+    //   conditions:
+    //   The above copyright notice and this permission notice shall be included in all copies or substantial portions
+    //   of the Software.
+    //   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    //   TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    //   THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    //   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    //   DEALINGS IN THE SOFTWARE.
     static class Icons
     {
         // Each icon is a list of elements: "P:<path data>" or "C:cx cy r".
@@ -49,6 +64,9 @@ namespace RulZImageGrid
             { "plus", new[] { "P:M5 12h14", "P:M12 5v14" } },
             { "info", new[] { "C:12 12 10", "P:M12 16v-4", "P:M12 8h.01" } },
             { "triangle-alert", new[] { "P:m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "P:M12 9v4", "P:M12 17h.01" } },
+            // Lucide draws the outer square as a rect (3 3 18 18, radius 2); this path is that rect.
+            { "grid-3x3", new[] { "P:M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "P:M3 9h18", "P:M3 15h18",
+                "P:M9 3v18", "P:M15 3v18" } },
             { "circle-x", new[] { "C:12 12 10", "P:m15 9-6 6", "P:m9 9 6 6" } },
         };
 

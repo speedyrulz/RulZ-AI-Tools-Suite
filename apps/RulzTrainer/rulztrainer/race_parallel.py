@@ -306,6 +306,9 @@ class RaceParallelMixin:
                               step_grad_norm)
 
         refuse_without_velocity(getattr(self, "arch", None), "race_parallel")  # (_forward_backward's own formulas)
+        parking = getattr(self, "body_parking", None)
+        if parking is not None:  # (the last probe's or samples' body scoring brought its models to the GPU)
+            parking.park()
         t_step = time.perf_counter()
         while True:
             entries, owners, step_images = [], [], {}

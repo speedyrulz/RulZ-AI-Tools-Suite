@@ -19,7 +19,8 @@ def make_edit(action, find="", text="", case=False, words=False, regex=False):
     """A function caption -> (new caption, number of places changed). Raises EditError.
 
     Adding text leaves an empty caption empty (a caption is never just the added text, as with the
-    prefix and suffix of generated captions) and skips a caption that already starts or ends with it."""
+    prefix and suffix of generated captions) and skips a caption that already starts or ends with it. A regular
+    expression that matches an empty text (^, .*) leaves an empty caption empty too."""
     if action == REPLACE:
         if not find:
             raise EditError("Type the text to find.")
@@ -35,7 +36,7 @@ def make_edit(action, find="", text="", case=False, words=False, regex=False):
                 rx.sub(text, "")  # the replacement is parsed even with nothing to replace: \2 with one
             except (re.error, IndexError) as e:  # group is refused here, not part way through a run
                 raise EditError(f"The replacement can't be used: {e}")
-            return lambda caption: rx.subn(text, caption)
+            return lambda caption: rx.subn(text, caption) if caption.strip() else (caption, 0)
         # as typed: a backslash or \1 in the replacement is not special
         return lambda caption: rx.subn(lambda _m: text, caption)
     if action not in (START, END):

@@ -230,6 +230,8 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
     started = now()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
     path = Path(out) if out else _free_path(job / "taskscores", f"scores-{stamp}")
+    if path.is_dir():
+        raise TaskScoresError(f"--out names a folder ({path}); give the path of a .json file.", 1)
     clear_stop(path)  # one left by an earlier run with the same --out
     minutes_sent = max(1, math.ceil(minutes_per_task))  # what LLM Suite is told (whole minutes, 0 would mean no limit)
     doc: dict = {"id": path.stem, "created": started, "updated": started, "status": "starting", "error": None,
@@ -244,7 +246,10 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         write_json(path, doc)
 
     def fail(message: str, code: int, status: str = "error") -> TaskScoresError:
-        save(status=status, error=message, active_batch_id=None)
+        try:
+            save(status=status, error=message, active_batch_id=None)
+        except OSError as e:  # what went wrong first is what the user needs to read
+            message += f" (And {path} could not be written: {e}.)"
         return TaskScoresError(message, code)
 
     def stop_active() -> None:
@@ -385,7 +390,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:  # argparse ends with 2 for a wrong option, which means "LLM Suite is not running" here
+        return 1 if e.code else 0
     if hasattr(sys.stdout, "reconfigure"):  # redirected on Windows it has the code page: a name outside it must not
         sys.stdout.reconfigure(errors="backslashreplace")  # end the run with a UnicodeEncodeError
     if args.set_id and args.new_set:
@@ -394,8 +402,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.attempts < 1 or args.minutes <= 0 or args.per_family < 1:
         print("--attempts and --per-family must be at least 1 and --minutes-per-task above 0.", file=sys.stderr)
         return 1
-    client = SuiteClient(args.url, args.api_key)
     try:
+        client = SuiteClient(args.url, args.api_key)
         run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id, per_family=args.per_family,
                        seed=args.seed, attempts=args.attempts, minutes_per_task=args.minutes, max_tasks=args.max_tasks,
                        scale=args.scale, client=client, out=args.out, poll=args.poll, timeout=args.timeout,
@@ -403,6 +411,9 @@ def main(argv: list[str] | None = None) -> int:
     except TaskScoresError as e:
         print(str(e), file=sys.stderr)
         return e.code
+    except SuiteError as e:  # the address
+        print(str(e), file=sys.stderr)
+        return 1
     return 0
 
 

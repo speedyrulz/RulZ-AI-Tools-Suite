@@ -35,7 +35,7 @@ import torch
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
-from ..familycommon import auto_quant, pad_rows
+from ..familycommon import auto_quant, pad_rows, select_hidden_states
 from ..familycommon import gpu_gb as _gpu_gb  # (the other families and the tests reach it here)
 from ..fibo.loading import place_text_encoder
 from ..moss import loading as moss_loading
@@ -216,9 +216,10 @@ def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int 
     attention_mask = torch.cat([pad(m, 0) for _, m, _ in parts])
     position_ids = torch.cat([pad(p, 1) for _, _, p in parts])
     device = _input_device(text_encoder)
-    out = text_encoder(input_ids=input_ids.to(device), attention_mask=attention_mask.to(device),
-                       position_ids=position_ids.to(device), output_hidden_states=True, use_cache=False)
-    hidden = torch.stack([out.hidden_states[i].to(torch.bfloat16).cpu() for i in SELECT_LAYERS], dim=2)  # [B,W,8,D]
+    states = select_hidden_states(text_encoder, SELECT_LAYERS, input_ids=input_ids.to(device),
+                                  attention_mask=attention_mask.to(device), position_ids=position_ids.to(device),
+                                  use_cache=False)
+    hidden = torch.stack([states[i].to(torch.bfloat16).cpu() for i in SELECT_LAYERS], dim=2)  # [B,W,8,D]
     return [hidden[i, :w].reshape(w, -1).clone() for i, w in enumerate(widths)]
 
 

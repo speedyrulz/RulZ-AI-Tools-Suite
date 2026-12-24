@@ -317,18 +317,25 @@ namespace RulZImageGrid
         public static Settings Load()
         {
             var s = new Settings();
-            try
+            foreach (var line in ReadLines(FilePath))
             {
-                if (File.Exists(FilePath))
-                    foreach (var line in File.ReadAllLines(FilePath))
-                    {
-                        int eq = line.IndexOf('=');
-                        if (eq > 0) s.values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
-                    }
+                int eq = line.IndexOf('=');
+                if (eq > 0) s.values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
             return s;
+        }
+
+        // A backup or sync program can hold the file for a moment. Taking that for a first run would ask for the look
+        // again and then save over the other settings, so it is tried for up to half a second.
+        static string[] ReadLines(string file)
+        {
+            for (int tries = 1; ; tries++)
+            {
+                try { return File.Exists(file) ? File.ReadAllLines(file) : new string[0]; }
+                catch (IOException) when (tries < 6) { System.Threading.Thread.Sleep(100); }
+                catch (IOException) { return new string[0]; }
+                catch (UnauthorizedAccessException) { return new string[0]; }
+            }
         }
 
         public void Save()

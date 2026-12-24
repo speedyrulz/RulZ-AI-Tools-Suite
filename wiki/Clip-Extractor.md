@@ -15,9 +15,9 @@ A small Windows app for cutting **frame-accurate clips** out of videos. Step fra
 ## User guide
 
 - [Playback and Marks](Clip-Extractor-Playback-and-Marks): stepping, keyframes, In/Out, saving a frame
-- [Fixed-Length Clips](Clip-Extractor-Fixed-Length-Clips): pick a clip by length and slide it along the timeline
+- [Fixed-Length Clips](Clip-Extractor-Fixed-Length-Clips): pick a clip by length and slide it along the timeline, or by the frame count a video model takes
 - [Exporting](Clip-Extractor-Exporting): lossless vs NVENC, Quick export, frame rate, file names, every frame as PNG
-- [Clip List](Clip-Extractor-Clip-List): mark several clips, then export them all in one go
+- [Clip List](Clip-Extractor-Clip-List): mark several clips, or fill scenes with back-to-back clips, then export them all in one go
 - [Scene Cuts](Clip-Extractor-Scene-Cuts): find where the shots change, jump between them, list every scene
 - [Sound Waveform](Clip-Extractor-Sound-Waveform): see speech, claps and silence under the timeline
 - [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip)
@@ -34,16 +34,17 @@ A small Windows app for cutting **frame-accurate clips** out of videos. Step fra
 
 | Version | What changed |
 | --- | --- |
-| 1.14.7 | Fixes from a stability and security audit. Exports that wrote no picture no longer replace a good clip, a video that can't be read any more is reported instead of failing silently, and error messages name the cause. |
+| 1.15.1 | Fixes from a stability and security audit. Exports that wrote no picture no longer replace a good clip, a video that can't be read any more is reported instead of failing silently, and error messages name the cause. |
+| 1.15.0 | **Frames for a video model:** with [Fixed length](Clip-Extractor-Fixed-Length-Clips#frames-for-a-video-model) on, pick Wan 2.2, LTX, MiniMax H3 or your own rate, and each clip is exported with exactly a frame count that model takes, at its frame rate. New [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (**Ctrl+Shift+F**) adds back-to-back clips of that length over every scene, the marked range or the whole video. |
 | 1.14.6 | [Re-encoded and repaired clips](Clip-Extractor-Exporting) from H.264 and HEVC videos need less graphics memory on computers whose processor has 8 or more threads: up to about 100 MB less for a 4K video, 200 MB in 10-bit. The clips and the export speed stay the same. |
 | 1.14.5 | Needs less memory; clips and pictures come out the same. It helps most in 4K exports with the Miniature effect, and when opening a large reference photo. |
 | 1.14.4 | [Re-encoded clips](Clip-Extractor-Exporting), PNG frames and repaired clips that start between two keyframes are written sooner. The clips come out the same. |
 | 1.14.3 | [Distortion Repair](Clip-Extractor-Distortion-Repair) is faster, above all the Miniature effect, and opening the [colour match](Clip-Extractor-Colour-Matching) again no longer freezes the app. Pictures come out the same. |
 
 <details>
-<summary>Every fix in 1.14.7, the full text of 1.14.5 to 1.14.2, and older versions</summary>
+<summary>Every fix in 1.15.1, the full text of 1.14.5 to 1.14.2, and older versions</summary>
 
-### 1.14.7
+### 1.15.1
 
 Fixes from a stability and security audit.
 

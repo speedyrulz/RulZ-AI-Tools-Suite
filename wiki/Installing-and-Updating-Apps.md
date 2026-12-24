@@ -11,8 +11,8 @@ screenshots and its full guide.
 <details>
 <summary>More details</summary>
 
-The categories are **Training**, **Datasets**, **Models**, **Images**, **Video**, **LLM** and **ComfyUI**. Each card
-shows a screenshot, a one-line description, the version and the status: installed, update available, or running.
+The categories are **Training**, **Datasets**, **Models**, **Images**, **Video**, **LLM**, **ComfyUI** and **Files**.
+Each card shows a screenshot, a one-line description, the version and the status: installed, update available, or running.
 An app that a launcher update added to the catalog shows **New** until you open its page or install it.
 
 - **Start here:** until you install your first app, a panel under the banner shows three ways into the suite:
@@ -29,11 +29,12 @@ An app that a launcher update added to the catalog shows **New** until you open 
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
   scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Not installed**, **New**, or the progress
+  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
   of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
   ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
-  has **Open page** and, depending on the app's state, **Update**, **Finish setup**, **Locate…**, **Open install
-  folder**, **Uninstall…** (or **Remove from launcher…**), **Install** or **Cancel**.
+  has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
+  **Finish setup**, **Locate…**, **Open install folder**, **Uninstall…** (or **Remove from launcher…**), **Install** or
+  **Cancel**.
 - **Search** by just typing: on the home page the first letter or digit you type lands in the search box in the top
   bar (Ctrl+K, Ctrl+F or `/` put the cursor in it too). Every word you type has to appear in the app's name,
   description, category, highlights or search words (short names and other words for what the app does, such as
@@ -54,9 +55,9 @@ An app that a launcher update added to the catalog shows **New** until you open 
   is brought up to date when you come back to the home page from an app's page, change the filter, the sort or the
   search, close Settings, or switch to another window. **Clear launch history** in
   [Settings](Settings-and-Launcher-Updates#settings) empties it; your own order stays.
-- **Coding Agent for Android** and **Writer for Android**, at the right of the banner, show the QR codes that
-  download the phone apps (see [RulZ Coding Agent for Android](Coding-Agent-Android-App) and
-  [RulZ Writer for Android](Writer-Android-App)).
+- **Phone apps:** four buttons at the right of the banner show the QR codes that download them:
+  [Coding Agent for Android](Coding-Agent-Android-App), [Writer for Android](Writer-Android-App),
+  [Render for Android](Render-Android-App) and [ComfyUI Remote for Android](ComfyUI-Android-Remote).
 
 ![The home page before anything is installed, with the Start here panel](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-start-here.png)
 
@@ -86,7 +87,8 @@ requirements and shortcuts.
   **Needed**: RulZ Coding Agent needs RulZ LLM Suite, which runs the model server it talks to. The mark is amber
   until that app is installed and ready to start. An app that is not used together with another one (RulZ Image
   Grid, for example) has no such box.
-- **Phone app:** RulZ LLM Suite's and RulZ Coding Agent's pages have a box with the QR code of their Android app.
+- **Phone app:** the pages of RulZ LLM Suite, RulZ Coding Agent, RulZ Render and RulZ ComfyUI Launcher have a box with
+  the QR code of their Android app.
 - Coming back to the home page puts you where you left it: same filter, same place in the list.
 
 ![An app's page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/app-page.png)
@@ -111,6 +113,10 @@ installs anything it needs first, and shows the progress on the page.
   `\`, is fine. It also can't overlap another app's folder (the same folder, one inside it, or one around it): one
   app's update or uninstall would take the other with it. A path with a `%name%` pair in it, or a folder ending in
   `.rulz-new` or `.rulz-old` (the launcher's own working folders), isn't accepted either.
+- **Free space.** A box under the folder says when a drive **may** or **will probably** run out of space. It looks at the
+  drive you picked and at the one with Windows' temp folder, where downloads go first. For apps installed from source it
+  warns under 20 GB, and more strongly under 5 GB. For the others it goes by the size of the download. You can install
+  all the same. A network folder or a drive that does not answer reads *Free space not known*.
 - **Shortcuts.** Desktop and Start Menu (the Start Menu ones go in a *RulZ AI Tools Suite* folder).
 - **Optional parts**, for apps that have them.
 - **Requirements**, with what is found and what is missing (see [Prerequisites](Prerequisites)), and **Launch when
@@ -128,7 +134,8 @@ cancels. Missing [prerequisites](Prerequisites) are installed first.
 
 If a download receives nothing for 60 seconds, it stops with *nothing arrived for 60 seconds*. Check the connection
 and install again: the download carries on from where it stopped. Leftover downloads in the launcher's temp folder
-are cleared at startup (unfinished ones after 7 days, so they can still be resumed).
+are cleared at startup and every 6 hours while the launcher runs (unfinished ones after 7 days, so they can still be
+resumed).
 
 The Desktop and Start Menu shortcut switches on an app's page are locked while that app is installing or updating.
 
@@ -147,7 +154,8 @@ If an app installed from source stops during its setup, its card shows **Finish 
 and then adds what the install still owed: the shortcuts and optional parts (such as llama.cpp) you picked.
 
 Others set up their optional extras from inside the app instead: [RulZ Image Preparer](Image-Preparer-Getting-Started#setting-up-best-quality-ai-mode)
-installs its AI parts (about 3 GB) only the first time you pick its AI mode.
+installs its AI parts only the first time you pick its AI mode (about 3 GB) or open
+[Auto crop](Image-Preparer-Auto-Crop#setting-it-up) (1.7 GB more).
 
 </details>
 
@@ -167,6 +175,49 @@ which also serves its WebUI to your own Tailscale devices (see
 `run_webui_tailscale.bat`. A switch is remembered and applies the next time you press **Launch**; desktop and Start
 Menu shortcuts start the app without it. Switching it off doesn't clear a `RULZ_TAILSCALE=1` you set in Windows
 yourself.
+
+**Show console window** is on the pages of RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer, RulZ AI Trainer
+Optimizer, RulZ Model Library, RulZ Huggingface Manager and RulZ Image Crawler. These run with a tray icon and no console
+window unless you turn it on. Closing the console window stops the app.
+
+</details>
+
+### When an app closes right after starting
+
+If an app you started from the launcher ends with an error within 60 seconds, its card says **Closed early** and its page
+says after how many seconds, and with which exit code.
+
+- **Check** looks at that app's files, its setup and the free space, as the Maintenance page does.
+- **Repair** runs the setup of an app installed from source again. Portable and setup apps have **Reinstall latest**
+  instead, which installs the newest release; an app you hold at a version does not have it.
+- **Dismiss** takes the notice away. A new start, an update or **Stop** does too.
+- When the launcher's window is hidden or covered, a Windows notification says it. A click opens the app's page.
+
+<details>
+<summary>More details</summary>
+
+- It works for starts from the launcher, its tray menu and the quick-launch box, while the launcher runs. With **Close the
+  launcher when an app is opened** on and the tray off, the launcher is gone before it can see it.
+- The browser apps that run with a tray icon show their own message when they can't start.
+- An app that ends on its own within a minute with an error code, or that you end in Task Manager, is named too.
+
+</details>
+
+### Running apps and Stop
+
+A green **Running** mark shows which apps are open. **Stop** closes one after asking.
+
+<details>
+<summary>More details</summary>
+
+- **Browser apps with a tray icon** (RulZ AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library,
+  Huggingface Manager and Image Crawler) are asked to quit through that icon. If a job runs, the app asks you first. The
+  launcher waits up to a minute, then offers **Check again**.
+- **Open in browser** opens such an app's page again while it runs.
+- **RulZ Workflow to Bucket Helper** also opens in your browser but has no tray icon: close its console window.
+- **Other apps** are asked to close, as with their window's close button. **Force stop** is offered after 10 seconds for an
+  app with its own .exe that the launcher installed.
+- Apps started through Python or a batch file have no **Force stop**: close them yourself if they stay open.
 
 </details>
 
@@ -195,13 +246,14 @@ one starts that app the same way **Launch** does.
 ## Updating
 
 When an app has a newer version, its card shows **Update**. **Update all** in the top bar updates every app that has
-one.
+one, except those you [hold](#other-versions-and-hold).
 
 To see what an update brings before you take it, pick the **Updates** chip on the home page. Each app with an update
 gets a row: the version you have and the new one, when it came out and how big the download is, and one line from the
 notes of each release in between (newest first, up to five, then *and N more releases*). **Full notes** opens the
-newest release on GitHub. Apps installed from source have no release notes; their row has **New commits**, which
-opens GitHub's list of the changes since your copy.
+newest release on GitHub. Apps installed from source have **New commits** instead, which opens GitHub's list of the
+changes since your copy. Their row has no lines from the notes when the only news is changes made after the newest
+release, or when the launcher can't tell which release your copy came from.
 
 <details>
 <summary>More details</summary>
@@ -228,13 +280,32 @@ after the other.
 
 - **One at a time.** Several setup programs running at once tend to get in each other's way, so each update
   finishes before the next starts. The button shows *Updating…* until the last one is done.
+- **Short of space?** One message per drive says so before the first update; the updates still run. A single **Update**
+  and **Other versions** say it too.
 - **A failure doesn't stop the rest.** If an app's update fails, you see its error and the launcher moves on to the
   next app. Each app is tried once per click.
 - **Cancelling stops the queue.** Cancelling the update in progress (the **×** on its card) also skips the apps still
   waiting.
 - At the end, a message says how many apps were updated, for example *Updated 2 of 3 apps* if one failed.
 
-Apps that still show **Finish setup** aren't included; finish their setup first.
+Apps that still show **Finish setup** aren't included; finish their setup first. **Held** apps are left out too (see
+below).
+
+</details>
+
+### Other versions and Hold
+
+Go back to an older release of an app, or keep the version you have. Settings saved by a newer version may not load in an
+older one.
+
+<details>
+<summary>More details</summary>
+
+- **Other versions…**, on the **Version** card of an app the launcher installed, lists its 10 newest releases. **Install
+  this version** puts one in place of yours.
+- Installing any release but the newest **holds** the app. **Hold at this version** holds the one you have.
+- A held app is left out of the **Updates** chip, the tray count and **Update all** until you press **Release hold**.
+- Apps installed from source can go back to a release that has a source tag.
 
 </details>
 

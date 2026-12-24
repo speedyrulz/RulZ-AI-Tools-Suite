@@ -27,6 +27,7 @@ import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
 import { knownVersionText, StatusBadge } from '../components/AppCard'
+import { EarlyCloseBanner } from '../components/EarlyCloseBanner'
 import { Gallery } from '../components/Gallery'
 import { LogDialog } from '../components/LogDialog'
 import { PhoneAppQr } from '../components/PhoneAppQr'
@@ -38,7 +39,7 @@ import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
-import { act, isActive, useApps } from '../stores/apps'
+import { act, isActive, openLink, useApps } from '../stores/apps'
 
 /** The app's launch switches (catalog launch.options), saved in the launcher's settings. */
 function LaunchOptions({ view }: { view: AppView }) {
@@ -328,7 +329,7 @@ export function AppPage({
                 {app.repo && (
                   <MenuItem
                     icon={<Github />}
-                    onSelect={() => void invoke('shell:openExternal', githubUrl(app)!)}
+                    onSelect={() => openLink(githubUrl(app)!)}
                   >
                     View on GitHub
                   </MenuItem>
@@ -354,6 +355,8 @@ export function AppPage({
         {installed && app.gpuHeavy && !view.running && <GpuNote appId={app.id} />}
         {installed && !!app.launch.options?.length && <LaunchOptions view={view} />}
 
+        {/* A job clears the notice, so one that shows beside a failed job is the newer of the two: both stay. */}
+        {view.closedEarly && <EarlyCloseBanner view={view} info={view.closedEarly} busy={busy} />}
         {job && (job.phase === 'error' || job.phase === 'cancelled') && (
           <div className="relative flex items-center gap-3 border-t border-accent/30 bg-banner px-7 py-3 text-[13px]">
             <AlertCircle className="size-4 shrink-0 text-danger" />
@@ -446,7 +449,7 @@ export function AppPage({
                 <Row label="Source">
                   <button
                     className="cursor-pointer text-left break-all text-link hover:underline"
-                    onClick={() => void invoke('shell:openExternal', githubUrl(app)!)}
+                    onClick={() => openLink(githubUrl(app)!)}
                   >
                     {app.repo}/{app.path} <ExternalLink className="inline size-3 align-[-1px]" />
                   </button>

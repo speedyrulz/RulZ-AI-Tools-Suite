@@ -62,7 +62,8 @@ from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
 from .runsettings import (  # noqa: F401 - also read from here
     AUDIO_EXTS, META_KEYS, scan_dataset, _read_text, read_sidecars, RIGHTS_SOURCES, RIGHTS_DATASET_FILE,
     SampleSettings, check_rights, RunConfig, check_finetune_config, check_resume, loop_settings, FILE_KEYS,
-    FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, resolve_rights)
+    FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, is_cache_name,
+    resolve_rights)
 from .status import StatusWriter, by_step, rel_path, stop_requested
 
 log = logging.getLogger("rulzmusic")
@@ -116,12 +117,13 @@ class StopRequested(Exception):
 
 
 def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None,
-                   should_stop: Callable[[], bool] | None = None, held_out: list[str] | None = None) -> list[dict]:
+                   should_stop: Callable[[], bool] | None = None, held_out: list[str] | None = None,
+                   on_encoded: Callable[[float], None] | None = None) -> list[dict]:
     """Encode every audio file into the cache folder (reusing valid entries) and return the cached items.
     `progress(done, total)` is called before the first file and after each one. `should_stop()` is asked before each
     file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
     stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not encoded, and a
-    folder with no training song left is refused."""
+    folder with no training song left is refused. `on_encoded(seconds)` is called for each song that was really encoded."""
     dataset = Path(cfg.dataset)
     files = scan_dataset(dataset)
     if not files:
@@ -161,7 +163,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                              fields={f.name: f.producer for f in stage.cache_fields()})
     ok, reasons = is_valid(read_manifest(cache_dir), expected)
     if not ok:
-        stale = list(cache_dir.glob("*.pt"))
+        stale = [p for p in cache_dir.glob("*.pt") if is_cache_name(p.name) and p.is_file()]
         if stale:
             log.info("cache in %s is out of date (%s): encoding again", cache_dir, "; ".join(reasons))
         for p in stale:
@@ -207,10 +209,14 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                     progress(i, len(files))
                 continue
         log.info("encoding %d/%d: %s", i, len(files), audio.name)
-        cached = {**stage.build_cache(sidecars), "item_key": key}
+        t0 = time.perf_counter()
+        # song_name is only for the stage's messages: the key above is made without it
+        cached = {**stage.build_cache({**sidecars, "song_name": audio.relative_to(dataset).as_posix()}), "item_key": key}
         buf = io.BytesIO()
         torch.save(cached, buf)
         atomic_write_bytes(target, buf.getvalue())
+        if on_encoded is not None:
+            on_encoded(time.perf_counter() - t0)
         items.append(cached)
         if progress is not None:
             progress(i, len(files))
@@ -297,28 +303,13 @@ def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
     from . import probes
 
     settings = probes.ProbeSettings.from_dict(cfg.probes)
-    resolved = probes.held_out_songs(cfg.dataset, settings.held_out)
     state = None
     if cfg.resume_from is not None:
         path = probes.resume_state_path(cfg.resume_from)  # only the file inside the checkpoint being continued
         state = probes.read_state(path) if path is not None else None
+    held = probes.resume_held_out(cfg.dataset, settings.held_out, state)
     if state is None:
-        return settings, resolved, None
-    songs = {p.relative_to(Path(cfg.dataset)).as_posix() for p in scan_dataset(cfg.dataset)}
-    held = [h for h in state["held_out"] if h in songs]  # a song deleted since then is simply gone
-    if probes.held_out_explicit(cfg.dataset, settings.held_out):
-        back = [h for h in held if h not in resolved]
-        if back:
-            raise ValueError(f"cannot resume: held-out song(s) {', '.join(back)} would now be trained on; the run "
-                             "being continued held them out (keep them in probes.held_out or the Dataset page's "
-                             "Held out ticks)")
-        added = [h for h in resolved if h not in held]
-        if added:
-            log.warning("also holding out %s from now on (the run being continued may have trained on them)",
-                        ", ".join(added))
-            held = sorted([*held, *added])
-    elif resolved != held:
-        log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
+        return settings, held, None
     if list(state["seeds"]) != list(settings.seeds) or state.get("neutral", settings.neutral) != settings.neutral:
         log.info("resuming with the seeds and neutral caption of the earlier run")
     settings = dataclasses.replace(settings, seeds=list(state["seeds"]), neutral=state.get("neutral") or settings.neutral)
@@ -332,6 +323,15 @@ def _training_device(nets: dict) -> str:
             if p.requires_grad:
                 return str(p.device)
     return "cpu"
+
+
+def _gpu_name(nets: dict, controller: Any = None) -> str | None:
+    """torch's name of the GPU the run trains on, None on the CPU or when the driver does not say."""
+    try:
+        device = _training_device(nets) if controller is None else str(controller.device)
+        return torch.cuda.get_device_name(device) if device.startswith("cuda") else None
+    except Exception:  # only a note in status.json: it must never stop a run
+        return None
 
 
 def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None,
@@ -438,6 +438,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
     rights = resolve_rights(cfg)
     if status is not None:
+        status.micro_batches = loop_cfg.grad_accum * loop_cfg.batch_size
         status.update(steps=loop_cfg.steps)
         status.set_state("downloading")  # family_factory resolves (and may download) the model files
     def stop_seen() -> bool:
@@ -461,7 +462,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         status.set_state("encoding")
     items = encode_dataset(cfg, family, stage, progress=None if status is None else status.encode_progress,
                            should_stop=stop_seen if status is not None else None,
-                           held_out=held_out if probe_cfg is not None else None)
+                           held_out=held_out if probe_cfg is not None else None,
+                           on_encoded=None if status is None else lambda seconds: status.timed("encode_song", seconds))
     if encode_only:
         if status is not None:
             status.finish("done")
@@ -478,6 +480,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             status.update(force=True, finetune=ft_info)
     else:
         nets = stage.load_trainable(cfg.model)
+    if status is not None:
+        gpu = _gpu_name(nets, controller)
+        if gpu:
+            status.update(gpu=gpu)
     out = Path(cfg.output_dir)
     job_root = status.job_dir if status is not None else out
 
@@ -748,10 +754,14 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:
             status.set_state("sampling")
         t0 = time.perf_counter()  # MT: perf_counter, monotonic ticks in ~16 ms on Windows
+        before = len(written_samples)
         if scorer is not None:
             render_probe_set(step)
         else:
             render_sample_set(step)
+        if status is not None and not stop_seen():  # a set cut short says nothing about a whole one
+            status.timed("render_unit", time.perf_counter() - t0,
+                         (len(written_samples) - before) * samples.seconds * samples.steps)
         if remote is not None and not stop_seen():
             remote.note_own(kind, time.perf_counter() - t0)
             if not remote.prepared and not remote.off_reason:
@@ -818,7 +828,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     def on_resume(step: int) -> None:
         if status is not None:  # a resumed run shows its restored step, not 0
-            status.update(force=True, step=step, steps=loop_cfg.steps)
+            status.update(force=True, step=step, steps=loop_cfg.steps,
+                          resumed_from={"step": step, "checkpoint": str(cfg.resume_from)})
 
     def on_skip(step: int, total: int) -> None:  # the loop has logged the step; the Monitor shows the count
         if status is not None:

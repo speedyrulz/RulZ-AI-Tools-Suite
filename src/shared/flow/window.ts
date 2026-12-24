@@ -97,6 +97,23 @@ export interface RunView {
   gpus: Record<string, GpuFact | null>
 }
 
+// ---------- why a step stopped ----------
+
+/** What a failed step left behind, for the run page. Every string is already cleaned (redact.ts): no key, login or user folder. */
+export interface StepReport {
+  step: string
+  attempt: number
+  /** The step's error, else what its check said; null when neither. */
+  error: string | null
+  /** The last lines its command printed. */
+  log: string[]
+  /** There is more before them. */
+  logCut: boolean
+  logState: 'ok' | 'none' | 'unreadable'
+  /** The runner's own lines since this attempt began. */
+  runner: string[]
+}
+
 // ---------- pictures ----------
 
 /** One item of a step's result. Its pictures come through the `rulz:` protocol, from URLs main makes. */
@@ -108,6 +125,8 @@ export interface ItemView {
   from: string | null
   /** The text of its caption with the user's correction applied, at most 4,000 characters; null when it has none. */
   caption: string | null
+  /** The caption is longer than that: it cannot be corrected here, because the rest of it would be lost. */
+  captionCut: boolean
   /** What a check found wrong with its caption (`caption.problems` of the item, short sentences); empty when nothing. */
   problems: string[]
   /** A picture at most 512 pixels on its longer side, and the picture itself. Only PNG, JPEG, WebP, GIF and BMP. */
@@ -184,6 +203,9 @@ export interface FlowApi {
   /** The items of a step's latest result. */
   items(id: RunId, step: string): Promise<Result<ItemView[]>>
 
+  /** Why a begun job step stopped: its error and the end of its log. */
+  stepReport(id: RunId, step: string): Promise<Result<StepReport>>
+
   facts(): Promise<Facts>
   /** Asks the app's job command for its lists; answered from a cache per app version. */
   options(app: string, kind: string): Promise<Result<Options>>
@@ -214,6 +236,7 @@ export const FLOW_CHANNELS = {
   overview: 'flow:overview',
   run: 'flow:run',
   items: 'flow:items',
+  stepReport: 'flow:step-report',
   facts: 'flow:facts',
   options: 'flow:options',
   chooseFolder: 'flow:choose-folder',

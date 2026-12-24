@@ -4,17 +4,20 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from nicegui import background_tasks, run, ui
 
 from . import state, vastui
+from .continue_dialog import open_continue_dialog
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder, request_is_local
+from ..resume import can_continue
 from ..status import finetune_lines  # noqa: F401  (also the Monitor card's text)
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
                    read_remote_race, read_status, request_stop, run_folder_target, tail_lines)
 from .player import audio_player
+from .queue_card import build_queue_card
 from .theme import button
 from .widgets import card, page_title
 
@@ -242,6 +245,16 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
              "areaStyle": {"color": palette["border"], "opacity": 0.35}},
         ],
     }
+
+
+def resumed_text(status: dict | None) -> str:
+    """"Continued from step 500 of my-style" from status.json's `resumed_from`, or "" for a run from scratch. The
+    checkpoint's path is only read as text (a PureWindowsPath splits at both kinds of slash)."""
+    info = (status or {}).get("resumed_from")
+    if not isinstance(info, dict) or not isinstance(info.get("step"), int):
+        return ""
+    parts = PureWindowsPath(str(info.get("checkpoint") or "")).parts  # <run>/checkpoints/checkpoint-000500
+    return f"Continued from step {info['step']}" + (f" of {parts[-3]}" if len(parts) > 3 else "")
 
 
 def fmt_when(ts) -> str:
@@ -643,11 +656,14 @@ def build() -> None:
             ui.space()
             back_btn = button("Back to the current run", icon="arrow_back")
             open_btn = button("Open folder", icon="folder_open")
+            continue_btn = button("Continue", icon="play_arrow").mark("continue-run")
+            continue_btn.set_visibility(False)
             stop_btn = button("Stop", icon="stop", kind="primary")
             stop_btn.set_visibility(False)
 
         if vast_ui is not None:
             vast_ui.build_sends_card()
+            build_queue_card(st)  # not on a vast.ai instance: nothing advances the queue there
 
         build_power_card()  # MT 0.11: "When all work is done"
 
@@ -681,6 +697,8 @@ def build() -> None:
 
             with card("Progress", "timeline"):
                 step_label = ui.label("").classes("text-sm rz-num")
+                resumed_label = ui.label("").classes("rz-hint rz-num").mark("resumed-from")
+                resumed_label.set_visibility(False)
                 bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
                 with ui.row().classes("w-full gap-3"):
                     metrics = {}
@@ -747,6 +765,7 @@ def build() -> None:
             error_box.set_visibility(False)
             error_label.set_text("")
             step_label.set_text("")
+            resumed_label.set_visibility(False)
             bar.set_value(0)
             for metric in metrics.values():
                 metric.set_text("-")
@@ -1143,8 +1162,13 @@ def build() -> None:
             await tick()
 
         async def _confirm_stop_run(job_dir: Path) -> None:
+            try:
+                queued = await run.io_bound(st.queue.is_running, job_dir)
+            except OSError:
+                queued = False
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
-                             "That can take a minute.", ok_label="Stop and save"):
+                             "That can take a minute." + (" The run queue is paused." if queued else ""),
+                             ok_label="Stop and save"):
                 remote = read_remote(job_dir)
                 if remote is not None:
                     try:
@@ -1189,6 +1213,13 @@ def build() -> None:
                     notify_error(vastui.sentence(e))
                     return
                 notify_ok("Stop requested: the current run saves and ends, and the rest of the race is cancelled.")
+
+        async def continue_run() -> None:
+            if view["dir"] is None:
+                return
+            new_dir = await open_continue_dialog(st, view["dir"])
+            if new_dir is not None:
+                await open_run(str(new_dir))
 
         def compare_group(name: str) -> None:
             st.compare_group = name  # the Compare page opens with this race's runs together
@@ -1275,7 +1306,8 @@ def build() -> None:
             job_dir = selected()
             snap: dict = {"job_dir": job_dir, "active": current_active_run(), "race": (None, None),
                           "remote_race": (None, None), "remote": None, "status": None, "running": False,
-                          "stoppable": False, "log": "", "present": set(), "is_current": False}
+                          "stoppable": False, "log": "", "present": set(), "is_current": False,
+                          "can_continue": False}
             snap["race"] = current_race(job_dir)  # also with no run chosen: a race that runs is shown through its run
             if job_dir is None:
                 return snap
@@ -1291,6 +1323,7 @@ def build() -> None:
                         running=snap["is_current"] or is_remote_running(job_dir, remote, status),
                         stoppable=remote_stoppable(remote) if remote is not None else False,
                         log=tail_lines(job_dir / LOG_FILE, 200))
+            snap["can_continue"] = remote is None and not snap["running"] and can_continue(job_dir)
             if status:
                 snap["present"] = exports_present(job_dir, status)
             return snap
@@ -1319,6 +1352,7 @@ def build() -> None:
             job_dir = snap["job_dir"]
             if job_dir != view["dir"]:
                 reset_view(job_dir)
+            continue_btn.set_visibility(snap["can_continue"])
             race_info = sync_race(job_dir, snap["race"][1])
             rr_folder, rr_info = snap["remote_race"]
             sync_remote_race(rr_folder, rr_info, job_dir)
@@ -1398,6 +1432,9 @@ def build() -> None:
             else:
                 step_label.set_text(f"Step {step} of {steps}" if steps else "Step -")
                 bar.set_value(min(1.0, step / steps) if steps else 0)
+            resumed = resumed_text(status)
+            resumed_label.set_text(resumed)
+            resumed_label.set_visibility(bool(resumed))
             metrics["loss"].set_text(fmt_loss(status.get("loss")))
             metrics["avg"].set_text(fmt_loss(status.get("avg_loss")))
             lr = status.get("lr")
@@ -1422,5 +1459,6 @@ def build() -> None:
         back_btn.on_click(back_to_current)
         open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
+        continue_btn.on_click(continue_run)
         ui.timer(0.05, tick, once=True)  # the first look, as soon as the page is up
         ui.timer(1.0, tick)

@@ -5,15 +5,18 @@ import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
-import { requirementRefLabel } from '@shared/requirements'
+import { refsForInstalled, requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
 import { receivesKind } from '@shared/sendTo'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { driveOf } from '@shared/maintenance'
+import { spaceWarnings, type SpaceNeed, type SpaceWarning } from '@shared/space'
 import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
   CatalogApp,
+  ClosedEarly,
   ExtraComponent,
   InstalledInfo,
   InstallOptions,
@@ -75,6 +78,7 @@ import {
   excludeSelf,
   foldersAround,
   insideDir,
+  isEarlyFailure,
   leftAlone,
   newcomers,
   portFromSettings,
@@ -123,7 +127,7 @@ import {
   statusPage
 } from './process'
 import { Reach, type Look } from './reach'
-import { ensureRequirements, requirementLabel } from './requirements'
+import { ensureRequirements, requirementLabel, venvVersion } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
 
@@ -168,6 +172,9 @@ export const HANDOFF_WITHIN_MS = 15 * 60_000
 /** How often an app that was handed over is looked for, until nothing runs from its folder. */
 export const FOLLOW_EVERY_MS = 5000
 
+/** An app that ended with an error is looked for this much later, in case it left another program of its own running. */
+export const EARLY_CHECK_AFTER_MS = 3000
+
 /** How long the releases behind "Other versions" are kept; opening the list again within this shows the same rows. */
 const VERSIONS_TTL_MS = 5 * 60_000
 
@@ -195,7 +202,7 @@ interface PickedVersion {
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
   at?: number
-  /** LATEST_FORMAT of the launcher that saved it; an older one saved entries without release notes. */
+  /** LATEST_FORMAT of the launcher that saved it; an older one saved entries without release notes (up to 2: without those of source apps). */
   v?: number
   entries: Record<string, LatestInfo | { info: LatestInfo; at: number }>
 }
@@ -204,7 +211,7 @@ interface LatestCache {
  * Saved answers of other formats are shown as they are but count as old (at 0), so the first check asks GitHub again and
  * the release notes come with it.
  */
-const LATEST_FORMAT = 2
+const LATEST_FORMAT = 3
 
 /** The asset that lists the SHA-256 of a release's other files. */
 const SUMS_ASSET = '^SHA256SUMS$'
@@ -221,6 +228,8 @@ interface JobContext {
   log: (line: string) => void
   /** Downloads of this job, deleted when it ends. */
   files: string[]
+  /** True once the job is over: what answers late says nothing any more. */
+  ended: boolean
 }
 
 interface LatestEntry {
@@ -238,6 +247,24 @@ interface LatestEntry {
 export function mergeLatest(prev: LatestEntry | undefined, next: LatestEntry): LatestEntry {
   if (next.info || !prev?.info) return next
   return { info: prev.info, error: next.error, release: prev.release, at: prev.at ?? 0 }
+}
+
+/**
+ * The notes of the releases after `from` up to `release`, from the answers already read (nothing more is asked of
+ * GitHub), as the fields of LatestInfo; none when no release has a line. `installed` is the installed version they are
+ * kept for: the same as `from` for release apps, the commit for source installs.
+ */
+function updateNotes(
+  release: Release,
+  prefix: string,
+  from: string | null,
+  installed: string | null
+): Pick<LatestInfo, 'notes' | 'notesFor' | 'moreNotes'> {
+  const { notes, more } = pickReleaseNotes(release.found ?? [{ tag: release.tag, notes: release.notes }], prefix, from, release.tag, compareVersions)
+  if (!notes.length) return {}
+  // Found by tag: no list was read, so only the newest has notes, and the other tags are counted for "and N more".
+  const moreNotes = release.found ? more : moreFromTags(release.tags ?? [], prefix, from, release.tag, compareVersions)
+  return { notes, notesFor: installed ?? '', ...(moreNotes ? { moreNotes } : {}) }
 }
 
 /** Reads the latest-versions cache, either format. */
@@ -386,10 +413,14 @@ export interface AppManagerOptions {
   emitJob: (job: JobState) => void
   /** Log lines in order, batched (every 100 ms at most, and before each job update). */
   emitLog: (lines: LogLine[]) => void
+  /** A drive is short of space for an update that has just started. */
+  emitSpace?: (warnings: SpaceWarning[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
   /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
   workflowBlocks?: (appId: string) => Promise<string | null>
+  /** An app closed right after starting and nothing of it runs. `background`: the start was a coding agent's Send to. */
+  onClosedEarly?: (appId: string, info: ClosedEarly, background: boolean) => void
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
   /** How the disk is asked about an installed app's files (tests give one with fake file calls). */
@@ -598,6 +629,10 @@ export class AppManager {
   private followGen = new Map<string, number>()
   /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
   private startedAt = new Map<string, number>()
+  /** Apps that closed right after starting, with when that was told (`performance.now()`). */
+  private closedEarly = new Map<string, ClosedEarly & { at: number }>()
+  /** Counts what makes a notice (or a check for one still waiting) out of date: a new start, a job, a Stop, a dismissal. */
+  private closedGen = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
   private screenshots = new Map<string, string[]>()
   private catalog: CatalogCache | null
@@ -781,8 +816,50 @@ export class AppManager {
       browserUrl: this.foundNow(app.id)?.browserUrl ?? null,
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
-      lastUsed: this.o.usage?.lastUsed(app.id) ?? null
+      lastUsed: this.o.usage?.lastUsed(app.id) ?? null,
+      closedEarly: this.closedEarlyOf(app.id)
     }
+  }
+
+  /** The notice for an app's card and page: none while the app counts as running or is not installed. */
+  private closedEarlyOf(id: string): ClosedEarly | null {
+    const notice = this.closedEarly.get(id)
+    if (!notice || !this.o.store.getInstalled(id) || this.isRunning(id) || this.foundNow(id)) return null
+    return { code: notice.code, seconds: notice.seconds }
+  }
+
+  /** Drops the notice and any check still waiting for one. Nothing is sent. True when there was a notice. */
+  private clearClosedEarly(appId: string): boolean {
+    this.closedGen.set(appId, (this.closedGen.get(appId) ?? 0) + 1)
+    return this.closedEarly.delete(appId)
+  }
+
+  dismissClosedEarly(appId: string): void {
+    if (this.clearClosedEarly(appId)) this.changed()
+  }
+
+  /**
+   * After a start that ended with an error: tells it, unless anything since makes it beside the point (a newer start, a
+   * job, a Stop, quitting) or the app turns out to run. `gen` and `stops` are the counts as they were at the start.
+   */
+  private async noteClosedEarly(appId: string, info: ClosedEarly, gen: number, stops: number, background: boolean): Promise<void> {
+    const stands = (): boolean =>
+      this.closedGen.get(appId) === gen &&
+      !this.closing &&
+      !this.stopRuns.has(appId) &&
+      (this.stopGen.get(appId) ?? 0) === stops &&
+      !this.busy(appId)
+    if (!stands()) return
+    await this.tools.sleep(EARLY_CHECK_AFTER_MS)
+    if (!stands()) return
+    // Only a definite "no" counts: a program that can't be looked for may well be the app, still running.
+    const runs = await this.runsNow(appId)
+    if (runs !== false || !stands()) return
+    // This look is newer than the last one for all apps, which may have seen the program before it ended.
+    this.found.delete(appId)
+    this.closedEarly.set(appId, { ...info, at: performance.now() })
+    this.changed()
+    this.o.onClosedEarly?.(appId, info, background)
   }
 
   /** Started by the launcher and not closed, or handed over to a program that still runs from the app's folder. */
@@ -1118,13 +1195,18 @@ export class AppManager {
           if (tag && ahead === 0) label = tag
           else if (tag && ahead) label = `${tag} + ${ahead} commit${ahead === 1 ? '' : 's'}`
         }
+        // Picked from the release the installed commit was built from, but kept for that commit. When that release isn't
+        // known there are no notes: the newest release may already be in the copy.
+        const installed = this.o.store.getInstalled(app.id)
+        const base = installedRelease(true, installed).base
         return {
           info: {
             version: c.sha,
             label,
             date: c.date,
             downloadSize: null,
-            url: `https://github.com/${app.repo}/commits/${app.branch}`
+            url: `https://github.com/${app.repo}/commits/${app.branch}`,
+            ...(release && base ? updateNotes(release, app.tagPrefix, base, installed?.version ?? null) : {})
           },
           error: null,
           release: null,
@@ -1136,18 +1218,7 @@ export class AppManager {
       const release = await latestRelease(app.repo, app.tagPrefix, (r) => !!findAsset(r, pattern))
       if (!release) return { info: null, error: 'No release with a Windows download has been published yet.', release: null }
       const version = releaseVersion(release.tag, app.tagPrefix)
-      // The releases the update brings, from the pages already read (nothing more is asked of GitHub).
       const installedVersion = this.o.store.getInstalled(app.id)?.version ?? null
-      const picked = pickReleaseNotes(
-        release.found ?? [{ tag: release.tag, notes: release.notes }],
-        app.tagPrefix,
-        installedVersion,
-        release.tag,
-        compareVersions
-      )
-      const notes = picked.notes
-      // Found by tag: no list was read, so only the newest has notes, and the other tags are counted for "and N more".
-      const more = release.found ? picked.more : notes.length ? moreFromTags(release.tags ?? [], app.tagPrefix, installedVersion, release.tag, compareVersions) : 0
       return {
         info: {
           version,
@@ -1155,7 +1226,7 @@ export class AppManager {
           date: release.date,
           downloadSize: findAsset(release, pattern)?.size ?? null,
           url: release.htmlUrl,
-          ...(notes.length ? { notes, notesFor: installedVersion ?? '', ...(more ? { moreNotes: more } : {}) } : {})
+          ...updateNotes(release, app.tagPrefix, installedVersion, installedVersion)
         },
         error: null,
         release,
@@ -1211,10 +1282,12 @@ export class AppManager {
     const log: string[] = []
     this.jobs.set(appId, job)
     this.logs.set(appId, log)
+    this.clearClosedEarly(appId)
 
     const ctx: JobContext = {
       appId,
       files: [],
+      ended: false,
       signal: abort.signal,
       set: (patch) => {
         job.state = { ...job.state, ...patch }
@@ -1234,8 +1307,12 @@ export class AppManager {
     this.changed()
     void work(ctx)
       .then(
-        () => ctx.set({ phase: 'done', label: 'Done', progress: 1 }),
+        () => {
+          ctx.ended = true
+          ctx.set({ phase: 'done', label: 'Done', progress: 1 })
+        },
         (e) => {
+          ctx.ended = true
           const cancelled = abort.signal.aborted
           ctx.log(cancelled ? 'Cancelled.' : `Error: ${errorText(e)}`)
           ctx.set({
@@ -1415,6 +1492,58 @@ export class AppManager {
     return { release, asset }
   }
 
+  // ---------- Free space ----------
+
+  /**
+   * Which drives are short of space for these apps: with `dir`, an install into that folder; without, an update of the
+   * installed one. The items come from the page, so anything malformed is dropped. Never throws.
+   */
+  async space(items: { appId: string; dir?: string }[]): Promise<SpaceWarning[]> {
+    try {
+      if (!Array.isArray(items) || items.length > 100) return []
+      const needs: SpaceNeed[] = []
+      for (const item of items as unknown[]) {
+        const { appId, dir } = (item ?? {}) as { appId?: unknown; dir?: unknown }
+        if (typeof appId !== 'string' || (dir !== undefined && (typeof dir !== 'string' || dir.length > 1000))) continue
+        const app = findApp(appId)
+        const info = this.o.store.getInstalled(appId)
+        // The folder as an install would read it (installFolder): Explorer's "Copy as path" puts quotes around it.
+        const at = dir !== undefined ? dir.trim().replace(/^"(.*)"$/, '$1') : info?.managed ? info.dir : undefined
+        if (!app || at === undefined) continue
+        const downloadSize = this.latest.get(appId)?.info?.downloadSize ?? null
+        needs.push({ appId, name: app.name, kind: app.install.kind, update: dir === undefined, dir: at, downloadSize })
+      }
+      if (!needs.length) return []
+      // One question per drive. A place without a drive letter is not asked.
+      const paths = new Map<string, string>()
+      for (const path of [this.o.downloadsDir, ...needs.map((n) => n.dir)]) {
+        const drive = driveOf(path)
+        if (drive && !paths.has(drive)) paths.set(drive, path)
+      }
+      const free = new Map<string, number | null>()
+      await Promise.all([...paths].map(async ([drive, path]) => free.set(drive, await this.reach.free(path, true))))
+      return spaceWarnings(needs, this.o.downloadsDir, free)
+    } catch (e) {
+      console.warn('Free space not checked:', errorText(e))
+      return []
+    }
+  }
+
+  /**
+   * Says in the job's log when a drive is short, and for an update tells the window too (before an install the dialog
+   * has said it). Not waited for: the job neither waits for a slow drive nor fails because of this.
+   */
+  private warnAboutSpace(ctx: JobContext, app: CatalogApp, opts: InstallOptions, prev: InstalledInfo | null): void {
+    void this.space([prev ? { appId: app.id } : { appId: app.id, dir: opts.dir }])
+      .then((all) => {
+        const warnings = all.filter((w) => w.level !== 'unknown')
+        if (ctx.ended || ctx.signal.aborted || !warnings.length) return
+        ctx.log(`Warning: ${warnings.map((w) => w.text).join(' ')}`)
+        if (prev) this.o.emitSpace?.(warnings)
+      })
+      .catch((e) => console.warn('Free space warning not shown:', errorText(e)))
+  }
+
   // ---------- Install / update ----------
 
   async install(appId: string, options: InstallOptions): Promise<void> {
@@ -1435,6 +1564,7 @@ export class AppManager {
         this.forgetRelease(appId)
         this.startJob(appId, 'install', async (ctx) => {
           try {
+            this.warnAboutSpace(ctx, app, opts, null)
             await this.runInstall(ctx, app, opts, null)
           } catch (e) {
             // The folder was empty before, so anything in it now came from this attempt.
@@ -1465,6 +1595,11 @@ export class AppManager {
   }
 
   async update(appId: string): Promise<void> {
+    await this.updateApp(appId, true)
+  }
+
+  /** `checkSpace` is off for a release app's repair, which is this update run again. */
+  private async updateApp(appId: string, checkSpace: boolean): Promise<void> {
     const app = this.app(appId)
     const release = this.reserve(appId)
     try {
@@ -1483,7 +1618,7 @@ export class AppManager {
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
       // which empties it (electron-builder's NSIS RMDir /r); git and the source archive only add to it.
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and', looks)
-      this.startUpdate(app, info)
+      this.startUpdate(app, info, checkSpace)
     } finally {
       release()
     }
@@ -1503,11 +1638,14 @@ export class AppManager {
     }
   }
 
-  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
+  private startUpdate(app: CatalogApp, info: InstalledInfo, checkSpace: boolean): void {
     const appId = app.id
     const opts = this.updateOptions(info)
     this.forgetRelease(appId)
-    this.startJob(appId, 'update', (ctx) => this.runInstall(ctx, app, opts, info))
+    this.startJob(appId, 'update', (ctx) => {
+      if (checkSpace) this.warnAboutSpace(ctx, app, opts, info)
+      return this.runInstall(ctx, app, opts, info)
+    })
   }
 
   // ---------- Other versions, Hold ----------
@@ -1600,7 +1738,10 @@ export class AppManager {
       this.unchanged(app, info)
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and', looks)
       const opts = this.updateOptions(info)
-      this.startJob(appId, 'install-version', (ctx) => this.runInstall(ctx, app, opts, info, picked))
+      this.startJob(appId, 'install-version', (ctx) => {
+        this.warnAboutSpace(ctx, app, opts, info)
+        return this.runInstall(ctx, app, opts, info, picked)
+      })
     } finally {
       release()
     }
@@ -1633,7 +1774,7 @@ export class AppManager {
   /** Runs the setup steps again (after a failed or cancelled setup), or reinstalls the release. */
   async repair(appId: string): Promise<void> {
     const app = this.app(appId)
-    if (app.install.kind !== 'source') return this.update(appId)
+    if (app.install.kind !== 'source') return this.updateApp(appId, false)
     const release = this.reserve(appId)
     try {
       const info = this.o.store.getInstalled(appId)
@@ -1648,7 +1789,7 @@ export class AppManager {
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
-        await this.ensurePrerequisites(ctx, app)
+        await this.ensurePrerequisites(ctx, app, info)
         await this.runSetupSteps(ctx, app, info)
         const launchPath = await this.resolveLaunch(app, info.dir)
         const p = info.pending
@@ -1693,11 +1834,11 @@ export class AppManager {
     if (reason) throw new Error(reason)
   }
 
-  /** Installs missing prerequisites with winget; stops the job if any are still missing. */
-  private async ensurePrerequisites(ctx: JobContext, app: CatalogApp): Promise<void> {
+  /** Installs missing prerequisites with winget; stops the job if any are still missing. `prev`: the install that is updated. */
+  private async ensurePrerequisites(ctx: JobContext, app: CatalogApp, prev: InstalledInfo | null): Promise<void> {
     ctx.set({ phase: 'prerequisites', label: 'Checking prerequisites…', progress: null })
     const missing = await ensureRequirements(
-      app.requirements,
+      prev ? refsForInstalled(app.requirements, (folder) => venvVersion(join(prev.dir, folder))) : app.requirements,
       ctx.log,
       (label) => ctx.set({ label: `Installing ${label}…` }),
       ctx.signal
@@ -1720,7 +1861,7 @@ export class AppManager {
     picked: PickedVersion | null = null
   ): Promise<void> {
     const dir = opts.dir
-    if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app)
+    if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app, prev)
     const spec = app.install
     let version: string | null = null
     let method: InstalledInfo['method']
@@ -2091,6 +2232,8 @@ export class AppManager {
         } catch (e) {
           if (!onError) throw e
           onError(e)
+          // The one from before is still there: kept on record, so the next update and Uninstall know of it.
+          result[where] = info.shortcuts[where]
         }
       } else {
         await removeShortcut(info.shortcuts[where])
@@ -2154,6 +2297,10 @@ export class AppManager {
         ? { ...launchEnv(app, this.o.store.getSettings().launchOptions?.[appId]), RULZ_BACKGROUND: '1' }
         : launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
+    // Only now: a start that could not even be tried (it threw above) leaves an earlier notice as it was.
+    const hadNotice = this.clearClosedEarly(appId)
+    const gen = this.closedGen.get(appId)!
+    const stops = this.stopGen.get(appId) ?? 0
     // From the check above to here nothing waits, so two starts sent together can't both get through.
     this.startedAt.set(appId, now)
     // Counted as running at once: an update checking in the moment before Windows reports the start must see it.
@@ -2168,6 +2315,12 @@ export class AppManager {
       if (handedOver) this.follow(appId, info.dir)
       forget()
       this.changed()
+      const ms = performance.now() - now
+      if (code !== null && isEarlyFailure({ code, ms })) {
+        const info = { code, seconds: Math.max(1, Math.round(ms / 1000)) }
+        // Not waited for, and never a failure of anything: at worst there is no notice.
+        void this.noteClosedEarly(appId, info, gen, stops, background).catch(() => undefined)
+      }
     })
     try {
       await new Promise<void>((resolve, reject) => {
@@ -2179,6 +2332,8 @@ export class AppManager {
       // A start that failed doesn't count: trying again at once must work, and show the error again. (An app that
       // started and then closed still counts: a starter that hands over and exits is the usual case.)
       if (this.startedAt.get(appId) === now) this.startedAt.delete(appId)
+      // The notice of an earlier start went when this one was tried: the card has to hear of it.
+      if (hadNotice) this.changed()
       throw e
     }
     // Before the views go out, so they already carry the new time. The write is not waited for: a start never fails on it.
@@ -2672,6 +2827,11 @@ export class AppManager {
       next.delete(id)
       this.trayMemo.delete(id)
     }
+    // Seen running by a look made since the app was told as closed: the notice is over for good.
+    for (const id of next.keys()) {
+      const notice = this.closedEarly.get(id)
+      if (notice && startedAt >= notice.at) this.clearClosedEarly(id)
+    }
     const same =
       next.size === this.found.size &&
       [...next].every(([id, f]) => this.found.get(id)?.browserUrl === f.browserUrl && this.found.get(id)?.dir === f.dir)
@@ -2897,6 +3057,7 @@ export class AppManager {
       if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
     })
     this.stopRuns.set(appId, tail)
+    this.dismissClosedEarly(appId)
     return run
   }
 

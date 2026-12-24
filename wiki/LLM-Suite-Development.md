@@ -4,11 +4,6 @@ RulZ LLM Suite is an Electron app written in TypeScript with a React interface. 
 
 ## Building from source
 
-You need Windows, Node.js 22.12 or newer and git; clone the suite, then run `npm install` and `npm run dev` in `apps/rulz-llm-suite`.
-
-<details>
-<summary>More details</summary>
-
 You need Windows, [Node.js](https://nodejs.org) 22.12 or newer (the project is developed on Node 24) and git.
 
 ```
@@ -19,6 +14,11 @@ node node_modules/electron/install.js   # first time only: Electron downloads it
 npm run dev                              # run with hot reload
 ```
 
+You also need a `llama-server.exe` to run models; see [Building the Engine](LLM-Suite-Building-the-Engine).
+
+<details>
+<summary>All commands</summary>
+
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the app with hot reload |
@@ -26,31 +26,40 @@ npm run dev                              # run with hot reload
 | `npm start` | Preview the built bundles |
 | `npm run typecheck` | Type-check the main-process and renderer code |
 | `npm test` | Run the unit tests (Vitest) |
+| `npm run test:recorders` | Run the guided-writing approval tests in every recording mode |
 | `npm run build:win` | Build the NSIS installer into `dist/` |
 
 `install.bat` and `run.bat` in the app's folder wrap the common steps for people who don't use a terminal. `run.bat dev` starts hot reload; `run.bat build` rebuilds first.
-
-You also need a `llama-server.exe` to run models; see [Building the Engine](LLM-Suite-Building-the-Engine).
 
 </details>
 
 ## How it is organised
 
-A map of the source folders: the Electron main process, the React interface and the shared code.
+The code has three parts: the Electron main process, the React interface and the code both share.
 
 <details>
-<summary>More details</summary>
+<summary>Map of the source folders</summary>
 
 ```
 src/main       Electron main process
   engine/        finding llama-server, starting one process per model, hardware meters, load arguments
   models/        GGUF header reader, library scan and grouping, memory estimate
-  chat/          streaming chat, context fitting, chat storage
+  discover/      Hugging Face search, downloads and model update notices
+  chat/          streaming chat, context fitting, chat storage and export
+  prompts/       the prompt library
+  compare/       saved Compare sessions
+  judge/         the judge model
+  rag/           document folders: indexing and the embedding model
+  voice/         dictation and read-aloud
+  dataset/       the dataset generator
   mcp/           MCP client: connections, tool calls
   files/         the built-in file tools (list_directory, find_files, grep in a worker thread, and write_file/read_file for clone sessions)
+  web/           the web_search and fetch_url tools
+  python/        the run_python sandbox
   pdf/           reading PDFs (the read_pdf tool and chat attachments), in worker threads
   re/            Reverse Engineering: session recording and export, practice tasks and batch runs, skills, finding Python for calc
   novel/         Writing mode: project files, history, journal, trash, tracked state and training records
+  guided/        guided stories: planning, scenes, continuity and the finished book
   writing/       Writing mode: the AI requests, adapters and the phone's mode info
   wbench/        the Writing benchmark's saved runs
   adventure/     Adventure mode: saved adventures and the passage jobs
@@ -64,18 +73,26 @@ src/main       Electron main process
 src/preload    the contextBridge API exposed to the UI
 src/renderer   the React UI: pages, components and zustand stores
 src/shared     types, the IPC contract, defaults and helpers used on both sides
-resources      calc_mcp.py (the calculator MCP server for Reverse Engineering sessions) and re-skills (the bundled RE skills)
+cli            the rulz-llm command-line tool
+resources      calc_mcp.py (the calculator MCP server for Reverse Engineering sessions), re-skills (the bundled RE skills),
+               python-sandbox (the run_python runner) and ninfer-engine.json (the NInfer build for rentals)
 tests          unit tests
 docs           screenshots used by the README and this wiki, and design notes for the larger features
 ```
 
-Key design points:
+</details>
+
+<details>
+<summary>Key design points</summary>
 
 - **One `llama-server` per loaded model**, each on its own localhost port with the full command line built from the model's load settings. This gives per-model settings and logs, crash detection and a clean unload.
 - **The UI never talks to `llama-server` directly.** Chat streaming goes through the main process, which also does context fitting, tool-definition handling and token counting. The local API server sits in front of the same process manager.
 - **A typed IPC contract** in `src/shared/ipc.ts` is the single source of truth for requests and events between the UI and the main process.
 - **Security defaults:** context isolation and the renderer sandbox are on, Node integration is off, production builds ship a strict Content-Security-Policy, and every `llama-server` is bound to `127.0.0.1`.
-- **Pure logic is kept separate and unit-tested:** the GGUF reader, model grouping, load-argument builder, memory estimate, SSE parser, context fitting, MCP config parsing, tool search and compaction, and the API server's model resolution.
+- **Pure logic is kept separate and unit-tested:**
+  - the GGUF reader, model grouping, load-argument builder and memory estimate;
+  - the SSE parser, context fitting, and tool search and compaction;
+  - MCP config parsing and the API server's model resolution.
 
 </details>
 
@@ -90,15 +107,19 @@ In the suite repository, GitHub Actions (`.github/workflows/apps.yml`) runs the 
 
 ## Releasing
 
-1. Update `version` in `package.json` (and the lock file) and commit.
-2. Tag and push, with the `llm-suite-v` prefix and the same version:
+1. Update `version` in `package.json` (and the lock file) and merge the change to `main`.
+2. The **Auto tag** workflow (`.github/workflows/auto-tag.yml`) sees the new version, pushes the tag `llm-suite-v<version>` and starts the release.
+3. `apps.yml` type-checks, tests and builds the installer on Windows runners.
+4. It attaches `RulZ-LLM-Suite-Setup-<version>.exe` to a new GitHub Release in the suite repository, with notes listing the app's commits since its previous tag.
 
-   ```
-   git tag llm-suite-v<version>
-   git push origin llm-suite-v<version>
-   ```
+The RulZ AI Tools Suite launcher installs and updates the app from these releases.
 
-3. The same workflow type-checks, tests and builds the installer on a Windows runner, then attaches `RulZ-LLM-Suite-Setup-<version>.exe` to a new GitHub Release in the suite repository, with notes listing the app's commits since its previous tag. The RulZ AI Tools Suite launcher installs and updates the app from these releases.
+If the Auto tag run failed, push the tag by hand:
+
+```
+git tag llm-suite-v<version>
+git push origin llm-suite-v<version>
+```
 
 To build an installer locally, run `npm run build:win`. If it fails on symbolic links, see [Troubleshooting](LLM-Suite-Troubleshooting#npm-run-buildwin-fails-with-cannot-create-symbolic-link).
 

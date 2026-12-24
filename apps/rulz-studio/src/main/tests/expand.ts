@@ -1,7 +1,7 @@
 // A LoRA test as cells: TestSpec -> one JobSettings per picture, plus the column and row labels. Pure (no I/O).
 // Cells are row-major. Rows = y values x prompts x seeds (outer to inner); columns = x values.
 import { MAX_SEED, TEST_MAX_CELLS, type JobSettings, type Recipe, type TestAxis, type TestSpec } from '@shared/types'
-import { stepLabel } from './groups'
+import { checkpointStep, stepLabel } from './groups'
 
 export interface ExpandedTest {
   cols: string[]
@@ -28,6 +28,52 @@ function baseName(file: string): string {
 export function shortPrompt(p: string): string {
   const s = p.replace(/\s+/g, ' ').trim()
   return s.length > 40 ? `${s.slice(0, 39)}…` : s
+}
+
+/** The labels of a LoRA file axis, one per file. Two runs both have a 'step 1000': files whose labels would be the same
+ *  also get the run's name, then its folder, then the whole path. Other labels stay as they are. */
+function fileLabels(files: string[], loraLabel?: (file: string) => string): string[] {
+  const choices = new Map<string, string[]>()
+  for (const f of files) {
+    if (f === '') {
+      choices.set(f, ['no LoRA'])
+      continue
+    }
+    const label = stepLabel(f) ?? loraLabel?.(f) ?? baseName(f)
+    const path = f.replace(/\.safetensors$/i, '')
+    const run = checkpointStep(f)?.stem ?? path
+    const longer = [baseName(run), run, path].filter((n) => n !== label).map((n) => `${label} (${n})`)
+    choices.set(f, [...new Set([label, ...longer])])
+  }
+  const level = new Map([...choices.keys()].map((f) => [f, 0]))
+  const labelOf = (f: string): string => choices.get(f)![level.get(f)!]
+  for (;;) {
+    const same = new Map<string, string[]>()
+    for (const f of choices.keys()) same.set(labelOf(f), [...(same.get(labelOf(f)) ?? []), f])
+    let changed = false
+    for (const clash of same.values()) {
+      if (clash.length < 2) continue
+      // a label that was never lengthened stays when a lengthened one runs into it
+      const longer = clash.filter((f) => level.get(f)! > 0)
+      for (const f of longer.length > 0 ? longer : clash) {
+        if (level.get(f)! + 1 < choices.get(f)!.length) {
+          level.set(f, level.get(f)! + 1)
+          changed = true
+        }
+      }
+    }
+    if (!changed) break
+  }
+  // nothing longer is left to try (a catalog label that reads like another file's path): number them
+  const used = new Set<string>()
+  const out = new Map<string, string>()
+  for (const f of choices.keys()) {
+    let text = labelOf(f)
+    for (let n = 2; used.has(text); n++) text = `${labelOf(f)} #${n}`
+    used.add(text)
+    out.set(f, text)
+  }
+  return files.map((f) => out.get(f)!)
 }
 
 interface Ctx {
@@ -61,9 +107,10 @@ function axisValues(
           loraAt(c, axis.loraIndex).strength = v
         }
       }))
-    case 'loraFile':
-      return axis.files.map((f) => ({
-        label: f === '' ? 'no LoRA' : (stepLabel(f) ?? loraLabel?.(f) ?? baseName(f)),
+    case 'loraFile': {
+      const labels = fileLabels(axis.files, loraLabel)
+      return axis.files.map((f, i) => ({
+        label: labels[i],
         apply: (c) => {
           const l = loraAt(c, axis.loraIndex)
           if (f === '') c.removed.add(axis.loraIndex)
@@ -75,6 +122,7 @@ function axisValues(
           }
         }
       }))
+    }
     case 'variant':
       return axis.variantIds.map((id) => {
         const v = recipe.variants.find((x) => x.id === id)

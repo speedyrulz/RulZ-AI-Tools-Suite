@@ -2,7 +2,7 @@
 // words. The rules for which buttons a run offers are not here: they are `offersOf` in src/shared/flow/view.ts.
 import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type Workflow } from '@shared/flow/run'
 import { unsureStep } from '@shared/flow/view'
-import type { ItemView, RunRow, RunView, Shown, StepStateV } from '@shared/flow/window'
+import type { ItemView, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
 import { appName } from './workflow'
 
 /**
@@ -353,7 +353,8 @@ export function corrections(items: ItemView[], leftOut: ReadonlySet<string>, typ
   const leaveOut = items.filter((i) => leftOut.has(i.id)).map((i) => i.id)
   const captions: Record<string, string> = {}
   for (const i of items) {
-    if (leftOut.has(i.id)) continue
+    // (only the beginning of a cut caption was ever shown: sent as the whole one, it would lose its end)
+    if (leftOut.has(i.id) || i.captionCut) continue
     const t = typed[i.id]
     if (t !== undefined && t !== (i.caption ?? '')) captions[i.id] = t
   }
@@ -503,8 +504,21 @@ export function howItWent(view: RunView, saves: number): { label: string; text: 
 
 // ---------- what the user did on a review screen, kept until they press the button ----------
 
-/** The identity of one review: a new run, step or attempt is a new review with a fresh selection. */
-export const reviewKey = (run: string, step: string, attempt: number): string => `fl-review:${run}:${step}:${attempt}`
+const DRAFT_PREFIX = 'fl-review:'
+/** Drafts nobody changed for this long are dropped. */
+export const DRAFT_DAYS = 90
+
+/** When a run began: its first step's start; 0 before that. */
+export function beganAt(view: RunView): number {
+  const starts = Object.values(view.state.steps).map((s) => s.startedAt).filter((x): x is number => x !== null)
+  return starts.length > 0 ? Math.min(...starts) : 0
+}
+
+/**
+ * The identity of one review: a new run, step or attempt is a new review with a fresh selection. `began` tells a run
+ * from an earlier one in a folder of the same name (a run's id is made of its folder).
+ */
+export const reviewKey = (run: string, step: string, attempt: number, began: number): string => `${DRAFT_PREFIX}${run}:${began}:${step}:${attempt}`
 
 /** The part of `Storage` the drafts need (a test gives it a map). */
 export interface DraftStore {
@@ -533,13 +547,60 @@ export function readDraft(store: DraftStore | null, key: string): Draft {
   }
 }
 
-export function writeDraft(store: DraftStore | null, key: string, d: Draft): void {
+export function writeDraft(store: DraftStore | null, key: string, d: Draft, now = Date.now()): void {
   try {
-    store?.setItem(key, JSON.stringify(d))
+    store?.setItem(key, JSON.stringify({ ...d, at: now }))
   } catch {
     /* no storage: the draft lives in memory only */
   }
 }
 
+/** Drops the drafts that were not changed for DRAFT_DAYS: they outlive the window, so nothing else would. */
+export function dropOldDrafts(store: Pick<Storage, 'length' | 'key' | 'getItem' | 'removeItem'> | null, now = Date.now()): void {
+  try {
+    if (!store) return
+    const keys = Array.from({ length: store.length }, (_, i) => store.key(i)).filter((k): k is string => !!k?.startsWith(DRAFT_PREFIX))
+    for (const k of keys) {
+      let at: unknown = null
+      try {
+        at = (JSON.parse(store.getItem(k) ?? 'null') as { at?: unknown } | null)?.at
+      } catch {
+        // Damaged: dropped.
+      }
+      if (typeof at !== 'number' || now - at > DRAFT_DAYS * 86_400_000) store.removeItem(k)
+    }
+  } catch {
+    /* no storage */
+  }
+}
+
 /** Whether the selection must be started again: only when the review itself is another one, never on a refresh of the same. */
 export const shouldReset = (shownKey: string | null, key: string): boolean => shownKey !== key
+
+// ---------- why a step stopped ----------
+
+export interface ReportParts {
+  /** The workflow's name. */
+  name: string
+  number: number
+  step: string
+  app: string
+}
+
+/** The text of Copy report. The report's strings are already cleaned in main; the run folder is not named. */
+export function reportText(parts: ReportParts, report: StepReport): string {
+  const log = report.logState === 'unreadable' ? ['The log cannot be read.'] : report.log.length ? report.log : ['No log for this step.']
+  return [
+    `Workflow: ${parts.name}`,
+    `Step ${parts.number}: ${parts.step}`,
+    `App: ${parts.app}`,
+    `Attempt: ${report.attempt}`,
+    '',
+    'Error',
+    report.error ?? 'No error was written down.',
+    '',
+    report.logCut ? "End of the step's log (earlier lines left out)" : "The step's log",
+    ...log,
+    ...(report.runner.length ? ['', "The runner's own lines", ...report.runner] : [])
+  ].join('\n')
+}
