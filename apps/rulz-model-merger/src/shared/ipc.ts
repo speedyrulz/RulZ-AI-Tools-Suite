@@ -8,6 +8,7 @@ import type {
   ServerLogEvent,
   ServerState
 } from './types'
+import type { BlindState, BlindVote } from './blind'
 import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
 import type {
   LoraMergeCheck,
@@ -156,6 +157,14 @@ export interface IpcInvoke {
   /** Saves the starred cells of a finished (or stopped) grid in its grid.json; returns the updated job. Cells outside
    *  the grid are dropped, duplicates removed. Rejects for a running grid. */
   'grid:setFavourites': (gridId: string, cells: GridCellRef[]) => GridJob
+  /** The pictures and the blind votes that count (blind.json). Read only. */
+  'grid:blind': (gridId: string) => BlindState
+  /** Saves one blind vote; rejects for a running grid, a missing picture or a newer blind.json. */
+  'grid:blindVote': (gridId: string, vote: BlindVote) => void
+  /** Takes back the blind vote on these two cells. */
+  'grid:blindUndo': (gridId: string, left: GridCellRef, right: GridCellRef) => void
+  /** Forgets every blind vote of the grid. */
+  'grid:blindClear': (gridId: string) => void
   /** Every finished merge, bake and LoRA merge (history.json) plus every grid (grid folders), newest first by
    *  createdAt. Jobs still running are not listed. */
   'history:list': () => HistoryEntry[]
