@@ -6,6 +6,7 @@ import json
 import os
 import re
 import runpy
+import subprocess
 import sys
 import threading
 import time
@@ -267,6 +268,33 @@ def test_an_endless_answer_ends_as_a_failed_round(app, flood):
         stop.set()
         server.shutdown()
         server.server_close()
+
+
+def test_closing_during_a_status_request_does_not_crash():
+    """What exit does: cancel the open requests, then destroy the poller. In its own process, as it can crash."""
+    code = """
+import gc, socket
+from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+from rulz_comfy_launcher.comfyapi import StatusPoller
+
+def run(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+app = QCoreApplication([])
+server = socket.create_server(("127.0.0.1", 0))   # accepts, never answers
+poller = StatusPoller(60000, 5000, 3)
+poller.watch("a", f"http://127.0.0.1:{server.getsockname()[1]}")
+run(200)
+poller.unwatched_all()
+poller = None
+gc.collect()
+run(200)
+print("survived")
+"""
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "survived" in done.stdout, done.stderr
 
 
 # -- rcl and the source start --------------------------------------------------
