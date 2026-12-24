@@ -1,6 +1,8 @@
 # Vendored from github.com/ostris/ai-toolkit, extensions_built_in/audio_models/yue2/src/tokenizer.py (MIT, Copyright (c)
 # 2024 Ostris, LLC; see LICENSE in this folder). Changed: the ai-toolkit imports and mixins are removed, only
-# the bf16 checkpoint loads (no int8 convrot repack); SheetSage2 (the ABC transcriber) is left out.
+# the bf16 checkpoint loads (no int8 convrot repack); SheetSage2 (the ABC transcriber) is left out; MERT loads at a
+# given revision; a .pt head loads as plain data only (weights_only=True); a MERT that computes its rotary
+# frequencies itself is left as it is.
 """Text side and audio side of YuE2 conditioning.
 
 - ``YuE2TextTokenizer``: the Qwen BPE that ComfyUI embeds in the checkpoint
@@ -80,9 +82,12 @@ class TokenizerHead(nn.Module):
 def _rebuild_rotary(model: nn.Module) -> int:
     """MERT2's RotaryEmbedding keeps ``inv_freq`` as a non-persistent buffer; transformers'
     meta-device loading materializes it uninitialized (zeros on a fresh GPU, garbage or NaN
-    otherwise). Recompute it from the module's own formula and drop the cos/sin cache."""
+    otherwise). Recompute it from the module's own formula and drop the cos/sin cache. MERT's code since 2026-12-08
+    computes it itself (a property, which cannot be set): nothing to do there."""
     n = 0
     for m in model.modules():
+        if isinstance(getattr(type(m), "inv_freq", None), property):
+            continue
         if hasattr(m, "inv_freq") and hasattr(m, "head_dim") and hasattr(m, "base"):
             inv = 1.0 / (m.base ** (torch.arange(0, m.head_dim, 2, dtype=torch.float32) / m.head_dim))
             m.inv_freq = inv.to(device=m.inv_freq.device)
@@ -101,19 +106,20 @@ def load_head_state_dict(head_path: str) -> dict:
         from safetensors.torch import load_file
 
         return load_file(head_path, device="cpu")
-    return torch.load(head_path, map_location="cpu", weights_only=False)["model"]
+    return torch.load(head_path, map_location="cpu", weights_only=True)["model"]
 
 
 class SemanticTokenizer(nn.Module):
     """Waveform -> per-frame codec ids (0..32767) at 25 Hz."""
 
-    def __init__(self, head_path: str, mert_repo: str = MERT_REPO, debug: bool = False):
+    def __init__(self, head_path: str, mert_repo: str = MERT_REPO, debug: bool = False,
+                 revision: str | None = None):
         super().__init__()
         self.debug = debug
         from transformers import AutoFeatureExtractor, AutoModel
 
-        self.processor = AutoFeatureExtractor.from_pretrained(mert_repo, trust_remote_code=True)
-        self.mert = AutoModel.from_pretrained(mert_repo, trust_remote_code=True).eval()
+        self.processor = AutoFeatureExtractor.from_pretrained(mert_repo, trust_remote_code=True, revision=revision)
+        self.mert = AutoModel.from_pretrained(mert_repo, trust_remote_code=True, revision=revision).eval()
         self.mert.requires_grad_(False)
         _rebuild_rotary(self.mert)
         self.head = TokenizerHead()

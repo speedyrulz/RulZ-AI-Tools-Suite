@@ -1,4 +1,5 @@
 // Builds the ComfyUI API-format prompt for a merge recipe. Pure; ids are stable strings so output is deterministic.
+// A change to the graph of the same recipe must raise CELLS_BUILT_ALIKE_SINCE in grid/finish.ts: sweeps are built from it too.
 import { MAX_LORAS, type LoraEntry, type MergeRecipe } from '@shared/merge'
 import type { ServerCapabilities } from '@shared/types'
 
@@ -41,6 +42,7 @@ export function validateRecipe(recipe: MergeRecipe, caps: ServerCapabilities, bl
   if (recipe.mode === 'addDifference') {
     checkName('C', recipe.c)
     if (recipe.c && recipe.c === recipe.a) problems.push('C is the same file as A. Choose a different model C.')
+    if (recipe.c && recipe.c === recipe.b) problems.push('C is the same file as B, so there is no difference to add. Choose a different model C.')
   }
   need(isCkpt ? 'CheckpointLoaderSimple' : 'UNETLoader')
   need(isCkpt ? 'CheckpointSave' : 'ModelSave')

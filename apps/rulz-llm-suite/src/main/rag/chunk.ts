@@ -2,6 +2,7 @@
 // (headings, blank lines), keeps the lines each came from, and repeats a little of the previous chunk so a passage cut at a
 // boundary is still found. Markdown chunks start with the headings they sit under.
 import { cutAt } from '@shared/tools'
+import type { OfficeKind, OfficePart } from '../pdf/office'
 
 export const CHUNK_CHARS = 1200
 export const CHUNK_MAX = 1800
@@ -148,4 +149,17 @@ export function chunkPages(pages: { page: number; text: string }[]): PageChunk[]
     for (const c of chunkText(t, 'txt')) out.push({ text: c.text, page: p.page })
   }
   return out
+}
+
+/**
+ * Chunks of an Office file: slide by slide with the slide number as the page, sheet by sheet with the sheet's name
+ * on every chunk, a Word document as one text. No line numbers: these files have none to open at.
+ */
+export function chunkOffice(kind: OfficeKind, parts: OfficePart[]): { text: string; page?: number }[] {
+  return parts.flatMap((p, i) =>
+    chunkText(p.text, 'txt').map((c) => {
+      if (kind === 'pptx') return { text: c.text, page: i + 1 }
+      return { text: kind === 'xlsx' ? `[sheet ${p.label}]\n${c.text}` : c.text }
+    })
+  )
 }

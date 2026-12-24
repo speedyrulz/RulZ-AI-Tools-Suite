@@ -496,6 +496,18 @@ def test_end_with_a_real_exit_code_counts_as_a_crash(rig):
     rig.mgr._queue_timer.stop()
 
 
+@pytest.mark.parametrize("raw, code, crash", [(0xFFFFFFFF, -1, False), (0xC0000005, -1073741819, True)])
+def test_an_unsigned_windows_exit_code_is_read_signed(rig, raw, code, crash):
+    """subprocess gives wsl.exe's own failure (-1) as 4294967295: not a crash, as for every other server."""
+    p = rig.profile(restart=True)
+    inst, helper = rig.start_running(p)
+    rig.spawned[0].code = raw
+    helper.end(marker=True)
+    assert inst.exit_code == code
+    assert rig.crashed == ([(p.id, code)] if crash else []) and rig.scheduled == ([p.id] if crash else [])
+    rig.mgr._queue_timer.stop()
+
+
 def test_a_server_without_the_option_uses_the_old_instance_and_stops_on_exit(rig):
     plain = Profile(name="Plain", port=18993, comfy_dir="/tmp/rcl-test-not-there")
     detached = rig.profile("Kept")
@@ -690,6 +702,7 @@ class FakePoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    jobs = Signal(str, object)
 
     def __init__(self, interval_ms=5000, timeout_ms=3000, fail_limit=3, parent=None):
         super().__init__(parent)
@@ -697,6 +710,9 @@ class FakePoller(QObject):
 
     def watch(self, profile_id, url):
         self.urls[profile_id] = url
+
+    def read_jobs(self, profile_id):
+        return False
 
     def unwatch(self, profile_id):
         self.urls.pop(profile_id, None)

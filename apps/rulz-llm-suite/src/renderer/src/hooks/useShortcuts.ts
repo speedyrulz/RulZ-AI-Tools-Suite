@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useApp, type Page } from '../stores/app'
 import { useChat } from '../stores/chat'
+import { useFind } from '../stores/find'
 import { useModels } from '../stores/models'
 import { isRunning } from '../lib/adventure'
 import { useAdventure } from '../stores/adventure'
@@ -13,7 +14,7 @@ export const SHORTCUTS: [string, string][] = [
   ['Ctrl+0', 'OpenRouter'],
   ['Ctrl+E', 'Eject all models'],
   ['Ctrl+B', 'Toggle the chat settings panel, or the side panel on the Writing page'],
-  ['Ctrl+F', 'Search in the Writing editor'],
+  ['Ctrl+F', 'Find in the open chat, or search in the Writing editor'],
   ['Enter / Shift+Enter', 'Send / new line'],
   ['Esc', 'Stop generating (a chat reply, a Writing action or an adventure passage)'],
   ['1 … 4', 'Pick a choice in an adventure; Shift writes a visited one again'],
@@ -37,8 +38,28 @@ function escapeStopsReply(e: KeyboardEvent): boolean {
   return true
 }
 
+/** What Esc does when no field, dialog or menu takes it. */
+export function onEscape(e: KeyboardEvent): void {
+  const app = useApp.getState()
+  const chat = useChat.getState()
+  // Only the reply of the chat on screen, where its Stop button is; one in the background stays.
+  const shown = chat.generation && chat.generation.conversationId === chat.current?.id
+  if (app.pickerOpen) return
+  // The Writing editor is read-only while it writes, so Esc there stops the writing too (CodeMirror's own
+  // panels, such as search, take Esc first and mark it handled).
+  if (app.page === 'writing' && useNovel.getState().gen) {
+    const inEditor = !e.defaultPrevented && !!(e.target instanceof Element && e.target.closest('.cm-editor'))
+    if (inEditor || escapeStopsReply(e)) useNovel.getState().stop()
+  } else if (app.page === 'adventure' && isRunning(useAdventure.getState().job)) {
+    if (escapeStopsReply(e)) useAdventure.getState().abort()
+  } else if (app.page === 'chat' && useFind.getState().open && document.querySelector('[role="search"]')) {
+    // An open find bar goes first, wherever the focus is; the next Esc stops the reply.
+    if (escapeStopsReply(e)) useFind.getState().closeBar()
+  } else if (shown && escapeStopsReply(e)) chat.stop()
+}
+
 /** Goes to another page. The field with the cursor loses it first, as with a click: many fields save when they lose it. */
-function goTo(page: Page): void {
+export function goTo(page: Page): void {
   const app = useApp.getState()
   if (app.page !== page && document.activeElement instanceof HTMLElement) document.activeElement.blur()
   app.setPage(page)
@@ -49,18 +70,7 @@ export function useShortcuts(): void {
     const onKey = (e: KeyboardEvent): void => {
       const app = useApp.getState()
       if (e.key === 'Escape') {
-        const chat = useChat.getState()
-        // Only the reply of the chat on screen, where its Stop button is; one in the background stays.
-        const shown = chat.generation && chat.generation.conversationId === chat.current?.id
-        if (app.pickerOpen) return
-        // The Writing editor is read-only while it writes, so Esc there stops the writing too (CodeMirror's own
-        // panels, such as search, take Esc first and mark it handled).
-        if (app.page === 'writing' && useNovel.getState().gen) {
-          const inEditor = !e.defaultPrevented && !!(e.target instanceof Element && e.target.closest('.cm-editor'))
-          if (inEditor || escapeStopsReply(e)) useNovel.getState().stop()
-        } else if (app.page === 'adventure' && isRunning(useAdventure.getState().job)) {
-          if (escapeStopsReply(e)) useAdventure.getState().abort()
-        } else if (shown && escapeStopsReply(e)) chat.stop()
+        onEscape(e)
         return
       }
       if (!e.ctrlKey || e.altKey) return

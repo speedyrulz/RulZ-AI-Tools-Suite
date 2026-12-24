@@ -153,7 +153,11 @@ export async function uploadFile(o: UploadOptions): Promise<{ size: number; sha2
         src.pipe(counter)
         o.onProgress({ stage: `Uploading ${name}`, bytesDone: offset, bytesTotal: total })
         try {
-          await o.ssh.run(o.rentalId, uploadAppendScript(o.slug, name), { stdin: counter, timeoutMs: 0, signal: o.signal })
+          const app = await o.ssh.run(o.rentalId, uploadAppendScript(o.slug, name), { stdin: counter, timeoutMs: 0, signal: o.signal })
+          // Trying again cannot help; what has arrived stays for a setup with more room.
+          if (/No space left on device|Disk quota exceeded/i.test(app.stderr)) {
+            throw new Error(`The disk of the instance is full, so ${name} does not fit. Remove a model from it, or rent one with a larger disk.`)
+          }
         } finally {
           // An instance that stops reading early (full disk) leaves it open otherwise.
           src.destroy()

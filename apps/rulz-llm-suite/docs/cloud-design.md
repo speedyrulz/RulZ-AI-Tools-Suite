@@ -1,6 +1,6 @@
 # OpenRouter models: design
 
-LLM Suite 0.36.0. Cloud models from OpenRouter work in Chat, MCP tools, Writing, Adventure, Reverse Engineering, batch
+Status: built in LLM Suite 0.36.0. Cloud models from OpenRouter work in Chat, MCP tools, Writing, Adventure, Reverse Engineering, batch
 practice and the API server (so also in RulZ Coding Agent and both Android apps). Models on this PC and on vast.ai
 rentals behave exactly as before.
 
@@ -82,12 +82,14 @@ billed: never retried. Never mid-stream. No bytes for 120 s ends the request (al
 
 `CloudLedger` (`cloud-spend.json`, atomic writes, one queue). Dollars are kept as integer micro-dollars, rounded up.
 
-1. **Reserve** before the request leaves: worst case = (input estimate × 1.25 + 2000 per image) × max prompt price + max_tokens ×
-   max completion price + per-request price + images × image price. Data URLs are not counted as text; `cache_control` is
-   stripped. Max prompt price includes cache writes, max completion price internal reasoning. "Max price" is the highest of base and `overrides`.
-   `provider.max_price` is set to the same prices, so a dearer endpoint cannot be routed to. If today's spend +
-   this > limit → 402 `cloud_limit`, with the numbers, never sent. If only the open reservations are in the way, it waits
-   (abortable, at most 10 minutes) for them to settle. Reply tokens streamed past 1.5 × max_tokens (estimated) end the stream. The reservation is on disk before the fetch.
+1. **Reserve** before the request leaves. The reservation is on disk before the fetch.
+   - Worst case = (input estimate × 1.25 + 2000 per image) × max prompt price + max_tokens × max completion price +
+     per-request price + images × image price. Data URLs are not counted as text; `cache_control` is stripped.
+   - Max prompt price includes cache writes, max completion price internal reasoning. "Max price" is the highest of base
+     and `overrides`. `provider.max_price` is set to the same prices, so a dearer endpoint cannot be routed to.
+   - If today's spend + this > limit → 402 `cloud_limit`, with the numbers, never sent. If only the open reservations
+     are in the way, it waits (abortable, at most 10 minutes) for them to settle.
+   - Reply tokens streamed past 1.5 × max_tokens (estimated) end the stream.
 2. **Settle** with `usage.cost` from the stream; actual cost is recorded even above the reservation.
 3. **No usage** (stopped, broken off): settle from `GET /generation?id=` (id from `X-Generation-Id` or the chunks; tries after
    1, 4, 15 s), else charge the whole reservation. The generation id is
@@ -102,9 +104,20 @@ BYOK requests report only OpenRouter's fee in `cost`; add `cost_details.upstream
 
 ## 6. Errors
 
-The adapter answers `{error: {message, type, code}}`. `cloudErrorKind`: `limit` (our cap), `key` (no key/401), `credits`
-(402/403 budget), `rate` (429 after retries), `policy` (403 moderation, 404/503 no provider under privacy or price rules),
-`other`. `StreamEvent.error.fatal: true` for limit, key, credits, rate. Cloud errors are never `transport`: retrying costs.
+The adapter answers `{error: {message, type, code}}`. `code` is a `CloudErrorKind` (`src/shared/cloud.ts`):
+
+| Code | When | Fatal |
+| --- | --- | --- |
+| `cloud_limit` | Our daily limit, or the spending record cannot be used | yes |
+| `cloud_key` | No key, or OpenRouter refused it (401) | yes |
+| `cloud_credits` | 402, or 403 for a used-up budget | yes |
+| `cloud_rate` | 429 after the retries | yes |
+| `cloud_not_allowed` | Another app asked for a model that is not ticked for other apps | yes |
+| `cloud_policy` | 403 moderation, 404/503 no provider under the privacy or price rules | no |
+| `cloud_request` | The request cannot be sent to this model (images, tools, an unknown path), or OpenRouter answered 400 or 422 | no |
+| `cloud_error` | Anything else | no |
+
+A fatal code sets `StreamEvent.error.fatal: true`. Cloud errors are never `transport`: retrying costs.
 Batch runs: a fatal error puts the item back to pending and stops the run with the sentence.
 
 ## 7. API server

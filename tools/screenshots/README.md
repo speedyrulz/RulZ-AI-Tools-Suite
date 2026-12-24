@@ -37,7 +37,7 @@ harnesses still render at 100% so the images keep their sizes.
 | `cdp_capture.mjs` | Node 22+ DevTools-protocol driver: forces a viewport size, runs a list of click/check steps and saves `Page.captureScreenshot` PNGs (`*.plan.json`; `beforeShot` runs before every capture, e.g. to remove toasts). |
 | `make_demo_launcher_profile.mjs` | A launcher profile with made-up installs, so the launcher's own pictures show no real install and can start none (below). |
 | `capture_*.py`, `capture_coding_agent.ts`, `rulz_trainer_fake_fleet.py` | Per-app harnesses (below). |
-| `build_tournament_copy.ps1` | Builds a copy of Image Tournament outside its repo (below). |
+| `build_tournament_copy.ps1` | Builds Image Tournament into a folder outside the repo (below). |
 | `finalize.py` | Re-saves reviewed PNGs from `<staging>/<id>/NN-*.png` into `catalog/<id>/screenshots/` (optimized; JPEG only if one were over 1.5 MB). |
 
 Copy the catalog images you are refreshing into a staging folder of their own (`R:\final\<id>\NN-name.png`) and run
@@ -105,7 +105,8 @@ stays empty and isn't shown), and grabs the Photos timeline, the viewer, the sea
 The app keeps `settings.ini` and the resumable `tournament.txt` in `%APPDATA%\RulZ Image Tournament`, rewrites
 both on exit, and deletes the saved tournament if you decline its resume prompt. Since 1.2.0 it reads them from
 `<RULZ_TOURNAMENT_DATA>\RulZ Image Tournament` instead when that variable is set, which the harness does. The
-build script compiles an unchanged copy outside the repo, so no `bin\` folder appears in it:
+build script compiles the repo's sources with the same options as the app's `build.ps1` but writes only to `-Out`,
+which must be outside the repo, so no `bin\` folder appears in it:
 
 ```bat
 powershell -ExecutionPolicy Bypass -File build_tournament_copy.ps1 -Out R:\tt-build
@@ -328,6 +329,9 @@ fed with made-up text. The main window and the Preferences dialog are grabbed wi
 in the dark theme and `04-settings-light.png`, `05-log-light.png` and `06-preferences-light.png` in the light
 theme, to `--out` (the catalog set) and, if given, `--readme` (the same files for the app's `docs` folder). Look
 at every image, then copy the ones you keep into `catalog/comfyui-launcher/screenshots/` with `finalize.py`.
+
+The app's README names three of them differently, in `apps/RulZ-ComfyUI-Launcher/docs/screenshots/`: `01-settings.png`
+is `01-settings-dark.png`, `04-settings-light.png` is `02-settings-light.png`, and `02-log.png` is `03-log.png`.
 
 ## rulz-music-trainer (NiceGUI)
 

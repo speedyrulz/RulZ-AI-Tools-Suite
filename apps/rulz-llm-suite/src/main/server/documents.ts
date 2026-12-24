@@ -172,8 +172,9 @@ interface Source {
 function base64Bytes(value: unknown, what: string): Buffer {
   if (typeof value !== 'string') throw new DocumentProblem(`${what} must be a base64 string.`)
   if (value.length > Math.ceil((MAX_DOCUMENT_BYTES * 4) / 3) + 1024) throw new DocumentProblem(`${what}: a document can be at most ${MAX_DOCUMENT_BYTES >> 20} MB.`)
-  // Buffer.from reads what it can and ignores the rest, so the text is checked first.
-  if (!/^[A-Za-z0-9+/\s]*={0,2}\s*$/.test(value)) throw new DocumentProblem(`${what} is not valid base64.`)
+  // Buffer.from reads what it can and ignores the rest, so the text is checked first. Whitespace may match in one place
+  // only: two overlapping runs of it make the check take minutes on a long run of spaces before a wrong character.
+  if (!/^[A-Za-z0-9+/\s]*(?:=\s*){0,2}$/.test(value)) throw new DocumentProblem(`${what} is not valid base64.`)
   return Buffer.from(value, 'base64')
 }
 
@@ -344,7 +345,7 @@ async function parseBytes(bytes: Buffer, mediaGiven: string, src: Source, opts: 
   const zip = hasZipMagic(bytes)
   const office = !isPdf && (OFFICE_TYPES.has(media) || (zip && (unknown || media === 'application/zip')))
   if (!isPdf && (OLD_OFFICE_TYPES.has(media) || hasOle2Magic(bytes))) {
-    throw new DocumentProblem(`Document ${quoted(src.name)} is an old Word, Excel or PowerPoint file (.doc, .xls, .ppt). Save it as .docx, .xlsx or .pptx to have it read.`)
+    throw new DocumentProblem(`Document ${quoted(src.name)} is an old Word, Excel or PowerPoint file (.doc, .xls, .ppt) or a password-protected one. Save it as .docx, .xlsx or .pptx without a password to have it read.`)
   }
   const textual = !isPdf && !office && (media.startsWith('text/') || TEXT_TYPES.has(media) || media.endsWith('+json') || media.endsWith('+xml') || unknown)
   if (!isPdf && !office && !textual) {

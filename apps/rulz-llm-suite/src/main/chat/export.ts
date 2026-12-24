@@ -72,7 +72,16 @@ export async function writeUniqueFile(dir: string, name: string, ext: string, te
 // Markdown and JSON
 // ---------------------------------------------------------------------------------------------
 
-const when = (ms: number): string => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown')
+/** A time as ISO text, or null if it is missing or not a date (a chat file edited by hand or made by another tool). */
+function isoOrNull(ms: number): string | null {
+  const d = new Date(Number.isFinite(ms) ? ms : NaN)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+const when = (ms: number): string => {
+  const iso = isoOrNull(ms)
+  return iso ? iso.slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown'
+}
 
 /** One line of text for a summary: whitespace collapsed, cut at `max`, backticks swapped so a code span holds. */
 function oneLine(text: string, max: number): string {
@@ -173,13 +182,23 @@ export function chatToJsonObject(c: Conversation): Record<string, unknown> {
     ...(m.rating ? { rating: m.rating } : {}),
     ...(m.originalContent !== undefined ? { originalContent: m.originalContent } : {}),
     ...(m.replacedReplies?.length
-      ? { replacedReplies: m.replacedReplies.map((r) => ({ content: r.content, ...(r.reasoning ? { reasoning: r.reasoning } : {}), ...(r.rating ? { rating: r.rating } : {}), ...(r.incomplete ? { incomplete: true } : {}) })) }
+      ? {
+          replacedReplies: m.replacedReplies.map((r) => ({
+            content: r.content,
+            ...(r.reasoning ? { reasoning: r.reasoning } : {}),
+            ...(r.rating ? { rating: r.rating } : {}),
+            ...(r.originalContent !== undefined ? { originalContent: r.originalContent } : {}),
+            ...(r.incomplete ? { incomplete: true } : {}),
+            ...(r.stats?.modelName ? { model: r.stats.modelName } : {}),
+            ...(r.stats?.stopReason ? { stopReason: r.stats.stopReason } : {})
+          }))
+        }
       : {}),
     ...(m.interrupted ? { interrupted: true } : {}),
     ...(m.error ? { error: m.error } : {}),
     ...(m.stats?.modelName ? { model: m.stats.modelName } : {}),
     ...(m.stats?.stopReason ? { stopReason: m.stats.stopReason } : {}),
-    createdAt: Number.isFinite(m.createdAt) ? new Date(m.createdAt).toISOString() : null
+    createdAt: isoOrNull(m.createdAt)
   })
   return {
     format: 'rulz-llm-suite-chat',
@@ -188,8 +207,8 @@ export function chatToJsonObject(c: Conversation): Record<string, unknown> {
     folder: c.folder,
     model: c.modelId,
     systemPrompt: c.systemPrompt,
-    createdAt: new Date(c.createdAt).toISOString(),
-    updatedAt: new Date(c.updatedAt).toISOString(),
+    createdAt: isoOrNull(c.createdAt),
+    updatedAt: isoOrNull(c.updatedAt),
     sampling: c.sampling,
     messages: c.messages.map(message)
   }
@@ -272,8 +291,8 @@ function badEarlierReply(x: ChatMessage): boolean {
 /**
  * The train and pair rows of one chat.
  * Train rows: an assistant reply rated up, or kept after the user regenerated others away, or edited by the user (the
- * edited text is used), with the conversation up to and including it. Pairs: the reply over the replies regenerated
- * away from it (unless those were rated up), and the user's edited text over the model's own.
+ * edited text is used), with the conversation up to and including it. Pairs: the reply over its other versions (unless
+ * those were rated up; the model's own text of an edited one), and the user's edited text over the model's own.
  */
 export function chatRows(c: Conversation): ChatRows {
   const rows: ChatRows = { train: [], pairs: [], dropped: {}, rules: {} }
@@ -332,7 +351,7 @@ export function chatRows(c: Conversation): ChatRows {
         id,
         chat: c.id,
         title: c.title,
-        at: new Date(m.createdAt).toISOString(),
+        at: isoOrNull(m.createdAt),
         model: m.stats?.modelName ?? c.modelId ?? 'unknown',
         rules,
         ...(m.rating ? { rating: m.rating } : {}),
@@ -343,7 +362,8 @@ export function chatRows(c: Conversation): ChatRows {
 
     // Pairs: this reply over the ones regenerated away.
     for (const alt of replaced) {
-      if (alt.incomplete) {
+      // Of an edited version the model's own text counts, which can be cut off although Continue finished the edited one.
+      if (alt.incomplete || alt.originalIncomplete) {
         bump(rows.dropped, 'pairAltIncomplete')
         continue
       }
@@ -351,7 +371,8 @@ export function chatRows(c: Conversation): ChatRows {
         bump(rows.dropped, 'pairAltRatedUp')
         continue
       }
-      const rejected = splitReply(alt).answer
+      // Of a version the user had edited, the model's own text is the rejected one, never the user's correction.
+      const rejected = splitReply({ ...alt, content: alt.originalContent ?? alt.content }).answer
       if (!rejected.trim()) {
         bump(rows.dropped, 'pairAltEmpty')
         continue
@@ -370,6 +391,7 @@ export function chatRows(c: Conversation): ChatRows {
       const appendOnly = answer.length > original.length && answer.startsWith(original)
       if (!original.trim()) bump(rows.dropped, 'pairEditEmpty')
       else if (appendOnly) bump(rows.dropped, 'pairEditAppendOnly')
+      else if (m.originalIncomplete) bump(rows.dropped, 'pairEditIncomplete')
       else {
         rows.pairs.push({ prompt, chosen: answer, rejected: original, meta: { id, source: 'edit' } })
         bump(rows.rules, 'pairsFromEdits')

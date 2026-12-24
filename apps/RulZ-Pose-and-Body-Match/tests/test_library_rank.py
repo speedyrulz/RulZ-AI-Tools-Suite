@@ -667,8 +667,13 @@ def test_every_ranked_field_is_a_plain_python_type(tmp_path):
         r = rank_library(data, "L", ENGINE_ID, True, query, allow_mirror=mirror)
         assert len(r.ranked) == 7
         for e in r.ranked:
-            for name, value in vars(e).items():
-                assert type(value) in plain, (name, type(value))
+            for name in (f.name for f in dataclasses.fields(e)):
+                value = getattr(e, name)
+                if name in ("box", "image_size"):  # tuples of plain numbers
+                    assert type(value) is tuple
+                    assert {type(v) for v in value} == {float if name == "box" else int}
+                else:
+                    assert type(value) in plain, (name, type(value))
             assert type(e.total) is float and type(e.pose) is float
             assert type(e.mirrored) is bool and type(e.facing_uncertain) is bool
             assert type(e.limbs_compared) is int and type(e.reference_yaw_deg) is float

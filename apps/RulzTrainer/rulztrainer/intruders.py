@@ -238,11 +238,18 @@ def _scan(path) -> dict:
         if "alpha" in entry and shapes[entry["alpha"]] not in ((), (1,)):
             raise IntruderError(f"{name}: the alpha of {stem} is not a single number")
     if fmt == "peft":
-        cfg = {k.removeprefix(_peft_prefix()): v for k, v in json.loads(meta.get("lora_adapter_metadata") or "{}").items()}
-        for stem, entry in stems.items():
-            alpha = (cfg.get("alpha_pattern") or {}).get(stem, cfg.get("lora_alpha"))
-            if alpha is not None and float(alpha) != entry["rank"]:
-                raise _alpha_refusal(name, alpha, entry["rank"], stem)
+        try:
+            cfg = {k.removeprefix(_peft_prefix()): v
+                   for k, v in json.loads(meta.get("lora_adapter_metadata") or "{}").items()}
+            for stem, entry in stems.items():
+                alpha = (cfg.get("alpha_pattern") or {}).get(stem, cfg.get("lora_alpha"))
+                if alpha is not None and float(alpha) != entry["rank"]:
+                    raise _alpha_refusal(name, alpha, entry["rank"], stem)
+        except IntruderError:  # (a ValueError too)
+            raise
+        except (ValueError, TypeError, AttributeError) as e:
+            raise IntruderError(f"{name}: its PEFT metadata (lora_adapter_metadata) cannot be read "
+                                f"({type(e).__name__}: {e})") from e
     return {"format": fmt, "meta": meta, "stems": stems}
 
 

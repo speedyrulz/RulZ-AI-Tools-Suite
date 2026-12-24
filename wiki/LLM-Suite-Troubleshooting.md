@@ -1,5 +1,7 @@
 # Troubleshooting
 
+The problems people actually hit, by area: [Engine](#engine) · [Loading models](#loading-models) · [Chat](#chat) · [MCP](#mcp) · [Local API server](#local-api-server) · [Reverse Engineering](#reverse-engineering) · [Phone access](#phone-access) · [Installing](#installing)
+
 ## Engine
 
 ### llama-server failed to start
@@ -12,7 +14,11 @@ The engine card in **Settings → Engine**, or an error when loading a model, sa
 2. Otherwise copy the missing DLLs next to `llama-server.exe`. For OpenSSL that is `libcrypto-3-x64.dll` and `libssl-3-x64.dll`.
 3. Press **Test** in **Settings → Engine** to try again.
 
-Other codes: `0xC000007B` means a DLL of the wrong architecture (32-bit versus 64-bit); `0xC0000139` means a DLL of the wrong version.
+Other codes:
+
+- `0xC000007B`: a DLL of the wrong architecture (32-bit versus 64-bit).
+- `0xC0000139`: a DLL of the wrong version.
+- `0xC0000005`: `llama-server.exe` itself crashed.
 
 ### The engine is "not available"
 
@@ -64,7 +70,11 @@ The model keeps its per-layer embedding table in a separate GGUF (often named `�
 
 ### "Conflicting thinking settings" or another template error about thinking
 
-The model was loaded with a reasoning effort its chat template does not accept for the request. Before 0.57.0 this hit every Writing, Adventure and guided-story request on a model loaded with `--reasoning-effort` (Qwen4 with `xhigh`, for example), because those requests turn thinking off; update to 0.57.0 or later. If it still happens, check that the **Reasoning effort** in the model's [Thinking](LLM-Suite-Loading-Models#thinking) settings is a level the template takes (Qwen4: low, high or xhigh), and remove any `--reasoning-effort` from **Extra llama-server arguments** that you now set in the Thinking group instead.
+The model was loaded with a reasoning effort its chat template does not accept for the request.
+
+1. Update to **0.57.0** or later. Before that, every Writing, Adventure and guided-story request failed this way on a model loaded with `--reasoning-effort` (Qwen4 with `xhigh`, for example), because those requests turn thinking off.
+2. Check that the **Reasoning effort** in the model's [Thinking](LLM-Suite-Loading-Models#thinking) settings is a level the template takes (Qwen4: low, high or xhigh).
+3. Remove any `--reasoning-effort` from **Extra llama-server arguments** that you now set in the Thinking group instead.
 
 ## Chat
 
@@ -109,7 +119,7 @@ The model's chat template only allows a system message at the start, and the pro
 
 ### "Model … was not found"
 
-The program asked for a model by a name that isn't in your library. Turn on **Answer any model name** under **Model loading** on the Developer page, and either load exactly one model or pick a **Default model**. See [A model you don't have](LLM-Suite-Local-API-Server#a-model-you-dont-have).
+The program asked for a model by a name that isn't in your library. Check that **Answer any model name** (on by default) is on under **Model loading** on the Developer page, and either load exactly one model or pick a **Default model**. See [A model you don't have](LLM-Suite-Local-API-Server#a-model-you-dont-have).
 
 ### A model I loaded disappeared
 
@@ -123,7 +133,10 @@ An API key is set. Send it as `Authorization: Bearer <key>` or `x-api-key: <key>
 
 ### "REA: not configured" or "calc: needs Python 3"
 
-The chips on the [Reverse Engineering](LLM-Suite-Reverse-Engineering#before-you-start) page tell you what is missing. **REA: not configured** means `mcp.json` has no server named `rea`; add one on the [MCP Tools](LLM-Suite-MCP-Tools) page (command `npx`, args `-y`, `rea-agents@<version>`, `mcp`). If the chip shows an error, open the server's **Log** there. **calc: needs Python 3** means Python 3.8 or later was not found on `PATH`; sessions still run, but the model has to do arithmetic itself.
+The chips on the [Reverse Engineering](LLM-Suite-Reverse-Engineering#before-you-start) page tell you what is missing.
+
+- **REA: not configured**: `mcp.json` has no server named `rea`. Add one on the [MCP Tools](LLM-Suite-MCP-Tools) page (command `npx`, args `-y`, `rea-agents@<version>`, `mcp`). If the chip shows an error, open the server's **Log** there.
+- **calc: needs Python 3**: Python 3.8 or later was not found on `PATH`. Sessions still run, but the model has to do arithmetic itself.
 
 ### Generating a practice task set fails
 
@@ -131,9 +144,15 @@ The chips on the [Reverse Engineering](LLM-Suite-Reverse-Engineering#before-you-
 
 ### "Practice task … cannot start: the kit's copy of its binary is missing"
 
-The kit still lists the task, but its compiled program is gone from `bin/<task id>/` in the set's folder, usually because the kit folder was copied or moved without its `.exe` files. Before 0.90.1 the app started the session anyway: the model found an empty folder and the attempt was graded **Failed**, so leave sessions from that time out of your scores and training data.
+The kit still lists the task, but its compiled program is gone from `bin/<task id>/` in the set's folder, usually because the kit folder was copied or moved without its `.exe` files.
 
-To get the programs back, run the kit's generator again for that set with the same seed, tasks per family, families and id prefix (a generated set's `set.json` has them; the Original set is `--seed 1` with the families in its `tasks.jsonl`). The generator is deterministic, so the same settings build the same programs. It rewrites `tasks.jsonl` and the sources in the folder it writes to, so give it a new `--out` folder, check that its `tasks.jsonl` matches the old one, and copy its `bin` folder over.
+Before 0.90.1 the app started the session anyway: the model found an empty folder and the attempt was graded **Failed**. Leave sessions from that time out of your scores and training data.
+
+To get the programs back, build them again. The generator is deterministic, so the same settings build the same programs.
+
+1. Find the set's seed, tasks per family, families and id prefix. A generated set's `set.json` has them; the Original set is `--seed 1` with the families in its `tasks.jsonl`.
+2. Run the kit's generator with those settings and a **new `--out` folder**. It rewrites `tasks.jsonl` and the sources in the folder it writes to.
+3. Check that the new `tasks.jsonl` matches the old one, then copy the new `bin` folder over.
 
 ## Phone access
 
