@@ -89,7 +89,8 @@ def start_check() -> None:
         return
     mark = _tried_file()
     try:
-        if 0 <= time.time() - mark.stat().st_mtime < TRY_AGAIN:
+        # Not from 0 on: Windows' clock goes in steps, so a file just written can look a moment newer than now
+        if -5 <= time.time() - mark.stat().st_mtime < TRY_AGAIN:
             return
     except OSError:
         pass
