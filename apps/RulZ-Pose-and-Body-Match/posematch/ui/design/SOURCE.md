@@ -10,7 +10,8 @@
   on 2026-12-07 from `guide\assets\Logos\` of the suite's local copy of the guide
   (`_research\trainer-ui-mocks\guide\`).
 - `../assets/app-icon.ico` is the app's own icon (the same file as `assets/icon.ico`), added in 0.1.1.
-- Lucide icon path data in `../theme.py` comes from lucide-react 0.544.0 (ISC licence), through
+- Lucide icon path data in `../theme.py` comes from lucide-react 0.544.0 (ISC licence, and
+  MIT for the parts derived from Feather; both notices are in `THIRD_PARTY_NOTICES.md`), through
   the suite's `_research\trainer-ui-mocks\icons.js` and its `node_modules\lucide-react` package.
 
 To update the look, replace `tokens.json` with the newer guide copy; no colour is typed in Python.

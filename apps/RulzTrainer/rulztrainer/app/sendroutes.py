@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -54,8 +55,11 @@ from typing import Any, Callable
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
+from rulztrainer.train_queue import read_for_write
+
+from .answers import JSONResponse
 from . import state as app_state
 from . import vastmodel as V
 from .fleetroutes import scrub
@@ -63,6 +67,8 @@ from .runs import split_id
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import START_KEY_RE, StartKeys
 from .vastroutes import ANSWERS_KEPT_FOR, INSTANCE_ID_RE, RentKeys, boot_module, fingerprint, instance_changed, key_hash
+
+log = logging.getLogger(__name__)
 
 BASE = "/sends"
 SEND_KEYS_FILE = "app_send_keys.json"
@@ -206,14 +212,18 @@ class Origins:
 
     def put(self, sid: str, local: bool) -> None:
         with self._lock:
-            data = self._load()
+            p = self._path()
+            try:
+                data = self._memory if p is None else read_for_write(p)[0]
+            except OSError as e:  # (never raised: the send is made. Writing now would forget every earlier send's origin)
+                log.warning("Where a send was made could not be saved: %s cannot be read (%s)", ORIGINS_FILE, e)
+                return
             if isinstance(data.get(sid), dict):
                 return  # (fixed at creation: never changed afterwards)
             data[sid] = {"local": bool(local), "at": self.clock()}
             items = sorted(((k, v) for k, v in data.items() if isinstance(v, dict)),
                            key=lambda kv: kv[1].get("at") or 0)[-ORIGINS_KEPT:]
             data = dict(items)
-            p = self._path()
             if p is None:
                 self._memory = data
                 return

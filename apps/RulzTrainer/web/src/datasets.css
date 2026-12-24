@@ -63,6 +63,14 @@
 .ds-pic__meta > span { flex: none; white-space: nowrap; }
 .ds-pic__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; min-width: 0; }
 .ds-pic__mark { align-self: flex-start; }
+.ds-pic__flags { display: flex; align-items: flex-start; gap: var(--space-1); font: var(--text-caption); color: var(--warn-text); overflow-wrap: anywhere; }
+.ds-pic__flags .rz-icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; margin-top: 2px; }
+.ds-pic__text { margin: 0; font: var(--text-ui); color: var(--body); overflow-wrap: anywhere; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+.ds-pic > .rz-btn { margin-top: auto; }
+.ds-filter { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
+.ds-filter__q { flex: 1 1 240px; max-width: 420px; }
+.ds-filter__hint { font: var(--text-caption); color: var(--muted); }
+p.ds-filter__hint { margin: 0; }
 .ds-pic__tog { display: flex; flex-wrap: wrap; gap: var(--space-1\.5); }
 .ds-pic__tog .rz-chip { padding: 0 var(--space-2\.5); }
 

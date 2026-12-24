@@ -1,11 +1,28 @@
-# Guided writing: design (stages S1, S2 and S3)
+# Guided writing: design (stages S1 to S4 and later additions)
 
 Guided writing is an easy mode on top of Writing mode: wizards build the story bible, then the story is written
 scene by scene with a short Q&A before each scene, the author's approval after it, and continuity saved
-automatically. This document fixes what stage S1 builds. Later stages (S2 chapter guide, S3 scene loop and
-continuity, S4 finishing touches) extend it; their files are not fixed here.
+automatically.
 
-Read with `writing-mode-design.md` (project files, safe writes) and `adventure-mode-design.md` (jobs in main).
+Status: **built.** Read with `writing-mode-design.md` (project files, safe writes) and `adventure-mode-design.md` (jobs in
+main).
+
+**How to read this.** Each section was written just before its stage was built, so "today", "new", "will" and "not in
+this stage" mean at that time. A later section wins over an earlier one where they differ. Code comments and tests cite
+the section numbers.
+
+| Sections | What | LLM Suite |
+| --- | --- | --- |
+| [1](#1-what-s1-delivers), [2](#2-results-of-the-s0-real-model-check-2026-12-10) | S1: what it delivers; the S0 model check | 0.52.0 |
+| [3](#3-one-model-lock-for-the-whole-app-ships-first-on-its-own-as-llm-suite-0510) | One model lock for the whole app | 0.51.0 |
+| [4](#4-guided-story-file) to [9](#9-tests) | S1: story file, wizards, AI help, channels, screens, tests | 0.52.0 |
+| [10](#10-stage-s2-chapter-guide-and-ready-to-write) | S2: chapter guide, Ready to write | 0.53.0 |
+| [11](#11-stage-s3-the-scene-loop) | S3: questions, draft, review, approve, continuity | 0.54.0 |
+| [12](#12-stage-s4-finishing-touches) | S4: Reopen, Update continuity, Check, export the book, story settings | 0.55.0 |
+| [12.13](#1213-0560-additions-recording-switched-on) | Recording for training data | 0.56.0 |
+| [13](#13-0580-scene-ranges-per-chapter) | Scene ranges per chapter | 0.58.0 |
+| [14](#14-0590-act-guide-and-canon-rules) | Act guide and canon rules | 0.59.0 |
+| [11.4](#114-ai-jobs), "Models" | Separate Planning and Writing models | 0.61.0 |
 
 ## 1. What S1 delivers
 
@@ -52,10 +69,12 @@ Decisions taken from it:
 
 ## 3. One model lock for the whole app (ships first, on its own, as LLM Suite 0.51.0)
 
-Today `src/main/modelGate.ts` is taken only by Adventure jobs, the phone's Writing jobs and mode reloads. The
+(Shipped in 0.51.0. Holders added since: `compare:`, `dataset:`, `judge:` and `engine:`.)
+
+Before 0.51.0 `src/main/modelGate.ts` was taken only by Adventure jobs, the phone's Writing jobs and mode reloads. The
 desktop chat, the Writing store's AI actions, the writing benchmark, the hardware benchmark, RE sessions and
-practice/batch runs do not take it, so they can start in the gap between two requests of a multi-request job (a
-guided scene is about ten requests), and a model can be loaded or unloaded from the window in that gap.
+practice/batch runs did not take it, so they could start in the gap between two requests of a multi-request job (a
+guided scene is about ten requests), and a model could be loaded or unloaded from the window in that gap.
 
 Rule: **every job that sends requests to a local model holds the gate for its whole job; a window request to a
 local model without a valid token is refused (fail closed); loading, unloading or switching a model is refused
@@ -1706,17 +1725,21 @@ owner never visits the load page.
   - a partner on a vast.ai rental or at OpenRouter is never unloaded and never counted, and a job never starts a model
     on a rental;
   - every other loaded model is treated as before: the "Unload the previous model" setting decides.
-- **Last pair.** The app remembers the pair of models that was last **used** (a setting): every guided job, right after
-  it has read the story's setup and the project it runs with, notes that story's Planning model and the project's
-  Writing model, in the order the jobs run (they take turns at the model gate). Nothing else writes it: changing a
-  setup or a project's model, or starting a story, does not. A story with one model (no Planning model, or the same
-  one) is remembered as having no Planning model; a project with no Writing model is remembered as having none. The
-  note is made at once with the values in hand and never delays or fails the job. A new guided story starts from the
-  remembered pair: when the project has no model, main sets the remembered Writing model, and only if the project
-  still has none at the moment of the write (a model chosen meanwhile is never replaced). Then it reads the project
-  again and fills the remembered Planning model only when the start request gave none, the project now has a Writing
-  model, and the remembered Planning model is a different model still in the library. If setting the Writing model
-  fails, the story starts without a Planning model and the failure is logged.- **Phone.** A computer that knows two models says `twoModels: true` in `guided:get`; a phone shows the Planning model
+- **Last pair.** The app remembers the pair of models that was last **used** (the setting `guidedModels`,
+  `src/main/guided/lastModels.ts`), and a new guided story starts from it.
+  - **When it is noted.** Every guided job, right after it has read the story's setup and the project it runs with,
+    notes that story's Planning model and the project's Writing model, in the order the jobs run (they take turns at the
+    model gate). The note is made at once with the values in hand and never delays or fails the job.
+  - **What does not write it.** Changing a setup or a project's model, or starting a story.
+  - **Missing models.** A story with one model (no Planning model, or the same one) is remembered as having no Planning
+    model; a project with no Writing model is remembered as having none.
+  - **A new story, Writing model.** When the project has no model, main sets the remembered Writing model, and only if
+    the project still has none at the moment of the write (a model chosen meanwhile is never replaced).
+  - **A new story, Planning model.** Main then reads the project again and fills the remembered Planning model only when
+    the start request gave none, the project now has a Writing model, and the remembered Planning model is a different
+    model still in the library.
+  - If setting the Writing model fails, the story starts without a Planning model and the failure is logged.
+- **Phone.** A computer that knows two models says `twoModels: true` in `guided:get`; a phone shows the Planning model
   choice only then, because an older computer refuses the unknown setup key.
 - **A load that fails, or Stop during a load.** `startLoad` unloads the previous model **before** the new one is
   ready, and the plan-job code checks Stop only after `ensure` returns. S3 defines the outcome:
@@ -3967,7 +3990,7 @@ items compared on every field), so recording moved to 0.56.0. S4 (0.55.0) ships:
   `guided:bookText` in `src/main/guided/book.ts`, routed in `ipc.ts` and `phone/registry.ts`, and the test that
   `onExternalChange` ignores `Exports/` (`tests/guided-book-ipc.test.ts`).
 
-Not in S4, and not built: `src/main/guided/training.ts`, request lines, outcomes, step 6 and the enabled recorder,
+Not in S4 (built in 0.56.0, 12.13): `src/main/guided/training.ts`, request lines, outcomes, step 6 and the enabled recorder,
 `choice` lines, and the guided pairs in `records.ts` / `store.ts` (`tests/guided-training.test.ts` and the
 `novel-records` extensions go with them).
 
@@ -4366,7 +4389,7 @@ toward no act and is never used to place a chapter.
 A planActs job sends the story context, the canon rules, the chapters that exist (title, act label, synopsis), the
 current guide if any, the story's chapter count ("The story is planned to have N chapters, so give at most M acts.")
 and the author's note. The schema (`actsSchema`) allows 1 to min(20, chapters) acts, each a name and a summary; the
-reply budget is 3,072 tokens. Names are cut to one line of 120 characters, summaries to 2,000; an act without a name
+reply budget is 3,072 tokens. Names are cut to one line of 120 characters, summaries to 4,000 (2,000 in 0.59.0, raised in 0.60.0); an act without a name
 and a repeated name are left out and acts past the maximum are cut, each with a warning; an empty summary is kept with
 a warning (the author fills it in before Accept). No acts at all is a failed job. Redo with a note keeps the old
 proposal until the new one is stored; a failed, stopped or unreadable reply leaves it.
@@ -4532,17 +4555,32 @@ they keep the act names they were planned with."
 
 ### 14.10 Tests
 
-`tests/guided-acts-canon.test.ts`: the canon limits, text in and out, the patch rules (trim, empty, none, checked
-twice) and the lenient read; `actGuideProblem`'s sentences, the lenient guide and proposal reads and plan.json keeping
-a wrong value and unknown keys; groups, placeholders and order; `authorPlanCheck`'s order and `matchActCounts`;
-placement on Accept with and without a guide; renames, swaps and chains, `relabelOps`, `relabelPendingProposals`; the
-check hash and staleness; the canon block's text and escaping, the act line, the Suggest acts, act-aware Plan chapters,
-Redo, Plan scenes and Story check prompts and schemas; the room table above (chars / 4) at 8,192; the checklist with
-and without `actsCanon`; Suggest acts end to end (warnings, the request body, redo, discard); Accept (ids, gone,
-conflict); guided:saveActGuide (create, same, stale, remove, rename with pending proposals, swap refused, both failure
-retries and the stale redo after a failed plan write, a chapter moved by hand before a rename keeping its proposals
-stale); Plan chapters within acts in both splits (the enum and the exact total in `buildRequestBody`, refusals,
-warnings, placement, a guide saved while the model writes, `actsNow`); the rules in every planning kind, AI help kind and scene kind, not in Describe my style or
-continuity, and the refusal on each path; setSetup `canonRules`; the phone's channel and folder check; the phone's
-copies of guided.ts and guidedPlan.ts byte for byte; a 0.58.0 guided.json and plan.json, as 0.58.0 writes them, read
-and written back unchanged (unknown keys kept), and such a project planning as before. The desktop and phone screens are tested by their own suites.
+`tests/guided-acts-canon.test.ts` covers:
+
+- the canon limits, text in and out, the patch rules (trim, empty, none, checked twice) and the lenient read;
+- `actGuideProblem`'s sentences, the lenient guide and proposal reads and plan.json keeping a wrong value and unknown
+  keys;
+- groups, placeholders and order;
+- `authorPlanCheck`'s order and `matchActCounts`;
+- placement on Accept with and without a guide;
+- renames, swaps and chains, `relabelOps`, `relabelPendingProposals`;
+- the check hash and staleness;
+- the canon block's text and escaping, the act line, the Suggest acts, act-aware Plan chapters, Redo, Plan scenes and
+  Story check prompts and schemas;
+- the room table above (chars / 4) at 8,192;
+- the checklist with and without `actsCanon`;
+- Suggest acts end to end (warnings, the request body, redo, discard);
+- Accept (ids, gone, conflict);
+- guided:saveActGuide (create, same, stale, remove, rename with pending proposals, swap refused, both failure retries
+  and the stale redo after a failed plan write, a chapter moved by hand before a rename keeping its proposals stale);
+- Plan chapters within acts in both splits (the enum and the exact total in `buildRequestBody`, refusals, warnings,
+  placement, a guide saved while the model writes, `actsNow`);
+- the rules in every planning kind, AI help kind and scene kind, not in Describe my style or continuity, and the
+  refusal on each path;
+- setSetup `canonRules`;
+- the phone's channel and folder check;
+- the phone's copies of guided.ts and guidedPlan.ts byte for byte;
+- a 0.58.0 guided.json and plan.json, as 0.58.0 writes them, read and written back unchanged (unknown keys kept), and
+  such a project planning as before.
+
+The desktop and phone screens are tested by their own suites.

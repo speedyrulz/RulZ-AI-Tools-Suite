@@ -1,7 +1,8 @@
 """Render every widget variant and the empty window, offscreen, in both themes.
 
 Writes _local/ui-gallery-dark.png, _local/ui-gallery-light.png, _local/ui-window-dark.png and
-_local/ui-window-light.png (the _local folder is git-ignored). Run from the repo root:
+_local/ui-window-light.png, and a filled window folded and with the search options unfolded
+(ui-flow-*.png, ui-flow-options-*.png; the _local folder is git-ignored). Run from the repo root:
     python tools/ui_gallery.py
 """
 
@@ -178,6 +179,11 @@ def render_flow(app: QApplication, mode: str) -> None:
                 app.processEvents()
                 time.sleep(0.01)
             window.grab().save(str(OUT / f"ui-flow-{mode}.png"))
+            window.controls.search.set_expanded(True)
+            for _ in range(20):
+                app.processEvents()
+                time.sleep(0.01)
+            window.grab().save(str(OUT / f"ui-flow-options-{mode}.png"))
         finally:
             window.close()
 
@@ -188,7 +194,8 @@ def main() -> int:
     for mode in theme.MODES:
         render(app, mode)
         render_flow(app, mode)
-    for name in ("ui-gallery-dark", "ui-gallery-light", "ui-window-dark", "ui-window-light", "ui-flow-dark", "ui-flow-light"):
+    for name in ("ui-gallery-dark", "ui-gallery-light", "ui-window-dark", "ui-window-light", "ui-flow-dark", "ui-flow-light",
+                 "ui-flow-options-dark", "ui-flow-options-light"):
         print(OUT / f"{name}.png")
     return 0
 

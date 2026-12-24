@@ -16,7 +16,9 @@ const MAX_AT_ONCE = 2
 /** The thread limits cover the JavaScript heap only, so growth of the whole app's memory during a read is watched too. */
 const MAX_GROWTH_BYTES = 3 * 1024 ** 3
 const MEMORY_CHECK_MS = 250
-const MEMORY_MESSAGE = 'This PDF needs more memory than a read may use, so it was stopped. Try a few pages with pages.'
+/** What the messages call the file, and what they suggest: an Office file has no pages to ask for. */
+const wording = (job: PdfJob): { noun: string; hint: string } => (job.type === 'office' ? { noun: 'file', hint: '' } : { noun: 'PDF', hint: ' Try a few pages with pages.' })
+const memoryMessage = (job: PdfJob): string => `This ${wording(job).noun} needs more memory than a read may use, so it was stopped.${wording(job).hint}`
 
 export interface WorkerReaderOptions {
   /** The built worker file (out/main/pdfWorker.js). */
@@ -83,6 +85,7 @@ export class PdfWorkerReader implements PdfReader {
   private runInWorker(data: Uint8Array, job: PdfJob, signal?: AbortSignal): { result: Promise<PdfJobResult>; ended: Promise<unknown> } {
     // A view into a shared buffer (a small file read from Node's pool) must not be handed over: copy it out.
     const own = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : Uint8Array.from(data)
+    const { noun, hint } = wording(job)
     const worker = new Worker(this.opts.workerPath, {
       workerData: { data: own, job, cmapDir: this.opts.cmapDir?.() },
       transferList: [own.buffer as ArrayBuffer],
@@ -107,12 +110,12 @@ export class PdfWorkerReader implements PdfReader {
       }
       const onAbort = (): void => finish(() => reject(new PdfProblem('stopped', 'The read was stopped.')))
       const timer = setTimeout(
-        () => finish(() => reject(new PdfProblem('timeout', `Reading this PDF took longer than ${Math.round((this.opts.timeoutMs ?? PDF_TIMEOUT_MS) / 1000)} seconds, so it was stopped. Try a few pages with pages.`))),
+        () => finish(() => reject(new PdfProblem('timeout', `Reading this ${noun} took longer than ${Math.round((this.opts.timeoutMs ?? PDF_TIMEOUT_MS) / 1000)} seconds, so it was stopped.${hint}`))),
         this.opts.timeoutMs ?? PDF_TIMEOUT_MS
       )
       timer.unref()
       const memory = setInterval(() => {
-        if (process.memoryUsage.rss() - before > (this.opts.maxGrowthBytes ?? MAX_GROWTH_BYTES)) finish(() => reject(new PdfProblem('crash', MEMORY_MESSAGE)))
+        if (process.memoryUsage.rss() - before > (this.opts.maxGrowthBytes ?? MAX_GROWTH_BYTES)) finish(() => reject(new PdfProblem('crash', memoryMessage(job))))
       }, MEMORY_CHECK_MS)
       memory.unref()
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -125,13 +128,13 @@ export class PdfWorkerReader implements PdfReader {
             new PdfProblem(
               'crash',
               e.code === 'ERR_WORKER_OUT_OF_MEMORY'
-                ? MEMORY_MESSAGE
-                : `Reading this PDF failed: ${e.message}`
+                ? memoryMessage(job)
+                : `Reading this ${noun} failed: ${e.message}`
             )
           )
         )
       )
-      worker.on('exit', (code) => finish(() => reject(new PdfProblem('crash', `The PDF reader stopped unexpectedly (code ${code}).`))))
+      worker.on('exit', (code) => finish(() => reject(new PdfProblem('crash', `The ${noun} reader stopped unexpectedly (code ${code}).`))))
       if (signal?.aborted) onAbort()
     })
     return { result, ended }
