@@ -27,7 +27,7 @@ from ..crop import ASPECT_LIMITS, CropSettings, crop_box
 from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
-from .saving import FileTypesBox, confirm_replace
+from .saving import FileTypesBox, confirm_replace, left_out_text
 from .theme import C
 from .workers import ImageItem, make_emitter, output_paths, plan_captions, problem_list, without_traceback
 
@@ -252,13 +252,15 @@ def _stored_number(value, default: float) -> float:
 
 class AutoCropDialog(QDialog):
     def __init__(self, items: list[ImageItem], globals_: dict[str, int], mode: str, parent=None,
-                 library: list[ImageItem] | None = None):
+                 library: list[ImageItem] | None = None, left_out: int = 0):
         super().__init__(parent)
         self.setWindowTitle(f"Auto crop - {len(items)} picture{'s' * (len(items) != 1)}")
         self.resize(1240, 820)
         self.items, self.globals, self.mode = items, globals_, mode
         # every picture in the list, selected or not: a crop is never written over any of them
         self.library = library if library is not None else items
+        self.left_out = left_out  # pictures asked for that aren't among `items`: their files aren't there now
+        self.cropped = False  # a crop has saved something
         self._open = False  # counted in _open_screens only once nothing below can fail (see the end of __init__)
         self._found: dict[int, Found | Exception] = {}  # id(item) -> result for self._found_for
         self._found_for: FindSettings | None = None
@@ -710,9 +712,9 @@ class AutoCropDialog(QDialog):
             return
         config.settings().setValue(DIR_KEY, out)
         out_dir = Path(out)
-        others = [it.path for it in self.library]
-        dests = output_paths(self.items, out_dir, others, self.file_types.value())
-        captions = plan_captions(self.items, dests, out_dir, others)
+        dests = output_paths(self.items, out_dir, self.library, self.file_types.value())
+        # The folder of one that isn't there now isn't listed (its drive may be dead); output_paths keeps its name free
+        captions = plan_captions(self.items, dests, out_dir, [it.path for it in self.library if not it.absent])
         if not confirm_replace(self, dests, captions):
             return
         known = self._found if self._found_for == f else {}
@@ -734,6 +736,7 @@ class AutoCropDialog(QDialog):
 
         def finished(saved, empty, errors):
             worker.wait()  # see _finder_done
+            self.cropped = self.cropped or saved > 0
             # Its signals hold this function, which holds the worker, this screen and every mask: none of them was
             # freed before the app closed (127 KB a picture for each crop).
             # done() may have put it with the ones still finishing, when the screen closed as the crop ended.
@@ -754,6 +757,7 @@ class AutoCropDialog(QDialog):
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
             msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}" + captions.summary()
+            msg += left_out_text(self.left_out)
             if empty:
                 msg += f"\n\nNothing found for “{f.prompt}” in {len(empty)}, so they weren't saved:\n" + \
                        "\n".join(f"• {n}" for n in empty[:10]) + ("\n…" if len(empty) > 10 else "")
