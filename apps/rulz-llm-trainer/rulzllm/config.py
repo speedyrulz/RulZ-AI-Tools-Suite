@@ -19,7 +19,7 @@ from typing import Any
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
-LONG_SESSIONS = ("cut", "drop", "middle")
+LONG_SESSIONS = ("cut", "drop", "middle", "parts")  # as rulzllm.data.cutting has them
 DETECT_RULES = ("head", "all")
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")

@@ -63,11 +63,26 @@ def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int
     return {"steps": len(steps), "samples_per_step_mean": mean, "one_sample_steps": one, "warning": warning}
 
 
+def build_shape(build, cfg) -> dict:
+    """step_shape of a build's training samples. With later parts (data.long_sessions: parts) also what they add to an
+    epoch: `tokens` and, for the same data without them, `steps_without_parts` and `tokens_without_parts`. Those are
+    exactly a `cut` run's: without its later parts the sample list is the same."""
+    from rulzllm.data.cutting import LATER_PART
+
+    def shape(lengths: list[int]) -> dict:
+        return step_shape(lengths, cfg.train.tokens_per_step, cfg.gpus.mode, seed=cfg.train.seed)
+
+    every = [len(s.input_ids) for s in build.train]
+    first = [len(s.input_ids) for s in build.train if s.cut != LATER_PART]
+    out = shape(every)
+    if len(first) < len(every):
+        out.update(steps_without_parts=shape(first)["steps"], tokens=sum(every), tokens_without_parts=sum(first))
+    return out
+
+
 def full_report(build, cfg) -> dict:
     """The data report as this command prints it: the build's own, its fingerprint and the samples per step."""
-    return {**build.report, "fingerprint": build.fingerprint,
-            "step_shape": step_shape([len(s.input_ids) for s in build.train], cfg.train.tokens_per_step,
-                                     cfg.gpus.mode, seed=cfg.train.seed)}
+    return {**build.report, "fingerprint": build.fingerprint, "step_shape": build_shape(build, cfg)}
 
 
 def summary(build, cfg=None) -> dict:
@@ -78,13 +93,12 @@ def summary(build, cfg=None) -> dict:
 
     rep = build.report
     tot = rep.get("total", {})
-    shape = step_shape([len(s.input_ids) for s in build.train], cfg.train.tokens_per_step, cfg.gpus.mode,
-                       seed=cfg.train.seed) if cfg is not None else None
+    shape = build_shape(build, cfg) if cfg is not None else None
     keys = ("read", "kept", "samples", "cut", "middle_dropped", "dropped", "train", "held_out")
     held = rep.get("held_out", {})
     return {
         "train": len(build.train), "held_out": len(build.held_out),
-        "totals": {k: tot.get(k) for k in keys},
+        "totals": {**{k: tot.get(k) for k in keys}, **({"parts": tot["parts"]} if "parts" in tot else {})},
         "refused": tot.get("refused", {}),
         "turns": tot.get("turns", {}),
         "tokens": tot.get("tokens", {}),

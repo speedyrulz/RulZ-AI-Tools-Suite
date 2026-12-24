@@ -21,7 +21,7 @@ data:
   sources:
     - {path: C:/llm-rea-training/train.jsonl, kind: re}   # LLM Suite's RE export
   max_tokens: 16384
-  long_sessions: cut                      # cut at the last assistant turn that fits
+  long_sessions: cut                      # cut at the last turn that fits; parts: train the turns after it too
   held_out: {every: 8, ids: []}           # 1 in 8 RE tasks (meta.task) held out, stable by hash
   detect: all                             # kind auto: look for task ids in the whole file (head: its first 50 rows)
   text_window: 4096

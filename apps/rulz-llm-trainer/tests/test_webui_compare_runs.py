@@ -126,6 +126,29 @@ def test_a_run_from_before_status_named_the_held_out_set_is_checked_from_its_dat
     assert placed(job, twin)[1] == {}  # equal data fingerprints settle it without a cache
 
 
+def test_a_cut_run_and_a_parts_run_share_the_chart(tmp_path, tiny_tokenizer):
+    """Splitting long sessions into parts holds out the same samples, so the losses compare; the choice is a row of the
+    settings table. With and without a status file that names the held-out set."""
+    data = write_jsonl(tmp_path / "d.jsonl", [make_re_sample(f"s1-keygen-{i:03d}", turns=20) for i in range(10)])
+    jobs_of = {}
+    for mode in ("cut", "parts"):
+        section = {"sources": [{"path": str(data)}], "max_tokens": 900, "long_sessions": mode,
+                   "held_out": {"every": 3}}
+        build = build_dataset(section, tiny_tokenizer, max_tokens=900, cache_dir=tmp_path / mode / "data_cache")
+        assert any(s.cut == "later_part" for s in build.train) == (mode == "parts")
+        for named in (True, False):
+            name = mode if not named else f"{mode}-named"
+            jobs_of[name] = make_run(tmp_path, name, key=held_out_key(build.held_out), named_key=named,
+                                     fingerprint=build.fingerprint, held_count=len(build.held_out),
+                                     cfg=config(name, data=section))
+    for pair in (("cut-named", "parts-named"), ("parts-named", "cut-named"), ("cut", "parts"), ("parts", "cut-named")):
+        first, off, words = placed(*(jobs_of[n] for n in pair))
+        assert first == pair[0] and off == {} and words == {pair[0]: "Sets the group", pair[1]: "Same"}
+    assert len({cr.load_run(jobs_of[n]).fingerprint for n in ("cut", "parts")}) == 2
+    assert cr.setting_differences([cr.read_config(jobs_of[n]) for n in ("cut", "parts")]) == [
+        ("Longer sessions", ["Cut at the last answer that fits", "Split into parts (trains the later turns too)"])]
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # Which runs share the chart
 # --------------------------------------------------------------------------------------------------------------------

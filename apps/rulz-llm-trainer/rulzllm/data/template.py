@@ -248,11 +248,13 @@ class Labelled:
     spans: list[tuple[int, int, int]] = field(default_factory=list)  # (message index, start, end) per trained turn
 
 
-def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int | None = None) -> Labelled:
+def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int | None = None,
+                first: int = 0) -> Labelled:
     """Labels for `full` (the render of messages[:upto], or of all messages): every assistant message before `upto`
     whose prefix renders (with and without the generation prompt) are exact token prefixes of `full` is trained from
     the end of the generation prompt (answer_start) through its end token; any other turn stays -100 and counts as
-    unstable. The first label is always -100 (nothing predicts the first token).
+    unstable. The first label is always -100 (nothing predicts the first token). Assistant messages before `first` are
+    context only: untrained and not counted.
 
     Gemma 4's prompt has an empty thought block the rendered message lacks. When `full` ends with such an answer the
     block is put in front of it (untrained), so the answer is trained after exactly the prompt it gets at inference;
@@ -264,6 +266,8 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
     spans = []
     trained = unstable = 0
     for i in renderer.assistant_indices(upto):
+        if i < first:
+            continue
         try:
             b = renderer.render(i + 1, False)
             found = answer_start(renderer, i, b) if full[:len(b)] == b else None

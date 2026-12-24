@@ -20,9 +20,9 @@ from nicegui import run, ui
 
 from rulzllm import config as rcfg
 
-from . import presets, runconfig, state
+from . import presets, queue_view, runconfig, state
 from .data_page import show_problem, step_shape_lines, step_shape_of
-from .frame import confirm, frame, notify_error, notify_ok
+from .frame import choose, confirm, frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
 from .theme import button
 from .widgets import bound_fields, card, file_input, folder_input, page_title
@@ -32,6 +32,7 @@ DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held
 FIT_LOG_LINES = 10
 TWO_CARD_MODES = ("two_copies", "split", "train_helper")
 PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
+TASKSCORES_BUSY = "LLM Suite is using the graphics cards. This run may run out of memory, or slow both down."
 
 
 def parse_inline_probes(text: str) -> list[dict[str, Any]]:
@@ -537,7 +538,8 @@ def build() -> None:
     form = st.form
     form["output_root"] = str(st.output_root())
     if not str(form.get("name") or "").strip():
-        form["name"] = suggest_free_name(st.output_root(), "run-" + time.strftime("%Y%m%d"))
+        form["name"] = suggest_free_name(st.output_root(), "run-" + time.strftime("%Y%m%d"),
+                                         st.queue.reserved_names(st.output_root()))
     registry: dict[str, ui.element] = {}
     with frame("train"):
         page_title("Train", "Set up the LoRA, check that it fits the card, then start.")
@@ -892,9 +894,19 @@ def build() -> None:
             fit_box = ui.column().classes("w-full gap-1")
 
         with card("Start", "play_circle"):
-            start_btn = button("Start training", icon="play_arrow", kind="primary", large=True)
+            with ui.row().classes("items-center gap-3"):
+                start_btn = button("Start training", icon="play_arrow", kind="primary", large=True)
+                add_btn = button("Add to queue", icon="playlist_add", large=True).mark("add-to-queue")
+                add_btn.set_visibility(st.runner is not None)  # without a runner nothing would start a queued run
             ui.label("Writes config.yaml into the run folder and starts the trainer. Only one training, fit check or "
                      "export runs at a time.").classes("rz-hint")
+            if st.runner is not None:
+                ui.label("Add to queue starts the run by itself once the cards are free, with the settings and data "
+                         "files as they are now.").classes("rz-hint")
+            with ui.row().classes("w-full items-center gap-3") as queue_row:
+                queue_label = ui.label("").classes("text-sm rz-num").mark("queue-line")
+                ui.link("Open the Monitor", "/monitor").classes("rz-link text-sm")
+            queue_row.set_visibility(False)
 
         # ---------------------------------------------------------------------------------------------------------
         def preview() -> None:
@@ -959,33 +971,89 @@ def build() -> None:
             form["output_root"] = str(st.output_root())
             return runconfig.check_config_text(form, work, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
 
-        def start_training() -> None:
+        def prepared() -> tuple[Path, dict] | None:
+            """(run folder, config) of the form as it is now, for Start and Add to queue; None when it cannot run, with
+            the reason shown."""
             st.save_form()
             name = str(form.get("name") or "").strip()
             err = job_name_error(name)
             if err:
                 show_problem(runconfig.ConfigProblem(err, "name"), registry)
-                return
-            job_dir = st.output_root() / name
-            if job_taken(st.output_root(), name):
-                free = suggest_free_name(st.output_root(), name)
+                return None
+            root = st.output_root()
+            job_dir = root / name
+            reserved = st.queue.reserved_names(root)  # a queued run's folder does not exist yet
+            used = job_taken(root, name)
+            if used or name.casefold() in reserved:
+                free = suggest_free_name(root, name, reserved)
                 form["name"] = free
                 registry["name"].set_value(free)  # the field and the folder line show what the next click starts
-                show_problem(runconfig.ConfigProblem(f"The run folder {job_dir} already holds a run. "
-                                                     f"Use another name, for example {free}.", "name"), registry)
-                return
+                why = f"The run folder {job_dir} already holds a run." if used else \
+                    f"A run named {name} is in the queue already."
+                show_problem(runconfig.ConfigProblem(f"{why} Use another name, for example {free}.", "name"), registry)
+                return None
             problem = two_card_problem(form.get("gpu_mode"), len(st.gpus), st.gpus_loaded)
             if problem is not None:
                 show_problem(problem, registry)
-                return
+                return None
             res = runconfig.build(form, job_dir, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
             problem = res.problem or runconfig.eval_file_problem(form, st.jobs.cwd)
             if problem is not None:
                 show_problem(problem_note(problem), registry)
-                return
+                return None
             show_problem(None, registry)
+            return job_dir, res.raw
+
+        async def add_to_queue(job_dir: Path, raw: dict) -> None:
+            if shown.get("adding"):
+                return
+            shown["adding"] = True
+            add_btn.set_enabled(False)
+            add_btn.set_text("Reading the data files...")  # they are hashed now, which can take minutes
+            name, root = job_dir.name, job_dir.parent
             try:
-                st.jobs.start(job_dir, runconfig.to_yaml(res.raw))
+                await run.io_bound(st.queue.add, raw, name, root, st.jobs.cwd)
+            except Exception as e:  # noqa: BLE001
+                if not add_btn.is_deleted:
+                    notify_error(e)
+                return
+            finally:
+                shown["adding"] = False
+                if not add_btn.is_deleted:
+                    add_btn.set_enabled(True)
+                    add_btn.set_text("Add to queue")
+            message = f"Added {name} to the queue."
+            if str(form.get("name") or "").strip() == name:  # (else another name was typed meanwhile)
+                form["name"] = suggest_free_name(root, name, st.queue.reserved_names(root))
+                st.save_form()
+                message += f" The next run is named {form['name']}."
+            if add_btn.is_deleted:  # the page was left while the files were read
+                return
+            registry["name"].set_value(form["name"])
+            if st.queue.peek()["paused"] is not None:
+                message += " The queue is paused: press Continue on the Monitor page."
+            notify_ok(message)
+            refresh()
+
+        async def queue_clicked() -> None:
+            if (ready := prepared()) is not None:
+                await add_to_queue(*ready)
+
+        async def start_training() -> None:
+            if (ready := prepared()) is None:
+                return
+            job_dir, raw = ready  # built before the question, so later edits do not slip in
+            if st.taskscores.is_running():
+                queue = st.runner is not None
+                options = ([("queue", "Add to queue")] if queue else []) + [("start", "Start anyway")]
+                choice = await choose("Task scores is running", TASKSCORES_BUSY
+                                      + (" You can add it to the queue instead." if queue else ""), options)
+                if choice == "queue":
+                    await add_to_queue(job_dir, raw)
+                if choice != "start":
+                    return
+            try:
+                st.jobs.start(job_dir, runconfig.to_yaml(raw))
             except Exception as e:  # noqa: BLE001
                 notify_error(e)
                 return
@@ -994,6 +1062,7 @@ def build() -> None:
             ui.navigate.to("/monitor")
 
         start_btn.on_click(start_training)
+        add_btn.on_click(queue_clicked)
         shown: dict[str, Any] = {}
 
         def start_plan() -> None:
@@ -1053,6 +1122,9 @@ def build() -> None:
             plan_btn.set_enabled(not plan_running)
             fit_btn.set_enabled(not fit_running and not st.jobs.is_running() and not st.export.is_running())
             start_btn.set_enabled(not st.jobs.is_running() and not fit_running and not st.export.is_running())
+            line = queue_view.queue_line(st.queue.peek(), st.runner.view) if st.runner is not None else ""
+            queue_label.set_text(line)
+            queue_row.set_visibility(bool(line))
             messages = []
             if plan_running:
                 messages.append("Estimating...")

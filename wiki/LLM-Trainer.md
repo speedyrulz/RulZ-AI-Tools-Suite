@@ -70,6 +70,17 @@ with and without it. To go on after all, run the trainer's `--resume` on a confi
 **Also export the best checkpoint** writes a second export into `exports/` when the best checkpoint is not the last one.
 The held-out loss needs held-out samples; without them these three do nothing, and Check data and the log say so.
 
+**Queue runs.** **Add to queue** on the Train page keeps a run with its settings and starts it by itself once nothing else
+uses the cards: no training, fit check, export or Task scores, and enough free memory, so it also waits for a model loaded
+in another program. The **Run queue** card on the Monitor page shows what is waiting and why. There you can change the
+order, remove runs, pause the queue or press **Start anyway** when only the free memory is in the way.
+- After a restart of the app the queue is paused until you press **Continue**. It also pauses after a run that vanished
+  without a message, after three failed runs in a row, and when you stop a run and choose to pause.
+- A run is held back when its data files changed or are gone, or when its name was taken in the meantime. The card says so
+  and offers a way on. The runs behind it go on.
+- The app must be running. While the queue is active, the PC is kept awake for a run that is about to start, and **Quit**
+  asks first when runs are waiting. Only new runs can be queued, not resumes.
+
 **Using settings again.** **Use these settings** on a run in the Monitor's list fills the Data and Train pages with
 that run's settings under a new run name; the Train page then lists what could not come along (a data file that is
 gone, for example). **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and
@@ -95,11 +106,22 @@ For chats and sessions only the assistant's turns are trained (reasoning, tool c
 that the model's chat template renders differently once later turns follow cannot be trained from the whole session, so
 it is left untrained and counted as **Not prefix-stable** on the Data page. A row whose tool-call arguments are not a JSON
 object is refused with that reason. A session longer than **Longest sample** is cut at the last assistant turn that fits
-(the default), dropped, or has middle turns dropped, which loses context.
+(the default), split into parts, dropped, or has middle turns dropped, which loses context.
 
 **Task IDs.** With the format on **Auto**, a new run searches each whole file for task IDs, so an RE export merged behind
 other chats keeps its tasks together when samples are held out. Runs made before 0.12.0 looked at the first 50 rows
 only and go on doing so when you resume them. In a config of your own, set `data.detect: all`.
+
+**Training a long session in parts.** With **Longer sessions** set to **Split into parts** (Data page), the turns after
+the cut are trained too. The first part is the same sample as with the cut. Each later part has the start of the session,
+the question being answered, a few earlier turns as context and the next turns, and every turn is trained once at most.
+What came in between is not in the part. A question that makes the chat template hide earlier reasoning starts a new part.
+- An epoch gets many more steps and takes longer, so **try 1 epoch first**. **Check data** shows how many samples the parts
+  add. Memory use stays the same, as no part is longer than **Longest sample**.
+- The held-out loss is measured on first parts only, so it can be compared with a run that cuts its sessions. Later parts
+  of held-out sessions are not used.
+- LLM Suite's chat export has one row for every rated reply. The later parts of such a row train only that reply and the
+  tool calls that led to it, as the other rated replies have rows of their own.
 
 ## Models and base weights
 
@@ -364,6 +386,12 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.13.0:** **Train long sessions in parts, and queue runs.**
+  - **Split into parts**, a new choice for sessions over the limit, also trains the turns that a cut leaves out. It is off
+    by default, and an epoch takes longer with it.
+  - **Add to queue** keeps runs and starts them one after another when the cards are free. The Monitor page shows the
+    queue. It stays paused after a restart until you press **Continue**.
+  - The first resume of an older run reads its data files once more. The result is the same.
 - **0.12.0:** **See what training sees, and compare runs.**
   - **Check data** opens every sample with the trained text marked, and lists the rows that were refused or cut.
   - **Runs**, a new tab on the Compare page, shows the held-out loss of up to 5 runs in one chart and the settings that

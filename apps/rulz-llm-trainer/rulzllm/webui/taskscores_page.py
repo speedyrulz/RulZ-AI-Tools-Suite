@@ -25,6 +25,7 @@ from .export_page import gguf_options
 from .frame import notify_error, notify_ok
 from .jobs import JobError, read_json, tail_lines
 from .theme import button
+from .train_queue import waiting_count
 from .widgets import card
 
 NEW_SET = "__new__"
@@ -643,6 +644,8 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             stop_btn = button("Stop", icon="stop").mark("ts-stop")
             stop_btn.set_visibility(False)
         job_status = ui.label("").classes("text-sm")
+        queue_hint = ui.label("The run queue waits until Task scores ends.").classes("rz-hint").mark("ts-queue-hint")
+        queue_hint.set_visibility(False)
         log_box = ui.element("div").classes("rz-well w-full").style("max-height: 200px; overflow: auto")
         with log_box:
             log_label = ui.label("").style("white-space: pre-wrap; font-family: monospace; font-size: 12px")
@@ -920,6 +923,8 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         # Stop shows for this WebUI's own job, and for a run the selected folder's file says is still going (a CLI that
         # outlived a restart)
         stop_btn.set_visibility(running or active_batch_id(job_dir, items) is not None)
+        queue = st.queue.peek() if running and st.runner is not None else None
+        queue_hint.set_visibility(bool(queue) and queue["paused"] is None and waiting_count(queue) > 0)
         if running:
             job_status.set_text("Running task scores on LLM Suite (the base model first, then with each adapter)...")
             log_box.set_visibility(True)

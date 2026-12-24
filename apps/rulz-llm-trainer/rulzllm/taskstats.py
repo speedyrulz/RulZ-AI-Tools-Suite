@@ -117,6 +117,7 @@ def _from_cache(job: Path, fingerprint: str) -> tuple[TrainingTasks, bool] | Non
     else None. Only a source read as `re` keeps its task ids, so one that auto-detection took for plain chat has rows
     without them although the file names them. Only the JSON half of the entry is read: the token arrays stay on disk."""
     from .data import cache
+    from .data.cutting import LATER_PART
 
     for path in (job / "data_cache").glob("*.json"):
         try:
@@ -129,7 +130,7 @@ def _from_cache(job: Path, fingerprint: str) -> tuple[TrainingTasks, bool] | Non
             for row in payload["samples"]:
                 task_id, split = row[3], row[6]
                 if task_id is None:
-                    untagged += split == "train"
+                    untagged += split == "train" and row[5] != LATER_PART  # (a session counts once)
                     partial = partial or row[2] not in ("re", "text")
                 elif split == "held_out":
                     held.add(str(task_id))

@@ -79,7 +79,8 @@ def rulz_status() -> dict:
     """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = a
     process this WebUI started that ending it would kill: a training run, a fit check, an export, a data check, a fit
     plan, a task-scores run. A job found again from its record after a restart is not a child of this process, so it
-    is not counted. Cheap and never raises: whatever cannot be read counts as not busy."""
+    is not counted. A run queue that would start another run by itself counts too. Cheap and never raises: whatever
+    cannot be read counts as not busy."""
     what: list[str] = []
     try:
         st = state.get()
@@ -88,6 +89,12 @@ def rulz_status() -> dict:
             proc = getattr(job, "_proc", None)
             if proc is not None and proc.poll() is None:
                 what.append(label)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        runner = state.get().runner
+        if runner is not None and (text := runner.busy_text()):
+            what.append(text)
     except Exception:  # noqa: BLE001
         pass
     return {"busy": bool(what), "what": " and ".join(what), "urls": []}
@@ -107,7 +114,7 @@ def register_pages() -> None:
     @ui.page("/")
     def index():
         st = state.get()
-        if st.jobs.is_running() or list_runs(st.output_root()):
+        if st.jobs.is_running() or list_runs(st.output_root()) or st.queue.peek()["entries"]:
             return RedirectResponse("/monitor")
         return RedirectResponse("/data")
 
@@ -194,11 +201,15 @@ def main(argv: list[str] | None = None) -> None:
 
     from . import theme
     from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
+    from .train_queue import QueueRunner
 
     st = state.get()
     st.host, st.port = args.host, args.port
     theme.setup()
     register_pages()
+    st.runner = QueueRunner(st, st.queue)
+    app.on_startup(st.runner.start)
+    app.on_shutdown(st.runner.close)
     # A server that listens on this computer only answers only this computer's own names (DNS rebinding).
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)
