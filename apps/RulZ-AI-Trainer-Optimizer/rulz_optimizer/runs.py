@@ -33,6 +33,7 @@ class ProbePoint:
     body_probes: int | None = None  # renders of the body probe (0: it did not run)
     face_clarity: float | None = None  # sharpness of the probe pictures, logged by the trainer as a note
     body_clarity: float | None = None
+    copy_of: str = ''  # the training photo closest to the probe's most similar render, as the trainer wrote its path
 
 
 @dataclass
@@ -145,7 +146,8 @@ def _point(row):
                       _number(row.get('face_over')), _number(row.get('body_over')), scale, racer,
                       _number(row.get('copy_baseline')),
                       None if (bodies := _number(row.get('body_probes'))) is None else int(bodies),
-                      _number(row.get('face_clarity')), _number(row.get('body_clarity')))
+                      _number(row.get('face_clarity')), _number(row.get('body_clarity')),
+                      copy_of if isinstance(copy_of := row.get('copy_of'), str) else '')
 
 
 def vast_home() -> Path:

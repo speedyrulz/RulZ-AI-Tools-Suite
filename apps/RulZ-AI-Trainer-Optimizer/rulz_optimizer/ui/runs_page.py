@@ -13,10 +13,10 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, context, ui
 
-from .. import (advisor, bridge, diagnose, flaws, flawspot, heldout, marks, race, races, runs, settings,
+from .. import (advisor, bridge, diagnose, flaws, flawspot, heldout, marks, photos, race, races, runs, settings,
                 yourruns)
 from ..knowledge import load_yaml
-from . import common, theme
+from . import common, photos_section, theme
 from .common import AppState, Output
 
 log = logging.getLogger("rulz_optimizer")
@@ -1115,6 +1115,7 @@ def build(state: AppState) -> None:
     # ------------------------------------------------------------------ one run
     opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
     shown: dict[str, Any] = {"retheme": None}  # the look listener of the run shown now
+    served = photos.Served()  # the training photos shown for that run
 
     def drop_retheme() -> None:
         """A chart that is gone must not keep its run alive through the look's listener."""
@@ -1127,6 +1128,7 @@ def build(state: AppState) -> None:
         mine = opened["n"]
         detail_box.clear()
         drop_retheme()
+        served.drop()  # the photos' ids end with their run
         state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
@@ -1411,6 +1413,8 @@ def build(state: AppState) -> None:
                 with ui.row().classes("items-start gap-2 no-wrap"):
                     ui.icon({"bad": "error", "warn": "warning"}.get(f.severity, "info")).classes(color)
                     ui.label(f"{f.symptom}: {f.detail}").classes(f"text-sm {color}")
+                if f.symptom == "memorized" and f is [x for x in findings if x.symptom == "memorized"][-1]:
+                    photos_section.PhotoList(run, state.folders, served, lambda: opened["n"] == mine)
 
         # visual flaws the user ticks
         with common.section("What do you see in the images?", "image_search",
