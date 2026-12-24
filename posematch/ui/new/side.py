@@ -184,6 +184,18 @@ _HELP = [
         "path, open its folder or save a copy, flipped when the match is mirrored. Drag a result "
         "into ComfyUI to drop the file there.",
     ]),
+    ("Shortlist", [
+        "Right-click a result to pin or hide it. A hidden picture leaves the matches. The Pinned and "
+        "Hidden chips above the results show the marked pictures of this ranking, whatever the "
+        "minimum score, Show top and Show only say; Show again brings a hidden one back.",
+        "A pin badge marks a pinned picture, a check one you have copied, saved or dragged out. "
+        "Clear used mark takes the check away, Clear all used marks every one.",
+        "Select several results with Ctrl+click, Shift+click or Ctrl+A, then right-click one of them "
+        "to save copies of all, or to pin or hide them. Save mirrored ones flipped chooses how the "
+        "mirrored matches are saved; the Stop saving button ends a long save.",
+        "Marks belong to the picture, in every library. They stay when you clear the saved results "
+        "or remove a library. A moved or renamed picture has none.",
+    ]),
     ("New images", [
         "The Library panel says how many images are new or changed since the last Analyse, when you "
         "choose a library or come back to the window. Nothing is analysed until you press Analyse. "
@@ -196,8 +208,9 @@ _HELP = [
         "It has no hands and no face, and where a hidden limb is drawn it is the model's guess.",
     ]),
     ("Keys", [
-        "Ctrl+V pastes an image as the input. Enter opens the selected result. Esc closes a panel "
-        "or dialog. Tab moves between the controls.",
+        "Ctrl+V pastes an image as the input. Enter opens the current result. P pins and H hides "
+        "the selected results; when all of them already are, it takes the mark away. Ctrl+A selects "
+        "every result shown. Esc closes a panel or dialog. Tab moves between the controls.",
     ]),
 ]
 

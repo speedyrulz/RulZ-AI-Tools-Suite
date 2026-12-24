@@ -452,7 +452,9 @@ strings, and the file has no NaN (a number that is not finite is written as `nul
 
 `posematch/library/view.py` chooses which ranked entries are shown, given `RankResult.people`. It
 scores nothing again and changes no order. `ViewFilters` has `min_score`, `facings` (of
-`FACING_GROUPS`; empty means all), `arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs).
+`FACING_GROUPS`; empty means all), `arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs),
+and `hidden`, the file keys of the pictures the user hid (section 13): none of them is shown or
+counted. `hidden` is not a search option, so it does not count for `narrows`.
 
 - `visible_entries(entries, filters, top_n)`: the people that pass every filter, of those the best
   one of each file, and of those the first `top_n`. So a file is shown when any of its scored people
@@ -518,3 +520,8 @@ written. They raise `MarksError` (a `LibraryError`) with a sentence for the user
 A damaged file is moved aside as `marks.json.corrupt-<UTC time>`, never deleted or overwritten; if
 it cannot be moved it stays and nothing is saved. A file of a newer `version` is read as far as it
 is understood and never overwritten.
+
+The window (`posematch/ui/shortlist.py`) reads the marks at start, and again when it becomes active
+and `marks.json` has changed. It writes on a thread of its own, one change after the other, shows a
+change when it is saved, and at its close waits up to 10 seconds for what is still to be written.
+"Used" is set after a copy of the image, a save or a dropped drag has succeeded.
