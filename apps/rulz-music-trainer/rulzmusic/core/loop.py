@@ -328,7 +328,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
     (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
     train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
-    with the restored step when `resume_from` is given, before the first new step.
+    with the restored step when `resume_from` is given, before the first new step, in the same mode as `every_steps`.
 
     A step whose loss or gradient norm is not finite is left out (the gradient norm as RulZ AI Trainer's
     step_grad_norm: clipped when max_grad_norm > 0, else only measured): no optimizer step, its gradients dropped. It
@@ -366,8 +366,6 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     start = 0
     if resume_from is not None:
         start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
-        if on_resume is not None:
-            on_resume(start)
         if start >= cfg.steps:
             log.warning("The checkpoint is already at step %d and train.steps is %d: nothing is left to train, and "
                         "its weights are exported again. To train on, set steps to the total you want, above %d",
@@ -386,6 +384,10 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
 
     def averaged():
         return ema.applied() if ema is not None else nullcontext()
+
+    if resume_from is not None and on_resume is not None:
+        with eval_mode(nets), averaged():
+            on_resume(start)
 
     out_dir = Path(cfg.output_dir) if cfg.output_dir else None
     result = TrainResult(step=start)
