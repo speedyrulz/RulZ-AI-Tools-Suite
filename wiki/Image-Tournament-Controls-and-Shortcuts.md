@@ -6,6 +6,7 @@
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
 | Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
 | Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
+| Take out the obvious rejects before the first pick | **More > Quick cull** (**Quick cull** in the new look) | |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom both images | Mouse wheel (zooms toward the cursor) | `+` / `-` (zoom toward the middle of each pane) |
 | Pan both images | Click and drag | |
@@ -13,7 +14,8 @@
 | Switch side by side / split | **Side by Side**, **Split** | `V` or `S` |
 | Move the split divider | Drag the red divider | |
 | Flip view | **More > Flip view** | `X`; then hold `X` to see the other image |
-| Show in Explorer, copy path, copy image | Right-click an image | |
+| Show the [generation settings](Image-Tournament-Comparing-Images#generation-settings) | **More > Show generation settings** (a checkbox in the new look's Settings) | `I` |
+| Show in Explorer, copy path, copy image, copy settings | Right-click an image | |
 | Add images | **Add Images…**, or drag and drop | `Ctrl+O` |
 | Add a folder | **Add Folder…**, or drag and drop | `Ctrl+Shift+O` |
 
@@ -39,7 +41,7 @@ From left to right:
 | **Keep zoom** | Keep zoom and position from one match to the next |
 | **Undo** | Undo the last pick |
 | **New Tournament** | Throw away the current tournament and start over. It asks first while matches are left; images that already lost stay where they were moved. |
-| **More** | **Flip view**, **Hide names until there is a champion**, **Decide later** and **Keep both** |
+| **More** | **Flip view**, **Hide names until there is a champion**, **Show generation settings**, **Decide later**, **Keep both**, **Quick cull** and **Standings** |
 | **Light mode** | Switch between the dark and light looks |
 | **Try the new UI** | Switch to the new RulZ look (a preview). Your tournament and options stay as they are. |
 
@@ -53,8 +55,8 @@ Since 1.6.0, **Try the new UI** switches to the new RulZ look. The keys above wo
 |---|---|
 | **Side bar** (left) | The RulZ mark, a ring with the share of matches decided, and at its foot **Help**, the theme (sun or moon) and **Settings** |
 | **Header** | The round and match, how many images and matches are left, and what happens to the image you don't keep. At its right: **Add images**, **Add folder**, **Side by side / Split / Flip**, **Fit** and **Undo**. In a narrow window they show only their icons; hover for the name. |
-| **Under the images** | **Keep left** and **Keep right**. They light up when you press their key. When the tournament is decided: **Show in Explorer**, **Send to Image Preparer** ([when it's available](Image-Tournament-Troubleshooting-and-FAQ#the-send-to-image-preparer-button-is-missing)) and **New tournament**. |
-| **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (a slider from 75% to 110%, 90% until you choose another size), **New tournament** and **Back to the old UI** |
+| **Under the images** | **Keep left** and **Keep right**. They light up when you press their key. Between them: **Keep both**, **Decide later** and, before the first pick, **Quick cull**. When the tournament is decided: **Show in Explorer**, **Send to Image Preparer** ([when it's available](Image-Tournament-Troubleshooting-and-FAQ#the-send-to-image-preparer-button-is-missing)) and **New tournament**. |
+| **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, *Hide names until there is a champion*, *Show generation settings*, the theme, **Page size** (a slider from 75% to 110%, 90% until you choose another size), **New tournament** and **Back to the old UI** |
 | **Help** panel | The keys, and how the bracket works |
 
 Esc closes a panel. Questions such as *Resume your previous tournament?* open in the app's own window, with buttons that say what they do (**Resume**, **Start over**). Closing the resume question with Esc or its X keeps the saved tournament for later.

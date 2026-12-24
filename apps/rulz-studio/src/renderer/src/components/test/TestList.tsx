@@ -1,5 +1,5 @@
 import type { TestStatus } from '@shared/types'
-import { FlaskConical, Images, LayoutGrid, RefreshCw, Trash2, X } from 'lucide-react'
+import { FlaskConical, Images, LayoutGrid, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { cn, formatDateTime } from '../../lib/format'
@@ -9,6 +9,7 @@ import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ProgressBar } from '../ui'
 import { LikenessRow } from './LikenessRow'
+import { UseColumn } from './UseColumn'
 
 function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) {
   const cancel = useTests((s) => s.cancel)
@@ -17,6 +18,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
   const gridError = useTests((s) => s.gridErrors[status.run.id])
   const drawing = useTests((s) => !!s.gridDrawing[status.run.id])
   const showPictures = useGallery((s) => s.showTest)
+  const setUpAgain = useTests((s) => s.setUpAgain)
   const [confirm, setConfirm] = useState(false)
   const ref = useRef<HTMLLIElement>(null)
   const p = testProgress(status)
@@ -84,6 +86,11 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
           <Button size="sm" onClick={() => showPictures(run.id)}>
             <Images size={14} />
             Show pictures
+          </Button>
+          <UseColumn status={status} />
+          <Button size="sm" onClick={() => void setUpAgain(status)}>
+            <RotateCcw size={14} />
+            Set up again
           </Button>
           {p.active > 0 && (
             <Button size="sm" onClick={() => void cancel(run.id)}>

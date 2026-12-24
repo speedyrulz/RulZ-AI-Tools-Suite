@@ -9,11 +9,17 @@ or names starting with `_`, so it can't reach files, processes or the network. T
 the last line (or anything passed to `print`) is returned.
 """
 
+from __future__ import annotations
+
 import ast
 import json
+import re
 import sys
+import time
 
 MAX_STEPS = 200_000
+MAX_ROUNDS = 5_000_000  # rounds of list comprehensions, far cheaper than steps: a brute force of a million values is fine
+MAX_SECONDS = 60  # for the whole call; the app stops waiting after 120
 MAX_SIZE = 1_000_000  # longest sequence, and widest int in bits
 
 
@@ -45,6 +51,32 @@ def _sized(value):
     return value
 
 
+def _spec(spec):
+    """A format such as ">20" after the colon in an f-string: its width or precision sets the size of the result."""
+    if any(int(n) > MAX_SIZE for n in re.findall(r"\d+", spec)):
+        raise CalcError("format width too large")
+    return spec
+
+
+def _check_count(args):
+    if args and isinstance(args[0], int) and args[0] > MAX_SIZE:
+        raise CalcError("result too large")
+
+
+# bytes(n) and bytearray(n) make n zero bytes. Subclasses, so bytes.fromhex still works; what they make is a plain
+# bytes or bytearray.
+class _Bytes(bytes):
+    def __new__(cls, *args):
+        _check_count(args)
+        return bytes(*args)
+
+
+class _Bytearray(bytearray):
+    def __new__(cls, *args):
+        _check_count(args)
+        return bytearray(*args)
+
+
 def _add(a, b):
     return _sized(a + b)
 
@@ -58,8 +90,20 @@ def _meth(obj, name, *args):
 
 
 class _Guard(ast.NodeTransformer):
-    """Route *, <<, + and method calls through size checks, so a loop that keeps doubling a
-    value stops instead of exhausting memory."""
+    """Route *, <<, +, method calls and f-string widths through size checks, so a loop that keeps
+    doubling a value stops instead of exhausting memory, and count the rounds of comprehensions."""
+
+    def visit_comprehension(self, node):
+        self.generic_visit(node)
+        node.iter = ast.copy_location(ast.Call(ast.Name("_rounds", ast.Load()), [node.iter], []), node.iter)
+        return node
+
+    def visit_FormattedValue(self, node):
+        self.generic_visit(node)
+        if node.format_spec is not None:
+            call = ast.Call(ast.Name("_spec", ast.Load()), [node.format_spec], [])
+            node.format_spec = ast.JoinedStr([ast.FormattedValue(call, -1, None)])
+        return node
 
     def visit_Call(self, node):
         self.generic_visit(node)
@@ -87,7 +131,7 @@ class _Guard(ast.NodeTransformer):
 
 FUNCS = {
     "ord": ord, "chr": chr, "hex": hex, "bin": bin, "int": int, "str": str, "len": len,
-    "range": _range, "list": list, "bytes": bytes, "bytearray": bytearray, "reversed": reversed,
+    "range": _range, "list": list, "bytes": _Bytes, "bytearray": _Bytearray, "reversed": reversed,
     "sum": sum, "min": min, "max": max, "abs": abs, "enumerate": enumerate, "zip": zip,
     "rotl32": lambda x, n: ((x << (n & 31)) | (x >> ((32 - n) & 31))) & 0xFFFFFFFF,
     "rotr32": lambda x, n: ((x >> (n & 31)) | (x << ((32 - n) & 31))) & 0xFFFFFFFF,
@@ -114,6 +158,8 @@ ALLOWED = (
     ast.expr_context, ast.FunctionDef, ast.arguments, ast.arg, ast.Return, ast.While, ast.Break,
     ast.Continue,
 )
+if sys.version_info < (3, 9):  # what x[0] and x[1:2, 3] are made of there
+    ALLOWED += (ast.Index, ast.ExtSlice)
 
 
 class CalcError(Exception):
@@ -149,12 +195,28 @@ def run(code: str) -> str:
 
     out: list[str] = []
     steps = 0
+    rounds = 0
+    deadline = time.monotonic() + MAX_SECONDS
+
+    def check_time():
+        if time.monotonic() > deadline:
+            raise CalcError(f"stopped after {MAX_SECONDS} seconds")
 
     def tick(*_):
         nonlocal steps
         steps += 1
         if steps > MAX_STEPS:
             raise CalcError(f"stopped after {MAX_STEPS} steps")
+        check_time()
+
+    def count_rounds(items):
+        nonlocal rounds
+        for item in items:
+            rounds += 1
+            if rounds > MAX_ROUNDS:
+                raise CalcError(f"stopped after {MAX_ROUNDS} rounds of list comprehensions")
+            check_time()
+            yield item
 
     env = {"__builtins__": {}, **FUNCS, "print": lambda *a: out.append(" ".join(map(str, a)))}
     body, last = tree.body, None
@@ -164,7 +226,7 @@ def run(code: str) -> str:
     for node in ast.walk(ast.Module(body=body, type_ignores=[])):
         if isinstance(node, (ast.For, ast.While, ast.FunctionDef)):
             node.body.insert(0, ast.Expr(ast.Call(ast.Name("_tick", ast.Load()), [], [])))
-    env.update(_tick=tick, _mul=_mul, _lshift=_lshift, _add=_add, _meth=_meth)
+    env.update(_tick=tick, _rounds=count_rounds, _spec=_spec, _mul=_mul, _lshift=_lshift, _add=_add, _meth=_meth)
     tree = ast.fix_missing_locations(_Guard().visit(ast.Module(body=body, type_ignores=[])))
     exec(compile(tree, "<calc>", "exec"), env)
     if last is not None:
@@ -212,6 +274,9 @@ def handle(msg: dict) -> dict | None:
 
 
 def main() -> None:
+    # The app sends and reads UTF-8; Windows would use its own code page here and stop at some characters.
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         if not line.strip():
             continue

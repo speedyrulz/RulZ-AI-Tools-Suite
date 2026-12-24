@@ -5,7 +5,7 @@ They were written and dry-run on the CPU only. Nothing here has run on a GPU yet
 owner's yes (this PC's cards) or on a rented card.
 
 All commands run from `apps/rulz-llm-trainer` (the folder that holds `rulzllm/` and `spikes/`). On this PC use the
-venv python, `.venv/Scripts/python`; below it is written as `python`.
+app's venv python, `venv/Scripts/python` (made by `install.bat`); below it is written as `python`.
 
 | Script | Plan item | What it answers |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ models are in `configs/` (downloaded from the Hub; config files only, no weights
 
 ## Tests (CPU only)
 
-    CUDA_VISIBLE_DEVICES=-1 .venv/Scripts/python -m pytest spikes/gpu -q
+    CUDA_VISIBLE_DEVICES=-1 venv/Scripts/python -m pytest spikes/gpu -q
 
 (`conftest.py` forces `CUDA_VISIBLE_DEVICES=-1` itself.) About 80 seconds. They check the loss heads against a full
 cross-entropy, that our per-layer inputs reproduce each family's own `TextModel.forward` (all five families, tiny
@@ -84,7 +84,7 @@ Add `--loss-impl both --ce-chunk 1024` to also measure the chunked head at 1024 
 (the default) falls back to chunked where Liger cannot run.
 
 Useful options: `--seq-lens 4096 8192 16384 24576` (default), `--lora-rank 16`, `--loss-impl liger|chunked|both`,
-`--ce-chunk 1024` (default; 4096 ran out of memory on 16 GB, see gpuscripts.md), `--int8-backward
+`--ce-chunk 1024` (default; 4096 ran out of memory on 16 GB), `--int8-backward
 bf16|int8`, `--iters 2`, `--reserved` (estimate from allocator-reserved peaks, includes fragmentation).
 
 Expected runtime (a guess, not measured): 30-90 minutes for all six configs on a 5090-class card; a layer step of the
@@ -117,7 +117,10 @@ compiles triton kernels).
 
 The scripts use only `transformers` 5.25.1, `torch` 2.14 (cu130), `peft`, `safetensors`, `accelerate`, `triton`
 (`triton-windows` on Windows), `flash-linear-attention`, `liger-kernel`, `huggingface_hub`, `numpy` and the copied
-`rulzllm/common` modules. On a Linux rental create a venv with those pins (versions: see `pip freeze` in the report in
-`_research/llm-trainer-m0/gpuscripts.md`), copy `apps/rulz-llm-trainer/rulzllm` and `apps/rulz-llm-trainer/spikes/gpu`,
+`rulzllm/common` modules. On a Linux rental create a venv with those pins (versions: see the app's
+`requirements.txt`), copy `apps/rulz-llm-trainer/rulzllm` and `apps/rulz-llm-trainer/spikes/gpu`,
 and run from the folder that holds both. The venv here also has the `kernels` package installed, which transformers
 5.25 uses for `use_kernels` (default on); `quality.py` passes `use_kernels=False`.
+
+The app's screenshots are taken with `tools/screenshots/capture_llm_trainer.py` (from the repo root). It looks for a
+`.venv` folder by default: after a normal install, pass `--webui-python apps/rulz-llm-trainer/venv/Scripts/python.exe`.

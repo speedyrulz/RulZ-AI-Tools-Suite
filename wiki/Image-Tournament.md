@@ -31,6 +31,10 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.14.0 | **Wins by group:** a second tab in the standings shows how often images of each folder, LoRA, model or sampler won, with a CSV file to save ([how](Image-Tournament-How-the-Tournament-Works#wins-by-group)). |
+| 1.13.0 | **Quick cull:** before the first pick, see all images at once and click the ones that are clearly out. They only leave the tournament: no file is touched, and one Undo brings them all back ([how](Image-Tournament-How-the-Tournament-Works#quick-cull)). |
+| 1.12.0 | **Generation settings:** press `I` to see the model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt of each image, with the lines that differ marked. Read from PNG files made with ComfyUI or A1111/Forge ([how](Image-Tournament-Comparing-Images#generation-settings)). |
+| 1.11.0 | **Standings:** see how far every image got once there is a champion. Copy the best ones to a folder, down to the group you choose, or save the list as CSV. |
 | 1.10.0 | Can't choose? **Decide later** (`↓` or `L`) puts the pair at the end of the round, and **Keep both** (`↑` or `B`) sends both images to the next round. No file is touched, and Undo takes both back. |
 | 1.9.0 | **Flip view:** press `X` to see one image at a time and hold `X` for the other one in exactly the same spot. **Hide names until there is a champion** takes file names and sizes out of the decision and shuffles the images. **Right-click** an image to show it in Explorer or copy it or its path. In the old look the new options are under **More**. |
 | 1.8.8 | Undo no longer gets stuck on an image you deleted from the Losers folder yourself: the app offers to undo the pick without it, and earlier picks can be undone again. |

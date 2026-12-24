@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -18,6 +19,9 @@ namespace RulZ.ImageTournament
     {
         const float MaxZoom = 400f;
         const int DividerGrab = 10;
+        const float MaxInfoHeight = 0.45f; // of the view's height
+        const int MaxShownChars = 1000; // of one value
+        internal const string NamesHiddenNote = "Generation settings are hidden while names are hidden";
 
         enum DragKind { None, Pan, Divider }
 
@@ -26,6 +30,7 @@ namespace RulZ.ImageTournament
         Font _small = Theme.Font(9.5f);
         Font _big = Theme.Font(16f);
         Font _banner = Theme.Font(20f, FontStyle.Bold);
+        Font _smallBold = Theme.Font(9.5f, FontStyle.Bold);
         bool _comfortable; // the new look: larger text (nothing under 14px) and rounded boxes
 
         // The images as last drawn, and what they were drawn from (null: with the fast filter, or not finished). Drawing them
@@ -52,6 +57,16 @@ namespace RulZ.ImageTournament
         bool _showOther; // the flip view shows the right image
         bool _blind;
 
+        // The boxes with the settings each image was made with. Laid out once (_infoOf says for what) and then only drawn:
+        // zooming and panning repaint all the time. They lie over the pictures and are never part of _still.
+        sealed class InfoRun { public string Text; public Rectangle At; public bool Bold, Accent, Dim, Wrap; }
+        sealed class InfoBox { public Rectangle Bounds; public readonly List<InfoRun> Runs = new List<InfoRun>(); }
+        bool _showGeneration;
+        List<InfoBox> _infoBoxes;
+        object[] _infoOf;
+        string _note;
+        readonly Timer _noteTimer = new Timer { Interval = 4000 };
+
         // The flip view keeps the finished picture of its other side too, so going back and forth is at once. It is drawn a
         // moment after this side (_spareTimer), once per pair and view.
         Bitmap _spare;
@@ -77,6 +92,7 @@ namespace RulZ.ImageTournament
             // Draw with a fast filter while zooming/panning, then redraw in high quality once it settles.
             _settle.Tick += delegate { _settle.Stop(); _fast = false; Invalidate(); };
             _spareTimer.Tick += delegate { _spareTimer.Stop(); DrawSpare(); };
+            _noteTimer.Tick += delegate { ShowNote(null); };
         }
 
         // Shown above the welcome message.
@@ -108,6 +124,23 @@ namespace RulZ.ImageTournament
         {
             get { return _blind; }
             set { if (_blind != value) { _blind = value; Invalidate(); } }
+        }
+
+        // Settings boxes on the images; not during a match while names are hidden.
+        public bool ShowGeneration
+        {
+            get { return _showGeneration; }
+            set { if (_showGeneration != value) { _showGeneration = value; Invalidate(); } }
+        }
+
+        // A short hint over the pictures that goes away by itself; null takes it away.
+        public void ShowNote(string text)
+        {
+            _noteTimer.Stop();
+            if (text != null) _noteTimer.Start();
+            if (_note == text) return;
+            _note = text;
+            Invalidate();
         }
 
         bool IsFlip { get { return _mode == ViewMode.Flip && _pairRight != null; } }
@@ -143,6 +176,8 @@ namespace RulZ.ImageTournament
             _small.Dispose();
             _big.Dispose();
             _banner.Dispose();
+            _smallBold.Dispose();
+            _smallBold = on ? Theme.Semibold(10.5f) : Theme.Font(9.5f, FontStyle.Bold);
             _bold = on ? Theme.Semibold(12f) : Theme.Font(10.5f, FontStyle.Bold);
             _small = on ? Theme.Font(10.5f) : Theme.Font(9.5f);
             _big = on ? Theme.Font(13.5f) : Theme.Font(16f);
@@ -168,6 +203,9 @@ namespace RulZ.ImageTournament
             DropNext();
             DropStill();
             _bannerText = null;
+            _infoBoxes = null;
+            _infoOf = null;
+            ShowNote(null);
             _message = message;
             _loading = false;
             Invalidate();
@@ -180,6 +218,7 @@ namespace RulZ.ImageTournament
             _showOther = false;
             Arrange();
             _bannerText = null;
+            ShowNote(null);
             _loading = false;
             if (resetView) ResetView();
             Invalidate();
@@ -192,6 +231,7 @@ namespace RulZ.ImageTournament
             _showOther = false;
             Arrange();
             _bannerText = banner;
+            ShowNote(null);
             _loading = false;
             if (resetView) ResetView();
             Invalidate();
@@ -423,7 +463,10 @@ namespace RulZ.ImageTournament
                 }
             }
 
+            if (_left != null && _showGeneration && !Hidden) DrawGeneration(g);
+            else { _infoBoxes = null; _infoOf = null; }
             if (_bannerText != null) DrawBanner(g);
+            if (_note != null) DrawPill(g, _note, _smallBold, Theme.Text, ClientSize.Height - (int)(60 * Dpi));
             if (_loading) DrawPill(g, "Loading…", _bold, Theme.Text, ClientSize.Height / 2);
             if (_dropHint) DrawDropHint(g);
             if (_stillOf != null)
@@ -671,6 +714,177 @@ namespace RulZ.ImageTournament
             TextRenderer.DrawText(g, info, _small, new Rectangle(x + pad, box.Y + pad + s1.Height, w - 2 * pad, s2.Height), Theme.Dim, flags);
         }
 
+        // ---------- Generation settings ----------
+
+        void DrawGeneration(Graphics g)
+        {
+            var of = new object[] { _pairLeft, _pairRight, _left, _mode, ClientSize, _comfortable, _smallBold, DeviceDpi, _bannerText };
+            if (_infoOf == null || !of.SequenceEqual(_infoOf))
+            {
+                _infoBoxes = LayOutGeneration();
+                _infoOf = of;
+            }
+            foreach (var box in _infoBoxes)
+            {
+                using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 215 : 190))) FillBox(g, bg, box.Bounds, 10);
+                foreach (var run in box.Runs)
+                    TextRenderer.DrawText(g, run.Text, run.Bold ? _smallBold : _small, run.At,
+                        run.Accent ? Theme.AccentText : run.Dim ? Theme.Dim : Theme.Text,
+                        run.Wrap ? InfoWrap | TextFormatFlags.EndEllipsis : InfoLine | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        const TextFormatFlags InfoLine = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+        const TextFormatFlags InfoWrap = TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding;
+
+        static bool HasSettings(LoadedImage image) { return image.Generation != null && image.Generation.Problem == null; }
+
+        static string NoSettingsText(LoadedImage image)
+        {
+            if (!image.IsPngFile) return "Settings are read from PNG files only";
+            return image.Generation != null ? "Settings: " + image.Generation.Problem : "No generation settings in this file";
+        }
+
+        static string OneLine(string text) { return text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' '); }
+
+        static string Cut(string text) { return text.Length <= MaxShownChars ? text : text.Substring(0, MaxShownChars) + "…"; }
+
+        static int TextWidth(string text, Font font) { return TextRenderer.MeasureText(text, font, Size.Empty, InfoLine).Width; }
+
+        // One box per image on screen. Both have the same rows, of the same height, so the lines stand side by side.
+        List<InfoBox> LayOutGeneration()
+        {
+            var boxes = new List<InfoBox>();
+            bool single = _pairRight == null;
+            var images = new List<LoadedImage> { _left };
+            if (IsPair) images.Add(_right);
+
+            GenerationInfo a = HasSettings(_pairLeft) ? _pairLeft.Generation : null;
+            GenerationInfo b = !single && HasSettings(_pairRight) ? _pairRight.Generation : null;
+            var rows = GenerationInfo.Compare(a, b);
+            bool compare = a != null && b != null; // nothing differs from an image that says nothing
+
+            int pad = (int)(8 * Dpi), margin = (int)(10 * Dpi), gap = (int)(8 * Dpi);
+            int regular = TextRenderer.MeasureText("Ag", _small, Size.Empty, InfoLine).Height;
+            int bold = TextRenderer.MeasureText("Ag", _smallBold, Size.Empty, InfoLine).Height;
+            int line = Math.Max(regular, bold);
+            // Below the name labels, which are at most this high.
+            int labelBottom = margin + TextRenderer.MeasureText("Ag", _bold, Size.Empty, InfoLine).Height + regular + 2 * pad;
+            int bannerTop = int.MaxValue, bannerLeft = 0, bannerRight = 0;
+            if (_bannerText != null)
+            {
+                Rectangle pill = PillBounds(_bannerText, _banner, ClientSize.Height - (int)(60 * Dpi));
+                bannerTop = pill.Top;
+                bannerLeft = pill.Left;
+                bannerRight = pill.Right;
+            }
+
+            Rectangle paneA, paneB;
+            GetPanes(out paneA, out paneB);
+            bool sideBySide = IsPair && _mode == ViewMode.SideBySide;
+            int maxW = (sideBySide ? Math.Min(paneA.Width, paneB.Width) : ClientSize.Width / 2) - 2 * margin;
+
+            // The columns: a mark for a different line, the label, the value.
+            int mark = TextWidth("≠ ", _smallBold);
+            int labelW = 0, valueW = 0;
+            foreach (var row in rows)
+            {
+                labelW = Math.Max(labelW, TextWidth(row.Key, _smallBold));
+                for (int i = 0; i < 2; i++) valueW = Math.Max(valueW, TextWidth(Cut(OneLine(row.Value[i])), _small));
+            }
+            int valueX = pad + mark + labelW + gap;
+            valueW = Math.Min(valueW + gap, maxW - valueX - pad);
+
+            // The room above the margin, or above the champion's banner where the box would reach under it.
+            int bottom = ClientSize.Height - margin;
+            int widest = rows.Count > 0 ? valueX + valueW + pad : 0;
+            foreach (var image in images)
+                if (!HasSettings(image)) widest = Math.Max(widest, TextWidth(NoSettingsText(image), _small) + 2 * pad);
+            if (bannerTop != int.MaxValue && margin + Math.Min(maxW, widest) > bannerLeft && margin < bannerRight)
+                bottom = bannerTop - margin;
+            int maxH = Math.Min((int)(ClientSize.Height * MaxInfoHeight), bottom - labelBottom - margin);
+
+            // How many lines each row takes on both sides, until the box is full.
+            var lines = new List<int>();
+            int height = 2 * pad;
+            if (valueW >= (int)(40 * Dpi))
+                foreach (var row in rows)
+                {
+                    int n = 1;
+                    if (row.Key == "Prompt")
+                        for (int i = 0; i < 2; i++)
+                        {
+                            string shown = Excerpt(row.Value[i], row.Value[1 - i], valueW, 3);
+                            int high = TextRenderer.MeasureText(shown, _small, new Size(valueW, int.MaxValue), InfoWrap).Height;
+                            n = Math.Max(n, Math.Min(3, (high + regular - 1) / Math.Max(1, regular)));
+                        }
+                    n = Math.Min(n, (maxH - height) / Math.Max(1, line));
+                    if (n < 1) break;
+                    lines.Add(n);
+                    height += n * line;
+                }
+
+            for (int side = 0; side < images.Count; side++)
+            {
+                LoadedImage image = images[side];
+                if (image.Bitmap == null) continue; // the pane says it couldn't be opened
+                int value = image == _pairLeft ? 0 : 1;
+                var box = new InfoBox();
+                string message = HasSettings(image) ? null : NoSettingsText(image);
+                int w, h;
+                if (message != null)
+                {
+                    w = Math.Min(maxW, TextWidth(message, _small) + 2 * pad);
+                    h = line + 2 * pad;
+                }
+                else
+                {
+                    w = valueX + valueW + pad;
+                    h = height;
+                    if (lines.Count == 0) continue;
+                }
+                if (w <= 2 * pad || h > bottom - labelBottom) continue;
+
+                Rectangle pane = side == 0 ? paneA : paneB;
+                int x = !IsPair || side == 0 ? pane.X + margin : sideBySide ? pane.X + margin : ClientSize.Width - margin - w;
+                box.Bounds = new Rectangle(x, bottom - h, w, h);
+
+                int y = box.Bounds.Y + pad;
+                if (message != null)
+                    box.Runs.Add(new InfoRun { Text = message, At = new Rectangle(x + pad, y, w - 2 * pad, line), Dim = true });
+                else
+                    for (int r = 0; r < lines.Count; r++)
+                    {
+                        string mine = rows[r].Value[value], other = single ? "" : rows[r].Value[1 - value];
+                        bool different = compare && rows[r].Value[2].Length > 0;
+                        if (different) box.Runs.Add(new InfoRun { Text = "≠", At = new Rectangle(x + pad, y, mark, line), Bold = true, Accent = true });
+                        box.Runs.Add(new InfoRun { Text = rows[r].Key, At = new Rectangle(x + pad + mark, y, labelW, line), Bold = different, Accent = different, Dim = !different });
+                        bool prompt = rows[r].Key == "Prompt";
+                        string text = mine.Length == 0 ? "–"
+                            : prompt ? Excerpt(mine, other, valueW, lines[r])
+                            : different && TextWidth(Cut(OneLine(mine)), _small) > valueW ? Excerpt(mine, other, valueW, 1)
+                            : Cut(OneLine(mine));
+                        box.Runs.Add(new InfoRun { Text = text, At = new Rectangle(x + valueX, y, valueW, lines[r] * line), Wrap = prompt && lines[r] > 1 });
+                        y += lines[r] * line;
+                    }
+                boxes.Add(box);
+            }
+            return boxes;
+        }
+
+        // The part of a long value around where it first differs from the other, short enough for that many lines.
+        string Excerpt(string mine, string other, int width, int lines)
+        {
+            if (mine.Length == 0) return "–";
+            mine = OneLine(mine);
+            bool fits = mine.Length <= MaxShownChars && (lines == 1 ? TextWidth(mine, _small) <= width
+                : TextRenderer.MeasureText(mine, _small, new Size(width, int.MaxValue), InfoWrap).Height <= lines * TextRenderer.MeasureText("Ag", _small, Size.Empty, InfoLine).Height);
+            if (fits) return mine;
+            int perLine = Math.Max(8, width / Math.Max(1, TextWidth("abcdefghij", _small) / 10));
+            int length = Math.Min(MaxShownChars, lines > 1 ? perLine * lines * 4 / 5 : perLine * 3 / 4);
+            return GenerationInfo.FirstDifference(mine, OneLine(other), length);
+        }
+
         void DrawDivider(Graphics g, int x)
         {
             int h = ClientSize.Height, cy = h / 2, r = (int)(16 * Dpi), t = (int)(6 * Dpi);
@@ -730,11 +944,16 @@ namespace RulZ.ImageTournament
             DrawPill(g, _bannerText, _banner, Theme.AccentText, ClientSize.Height - (int)(60 * Dpi));
         }
 
+        Rectangle PillBounds(string text, Font font, int centerY)
+        {
+            Size s = TextRenderer.MeasureText(text, font);
+            int padX = (int)(24 * Dpi), padY = (int)(10 * Dpi);
+            return new Rectangle((ClientSize.Width - s.Width) / 2 - padX, centerY - s.Height / 2 - padY, s.Width + 2 * padX, s.Height + 2 * padY);
+        }
+
         void DrawPill(Graphics g, string text, Font font, Color color, int centerY)
         {
-            Size s = TextRenderer.MeasureText(g, text, font);
-            int padX = (int)(24 * Dpi), padY = (int)(10 * Dpi);
-            var box = new Rectangle((ClientSize.Width - s.Width) / 2 - padX, centerY - s.Height / 2 - padY, s.Width + 2 * padX, s.Height + 2 * padY);
+            var box = PillBounds(text, font, centerY);
             using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 230 : 210))) FillBox(g, bg, box, 999);
             TextRenderer.DrawText(g, text, font, box, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
@@ -764,6 +983,8 @@ namespace RulZ.ImageTournament
                 _settle.Dispose();
                 DropSpare();
                 _spareTimer.Dispose();
+                _noteTimer.Dispose();
+                _smallBold.Dispose();
                 DropNext();
                 DropStill();
                 _bold.Dispose();
