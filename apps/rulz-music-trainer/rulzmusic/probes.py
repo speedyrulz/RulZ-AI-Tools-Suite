@@ -98,26 +98,35 @@ def _hash(rel: str) -> int:
     return int(hashlib.sha256(rel.encode("utf-8", "surrogatepass")).hexdigest(), 16)
 
 
-def _duplicate_songs(dataset: str | Path) -> set[str]:
-    """Songs in a visible duplicate pair; no report (or a broken one) excludes nothing."""
+def _excluded(dataset: str | Path, exclude: list[str] | None) -> set[str]:
+    from .runsettings import song_edits
+
+    return set(song_edits(dataset, exclude, {})[0])
+
+
+def _duplicate_songs(dataset: str | Path, excluded: set[str]) -> set[str]:
+    """Songs in a visible duplicate pair, not counting pairs with an excluded song; no report (or a broken one) gives
+    none."""
     try:
         from .prep import duplicates
 
         pairs = duplicates.visible_pairs(duplicates.load_report(dataset))
-        return {name for p in pairs for name in (p["a"], p["b"])}
+        return {name for p in pairs for name in (p["a"], p["b"]) if not {p["a"], p["b"]} & excluded}
     except Exception as e:  # the duplicate report is optional
         log.debug("no duplicate report for the held-out pick: %s", e)
         return set()
 
 
-def choose_held_out(dataset: str | Path) -> list[str]:
-    """The automatic held-out pick. A song is held out when `sha256(rel) % 8 == 0` (so the others never change when a
-    song is added), the folder has 6 or more songs and the song is in no visible duplicate pair. When that picks none,
-    the song with the smallest hash is held out. At least one song always stays for training."""
-    rels = _rels(dataset)
+def choose_held_out(dataset: str | Path, exclude: list[str] | None = None) -> list[str]:
+    """The automatic held-out pick among the songs that are not excluded (`exclude`; None: the dataset file's). A song
+    is held out when `sha256(rel) % 8 == 0` (so the others never change when a song is added), there are 6 or more songs
+    and the song is in no visible duplicate pair. When that picks none, the song with the smallest hash is held out. At
+    least one song always stays for training."""
+    excluded = _excluded(dataset, exclude)
+    rels = [r for r in _rels(dataset) if r not in excluded]
     if len(rels) < MIN_SONGS:
         return []
-    duplicated = _duplicate_songs(dataset)
+    duplicated = _duplicate_songs(dataset, excluded)
     eligible = [r for r in rels if r not in duplicated]
     picked = [r for r in eligible if _hash(r) % HELD_OUT_MODULO == 0]
     if not picked and eligible:
@@ -147,19 +156,49 @@ def held_out_explicit(dataset: str | Path, config_value: list | None) -> bool:
     return config_value is not None or dataset_held_out(dataset) is not None
 
 
-def held_out_songs(dataset: str | Path, config_value: list | None = None) -> list[str]:
+def held_out_songs(dataset: str | Path, config_value: list | None = None, exclude: list[str] | None = None) -> list[str]:
     """The held-out songs: the config list, else `.rulz_dataset.json`'s "held_out", else the automatic pick. Paths
-    that are not songs of the dataset any more are ignored."""
+    that are not songs of the dataset any more are ignored, and so are excluded songs (`exclude`: the config's list;
+    None: the dataset file's)."""
     chosen = config_value if config_value is not None else dataset_held_out(dataset)
     if chosen is None:
-        return choose_held_out(dataset)
-    songs = set(_rels(dataset))
+        return choose_held_out(dataset, exclude)
+    songs = set(_rels(dataset)) - _excluded(dataset, exclude)
     seen: list[str] = []
     for p in chosen:
         rel = str(p).replace("\\", "/")
         if rel in songs and rel not in seen:
             seen.append(rel)
     return sorted(seen)
+
+
+def resume_held_out(dataset: str | Path, config_value: list | None, state: dict | None,
+                    exclude: list[str] | None = None) -> list[str]:
+    """The held-out songs of a run that continues another one. `state` is that run's `probes_state.json` (read_state);
+    without one this is `held_out_songs`. The earlier run's list is kept, less the songs that are gone or excluded
+    (`exclude`, as in held_out_songs), and songs the user has named as held out since then are added. A ValueError when
+    the user named a list (config or dataset file) that now leaves one of the earlier run's held-out songs in training.
+    The trainer and the Monitor's Continue dialog both ask here, so that the dialog refuses exactly what the run
+    would."""
+    resolved = held_out_songs(dataset, config_value, exclude)
+    if state is None:
+        return resolved
+    songs = set(_rels(dataset)) - _excluded(dataset, exclude)
+    held = [h for h in state["held_out"] if h in songs]  # a song deleted or excluded since then is simply gone
+    if held_out_explicit(dataset, config_value):
+        back = [h for h in held if h not in resolved]
+        if back:
+            raise ValueError(f"cannot resume: held-out song(s) {', '.join(back)} would now be trained on; the run "
+                             "being continued held them out (keep them in probes.held_out or the Dataset page's "
+                             "Held out ticks)")
+        added = [h for h in resolved if h not in held]
+        if added:
+            log.warning("also holding out %s from now on (the run being continued may have trained on them)",
+                        ", ".join(added))
+            held = sorted([*held, *added])
+    elif resolved != held:
+        log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
+    return held
 
 
 # ---------------------------------------------------------------------------------------------------- probe prompts

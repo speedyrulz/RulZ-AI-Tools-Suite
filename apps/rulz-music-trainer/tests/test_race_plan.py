@@ -99,7 +99,7 @@ def test_run_configs_apply_the_setting_and_name_each_run():
 def test_race_py_writes_what_run_configs_gives(tmp_path, monkeypatch):
     from rulzmusic import probes
 
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: list(config_value or []))
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: list(config_value or []))
     folder = race.make_race(tmp_path, "my-race", "lr", race.parse_values("lr", "1e-4, 2e-4"), base())
     import yaml
 
@@ -110,6 +110,7 @@ def test_race_py_writes_what_run_configs_gives(tmp_path, monkeypatch):
     for run in spec["runs"]:
         written = dict(on_disk[run["name"]])
         written.pop("output_dir")  # make_race places the folder; the spec leaves the bare name
+        assert written.pop("exclude") == [] and written.pop("trim") == {}  # make_race fixes the songs, as it does held_out
         assert written == {k: v for k, v in run["config"].items() if k != "output_dir"}
 
 
@@ -135,7 +136,7 @@ def test_race_spec_is_plain_data_and_checks_what_make_race_checks():
 def test_the_race_py_make_helper_checks_the_reserved_names_before_it_writes(tmp_path, monkeypatch):
     from rulzmusic import probes
 
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: list(config_value or []))
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: list(config_value or []))
     root = tmp_path / "output"
     req = {"output_root": str(root), "name": "r1", "setting": "lr", "values": ["1e-4", "2e-4"], "config": base()}
     wrong = dict(req, runs=["r1-lr-0p0001", "other"])
@@ -152,7 +153,7 @@ def test_the_make_helper_drops_a_race_key_in_the_base_config_and_can_dry_run(tmp
     import yaml
     from rulzmusic import probes
 
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: list(config_value or []))
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: list(config_value or []))
     root = tmp_path / "output"
     runs = ["r1-lr-0p0001", "r1-lr-0p0002"]
     req = {"output_root": str(root), "name": "r1", "setting": "lr", "values": ["1e-4", "2e-4"],
