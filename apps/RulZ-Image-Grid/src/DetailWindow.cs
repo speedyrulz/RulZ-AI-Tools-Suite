@@ -86,8 +86,6 @@ namespace RulZImageGrid
             cancelButton.Margin = new Thickness(0);
             buttons.Children.Add(okButton);
             buttons.Children.Add(cancelButton);
-            Place(buttons, Dock.Bottom);
-
             var below = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
             areaText = new TextBlock { TextWrapping = TextWrapping.Wrap };
             AutomationProperties.SetLiveSetting(areaText, AutomationLiveSetting.Polite);
@@ -115,7 +113,10 @@ namespace RulZImageGrid
             // Hidden and not collapsed: the image keeps its size when it comes and goes.
             outlineWhy = Ui.Dim(new TextBlock { Text = MainWindow.NoOutlineWhy, FontSize = newLook ? 15 : 12, TextWrapping = TextWrapping.Wrap });
             below.Children.Add(outlineWhy);
-            Place(below, Dock.Bottom);
+            var bottom = new StackPanel(); // as one, so that Tab and a screen reader come to the choices before the buttons
+            bottom.Children.Add(below);
+            bottom.Children.Add(buttons);
+            Place(bottom, Dock.Bottom);
 
             Int32Rect? marked = start.Detail is Rect share ? DetailArea.In(share, image.PixelW, image.PixelH) : (Int32Rect?)null;
             surface = new DetailSurface(new DetailBox(image.PixelW, image.PixelH, marked)) { Picture = preview };
@@ -176,7 +177,7 @@ namespace RulZImageGrid
                 BitmapSource bmp = null;
                 string why = null;
                 try { bmp = load(image, width); }
-                catch (ShapeChangedException) { why = "This image has another shape than when it was added. Remove it from the grid and add it again."; }
+                catch (ShapeChangedException) { why = MainWindow.OtherShapeWhy + "."; }
                 catch (Exception)
                 {
                     why = Disk.Exists(image.Path) ? "This image can't be opened."
@@ -228,7 +229,7 @@ namespace RulZImageGrid
             Box = box;
             Focusable = true;
             if (Theme.NewLook) SetResourceReference(FocusVisualStyleProperty, "RingFocusSmall");
-            RenderOptions.SetBitmapScalingMode(pictureLayer, BitmapScalingMode.HighQuality);
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality); // of an element: on a visual that isn't one it does nothing
             AddVisualChild(pictureLayer);
             AddVisualChild(boxLayer);
         }

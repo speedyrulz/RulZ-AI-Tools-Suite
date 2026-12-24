@@ -22,6 +22,7 @@ static partial class DetailTests
         OtherSizes(folder);
         NoTrace(folder);
         OutlinePixels(folder);
+        MadeSmallWell(folder);
         ReadOnce(folder);
         PreviewsForDetails(folder);
         Directory.Delete(folder, true); // fails if an image was left open
@@ -34,6 +35,21 @@ static partial class DetailTests
     {
         var v = new[] { at.X, at.Y, at.Width, at.Height }.Select(x => x * scale).ToArray();
         return v.All(x => x == Math.Round(x)) ? new Int32Rect((int)v[0], (int)v[1], (int)v[2], (int)v[3]) : (Int32Rect?)null;
+    }
+
+    // The image above a small detail is loaded for the detail, and made much smaller when it is drawn. All of its pixels must
+    // count then: of these stripes, one black column in eight, only a few would be seen otherwise.
+    static void MadeSmallWell(string folder)
+    {
+        string path = FitTests.Picture(folder, "stripes.png", 800, 800, (x, y) => x % 8 == 3 ? Colors.Black : Colors.White);
+        var items = new List<ImageItem> { ImageLoader.ReadInfo(path) };
+        var s = Plain(1, 0, new Rect(0.5, 0.5, 0.125, 0.125), false);
+        s.DetailOutline = false;
+        var saved = Renderer.Render(s, items, 0.125, false, null);
+        var image = GridLayout.Compute(s, items).Parts(0, 800, 800)[0].At;
+        Check(OnPixels(image, 0.125) is Int32Rect r && r.Width == 100, $"the image is made eight times smaller ({image})");
+        var shown = FitTests.Cut(saved, new Int32Rect(10, 10, 80, 80)).Where((b, i) => i % 4 == 0).ToList();
+        Check(shown.All(b => b > 200 && b < 245), $"and is an even gray ({shown.Min()} to {shown.Max()})");
     }
 
     // Where nothing is resized, a detail is exactly the pixels that were marked in the file.

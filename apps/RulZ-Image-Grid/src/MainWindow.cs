@@ -1069,7 +1069,7 @@ namespace RulZImageGrid
                     string why = null;
                     int orientation = 1;
                     try { (bmp, orientation) = PreviewLoad(image); }
-                    catch (ShapeChangedException) { why = "Its shape changed"; }
+                    catch (ShapeChangedException) { why = ShapeChanged; }
                     catch (Exception) { why = Disk.Exists(image.Path) ? "Can't be opened" : NotFound; }
                     Dispatcher.BeginInvoke(new Action(() => PreviewLoaded(id, orientation, bmp, why)));
                     return true;

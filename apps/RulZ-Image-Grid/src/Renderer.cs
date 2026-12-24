@@ -150,6 +150,15 @@ namespace RulZImageGrid
                 drawn = 0;
             }
 
+            /// <summary>
+            /// RenderOptions.SetBitmapScalingMode does nothing for a visual that is no element; this does. Only for grids with a
+            /// detail: the others load every image in the size it is drawn in, and are saved as they always were.
+            /// </summary>
+            sealed class TileVisual : DrawingVisual
+            {
+                public void ScaleWell() => VisualBitmapScalingMode = BitmapScalingMode.HighQuality;
+            }
+
             /// <summary>Returns the bytes loaded for the tile. A method of its own, so nothing refers to the image once it returns.</summary>
             [MethodImpl(MethodImplOptions.NoInlining)]
             long LoadAndDraw(RenderTargetBitmap rtb, int i, int top)
@@ -163,8 +172,9 @@ namespace RulZImageGrid
                     bytes = jobs[next].Bytes;
                     bmp = ahead.Take(next++);
                 }
-                var tile = new DrawingVisual();
-                RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
+                var tile = new TileVisual();
+                // An image and its detail come from one copy, so one of them is often made much smaller here.
+                if (Layout.HasDetail) tile.ScaleWell();
                 using (var dc = tile.RenderOpen())
                 {
                     dc.PushTransform(Zoom(top));

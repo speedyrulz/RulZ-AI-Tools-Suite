@@ -267,6 +267,20 @@ static partial class WindowTests
             Check(d.areaText.Text.StartsWith("Area: 91 × 209 px"), "the line follows the keyboard: " + d.areaText.Text);
             Check(!d.surface.Arrow(Key.Enter, ModifierKeys.None) && !d.surface.Arrow(Key.Tab, ModifierKeys.None) && !d.surface.Arrow(Key.Left, ModifierKeys.Alt) && box.Area == new Int32Rect(39, 31, 91, 209), "other keys are the window's");
 
+            // The keys as Windows sends them.
+            SetKeyboardState(new byte[256]);
+            bool Handled(Key key)
+            {
+                var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(d), 0, key) { RoutedEvent = Keyboard.KeyDownEvent };
+                d.surface.RaiseEvent(e);
+                return e.Handled;
+            }
+            Check(Handled(Key.Right) && box.Area == new Int32Rect(40, 31, 91, 209), $"an arrow key moves the box, and not the focus ({box.Area})");
+
+            // Tab goes the way the window is read.
+            var order = Descendants(d).Where(x => x == d.underRadio || x == d.outlineCheck || x == d.okButton || x == d.cancelButton).ToList();
+            Check(order.SequenceEqual(new DependencyObject[] { d.underRadio, d.outlineCheck, d.okButton, d.cancelButton }), "the choices come before the buttons");
+
             Check(d.underRadio.IsChecked == true && d.outlineCheck.IsChecked == true && d.outlineCheck.IsEnabled && d.outlineWhy.Visibility != Visibility.Visible, "under each image, with an outline");
             d.insteadRadio.IsChecked = true;
             Check(d.underRadio.IsChecked == false && !d.outlineCheck.IsEnabled && d.outlineWhy.Visibility == Visibility.Visible && d.outlineWhy.Text == MainWindow.NoOutlineWhy, "instead of it there is nothing to outline, and it says why");
@@ -576,16 +590,17 @@ static partial class WindowTests
     {
         string broken = Path.Combine(folder, "broken.png"), path = Path.Combine(folder, "gone.rulzgrid");
         File.WriteAllText(broken, "no picture");
-        var images = new[] { files[0], Path.Combine(folder, "gone.png"), broken }.Select(f => Cell.New(new ImageRecord(f, "x", 400, 100, 1))).ToList();
+        string turned = FitTests.Picture(folder, "turned.png", 300, 300, FitTests.Pattern);
+        var images = new[] { files[0], Path.Combine(folder, "gone.png"), broken, turned }.Select(f => Cell.New(new ImageRecord(f, "x", 400, 100, 1))).ToList();
         images.Add(Cell.Gap());
-        GridFile.Write(new GridState(images, new GridSettings { Columns = 2, KeepPlaces = true, ShowColLabels = false, ShowRowLabels = false, Detail = new Rect(0.25, 0, 0.25, 1) }), path);
+        GridFile.Write(new GridState(images, new GridSettings { Columns = 5, KeepPlaces = true, ShowColLabels = false, ShowRowLabels = false, Detail = new Rect(0.25, 0, 0.25, 1) }), path);
         foreach (bool newLook in new[] { false, true })
         {
             var w = ShowWindow();
             w.SwitchLook(newLook);
             Open(w, path);
             var unreadable = Get<Dictionary<int, string>>(w, "unreadable");
-            Check(PumpUntil(() => unreadable.Count == 2 && Get<Dictionary<int, BitmapSource>>(w, "thumbs").Count == 1, 20000), $"two can't be read ({unreadable.Count})");
+            Check(PumpUntil(() => unreadable.Count == 3 && Get<Dictionary<int, BitmapSource>>(w, "thumbs").Count == 1, 20000), $"three can't be read ({unreadable.Count})");
             Pump(50);
             string why = null;
             bool On(int i)
@@ -598,7 +613,8 @@ static partial class WindowTests
             Check(On(0), "the first image can be marked");
             Check(!On(1) && why.Contains("can't be found"), "one that is gone can't, and says why: " + why);
             Check(!On(2) && why.Contains("can't be opened"), "nor one that is broken: " + why);
-            Check(!Headers(MenuOf(w, 3)).Contains(MarkItem), "an empty slot has nothing to mark: " + string.Join(", ", Headers(MenuOf(w, 3))));
+            Check(!On(3) && why.Contains("another shape") && why.Contains("add it again"), "nor one of another shape than before: " + why);
+            Check(!Headers(MenuOf(w, 4)).Contains(MarkItem), "an empty slot has nothing to mark: " + string.Join(", ", Headers(MenuOf(w, 4))));
 
             var layout = Get<GridLayout>(w, "layout");
             Image tile = Get<List<Image>>(w, "tileImages")[1], detail = Get<List<Image>>(w, "detailImages")[1];
@@ -608,11 +624,12 @@ static partial class WindowTests
             var layer = Get<OutlineLayer>(w, "outlineLayer");
             var screen = new RenderTargetBitmap((int)layout.Width, (int)layout.Height, 96, 96, PixelFormats.Pbgra32);
             screen.Render(layer);
-            Check(FitTests.Cut(screen, Pixels(layout.CellRect(0))).Any(b => b > 0) && new[] { 1, 2, 3 }.All(i => FitTests.Cut(screen, Pixels(layout.CellRect(i))).All(b => b == 0)), "only the image that is there has an outline");
+            Check(FitTests.Cut(screen, Pixels(layout.CellRect(0))).Any(b => b > 0) && new[] { 1, 2, 3, 4 }.All(i => FitTests.Cut(screen, Pixels(layout.CellRect(i))).All(b => b == 0)), "only the image that is there has an outline");
             w.SwitchLook(false);
             w.Close();
         }
         File.Delete(broken);
+        File.Delete(turned);
     }
 
     static bool HasText(Drawing d) => d is GlyphRunDrawing || (d is DrawingGroup g && g.Children.Any(HasText));

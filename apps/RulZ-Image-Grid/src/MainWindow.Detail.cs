@@ -10,6 +10,7 @@ namespace RulZImageGrid
         internal const string DetailOutlineName = "Red outline on the whole image";
         internal const string NoOutlineWhy = "With the detail instead of the image, there is no whole image to draw it on.";
         internal const string DetailHint = "Right-click an image and choose Mark a detail… to show the same area of every image enlarged.";
+        internal const string OtherShapeWhy = "This image has another shape than when it was added. Remove it from the grid and add it again";
         const string OnNetworkWhy = "This image is on the network, and you chose not to look for it there";
 
         /// <summary>Why a detail can't be marked on an image, or null when it can.</summary>
@@ -17,6 +18,7 @@ namespace RulZImageGrid
         {
             if (cell.Image.Refused) return OnNetworkWhy;
             if (!unreadable.TryGetValue(cell.Id, out string why)) return null;
+            if (why == ShapeChanged) return OtherShapeWhy;
             return why == NotFound ? "This image can't be found, so nothing can be marked on it" : "This image can't be opened, so nothing can be marked on it";
         }
 

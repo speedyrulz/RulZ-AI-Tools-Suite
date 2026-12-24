@@ -17,7 +17,7 @@ namespace RulZImageGrid
     public partial class MainWindow
     {
         const string AppName = "RulZ Image Grid", GridFilter = "Image grids (*" + GridFile.Extension + ")|*" + GridFile.Extension;
-        const string NotFound = "File not found", NetworkImage = "Network image, not opened"; // on the tiles
+        const string NotFound = "File not found", ShapeChanged = "Its shape changed", NetworkImage = "Network image, not opened"; // on the tiles
 
         GridDocument document; // the grid on screen: its file, and what is in that
         int saves;             // the ones running or waiting for the one before them
