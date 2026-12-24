@@ -58,6 +58,7 @@ These are not in the Preferences window. They are kept between runs in the same 
 - The [scene-cut](Clip-Extractor-Scene-Cuts) sensitivity (**Scenes > Sensitivity**).
 - The last reference photo used for [colour matching](Clip-Extractor-Colour-Matching).
 - The last file you exported, for **Open last export**.
+- The folder, name prefix and trigger text of [Export as dataset](Clip-Extractor-Exporting#training-dataset).
 - In the [Distortion Repair](Clip-Extractor-Distortion-Repair) window: the adjustments you saved last (**Use last saved**), the folder you last saved or loaded a file from, the colours of the drawing tools, whether **Automatic preview** is ticked, and the crop tool's **Show grid** and **Mask opacity**.
 
 ## Themes
