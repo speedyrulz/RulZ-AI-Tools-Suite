@@ -1,13 +1,16 @@
-import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, FolderInput, ListPlus, Plus, Search, Share2, Smartphone, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, FolderInput, ListPlus, Plus, Search, Share2, Smartphone, Sparkles, Square, Trash2, Undo2, Volume2, X } from 'lucide-react'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
 import { findChapter, findScene } from '@shared/novelOutline'
+import { chapterOfKey, skippedLine } from '../lib/chapterListen'
 import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveProblem, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
 import { cn, formatNumber } from '../lib/format'
 import { filterOutline, type FilteredChapter } from '../lib/outlineFilter'
+import { stopReading, useSpeech } from '../lib/speech'
 import { needsComputerLine } from '../lib/waiting'
 import { startPlanChapters, startPlanScenes, startSummarizeChapter, startSummarizeScene } from '../stores/actions'
+import { listenToChapter, useChapterListen } from '../stores/chapterListen'
 import { useHasUnsent } from '../stores/draftSync'
 import { useManuscriptExport } from '../stores/manuscriptExport'
 import { useProject } from '../stores/project'
@@ -81,6 +84,9 @@ const ChapterList = memo(function ChapterList({
   folder,
   sceneId,
   fromCopy,
+  listening,
+  skippedIn,
+  skipped,
   onPick,
   onMenu,
   onAsk
@@ -90,6 +96,11 @@ const ChapterList = memo(function ChapterList({
   folder: string
   sceneId: string | null
   fromCopy: boolean
+  /** The chapter that is being read aloud. */
+  listening: string | null
+  /** The chapter listened to last, and the names of its scenes that were skipped. */
+  skippedIn: string | null
+  skipped: string[]
   onPick: (id: string) => void
   onMenu: (menu: Menu) => void
   onAsk: (ask: Ask) => void
@@ -103,10 +114,19 @@ const ChapterList = memo(function ChapterList({
           </div>
           {(chapter.act || chapter.summary) && <div className="truncate text-[12.5px] text-faint">{[chapter.act, chapter.summary].filter(Boolean).join(' · ')}</div>}
         </button>
+        {/* Reading only, so also for a project opened from the phone's copy. */}
+        <IconButton
+          label={listening === chapter.id ? `Stop listening to ${chapter.title}` : `Listen to ${chapter.title}`}
+          className={cn(listening === chapter.id && 'bg-accent-soft text-accent-text')}
+          onClick={() => (listening === chapter.id ? stopReading() : void listenToChapter(chapter.id))}
+        >
+          {listening === chapter.id ? <Square size={16} fill="currentColor" /> : <Volume2 size={18} />}
+        </IconButton>
         <IconButton label={`Options for ${chapter.title}`} disabled={fromCopy} onClick={() => onMenu({ kind: 'chapter', id: chapter.id })}>
           <Ellipsis size={18} />
         </IconButton>
       </div>
+      {skippedIn === chapter.id && skipped.length > 0 && <p className="px-3 pb-1.5 text-[12.5px] break-words text-warn">{skippedLine(skipped)}</p>}
       {scenes.map((scene) => (
         <div key={scene.id} className={cn('flex items-center rounded-xl', scene.id === sceneId && 'bg-accent-soft')}>
           <button aria-current={scene.id === sceneId ? 'true' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-hover" onClick={() => onPick(scene.id)}>
@@ -159,6 +179,9 @@ export function OutlineSheet() {
   const [moving, setMoving] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<SceneStatus | ''>('')
+  const listening = useSpeech((s) => (s.reading ? chapterOfKey(s.key) : null))
+  const skippedIn = useChapterListen((s) => s.chapterId)
+  const skipped = useChapterListen((s) => s.skipped)
   // The field answers at once; a long list follows.
   const wanted = useDeferredValue(query)
   const list = useMemo(() => (state ? filterOutline(state.outline, wanted, status) : null), [state, wanted, status])
@@ -333,7 +356,7 @@ export function OutlineSheet() {
           {state.blocked && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text">The computer couldn’t read this project’s files ({state.blocked}). It is read-only until that is fixed there.</p>}
           {outline.chapters.length === 0 && <p className="px-2 py-8 text-center text-[14px] text-faint">No chapters yet. Add one, or plan them with the AI.</p>}
           {filtering && list.chapters.length === 0 && outline.chapters.length > 0 && <p className="px-2 py-8 text-center text-[14px] text-faint">No scene matches. Try other words or another status.</p>}
-          <ChapterList chapters={list.chapters} words={state.words} folder={state.folder} sceneId={sceneId} fromCopy={fromCopy} onPick={pick} onMenu={setMenu} onAsk={setAsk} />
+          <ChapterList chapters={list.chapters} words={state.words} folder={state.folder} sceneId={sceneId} fromCopy={fromCopy} listening={listening} skippedIn={skippedIn} skipped={skipped} onPick={pick} onMenu={setMenu} onAsk={setAsk} />
           {state.missing.length > 0 && <p className="px-2 text-[12.5px] text-warn">Missing on the computer: {state.missing.join(', ')}.</p>}
           {state.orphans.length > 0 && <p className="px-2 text-[12.5px] text-faint">Not in the outline: {state.orphans.join(', ')}. Add them on the computer.</p>}
         </div>

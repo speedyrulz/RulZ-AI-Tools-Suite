@@ -30,6 +30,10 @@ interface AdventureStore {
   starting: boolean
   /** A typed action whose job ended without a passage: the play page puts it back in the box. */
   failedAction: string | null
+  /** A new passage this phone started, not yet looked at for reading aloud (stores/adventureRead.ts). */
+  toRead: string | null
+  /** The app went to the background. */
+  left: () => void
   load: () => Promise<void>
   open: (id: string) => Promise<boolean>
   close: () => void
@@ -50,12 +54,15 @@ export const useAdventure = create<AdventureStore>((set, get) => {
   let openBuffer: { id: string, events: ({ change: AdventureChange } | { job: AdventureJob })[] } | null = null
   let pendingPosition: string | null = null
   const reported = new Set<string>()
-  /** Every job this phone started. `ownJobs` starts over when an adventure is opened; how such a job ended is still told. */
-  const startedHere = new Set<string>()
   /** Results already followed, offered or on screen. Kept outside `jobs`, which a refresh fills again. */
   const seenResults = new Set<string>()
   let jobVersion = 0
   const jobVersions = new Map<string, number>()
+  /** Own jobs not heard of running since the app was left. A passage first heard of after coming back isn't read. */
+  const unheard = new Set<string>()
+  /** Every job this phone started since the app did: one still running is its own again when the
+   *  adventure is reopened, and how one ended is told also after its adventure was left. */
+  const startedHere = new Set<string>()
   const report = (e: unknown): void => { toast.error(adventureError(e)) }
   const startJob = async (call: () => Promise<AdventureJob>): Promise<AdventureJob | null> => {
     if (get().starting) return null
@@ -72,7 +79,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     finally { set({ starting: false }) }
   }
   return {
-    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false, failedAction: null,
+    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false, failedAction: null, toRead: null,
+    left: () => { for (const id of get().ownJobs) unheard.add(id) },
     load: async () => {
       try { set({ list: await link.invoke('adventure:list'), error: '' }) }
       catch (e) { set({ error: adventureError(e) }) }
@@ -86,7 +94,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         if (seq !== openSeq) return false
         openBuffer = null
         pendingPosition = null
-        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null })
+        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: jobs.filter((job) => running(job) && startedHere.has(job.id)).map((job) => job.id), followedJobs: [], otherNode: null, failedAction: null, toRead: null })
         for (const job of jobs) get().job(job)
         for (const event of buffer.events) {
           if ('change' in event) get().change(event.change)
@@ -102,7 +110,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       openSeq++
       openBuffer = null
       pendingPosition = null
-      set({ adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null })
+      set({ adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null, toRead: null })
     },
     reset: () => {
       get().close()
@@ -169,6 +177,10 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       const s = get()
       if (s.adventure?.id !== job.adventureId) return
       jobVersions.set(job.id, ++jobVersion)
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const missed = !hidden && unheard.has(job.id)
+      // (In the background the reading starts paused, so there the passage is taken as usual.)
+      if (!hidden && !job.resultNodeId) unheard.delete(job.id)
       // (Only the text of a running one is shown: a finished passage is in the adventure itself.)
       set({ jobs: { ...s.jobs, [job.id]: running(job) ? job : { ...job, text: '' } } })
       if (job.resultNodeId && job.kind !== 'retryChoices') {
@@ -177,7 +189,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         seenResults.add(result)
         if (s.ownJobs.includes(job.id) && !s.followedJobs.includes(job.id)) {
           pendingPosition = s.adventure.nodes[job.resultNodeId] ? null : job.resultNodeId
-          set({ position: pendingPosition ? s.position : job.resultNodeId, otherNode: null, followedJobs: [...s.followedJobs, job.id] })
+          set({ position: pendingPosition ? s.position : job.resultNodeId, otherNode: null, followedJobs: [...s.followedJobs, job.id], toRead: missed ? null : job.resultNodeId })
         }
         else if (!s.ownJobs.includes(job.id) && !seen && !pathTo(s.adventure, s.position).some((n) => n.id === job.resultNodeId)) set({ otherNode: job.resultNodeId })
       }
@@ -196,7 +208,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       const adventure = get().adventure
       if (!adventure?.nodes[id]) return
       pendingPosition = null
-      set({ position: id, otherNode: null })
+      set({ position: id, otherNode: null, toRead: null })
       try { get().change(await link.invoke('adventure:setCurrent', adventure.id, id)) } catch (e) { report(e) }
     },
     play: (req) => startJob(() => link.invoke('adventure:play', req)),
@@ -223,4 +235,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
 export function listenForAdventureChanges(): void {
   link.on('adventure:changed', (change) => useAdventure.getState().change(change))
   link.on('adventure:job', (job) => useAdventure.getState().job(job))
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') useAdventure.getState().left()
+  })
 }

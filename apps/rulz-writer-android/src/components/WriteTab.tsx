@@ -19,7 +19,6 @@ import { BufferTextarea, EditorBanners } from './EditorParts'
 import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
 import { NoteChips } from './NoteChips'
-import { ReadAloud } from './ReadAloud'
 import { WhyOff } from './NeedsComputer'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
@@ -110,7 +109,7 @@ export function WriteTab() {
     const el = ta.current
     const seen = sel.current && sel.current.path === b.path ? sel.current : null
     const live = el && el.selectionEnd > el.selectionStart ? { start: el.selectionStart, end: el.selectionEnd } : seen
-    const result = await startReading(live ? textToRead(b.text, live.start, live.end) : b.text)
+    const result = await startReading(live ? textToRead(b.text, live.start, live.end) : b.text, { id: scene.id, label: scene.title, kind: 'scene' })
     if (result === 'no-voice') toast.error(NO_VOICE_MESSAGE)
     else if (result === 'nothing') toast.message('There is nothing to read in this scene yet.')
   }
@@ -160,7 +159,6 @@ export function WriteTab() {
         </>
       )}
       <JobsPill />
-      <ReadAloud sceneId={scene.id} />
       {fromCopy && <WhyOff className="border-t border-border bg-panel px-4 pt-2">{needsComputerLine('ai')}</WhyOff>}
       <div className="flex items-center gap-0.5 border-t border-border bg-panel px-2 py-2">
         <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
