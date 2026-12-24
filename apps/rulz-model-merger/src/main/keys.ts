@@ -36,12 +36,18 @@ const MAX_KEY_FILE_BYTES = 64 * 1024
 const TOO_BIG = '<file too big>'
 
 /** What one lookup found: the key in use (null = none), where it comes from, and whether the app's own saved key was
- *  skipped because it cannot be read (no encryption on this PC, or it does not decrypt). */
+ *  skipped because it cannot be read (no encryption on this PC, it does not decrypt, or keys.json is damaged). */
 export interface KeyReading {
   value: string | null
   from: QuantKeySource | null
   envVar: string | null
   appUnreadable: boolean
+}
+
+/** What keys.json holds: the encrypted values, or `damaged` when the file is not a key store any more. */
+interface OwnKeys {
+  values: Partial<Record<QuantKeyName, string>>
+  damaged: boolean
 }
 
 type Fallback = { value: string; from: 'env'; envVar: string } | { value: string; from: 'pc'; envVar: null } | null
@@ -58,7 +64,7 @@ function expandUser(p: string, home: string): string {
  *
  * A key is looked up in this order, and status(), get() and read() all use the one lookup (resolve), so they always agree:
  *  1. the app's own encrypted store (keys.json), when it can be read: a saved key that cannot be decrypted (or no
- *     encryption on this PC) is skipped and flagged as appUnreadable;
+ *     encryption on this PC, or a damaged keys.json) is skipped and flagged as appUnreadable;
  *  2. the environment (HF_TOKEN, else HUGGING_FACE_HUB_TOKEN; VAST_API_KEY; CIVITAI_TOKEN): the first variable that is
  *     set decides, and one that fails the format check means not set (the files are not tried);
  *  3. the plain files the suite launcher and the other RulZ apps read and write (Hugging Face's token file, the vastai
@@ -75,20 +81,30 @@ export class KeyStore {
     this.env = options.env ?? process.env
   }
 
-  private readOwn(): Partial<Record<QuantKeyName, string>> {
+  /** The saved (still encrypted) keys. A file that is there but holds no key store (empty or cut off, say after a power
+   *  loss) reads as empty and `damaged`. Throws only when the file cannot be read at all (locked, no permission): it may
+   *  be fine, so nothing may be written over it. */
+  private readOwn(): OwnKeys {
+    let text: string
     try {
-      const data: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
-      const result: Partial<Record<QuantKeyName, string>> = {}
-      for (const name of QUANT_KEY_NAMES) {
-        const value = (data as Record<string, unknown>)[name]
-        if (typeof value === 'string' && value) result[name] = value
-      }
-      return result
+      text = readFileSync(this.path, 'utf8')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}
-      throw new Error('The encrypted key store could not be read.')
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { values: {}, damaged: false }
+      throw new Error(`The encrypted key store could not be read (${this.path}): ${(e as Error).message}`)
     }
+    let data: unknown = null
+    try {
+      data = JSON.parse(text)
+    } catch {
+      /* damaged */
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { values: {}, damaged: true }
+    const values: OwnKeys['values'] = {}
+    for (const name of QUANT_KEY_NAMES) {
+      const value = (data as Record<string, unknown>)[name]
+      if (typeof value === 'string' && value) values[name] = value
+    }
+    return { values, damaged: false }
   }
 
   // ---- the fallback lookups (environment, then the files on this PC) ----
@@ -173,9 +189,10 @@ export class KeyStore {
   }
 
   /** The one lookup behind status(), get() and read(). */
-  private resolve(name: QuantKeyName, own: Partial<Record<QuantKeyName, string>>): KeyReading {
-    let appUnreadable = false
-    const blob = own[name]
+  private resolve(name: QuantKeyName, own: OwnKeys): KeyReading {
+    // A damaged file may have held this key.
+    let appUnreadable = own.damaged
+    const blob = own.values[name]
     if (blob) {
       try {
         if (!this.encryption.isEncryptionAvailable()) throw new Error('unavailable')
@@ -206,7 +223,7 @@ export class KeyStore {
     return { encryptionAvailable: this.encryption.isEncryptionAvailable(), set, from, envVar, appUnreadable, sshKey: { exists: false, publicKey: null, fingerprint: null } }
   }
 
-  /** The key in use and where it comes from, from one lookup. Throws only when the own store file itself is unreadable. */
+  /** The key in use and where it comes from, from one lookup. Throws only when the own store file cannot be read at all (a damaged one is skipped). */
   read(name: QuantKeyName): KeyReading {
     if (!QUANT_KEY_NAMES.includes(name)) throw new Error('Unknown key name.')
     return this.resolve(name, this.readOwn())
@@ -233,12 +250,14 @@ export class KeyStore {
     if (!this.encryption.isEncryptionAvailable() && Object.values(changes).some((v) => v)) {
       throw new Error('Encryption is unavailable on this PC, so no key was stored.')
     }
-    const values = this.readOwn()
+    const { values, damaged } = this.readOwn()
     for (const [name, value] of Object.entries(changes) as Array<[QuantKeyName, string]>) {
       if (value) values[name] = this.encryption.encryptString(value).toString('base64')
       else delete values[name]
     }
     mkdirSync(dirname(this.path), { recursive: true })
+    // The damaged file is kept under another name. When that fails, nothing is written.
+    if (damaged) renameSync(this.path, `${this.path.replace(/\.json$/, '')}.damaged-${Date.now()}.json`)
     const temporary = `${this.path}.${randomBytes(8).toString('hex')}.tmp`
     try {
       writeFileSync(temporary, JSON.stringify(values), { encoding: 'utf8', mode: 0o600, flag: 'wx' })

@@ -192,6 +192,65 @@ describe('the command run when the queue ends', () => {
   })
 })
 
+describe('the This PC card', () => {
+  const BOX = '[role="checkbox"][aria-label="Keep this PC awake while it works"]'
+  const GB = 'input[type="number"][max="64"]'
+  const withPc = (pc: Record<string, unknown>, local = true) => ({ ...settings(), local, pc: { gpu_busy_warn_gb: 2.5, ...pc } })
+  beforeEach(() => { forgetSettingsKeep() })
+  it('shows the saved choice and saves the other one', async () => {
+    let on_ = true
+    on('GET /api/v1/settings', () => [200, withPc({ keep_awake: on_, windows: true })])
+    on('PUT /api/v1/settings/pc', (c) => { on_ = Boolean(c.body.keep_awake); return [200, { ok: true, keep_awake: on_, windows: true }] })
+    await mount(createElement(SettingsPage))
+    expect(q(BOX).getAttribute('aria-checked')).toBe('true')
+    expect(document.body.textContent).toContain('while Render on this PC is switched on')
+    await click(q(BOX))
+    expect(sent('PUT', '/api/v1/settings/pc')[0].body).toEqual({ keep_awake: false })
+    expect(q(BOX).getAttribute('aria-checked')).toBe('false')
+  })
+  it('offers only the GPU warning when this computer is not Windows', async () => {
+    on('GET /api/v1/settings', withPc({ keep_awake: true, windows: false }))
+    await mount(createElement(SettingsPage))
+    expect(document.querySelector(BOX)).toBeNull()
+    expect(q<HTMLInputElement>(GB).value).toBe('2.5')
+    expect(text()).not.toContain('go to sleep by itself')
+  })
+  it('saves the GB from which a GPU counts as in use, and 0 to switch the warning off', async () => {
+    let gb = 2.5
+    on('GET /api/v1/settings', () => [200, withPc({ keep_awake: true, gpu_busy_warn_gb: gb, windows: true })])
+    on('PUT /api/v1/settings/pc', (c) => { gb = Number(c.body.gpu_busy_warn_gb); return [200, { ok: true, keep_awake: true, gpu_busy_warn_gb: gb, windows: true }] })
+    await mount(createElement(SettingsPage))
+    expect((button('Save the warning') as HTMLButtonElement).disabled).toBe(true) // nothing changed yet
+    for (const bad of ['', '65']) {
+      await typeIn(q<HTMLInputElement>(GB), bad)
+      expect((button('Save the warning') as HTMLButtonElement).disabled).toBe(true)
+    }
+    await typeIn(q<HTMLInputElement>(GB), '0')
+    await click(button('Save the warning'))
+    expect(sent('PUT', '/api/v1/settings/pc')[0].body).toEqual({ gpu_busy_warn_gb: 0 })
+    expect(q<HTMLInputElement>(GB).value).toBe('0')
+  })
+  it('changes nothing from another computer', async () => {
+    on('GET /api/v1/settings', withPc({ keep_awake: true, windows: true }, false))
+    await mount(createElement(SettingsPage))
+    await click(q(BOX))
+    expect(sent('PUT', '/api/v1/settings/pc')).toHaveLength(0)
+  })
+})
+
+describe('a countdown that waits for a download', () => {
+  it('says what it waits for, and can still be cancelled', async () => {
+    forgetSettingsKeep()
+    on('GET /api/v1/settings', settings({ action: 'sleep', counting: true, held: true }))
+    on('POST /api/v1/settings/after/cancel', { ok: true })
+    await mount(createElement(SettingsPage))
+    expect(text()).toContain('Waiting for a download from vast.ai to finish. Then a new countdown starts: Sleep the PC.')
+    expect(text()).not.toContain('in 0 s')
+    await click(button('Cancel'))
+    expect(sent('POST', '/api/v1/settings/after/cancel')).toHaveLength(1)
+  })
+})
+
 describe('the alerts of Spend', () => {
   it('a budget being typed stays when the spending is read again with the same settings', async () => {
     forgetGpuRoutes()

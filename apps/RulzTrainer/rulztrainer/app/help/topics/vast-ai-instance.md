@@ -33,6 +33,7 @@ An instance bills while it sits idle. On an instance, the queue has the switch *
 - The run strip counts the three minutes down.
 - Switching it off, or starting a run, cancels the countdown. **Kill** switches it off.
 - Runs waiting in a paused queue keep the instance running.
+- A LoRA test or a **Score sample folders** run keeps it running too. The three minutes start when it ends.
 - **Stop the instance now**, beside the switch, does the same at once.
 
 It uses the key vast.ai gives every instance for itself, which can start, stop and destroy that instance only. Nothing here can rent or destroy anything.

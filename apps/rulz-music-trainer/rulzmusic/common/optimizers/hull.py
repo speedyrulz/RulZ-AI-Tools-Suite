@@ -1,4 +1,4 @@
-# Copied from rulztrainer 4.71.0 apps/RulzTrainer/rulztrainer/optimizers/hull.py
+# Copied from rulztrainer 5.0.1 apps/RulzTrainer/rulztrainer/optimizers/hull.py
 """Hull: a body-identity optimizer for character LoRAs (docs/hull-optimizer.md). This file is its base rule H0 (section 4)
 and the optimizer's side of the region gains (C1 and C3, sections 5.1 and 5.3): written from scratch, not a subclass of Automagic 4, and not self-tuning: `group["lr"]` is the step rho_t from the
 trainer's scheduler. H0 reads `p.grad` in `step()` with no parameter hooks and no gather, so it runs unchanged in the
@@ -290,35 +290,52 @@ class Hull(torch.optim.Optimizer):
         rho = self.param_groups[0]["lr"]
         for (device, r), shapes in layout.items():
             gen = self._generator(device, counter) if self.state_dtype == "bf16" else None
-            buckets = [self._stack(tuple(indices)) for indices in shapes.values()]
+            # one shape's stacks at a time, twice: the frames need only the Grams of every shape, an update only its own
+            buckets = [tuple(indices) for indices in shapes.values()]
+            grams = [self._grams(*self._factors(indices)) for indices in buckets]
             eye = torch.eye(r, dtype=torch.float64, device=device)
-            m0 = torch.cat([bk["m0"] for bk in buckets])
-            n0 = torch.cat([bk["n0"] for bk in buckets])
+            m0 = torch.cat([gram[0] for gram in grams])
+            n0 = torch.cat([gram[1] for gram in grams])
             m = m0 + self.damping * (_trace(m0) / r)[:, None, None] * eye
             n = n0 + self.damping * (_trace(n0) / r)[:, None, None] * eye
             t, ti, good = balance_frame(m, n, self.ns_iters)
             # for the first-step branch: it runs every step because telling whether any pair still needs it would sync
             n_inv = torch.linalg.inv_ex(n, check_errors=False)[0]
             at = 0
-            for bk in buckets:
-                count = bk["a"].shape[0]
+            for indices, gram in zip(buckets, grams):
+                count = len(indices)
+                bk = self._stack(indices, grams=gram)
                 self._update(bk, t[at:at + count], ti[at:at + count], good[at:at + count], n_inv[at:at + count], rho,
                              gen)
+                del bk  # before the next shape's stacks
                 at += count
             if counter % REBALANCE_EVERY == 0:
-                for bk in buckets:
-                    if r <= min(bk["b"].shape[1], bk["a"].shape[2]):  # a smaller layer can never balance: _rebalance
-                        self._rebalance(bk["indices"])
+                for (o, i), indices in zip(shapes, buckets):
+                    if r <= min(o, i):  # a smaller layer can never balance: _rebalance
+                        self._rebalance(indices)
         return loss
 
-    def _stack(self, indices: tuple, region: bool = True) -> dict:
-        """One shape's pairs as [n, ...] tensors, with their fp64 Grams."""
+    def _factors(self, indices: tuple) -> tuple[torch.Tensor, torch.Tensor]:
+        """One shape's lora_down and lora_up as [n, ...] tensors."""
         pairs = [self.pairs[i] for i in indices]
-        a = torch.stack([p for p, _ in pairs])
-        b = torch.stack([p for _, p in pairs])
-        ad, bd = a.to(torch.float64), b.to(torch.float64)
+        return torch.stack([p for p, _ in pairs]), torch.stack([p for _, p in pairs])
+
+    @staticmethod
+    def _grams(a: torch.Tensor, b: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(BtB, AAt) of stacked pairs in fp64."""
+        bd = b.to(torch.float64)
+        m0 = bd.mT @ bd
+        del bd
+        ad = a.to(torch.float64)
+        return m0, ad @ ad.mT
+
+    def _stack(self, indices: tuple, region: bool = True, grams: tuple | None = None) -> dict:
+        """One shape's pairs and gradients as [n, ...] tensors, with their fp64 Grams (`grams`: already computed)."""
+        pairs = [self.pairs[i] for i in indices]
+        a, b = self._factors(indices)
+        m0, n0 = self._grams(a, b) if grams is None else grams
         out = dict(indices=indices, a=a, b=b, ga=torch.stack([p.grad for p, _ in pairs]),
-                   gb=torch.stack([p.grad for _, p in pairs]), m0=bd.mT @ bd, n0=ad @ ad.mT, region=None)
+                   gb=torch.stack([p.grad for _, p in pairs]), m0=m0, n0=n0, region=None)
         found = [self._excess.get(id(p)) for _, p in pairs] if region else []
         if any(x is not None for x in found):
             def part(i, like):

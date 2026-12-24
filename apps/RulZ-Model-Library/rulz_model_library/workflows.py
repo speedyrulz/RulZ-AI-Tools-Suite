@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import struct
 import zlib
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 try:  # the app imports this as a module of the package, the WSL agent as a plain module next to headers.py
     from . import headers as _headers
@@ -55,6 +56,11 @@ NODE_DIRS = {
 }
 
 LINK_HOSTS = ('huggingface.co', 'civitai.com', 'github.com')
+# The start of an address on one of them, as plain text: a parser and a browser can disagree about the host (a browser
+# reads https://evil.example\@huggingface.co/x as evil.example), so nothing but the host may stand there.
+LINK_START = re.compile(r'https://((?:[a-z0-9-]+\.)*(?:%s))(?::443)?(?=[/?#]|\Z)' % '|'.join(map(re.escape, LINK_HOSTS)),
+                        re.IGNORECASE | re.ASCII)
+LINK_REFUSED = re.compile(r'[\x00-\x1f\x7f\\]')  # browsers drop or rewrite these
 
 
 # ------------------------------------------------------------------ reading one file
@@ -484,17 +490,12 @@ def used_by_map(rows, records) -> dict:
 
 def missing_links(ref: dict) -> list:
     """The links shown for a model that is missing: [{'label', 'url'}]. The ref's own address when it is https on
-    huggingface.co, civitai.com or github.com, else a Civitai and a Hugging Face search for the file name. Only
-    shown; nothing is requested."""
+    huggingface.co, civitai.com or github.com (see LINK_START), else a Civitai and a Hugging Face search for the file
+    name. Only shown; nothing is requested."""
     url = ref.get('url') or ''
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or '').lower()
-    except ValueError:
-        parts, host = None, ''
-    if parts is not None and parts.scheme == 'https' and any(host == h or host.endswith('.' + h)
-                                                              for h in LINK_HOSTS):
-        return [{'label': 'Open the download page (%s)' % host, 'url': url}]
+    start = None if LINK_REFUSED.search(url) else LINK_START.match(url)
+    if start is not None:
+        return [{'label': 'Open the download page (%s)' % start.group(1).lower(), 'url': url}]
     base = clean_name(ref.get('name') or '').rsplit('/', 1)[-1]
     stem = base.rsplit('.', 1)[0] if '.' in base else base
     q = quote(stem, safe='')

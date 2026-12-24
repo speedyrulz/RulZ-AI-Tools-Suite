@@ -39,7 +39,7 @@ option ticked.
 
 Everything lives in the app's folder (by default `%LOCALAPPDATA%\Programs\RulZ AI Tools\RulZ Image Crawler`):
 
-| Folder | What's in it |
+| Folder or file | What's in it |
 | --- | --- |
 | `output\` | The pictures each search saved, one folder per search |
 | `image_detection\LLM\` | The AI model (9.7 GB) |
@@ -47,11 +47,20 @@ Everything lives in the app's folder (by default `%LOCALAPPDATA%\Programs\RulZ A
 | `llama.cpp\` | The program that runs the model |
 | `.venv\` | The app's own Python environment |
 | `logs\` | Log files, useful when something goes wrong |
+| `checklists.json` | Your saved checklists |
+| `queue.json` | The search queue |
+| `sessions\` | Your saved sign-ins, one file per site. Keep this folder private: the files can sign in as you |
+| `export_settings.json` | The saved options and caption prompt of the training dataset export |
+
+Some of these appear only once you use the feature they belong to.
 
 Chromium goes in Playwright's shared folder, `%LOCALAPPDATA%\ms-playwright`.
 
-**Uninstall** (in the ⋯ menu) moves the app's folder, **including `output\`**, to the Recycle Bin. Move any pictures
-you want to keep out of `output\` first.
+**Uninstall** (in the ⋯ menu) moves the app's whole folder, **including `output\`, your saved checklists, the queue and
+your saved sign-ins**, to the Recycle Bin. Before you uninstall, move these out of the folder:
+
+- any pictures in `output\` you want to keep
+- `checklists.json`, if you saved checklists
 
 ## By hand (without the launcher)
 

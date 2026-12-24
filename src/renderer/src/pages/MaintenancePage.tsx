@@ -24,7 +24,7 @@ const LEVEL_ICON: Record<Level, typeof CheckCircle2> = { ok: CheckCircle2, warn:
 const LEVEL_COLOR: Record<Level, string> = { ok: 'text-ok', warn: 'text-warn-text', danger: 'text-danger-text' }
 
 /** The status as an icon and a word: colour alone never says it. */
-function Status({ level, className }: { level: Level; className?: string }) {
+export function Status({ level, className }: { level: Level; className?: string }) {
   const Icon = LEVEL_ICON[level]
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-medium whitespace-nowrap', LEVEL_COLOR[level], className)}>

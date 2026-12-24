@@ -55,6 +55,22 @@ export function guidedError(e: unknown): string {
 
 export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', 'writing'].includes(job.status)
 
+/**
+ * The newest suggestions asked for from this wizard's list that are still worth showing: being written, with cards not
+ * used yet, or failed. (A failed one only while it was the last job: Retry sends the last request.) Null when none.
+ */
+export function suggestionsJob(s: Pick<GuidedStore, 'jobs' | 'ownJobs' | 'jobForms' | 'used'>, template: GuidedTemplateId): string | null {
+  for (const id of [...s.ownJobs].reverse()) {
+    const job = s.jobs[id]
+    if (job?.kind !== 'suggest' || job.template !== template || s.jobForms[id] !== null) continue
+    if (isJobRunning(job)) return id
+    if (job.status === 'error' && s.ownJobs[s.ownJobs.length - 1] === id) return id
+    const cards = job.status === 'done' && job.result && 'cards' in job.result ? job.result.cards : []
+    if (cards.some((c) => !s.used.includes(`${id}:card:${c.name}`))) return id
+  }
+  return null
+}
+
 /** guide = the chapter guide, ready = Ready to write (guided writing S2); canon and acts = Canon rules and the Act guide (0.59.0). */
 export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready' | 'canon' | 'acts'
 
@@ -153,6 +169,8 @@ interface GuidedStore {
   use: (jobId: string, key: string, fieldId: string, text: string) => void
   useAll: () => void
   useCard: (jobId: string, name: string, line: string) => void
+  /** Opens the AI help sheet again on the suggestions of a wizard's list (see suggestionsJob). */
+  showSuggestions: (template: GuidedTemplateId) => void
   setAnswer: (index: number, text: string) => void
   fillFromAnswers: () => Promise<void>
   job: (job: GuidedJob) => void
@@ -239,7 +257,10 @@ export const useGuided = create<GuidedStore>((set, get) => {
       target: sent.target.kind === 'new' && entryId ? { kind: 'entry', id: entryId, template: sent.template } : current.target,
       requestId: sent.target.kind === 'new' && entryId ? null : current.requestId
     }
-    if (!notSaved.includes('project')) next.projectBefore = { title: sent.project.title, povTense: styleProjectPov(sent) ?? sent.project.povTense }
+    // The writing style form does not edit the project's own fields: without a new point of view they are as they were.
+    const pov = styleProjectPov(sent)
+    next.povUnsaved = notSaved.includes('project') && pov !== null
+    if (!notSaved.includes('project')) next.projectBefore = { title: sent.project.title, povTense: pov ?? (sent.template === 'style' ? sent.projectBefore : sent.project).povTense }
     if (!notSaved.includes('setup') && sent.setup) next.setupBefore = { ...sent.setup }
     if (typeof res.rev === 'number') next.rev = res.rev
     return next
@@ -252,10 +273,11 @@ export const useGuided = create<GuidedStore>((set, get) => {
     if (get().form?.key === key) patchForm((f) => rebaseProjectFields(f, p))
   }
 
-  /** Another form opens: a finished job shown for the old one goes away (a running one stays, so Stop is reachable). */
+  /** Another form opens: a finished job shown for the old one goes away. A running one is shown (again), so Stop is reachable. */
   const clearShown = (): void => {
     const id = get().shownJobId
-    if (id && !(get().jobs[id] && isJobRunning(get().jobs[id]))) set({ shownJobId: null })
+    if (id && get().jobs[id] && isJobRunning(get().jobs[id])) return
+    set({ shownJobId: get().ownJobs.find((x) => get().jobs[x] && isJobRunning(get().jobs[x])) ?? null })
   }
 
   const startJob = async (req: GuidedAssistRequest, formKey: string | null): Promise<GuidedJob | null> => {
@@ -669,6 +691,11 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (!template) return
       set((s) => ({ used: [...s.used, `${jobId}:card:${name}`], assistOpen: false }))
       get().openNew(template, name, line)
+    },
+
+    showSuggestions: (template) => {
+      const id = suggestionsJob(get(), template)
+      if (id) set({ shownJobId: id, assistOpen: true })
     },
 
     setAnswer: (index, text) => set((s) => ({ answers: s.answers.map((a, i) => (i === index ? text : a)) })),

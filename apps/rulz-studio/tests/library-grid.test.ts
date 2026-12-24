@@ -6,6 +6,7 @@ import type { Job, StudioSettings, TestRun } from '@shared/types'
 import type { Library, NewResult } from '../src/main/contracts'
 import { createLibrary } from '../src/main/library'
 import { SCHEMA_VERSION } from '../src/main/library/db'
+import { parseLibraryQuery } from '../src/main/validate'
 import { makePng, makeTempDir, removeDir } from './helpers/fakeClient'
 import { makeSettings } from './helpers/fakeRecipes'
 
@@ -229,6 +230,17 @@ describe('addGrid', () => {
 })
 
 describe('queries', () => {
+  it('filters by batch, and refuses a batch id that cannot be one', async () => {
+    const lib = open()
+    await lib.add(result(job('c1')))
+    await lib.add(result(job('c2')))
+    await lib.add(result(job('c3', { batchId: 'b2' })))
+    expect(lib.query(parseLibraryQuery({ batchId: 'b1' })).total).toBe(2)
+    expect(lib.query(parseLibraryQuery({ batchId: 'b2' })).items.map((i) => i.jobId)).toEqual([jid('c3')])
+    expect(lib.query(parseLibraryQuery({ batchId: '' })).total).toBe(3)
+    expect(() => parseLibraryQuery({ batchId: 'x y' })).toThrow('batch id')
+  })
+
   it('filters by kind and test id; no kind filter includes grids', async () => {
     const lib = open()
     const r = run()

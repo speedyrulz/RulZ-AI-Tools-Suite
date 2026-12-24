@@ -1,5 +1,6 @@
 // Hugging Face Hub requests for the Discover page: search, a repository's file list, and one request function that
 // follows redirects by hand so the token is only ever sent to huggingface.co. No Electron here; `fetch` is injected.
+import { BAD_HF_TOKEN, isSendable } from '../remote/secrets'
 import type { DiscoverRepo, DiscoverSearchRequest, DiscoverSearchResult, DiscoverSort } from '@shared/discover'
 
 export type FetchFn = typeof fetch
@@ -59,8 +60,11 @@ export async function hubRequest(deps: HubDeps, url: string, init: RequestInitLi
     const u = parseUrl(at, HF_ORIGIN)
     if (!u || u.protocol !== 'https:') throw new HubError('Hugging Face sent an address that is not secure.', 0)
     const headers: Record<string, string> = { 'User-Agent': USER_AGENT, ...init.headers }
-    if (token && isHfHost(u)) headers.Authorization = `Bearer ${token}`
-    else delete headers.Authorization
+    if (token && isHfHost(u)) {
+      // fetch would refuse the header with an error that quotes the token.
+      if (!isSendable(token)) throw new HubError(BAD_HF_TOKEN, 0, true)
+      headers.Authorization = `Bearer ${token}`
+    } else delete headers.Authorization
     const res = await deps.fetch(u.href, { method: init.method ?? 'GET', headers, redirect: 'manual', signal: init.signal })
     const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
     if (!loc) return res
