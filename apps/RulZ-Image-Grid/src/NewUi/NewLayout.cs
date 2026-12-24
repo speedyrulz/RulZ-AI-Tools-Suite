@@ -401,6 +401,11 @@ namespace RulZImageGrid
             p.Children.Add(Hint("The largest image sets the size of the tiles; this enlarges the smaller ones to fill theirs.", 0, 34));
             p.Children.Add(Setting("Row height", W.rowHeightCombo, "Fit each row removes the empty space above wide images."));
             p.Children.Add(Setting("Crop to shape", W.cropCombo, "Shows the middle of each image in this shape. The files are not changed."));
+            p.Children.Add(Setting("Detail", W.detailCombo, MainWindow.DetailHint));
+            p.Children.Add(W.detailOutlineCheck);
+            W.clearDetailButton.HorizontalAlignment = HorizontalAlignment.Left;
+            W.clearDetailButton.Margin = new Thickness(0, 6, 0, 0);
+            p.Children.Add(W.clearDetailButton);
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
@@ -438,6 +443,7 @@ namespace RulZImageGrid
             AutomationProperties.SetName(W.textColorCombo, "Text colour");
             AutomationProperties.SetName(W.rowHeightCombo, "Row height");
             AutomationProperties.SetName(W.cropCombo, "Crop to shape");
+            AutomationProperties.SetName(W.detailCombo, "Detail");
 
             var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = p, Focusable = false };
             AutomationProperties.SetName(scroll, "Layout settings");
@@ -648,7 +654,7 @@ namespace RulZImageGrid
                 "Drop two or more folders", "Asks whether each one becomes a row or a column. So does one folder that holds only folders with images.",
                 "Drop a grid file", "Opens that saved grid in place of this one.",
                 "Drag a tile", "Moves it to another slot. On an empty slot it fills it and leaves its old place empty.",
-                "Right-click a tile", "Edit its text, remove it, remove it and leave a gap, or show it in File Explorer.",
+                "Right-click a tile", "Edit its text, remove it, remove it and leave a gap, show it in File Explorer, or mark a detail on it.",
                 "Right-click an empty slot", "Remove the gap. The dashed outline is not in the saved image.",
                 "Double-click a file name", "Change the text under that image. The file keeps its name.",
                 "Double-click a label", "Edit that row or column label.",
@@ -662,6 +668,10 @@ namespace RulZImageGrid
             Group("Images of different shapes",
                 "Row height", "In the Layout panel. Fit each row makes every row only as high as its own images, which removes the empty space above wide ones.",
                 "Crop to shape", "In the Layout panel. Shows the middle of each image in the shape you choose, so all tiles look alike. The image files are not changed.");
+            Group("Details",
+                "Mark a detail…", "Right-click an image, then draw a box on it. The same area of every image is shown enlarged, under each image or instead of it. In that window the arrow keys move the box, with Shift they resize it, and with Ctrl they take bigger steps.",
+                "Red outline", "Shows on each whole image where its detail is. It is in the saved image too.",
+                "Clear detail", "In the Layout panel, or right-click an image. The grid is as it was before.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
                 "Ctrl+C", "Copy the finished grid as one image, to paste in another app.",

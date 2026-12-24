@@ -61,6 +61,7 @@ static class ImageGridTests
             WrappedText(dir);
             SlotTests.Run(dir, Check);
             FitTests.Run(dir, Check);
+            DetailTests.Run(dir, Check);
             NamePartsTests.Run(Check);
             GridFileTests.Run(dir, Check);
             ClipboardTests.Run(dir, Check);
@@ -1078,7 +1079,7 @@ static class ImageGridTests
         {
             var c = start.CopySettings();
             object v = f.GetValue(c);
-            f.SetValue(c, v is bool b ? !b : v is int i ? i + 1 : v is double d ? d + 1 : v is Color ? Colors.Red : (object)new List<string> { "q" });
+            f.SetValue(c, v is bool b ? !b : v is int i ? i + 1 : v is double d ? d + 1 : v is Color ? Colors.Red : f.FieldType == typeof(Rect?) ? new Rect(0.1, 0.2, 0.3, 0.4) : (object)new List<string> { "q" });
             Check(!c.SameAs(start.CopySettings()), $"a change of {f.Name} is noticed");
         }
 

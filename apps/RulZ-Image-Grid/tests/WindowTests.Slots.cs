@@ -104,7 +104,7 @@ static partial class WindowTests
         Check(Slots(w) == "1 - 3 4 5 -" && Status(w).Contains("empty already"), "removing a gap would shift the rest, so it says why not: " + Status(w));
         var gap = (MenuItem)((ContextMenu)Call(w, "TileMenu", Cells(w)[1])).Items[0];
         Check((string)gap.Header == "Remove gap" && !gap.IsEnabled && gap.ToolTip != null, "and the menu item is off");
-        Check(Headers((ContextMenu)Call(w, "TileMenu", Cells(w)[0])).SequenceEqual(new[] { "Edit text", "Remove and leave a gap", "Show in File Explorer" }), "an image's menu only removes it with a gap");
+        Check(Headers((ContextMenu)Call(w, "TileMenu", Cells(w)[0])).SequenceEqual(new[] { "Edit text", "Remove and leave a gap", "Show in File Explorer", "Mark a detail…" }), "an image's menu only removes it with a gap");
         Step(w, "dragging swaps", () => Call(w, "MoveTile", 0, 4), "5 - 3 4 1 -");
         Step(w, "dragging onto a gap", () => Call(w, "MoveTile", 0, 5), "- - 3 4 1 5");
         Check(Get<int>(w, "selected") == 5 || Get<int>(w, "selected") == -1, "the selection follows");

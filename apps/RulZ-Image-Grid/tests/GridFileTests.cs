@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using RulZImageGrid;
@@ -34,7 +35,9 @@ static class GridFileTests
         OtherCultures(dir);
         Damaged();
         ShapeOptions();
+        DetailOptions();
         BeforeShapeOptions();
+        BeforeDetails();
         NewerFormat();
         Writing(dir);
         WhereImagesAre();
@@ -149,7 +152,7 @@ static class GridFileTests
         {
             var s = new GridSettings();
             object v = f.GetValue(s);
-            f.SetValue(s, v is bool b ? !b : v is int i ? i + 1 : v is double d ? d + 1.5 : v is Color ? Colors.Black : (object)new List<string> { odd, "", " x " });
+            f.SetValue(s, v is bool b ? !b : v is int i ? i + 1 : v is double d ? d + 1.5 : v is Color ? Colors.Black : f.FieldType == typeof(Rect?) ? new Rect(1.0 / 3, 0.1, 2.0 / 7, 0.1 + 0.2) : (object)new List<string> { odd, "", " x " });
             var back = Parse(GridFile.Compose(new GridState(new Cell[0], s), path)).Settings;
             Check(back.SameAs(s) && Equals(f.GetValue(back) as List<string> != null ? string.Join("|", (List<string>)f.GetValue(back)) : f.GetValue(back),
                 f.GetValue(s) as List<string> != null ? string.Join("|", (List<string>)f.GetValue(s)) : f.GetValue(s)), $"{f.Name} is kept");
@@ -173,7 +176,7 @@ static class GridFileTests
         Check(saved[3].Width == 123 && saved[3].Height == 4567 && saved[3].Orientation == 6 && saved[3].Full == cells[3].Image.Path, "size, orientation and path are kept");
         if (folder != null) Check(saved[0].Relative == "a.png" && saved[2].Relative == @"sub\b.jpg", "with the way from the grid file");
         Check(saved[4].Relative == null && saved[5].Relative == null && saved[5].Full == @"\\srv\share\d.png", "and only the full path on another drive");
-        Check(json.IndexOf('\0') < 0 && json.StartsWith("{\n  \"format\": 2,"), "the format comes first");
+        Check(json.IndexOf('\0') < 0 && json.StartsWith("{\n  \"format\": 3,"), "the format comes first");
     }
 
     // A comma as the decimal separator, or another calendar, changes nothing in the file.
@@ -206,7 +209,7 @@ static class GridFileTests
         Check(Refusal(() => Parse("\uFEFF" + Good())) == null, "a mark at the start, as some editors add, is no problem");
         Check(Refusal(() => Parse(Good().Replace("\"padding\"", "\"later\": { \"x\": [1, null] },\n \"padding\"").Replace("{ \"relative\"", "{ \"crop\": 5, \"relative\"").Replace("\"cells\"", "\"more\": 1, \"cells\""))) == null, "what this version doesn't know is ignored");
 
-        foreach (var text in new[] { "", " ", "null", "1", "\"x\"", "[]", "{}", "{", "not json", "\0\0\0", "{ \"format\": 1 }", "{ \"format\": 2 }", "{ \"format\": \"1\" }", "{ \"format\": null }", "{ \"format\": 0 }",
+        foreach (var text in new[] { "", " ", "null", "1", "\"x\"", "[]", "{}", "{", "not json", "\0\0\0", "{ \"format\": 1 }", "{ \"format\": 2 }", "{ \"format\": 3 }", "{ \"format\": \"1\" }", "{ \"format\": null }", "{ \"format\": 0 }",
                      "{ \"format\": -1 }", "{ \"format\": 1.5 }", "{ \"format\": true }", "{ \"format\": {} }", new string('[', 5000), "{ \"format\": 1, \"x\": " + new string('[', 5000) + new string(']', 5000) + " }" })
         {
             string said = Refusal(() => Parse(text));
@@ -222,7 +225,7 @@ static class GridFileTests
         Check(Refused(Refusal(() => GridFile.Parse(Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray()))), "so is any other file");
 
         // A member of the wrong kind, out of its limits, or missing.
-        foreach (var name in new[] { "columns", "keepRowsAndColumns", "padding", "background", "textColor", "enlarge", "rowHeight", "crop", "showText", "textSize", "textLines", "showColumnLabels", "showRowLabels",
+        foreach (var name in new[] { "columns", "keepRowsAndColumns", "padding", "background", "textColor", "enlarge", "rowHeight", "crop", "detailPlace", "detailOutline", "showText", "textSize", "textLines", "showColumnLabels", "showRowLabels",
                      "labelSize", "sizesByHand", "columnLabels", "rowLabels" })
         {
             string line = whole.Split('\n').Single(l => l.TrimStart().StartsWith("\"" + name + "\":"));
@@ -318,14 +321,119 @@ static class GridFileTests
         Check(old.Cells.Count == 3 && old.Cells[1].IsGap && old.Cells[2].Text == "My text" && old.Cells[2].Orientation == 6, "and its images");
         // The options are all that is new, so the same grid saved now is that text with them in it.
         string now = GridFile.Compose(new GridState(new[] { At(@"C:\g\a.png"), Cell.Gap(), At(@"C:\g\b.jpg", "My text", 30, 40, 6) }, want), @"C:\g\x.rulzgrid");
-        string Plain(string json) => string.Join("\n", json.Replace("\r", "").Split('\n').Where(l => !l.StartsWith("  \"format\"") && !l.StartsWith("  \"app\"") && !l.Contains("\"rowHeight\"") && !l.Contains("\"crop\"")));
-        Check(Plain(now) == Plain(Format1), "saved again it differs only in the two new options:\n" + now);
+        string Plain(string json) => string.Join("\n", json.Replace("\r", "").Split('\n').Where(l => !l.StartsWith("  \"format\"") && !l.StartsWith("  \"app\"") && !l.Contains("\"rowHeight\"") && !l.Contains("\"crop\"") && !l.Contains("\"detail")));
+        Check(Plain(now) == Plain(Format1), "saved again it differs only in the options that are new since:\n" + now);
+    }
+
+    // The detail, new in format 3: the area with every digit it has, and any area that can't be one is refused.
+    static void DetailOptions()
+    {
+        SavedGrid Read(string json)
+        {
+            SavedGrid g = null;
+            string said = Refusal(() => g = Parse(json));
+            Check(said == null, "a grid with a detail opens: " + said);
+            return g ?? new SavedGrid { Settings = new GridSettings() };
+        }
+        string Write(Rect? area, bool instead = false, bool outline = true) =>
+            GridFile.Compose(new GridState(new Cell[0], new GridSettings { Detail = area, DetailInstead = instead, DetailOutline = outline }), @"C:\g\x.rulzgrid");
+        Check(Good().Contains("\"detail\": null,") && Good().Contains("\"detailPlace\": \"under\",") && Good().Contains("\"detailOutline\": true,"), "a grid without a detail says so");
+        Check(Write(new Rect(0.25, 0.5, 0.125, 0.5), true, false).Contains("\"detail\": { \"x\": 0.25, \"y\": 0.5, \"width\": 0.125, \"height\": 0.5 },\n    \"detailPlace\": \"instead\",\n    \"detailOutline\": false,"), "how a detail is written");
+        foreach (bool instead in new[] { false, true })
+            foreach (bool outline in new[] { false, true })
+            {
+                var back = Read(Write(new Rect(0, 0, 1, 1), instead, outline)).Settings;
+                Check(back.Detail == new Rect(0, 0, 1, 1) && back.DetailInstead == instead && back.DetailOutline == outline, $"instead {instead}, outline {outline} come back");
+            }
+
+        // The shares of every kind of box come back to the last digit, so the pixels do too.
+        var random = new Random(5);
+        string wrong = null;
+        for (int n = 0; n < 3000; n++)
+        {
+            int w = 1 + random.Next(n % 2 == 0 ? 50 : GridFile.MaxSide), h = 1 + random.Next(n % 3 == 0 ? 50 : GridFile.MaxSide);
+            int x = random.Next(w), y = random.Next(h);
+            var area = new Int32Rect(x, y, 1 + random.Next(w - x), 1 + random.Next(h - y));
+            var share = DetailArea.Share(area, w, h);
+            var back = Parse(Write(share)).Settings.Detail;
+            if (back != share || DetailArea.In(back.Value, w, h) != area) wrong = wrong ?? $"{area} of {w} x {h}: {share} came back as {back}";
+        }
+        Check(wrong == null, "an area comes back exactly: " + wrong);
+
+        string whole = Good();
+        foreach (var bad in new[]
+        {
+            "0", "true", "\"0 0 1 1\"", "[0, 0, 1, 1]", "{}", "{ \"x\": 0, \"y\": 0, \"width\": 1 }", "{ \"x\": 0, \"y\": 0, \"width\": 1, \"height\": null }",
+            Area("-0.1", "0", "0.5", "0.5"), Area("0", "-1e-9", "0.5", "0.5"), Area("1", "0", "0.5", "0.5"), Area("0", "1", "0.5", "0.5"), Area("0", "0", "0", "0.5"), Area("0", "0", "0.5", "0"), Area("0", "0", "-0.5", "0.5"),
+            Area("0", "0", "1.1", "0.5"), Area("0.6", "0", "0.5", "0.5"), Area("0", "0.6", "0.5", "0.5"), Area("NaN", "0", "0.5", "0.5"), Area("0", "0", "Infinity", "0.5"), Area("0", "0", "1e999", "0.5"), Area("\"0\"", "0", "0.5", "0.5"),
+        })
+        {
+            string said = Refusal(() => Parse(whole.Replace("\"detail\": null", "\"detail\": " + bad)));
+            Check(Refused(said) && said.Contains("damaged"), $"detail {bad} is refused: {said}");
+        }
+        Check(Refusal(() => Parse(whole.Replace("\"detail\": null", "\"detail\": " + Area("0.5", "0.5", "0.5", "0.5")))) == null, "the last corner is an area");
+        Check(Refusal(() => Parse(whole.Replace("    \"detail\": null,\n", ""))) is string gone && gone.Contains("\"detail\" is missing"), "a file of now that says nothing about it is damaged");
+        foreach (var bad in new[] { "", "Under", "over", " instead" })
+        {
+            string said = Refusal(() => Parse(whole.Replace("\"detailPlace\": \"under\"", $"\"detailPlace\": \"{bad}\"")));
+            Check(Refused(said) && said.Contains("damaged") && said.Contains("detailPlace"), $"the place \"{bad}\" is damaged: {said}");
+        }
+        string Area(string x, string y, string width, string height) => $"{{ \"x\": {x}, \"y\": {y}, \"width\": {width}, \"height\": {height} }}";
+    }
+
+    // A file as 1.13.0 writes it.
+    const string Format2 = @"{
+  ""format"": 2,
+  ""app"": ""RulZ Image Grid 1.13.0"",
+  ""settings"": {
+    ""columns"": 2,
+    ""keepRowsAndColumns"": true,
+    ""padding"": 12,
+    ""background"": ""transparent"",
+    ""textColor"": ""auto"",
+    ""enlarge"": true,
+    ""rowHeight"": ""fit"",
+    ""crop"": ""16:9"",
+    ""showText"": false,
+    ""textSize"": 24.5,
+    ""textLines"": 1,
+    ""showColumnLabels"": false,
+    ""showRowLabels"": true,
+    ""labelSize"": 30,
+    ""sizesByHand"": false
+  },
+  ""columnLabels"": [],
+  ""rowLabels"": [""One"", """"],
+  ""cells"": [
+    { ""relative"": ""a.png"", ""full"": ""C:\\g\\a.png"", ""width"": 40, ""height"": 30, ""orientation"": 1 },
+    null
+  ]
+}
+";
+
+    static void BeforeDetails()
+    {
+        SavedGrid old = null;
+        string said = Refusal(() => old = Parse(Format2.Replace("\r", "")));
+        Check(said == null, "a grid file from 1.13.0 opens: " + said);
+        if (old == null) return;
+        var want = new GridSettings
+        {
+            Columns = 2, KeepPlaces = true, Padding = 12, Background = Colors.Transparent, Transparent = true, FitRows = true, CropShape = 7, ShowCaptions = false, CaptionFont = 24.5,
+            ShowColLabels = false, RowLabels = new List<string> { "One", "" },
+        };
+        Check(old.Settings.SameAs(want) && old.Settings.Detail == null && !old.Settings.DetailInstead && old.Settings.DetailOutline, "with its options and no detail");
+        Check(old.Cells.Count == 2 && old.Cells[1].IsGap, "and its images");
+        string now = GridFile.Compose(new GridState(new[] { At(@"C:\g\a.png"), Cell.Gap() }, want), @"C:\g\x.rulzgrid");
+        string Plain(string json) => string.Join("\n", json.Replace("\r", "").Split('\n').Where(l => !l.StartsWith("  \"format\"") && !l.StartsWith("  \"app\"") && !l.Contains("\"detail")));
+        Check(Plain(now) == Plain(Format2), "saved again it differs only in the detail's three:\n" + now);
+        Check(Refused(Refusal(() => Parse(Format2.Replace("\r", "").Replace("    \"crop\": \"16:9\",\n", "")))), "what a file of then has to have is still asked for");
     }
 
     // A newer file is refused by its number alone, whatever else is in it.
     static void NewerFormat()
     {
-        foreach (var text in new[] { "{ \"format\": 3 }", "{ \"format\": 3, \"cells\": \"another kind\" }", Good().Replace("\"format\": 2", "\"format\": 99"), "{ \"cells\": 5, \"format\": 3000000000 }", "{ \"format\": 1.5e300 }" })
+        foreach (var text in new[] { "{ \"format\": 4 }", "{ \"format\": 4, \"cells\": \"another kind\" }", Good().Replace("\"format\": 3", "\"format\": 99"), "{ \"cells\": 5, \"format\": 3000000000 }", "{ \"format\": 1.5e300 }" })
         {
             string said = Refusal(() => Parse(text));
             Check(Refused(said) && said.Contains("Update RulZ Image Grid to open this"), "a newer format asks for an update: " + said);
@@ -568,6 +676,7 @@ static class GridFileTests
         Check(fresh.Unsaved(Grid(new[] { a }, s => s.ColLabels = new List<string> { "x" })) && fresh.Unsaved(Grid(new[] { a }, s => s.RowLabels = new List<string> { "", "x" })), "a label too");
         Check(!fresh.Unsaved(Grid(new[] { a }, s => s.ColLabels = new List<string> { "", " " })), "an emptied box doesn't");
         Check(fresh.Unsaved(Grid(new[] { a, gap, b })) && !fresh.Unsaved(Grid(new[] { a, b, gap })), "a gap counts, but not one that fills the last row");
+        Check(fresh.Unsaved(Grid(new[] { a }, s => s.Detail = new Rect(0.1, 0.1, 0.5, 0.5))) && !fresh.Unsaved(Grid(new[] { a }, s => s.DetailInstead = true)), "a marked detail counts, but not where it would be shown");
 
         var folders = new GridDocument { Start = Grid(new[] { a, gap, b }, s => s.RowLabels = new List<string> { "one" }) };
         Check(!folders.Unsaved(Grid(new[] { b, gap, a }, s => s.RowLabels = new List<string> { "one" })), "labels and gaps from folders weren't made by hand");
@@ -597,6 +706,11 @@ static class GridFileTests
         now.CropShape = 5;
         own = LayoutOptions.Own(now, file, new GridSettings { FitRows = true, CropShape = 1 });
         Check(!own.FitRows && own.CropShape == 5, "row height and crop as well");
+        now.DetailInstead = true;
+        now.Detail = new Rect(0, 0, 0.5, 0.5);
+        own = LayoutOptions.Own(now, file, new GridSettings { DetailOutline = false });
+        Check(own.DetailInstead && !own.DetailOutline, "and where a detail is shown, apart from its outline");
+        Check(LayoutOptions.Own(file, file, new GridSettings { DetailInstead = true, DetailOutline = false }).DetailInstead && !LayoutOptions.Own(file, file, new GridSettings { DetailOutline = false }).DetailOutline, "but not the file's");
         now.Padding = 11;
         own = LayoutOptions.Own(now, file, usual);
         Check(own.UserSized && own.Padding == 11 && own.LabelFont == 60, "the sizes go together");

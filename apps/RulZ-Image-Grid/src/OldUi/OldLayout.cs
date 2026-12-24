@@ -170,6 +170,13 @@ namespace RulZImageGrid
             p.Children.Add(Ui.Row("Crop to shape", W.cropCombo));
             AutomationProperties.SetName(W.cropCombo, "Crop to shape");
             W.cropCombo.ToolTip = "Shows the middle of each image in this shape. The files are not changed.";
+            p.Children.Add(Ui.Row("Detail", W.detailCombo));
+            AutomationProperties.SetName(W.detailCombo, "Detail");
+            p.Children.Add(W.detailOutlineCheck);
+            W.clearDetailButton.HorizontalAlignment = HorizontalAlignment.Left;
+            W.clearDetailButton.Margin = new Thickness(0, 4, 0, 0);
+            p.Children.Add(W.clearDetailButton);
+            p.Children.Add(Ui.Dim(new TextBlock { Text = MainWindow.DetailHint, FontSize = 12, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap }));
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);

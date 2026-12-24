@@ -169,6 +169,7 @@ namespace RulZImageGrid
                 {
                     dc.PushTransform(Zoom(top));
                     foreach (var part in Layout.Parts(i, it.PixelW, it.PixelH)) dc.DrawImage(part.From(bmp), part.At);
+                    DetailArea.DrawOutline(dc, Layout, i, it.PixelW, it.PixelH);
                     if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Caption, s.CaptionFont, textBrush);
                 }
                 rtb.Render(tile);
@@ -235,9 +236,11 @@ namespace RulZImageGrid
                 for (int i = row * Layout.Cols; i < Math.Min(items.Count, (row + 1) * Layout.Cols); i++)
                 {
                     if (items[i].IsEmpty) continue;
-                    var r = Layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
-                    top = Math.Min(top, r.Top);
-                    bottom = Math.Max(bottom, r.Bottom);
+                    foreach (var part in Layout.Parts(i, items[i].PixelW, items[i].PixelH))
+                    {
+                        top = Math.Min(top, part.At.Top);
+                        bottom = Math.Max(bottom, part.At.Bottom);
+                    }
                     if (!s.ShowCaptions || string.IsNullOrEmpty(items[i].Caption)) continue;
                     var cr = Layout.CaptionRect(i); // the same text as TextMetrics.DrawCaption draws
                     var ink = Ink(TextMetrics.Caption(items[i].Caption, s.CaptionFont, textBrush, cr.Width, Layout.CaptionLines), cr.Y);
@@ -271,10 +274,12 @@ namespace RulZImageGrid
         /// pixel, at the size it is loaded in. Where WPF has to resize one (a smaller image enlarged to fill its tile, a
         /// scale that gives sizes with a fraction), its rounding depends on how far down the bitmap the tile is, and a
         /// band would change some pixels by a few levels. A cropped image counts as one of those: where the crop ends inside
-        /// a pixel of the loaded copy, it is resized a little too.
+        /// a pixel of the loaded copy, it is resized a little too. A detail is nearly always resized, and so is one of the two parts
+        /// of a tile that shows the image as well.
         /// </summary>
         internal static bool CanDrawInBands(GridLayout layout, IList<ImageItem> items, double scale)
         {
+            if (layout.HasDetail) return false;
             for (int i = 0; i < items.Count; i++)
             {
                 var it = items[i];
@@ -305,7 +310,7 @@ namespace RulZImageGrid
         {
             double w = Math.Max(1, layout.Width * scale), h = Math.Max(1, layout.Height * scale);
             double lines = CanDrawInBands(layout, items, scale) ? Math.Min(h, Math.Max(layout.HighestRow * scale, BandBytes / 4 / w)) : h;
-            double tile = layout.CellW * scale * layout.CellH * scale * 4, all = 0, biggest = tile;
+            double tile = layout.CellW * scale * layout.BoxH * scale * 4, all = 0, biggest = tile;
             for (int i = 0; i < items.Count; i++)
             {
                 var it = items[i];
