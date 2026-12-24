@@ -60,6 +60,11 @@ keys as below; unknown keys are kept and ignored.
   contestant, so only the first contestant renders it (the cell count and `status.json`'s `total` drop to match). A
   workflow's `lora-test` step writes it (`rulztrainer/jobs_test.py`), and so does the tab's **Also render without the
   LoRA** (ticked for a new test), which also adds strength 0 to `strengths` when it is not listed.
+- `auto` (optional, `true`): the WebUI's automatic test of a run that ended wrote this spec (`rulztrainer/autotest.py`).
+  A marker only: the engine keeps it and does nothing with it, and no Pick is recorded for such a test. Which tests wait
+  and which are watched is in `output/_autotests.json` (`{"pending", "watching", "last", "seen"}`), not here: an entry
+  gets its `test_id` before the test folder is made, so a WebUI that dies in between finds the test again. While an entry
+  is pending the training queue waits, as it does for a live test.
 - `companions` (optional, the form's **Also load**): `[{"path", "strength"}]`, at most 4, other LoRAs on at a fixed
   strength in every picture, strength 0 included. `path` as `lora` above, `strength` 0..2. Refused before any GPU work:
   a missing or unreadable file, not `.safetensors`, a file listed twice or also a contestant, an OFT / BOFT / combined /

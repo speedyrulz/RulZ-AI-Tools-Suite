@@ -262,6 +262,7 @@
 .st-body--off { opacity: .5; pointer-events: none; }
 .st-off { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--warn-text); font: var(--text-caption); }
 .st-count { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-2\.5); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg); font: var(--text-ui); }
+.st-note { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text); font: var(--text-caption); overflow-wrap: anywhere; }
 .st-err { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--danger-text); font: var(--text-caption); }
 .st-path { overflow-wrap: anywhere; }
 .st-pathrow { display: flex; gap: var(--space-2); align-items: center; }
