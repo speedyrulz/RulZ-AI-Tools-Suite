@@ -45,6 +45,12 @@ class Web:
     async def new_context(self, **kw):
         return self
 
+    async def add_init_script(self, script):
+        pass
+
+    def on(self, event, handler):
+        pass
+
     async def close(self):
         pass
 

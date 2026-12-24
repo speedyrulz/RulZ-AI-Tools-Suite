@@ -296,6 +296,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
     let reason = ''
     /** The answer went out but the app closed that connection itself before the computer confirmed it. */
     let unknown = false
+    /** The answer went out, but the connection was lost (or the computer took too long) before it was confirmed. */
+    let dropped = false
     try {
       const { computers, currentId } = useLink.getState()
       const ws = useWorkspace.getState()
@@ -311,22 +313,29 @@ export const useAlerts = create<AlertsState>((set, get) => {
       if (!route.check.ok) reason = route.check.message
       else if (route.to === 'selected') {
         const target = link.target
-        ok = await ws.answer(press.promptId, route.check.answer, (m) => (reason = m))
+        ok = await ws.answer(press.promptId, route.check.answer, (m, unconfirmed) => {
+          reason = m
+          dropped = unconfirmed
+        })
         // Another computer was chosen meanwhile (the connection was closed by the app): not known whether it arrived.
-        if (!ok && (link.target !== target || useLink.getState().currentId !== currentId)) unknown = true
+        if (!ok && (link.target !== target || useLink.getState().currentId !== currentId)) {
+          unknown = true
+          dropped = false
+        } else if (!ok && dropped) unknown = true
         else if (!ok && !reason) reason = 'That question was already answered.'
       } else if (route.to === 'watcher') {
         const w = watcherFor(press.computerId)
         const r = w ? await w.answer(press.promptId, route.check.answer) : ({ status: 'failed', message: `Not connected to ${computerOf(press.computerId)?.name ?? 'that computer'}.` } as const)
         ok = r.status === 'sent'
         unknown = r.status === 'unknown'
+        dropped = r.status === 'unknown' && !!r.dropped
         reason = r.status === 'failed' ? r.message : ''
       }
     } catch (e) {
       ok = false
       reason = message(e)
     } finally {
-      if (unknown) reason = 'The app switched computers before yours confirmed it. Open the app to check.'
+      if (unknown) reason = dropped ? 'The connection dropped before your computer confirmed it. Open the app to check.' : 'The app switched computers before yours confirmed it. Open the app to check.'
       await KeepAlive.actionDone({ token: press.token, ok, message: reason, ...(unknown ? { unknown } : {}) }).catch(() => undefined)
       // Not known: the computer's next state decides the notification (it goes if the question did). The one on
       // screen may have been seen already: it is looked at again now.

@@ -13,6 +13,7 @@ import { useApp } from '../stores/app'
 import { useLink } from '../stores/link'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
+import { SavedBox } from './SavedBox'
 import { Badge, Button, Field, Input, Select, Switch } from './ui'
 
 /**
@@ -142,20 +143,26 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
   // Every change (edits and the reset buttons) is built from what the computer has saved when its request is
   // sent, one after the other, not from this phone's copy: the computer doesn't tell the phone about changes
   // made there, and the whole map is replaced. A change is dropped when another computer was chosen meanwhile.
-  const queueSampling = (change: (latest: Record<string, SamplingSettings>) => Record<string, SamplingSettings>): void => {
+  // Tells whether it was saved.
+  const queueSampling = (change: (latest: Record<string, SamplingSettings>) => Record<string, SamplingSettings>): Promise<boolean> => {
     const computer = useLink.getState().currentId
     const left = (): boolean => useLink.getState().currentId !== computer
-    samplingQueue = samplingQueue
+    const saved = samplingQueue
       .then(async () => {
-        if (left()) return
+        if (left()) return false
         const latest = await invoke('settings:get')
-        if (left()) return
-        await update({ modelSampling: change(latest.modelSampling ?? EMPTY_SAMPLING) })
+        if (left()) return false
+        return await update({ modelSampling: change(latest.modelSampling ?? EMPTY_SAMPLING) })
       })
       // Caught here, so a failed change never blocks the ones after it.
-      .catch((e: unknown) => void toast.error(`Could not save settings: ${errorMessage(e)}`))
+      .catch((e: unknown) => {
+        toast.error(`Could not save settings: ${errorMessage(e)}`)
+        return false
+      })
+    samplingQueue = saved
+    return saved
   }
-  const set = <K extends keyof SamplingSettings>(key: K, v: SamplingSettings[K] | undefined): void =>
+  const set = <K extends keyof SamplingSettings>(key: K, v: SamplingSettings[K] | undefined): Promise<boolean> =>
     queueSampling((latest) => {
       const next: SamplingSettings = { ...(latest[model] ?? {}) }
       if (v === undefined || v === '') delete next[key]
@@ -242,13 +249,9 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
         </Field>
         {own.thinkingBudget !== undefined && !thinkingOff && (
           <Field label="When the budget runs out, add" hint="Optional nudge, e.g. “Time to answer.”">
-            <Input
-              aria-label="Budget message"
-              maxLength={500}
-              defaultValue={own.thinkingBudgetMessage ?? ''}
-              placeholder="Nothing"
-              onBlur={(e) => e.target.value !== (own.thinkingBudgetMessage ?? '') && set('thinkingBudgetMessage', e.target.value.trim() || undefined)}
-            />
+            <SavedBox saved={own.thinkingBudgetMessage ?? ''} save={(text) => set('thinkingBudgetMessage', text || undefined)}>
+              {(filled, leave) => <Input aria-label="Budget message" maxLength={500} defaultValue={filled} placeholder="Nothing" onBlur={(e) => leave(e.target.value.trim())} />}
+            </SavedBox>
           </Field>
         )}
       </div>
@@ -506,6 +509,13 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   // Counts each pick of a model or mode (picking A, B, then A again is three): a slow save from an
   // earlier pick must not fill in what is on screen now.
   const visit = useRef(0)
+  // Settings that couldn't be read because the connection was down are asked for again when it is back. Never with
+  // a form on screen: its edits must stay.
+  const linked = useLink((s) => s.state.kind === 'connected')
+  const [again, setAgain] = useState(0)
+  useEffect(() => {
+    if (linked && error && !draft) setAgain((n) => n + 1)
+  }, [linked])
 
   useEffect(() => {
     visit.current++
@@ -528,7 +538,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     return () => {
       current = false
     }
-  }, [model, mode])
+  }, [model, mode, again])
 
   if (error && !draft) return <p className="text-[14px] text-warn-text">{error}</p>
   if (!info || !draft) return <p className="text-[14px] text-faint">Loading…</p>

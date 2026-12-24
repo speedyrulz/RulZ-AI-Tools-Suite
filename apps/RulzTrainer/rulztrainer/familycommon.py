@@ -1,9 +1,11 @@
-"""Helpers the model families share: the `auto` quantization chooser, a GPU's memory, the padding of cached text rows and
-the block runner. Each family keeps its own thresholds, log label and format name and passes them in; what the family
-differs in (its own int8 name, CPU rule or log line) stays in the family's file."""
+"""Helpers the model families share: the `auto` quantization chooser, a GPU's memory, the padding of cached text rows,
+the text encoder states a family reads, the one-frame passes of the causal video VAEs and the block runner. Each family
+keeps its own thresholds, log label and format name and passes them in; what the family differs in (its own int8 name,
+CPU rule or log line) stays in the family's file."""
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 
 import torch
 
@@ -58,6 +60,69 @@ def pad_rows(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         embeds[i, : r.shape[0]] = r
         mask[i, : r.shape[0]] = True
     return embeds, mask
+
+
+def _decoder_layers(text_encoder):
+    """The text model's decoder layers (its own, or its language_model's), None for one without them."""
+    layers = getattr(text_encoder, "layers", None)
+    return layers if layers is not None else getattr(getattr(text_encoder, "language_model", None), "layers", None)
+
+
+def select_hidden_states(text_encoder, indices, **inputs) -> dict[int, torch.Tensor]:
+    """One forward of the text encoder on `inputs` -> {i: hidden_states[i]} for `indices` alone.
+
+    output_hidden_states=True keeps the state after every layer on the GPU until the forward returns; hooks keep only
+    the ones read. hidden_states[i] is what decoder layer i - 1 returns, and after the last layer it is
+    last_hidden_state (behind the final norm), as transformers fills it in. An encoder without decoder layers of its
+    own, or an index hooks cannot give (the embeddings), takes the output_hidden_states way."""
+    layers = _decoder_layers(text_encoder)
+    if layers is None or not all(1 <= i <= len(layers) for i in indices):
+        hidden = text_encoder(**inputs, output_hidden_states=True).hidden_states
+        return {i: hidden[i] for i in indices}
+    states: dict[int, torch.Tensor] = {}
+
+    def keep(i):
+        def hook(_module, _args, output):
+            states[i] = output[0] if isinstance(output, (tuple, list)) else output
+        return hook
+
+    handles = [layers[i - 1].register_forward_hook(keep(i)) for i in set(indices) if i < len(layers)]
+    try:
+        out = text_encoder(**inputs)
+    finally:
+        for handle in handles:
+            handle.remove()
+    if len(layers) in indices:
+        states[len(layers)] = out.last_hidden_state
+    return states
+
+
+# the VAEs that run a video in chunks and keep the input of nearly every causal convolution for the next chunk
+CHUNKED_VAES = ("AutoencoderKLQwenImage", "AutoencoderKLWan", "AutoencoderKLQwenImage21")
+
+
+@contextmanager
+def still_vae_cache_disabled(vae, component: str):
+    """While `vae` encodes or decodes one frame ("encoder" / "decoder", spatial tiles included), its causal features
+    are not kept: no second chunk reads them, and they take about as much memory as the pass itself. The result is the
+    same. Only for a single frame: a clip's later chunks need them. Any other VAE runs as it is."""
+    import diffusers
+
+    # (diffusers has AutoencoderKLQwenImage21 from 0.41 on)
+    classes = tuple(c for c in (getattr(diffusers, name, None) for name in CHUNKED_VAES) if c is not None)
+    if not isinstance(vae, classes):
+        yield
+        return
+
+    def no_cache(_module, args, kwargs):
+        kwargs["feat_cache"] = None
+        return args, kwargs
+
+    handle = getattr(vae, component).register_forward_pre_hook(no_cache, with_kwargs=True)
+    try:
+        yield
+    finally:
+        handle.remove()
 
 
 def run_block(owner, checkpoint, block, *args):

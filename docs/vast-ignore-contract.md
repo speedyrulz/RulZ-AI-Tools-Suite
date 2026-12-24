@@ -2,7 +2,7 @@
 
 One list of vast.ai machines the user never wants offered again (**ignored**) and machines the user likes because
 they are fast for the money (**favorites**), shared by every RulZ app that searches vast.ai offers: RulZ AI Trainer,
-RulZ Music Trainer, Training Captioner, Model Merger, LLM Suite, RulZ Studio and the launcher (its Rentals page, which only
+RulZ Music Trainer, Training Captioner, Model Merger, LLM Suite, RulZ Render and the launcher (its Rentals page, which only
 ignores and un-ignores). Ignoring or starring a machine in one app applies
 in all of them. The apps share no code, so each has its own small module that follows this file exactly.
 

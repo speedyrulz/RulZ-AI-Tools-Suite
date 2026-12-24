@@ -182,7 +182,8 @@ settings.
 
 - The install folder and program file are there, setup finished, and the Python environment runs.
 - PyTorch's CUDA is not newer than your NVIDIA driver's, and `onnxruntime` and `onnxruntime-gpu` are not both installed.
-- WSL has `Ubuntu-24.04` for the ComfyUI apps.
+- For RulZ ComfyUI Launcher, whether WSL has `Ubuntu-24.04`. It is only a warning: WSL is needed only for a ComfyUI that
+  runs there.
 - The drive has room: a warning below 20 GB, a problem below 5 GB.
 
 **Repair** appears when setup is unfinished or the Python environment does not run; nothing else is fixed for you. **Copy
@@ -238,6 +239,12 @@ The cloud button lists the GPUs you rent on vast.ai with their cost and use, and
 More in the wiki: [Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Settings-and-Launcher-Updates#rentals).
 
 </details>
+
+### Workflows (preview)
+
+Runs several apps one after the other: collect pictures, prepare and caption them, train a LoRA and test it. Off at first;
+turn on **Workflows (preview)** in Settings. It has not yet been tried with real models. More in the wiki:
+[Workflows](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflows).
 
 ### Keys and tokens
 

@@ -123,10 +123,10 @@ def save_settings(path: Path, value: SavedSettings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with _SETTINGS_LOCK:  # two saves at once would share the .part file
         tmp = path.with_name(path.name + ".part")
-        tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
         try:
+            tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
             replace_retrying(tmp, path)
-        except PermissionError:
+        except BaseException:
             _unlink_quietly(tmp)
             raise
 
@@ -244,8 +244,12 @@ def prepare_target(raw: str, forbidden: list[Path]) -> Path:
     for root in forbidden:
         if _inside(target, root):
             raise HTTPException(422, "Pick a folder outside the crawler's own folders (its output, sign-ins and program).")
-    if target.exists():
-        if not target.is_dir():
+    try:
+        exists, is_dir, has_parent = target.exists(), target.is_dir(), target.parent.is_dir()
+    except OSError as e:  # no permission to look there, or a name that is too long
+        raise HTTPException(422, f"That folder cannot be used: {e}")
+    if exists:
+        if not is_dir:
             raise HTTPException(422, "That path is a file, not a folder.")
         try:
             if next(target.iterdir(), None) is not None:
@@ -253,7 +257,7 @@ def prepare_target(raw: str, forbidden: list[Path]) -> Path:
         except OSError as e:
             raise HTTPException(422, f"That folder cannot be read: {e}")
         return target
-    if not target.parent.is_dir():
+    if not has_parent:
         raise HTTPException(422, "The folder's parent does not exist.")
     try:
         target.mkdir()
