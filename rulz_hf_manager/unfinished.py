@@ -49,9 +49,10 @@ NO_RETRY = {
     'sync': 'No Retry, because it deletes files. Open Sync and preview it again.',
     'sync_down': 'No Retry for this direction. Open Sync and preview it again.',
     'zip': 'Start it again yourself.',
+    'bulk': 'No Retry. Refresh My Hub to see which repos are done.',
     'lost': 'Start it again yourself.',  # what was saved cannot be used
 }
-KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'lost'}
+KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'bulk', 'lost'}
 
 # --------------------------------------------------------------------------------------------------
 # What to do again

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from nicegui import run, ui
 
-from .. import config, hub, vast
+from .. import bulk, config, hub, vast
+from .bulk import BulkActions, hidden_by_filter
 from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, on_switch, \
     replace_rows, start_early
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
@@ -30,9 +31,13 @@ async def dashboard_page() -> None:
                 ns_select.tooltip('Your account and organizations. Type any username to browse their public repos.')
                 kind_toggle = ui.toggle({'all': 'All', **{k: hub.KIND_LABEL[k] + 's' for k in hub.KINDS}},
                                         value='all').props('no-caps rounded unelevated toggle-color=primary')
-                search = ui.input(placeholder='Filter by name...').props('outlined dense clearable').classes('w-60')
+                search = ui.input(placeholder='Filter by name...').props('outlined dense clearable') \
+                    .classes('w-60').style('flex: 999 1 150px; max-width: 240px')  # it gives way to Actions beside it
                 with search.add_slot('prepend'):
                     ui.icon('filter_list')
+                actions_btn = BulkActions(ticked=lambda: ticked_repos(), why_not=lambda: why_not(),
+                                          listed_at=lambda: getattr(state['rows'], 'read_at', None),
+                                          reload=lambda: reload_after_change())
                 ui.space()
                 refresh_btn = ui.button(icon='refresh', on_click=lambda: load()).props('flat round').tooltip('Refresh')
                 with ui.button('To vast.ai', icon='cloud_upload').props('flat no-caps') as vast_btn:
@@ -66,6 +71,7 @@ async def dashboard_page() -> None:
             kind_toggle.move(filter_row)
             kind_toggle.classes('rz-type-chips').props(remove='rounded unelevated')
             search.move(filter_row)
+            actions_btn.button.move(filter_row)
             welcome.move(target_index=1)
             hub_card.delete()
             shortcuts.classes('rz-phone-only')
@@ -158,8 +164,16 @@ async def dashboard_page() -> None:
     def selected_sources() -> list[vast.Source]:
         return [vast.Source(r['kind'], r['id']) for r in table.selected]
 
+    def ticked_repos() -> list[bulk.Item]:
+        return [bulk.Item(r['kind'], r['id'], r['visibility'], r['size'],
+                          hidden_by_filter(table.columns, r, search.value or '')) for r in table.selected]
+
+    def why_not() -> str:
+        return bulk.why_not(state.get('rows_ns'), state['namespaces'], state.get('role', ''))
+
     def update_vast_btn() -> None:
         n = len(table.selected)
+        actions_btn.update(n)
         vast_btn.set_text(f'To vast.ai ({n})' if n else 'To vast.ai')
         vast_btn.set_enabled(n > 0)
 
@@ -259,6 +273,7 @@ async def dashboard_page() -> None:
             return
         hub.remember_rows(key, rows)
         if before is not None and rows == before:
+            state['rows'] = rows  # (read later than the ones on show)
             return  # what is on show is right, and may have been ticked meanwhile
         state['rows'], state['rows_ns'] = rows, ns
         apply_filter(keep_selection=before is not None)
@@ -308,7 +323,7 @@ async def dashboard_page() -> None:
             ident = None
             notify_error(e, prefix='Could not verify your token: ')
         if ident:
-            state['namespaces'] = ident.namespaces
+            state['namespaces'], state['role'] = ident.namespaces, ident.token_role
             ns_select.set_options(ident.namespaces)
         else:
             new_btn.disable()

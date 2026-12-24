@@ -52,6 +52,7 @@ class FakeHub:
         self.hold: dict[str, threading.Event] = {}  # a file (half of it is sent) or 'preupload' / 'commit': waits here
         self.held = threading.Event()  # an answer waits now
         self.now = self.most = 0
+        self.ahead = 0.0  # seconds this Hub's clock shows more than the one of this PC
         self.allowed: int | None = None  # file requests per ``window`` seconds; the next ones get 429
         self.window, self.refused = 1.0, 0
         self.began, self.served = 0.0, 0
@@ -73,6 +74,9 @@ class FakeHub:
                 if self.command != 'HEAD':
                     self.wfile.write(body)
 
+            def date_time_string(self, timestamp=None) -> str:
+                return super().date_time_string(time.time() + fake.ahead)
+
             def handle_one(self) -> None:
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 path = unquote(urlsplit(self.path).path)
@@ -88,7 +92,7 @@ class FakeHub:
                 finally:
                     with lock:
                         fake.now -= 1
-            do_GET = do_POST = do_HEAD = handle_one  # noqa: N815
+            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = handle_one  # noqa: N815
 
             def wait_for(self, name: str) -> None:
                 if name in fake.hold:
