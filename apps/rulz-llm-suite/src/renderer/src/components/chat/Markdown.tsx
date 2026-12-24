@@ -10,6 +10,7 @@ import { cn } from '../../lib/format'
 import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
 import { useFind } from '../../stores/find'
 import { canDraw, Drawing } from './Drawing'
+import { canPreview, PreviewButton, usePreview } from './Preview'
 
 /**
  * Models often write LaTeX as \( … \) and \[ … \]; remark-math only knows $ and $$.
@@ -78,6 +79,8 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
   const [asked, setAsked] = useState<{ code: string; shown?: boolean; error?: string } | null>(null)
   const drawing = asked?.code === code ? asked : null
   const on = !!drawing && !drawing.error
+  const preview = usePreview(code)
+  const error = drawing?.error ?? preview.error
 
   // A search that jumps to words in here has to show them: a drawing has no text on the page.
   const jump = useContext(JumpContext)
@@ -97,6 +100,7 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
             {!on ? 'Draw' : drawing.shown ? 'Code' : 'Drawing…'}
           </button>
         )}
+        {!live && canPreview(lang, code) && <PreviewButton className={codeButton} opening={preview.opening} onClick={preview.open} />}
         <button
           className={codeButton}
           onClick={() => {
@@ -109,10 +113,10 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      {drawing?.error && (
+      {error && (
         <div role="alert" className="flex items-start gap-2 border-b border-border px-3 py-2 text-xs text-danger-text">
           <TriangleAlert size={14} className="mt-px shrink-0" />
-          <span className="min-w-0 break-words">{drawing.error}</span>
+          <span className="min-w-0 break-words">{error}</span>
         </div>
       )}
       {on && <Drawing code={code} onShown={() => setAsked({ code, shown: true })} onFail={(error) => setAsked({ code, error })} />}
@@ -121,6 +125,7 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
           {live ? <LiveCode code={code} lang={lang} /> : <CodeHtml code={code} lang={lang} />}
         </pre>
       )}
+      {preview.offline && <div role="note" className="border-t border-border px-3 py-1.5 text-[11px] text-faint">This page wanted files from the internet. A preview has no internet, so it may look wrong.</div>}
     </div>
   )
 }
