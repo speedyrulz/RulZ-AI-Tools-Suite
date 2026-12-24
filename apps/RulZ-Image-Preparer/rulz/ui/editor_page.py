@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import ai_jpeg, config, imageio
+from ..batch import problem_text
 from ..filters import ADJUSTMENTS, BALANCED, BEST, is_noop, process
 from ..shadows import ShadowEdit
 from . import theme
@@ -548,7 +549,7 @@ class EditorPage(QWidget):
             return  # a picture left since
         if isinstance(result, Exception):
             self.view.set_busy(False)
-            self.message.setText(f"Couldn't open: {result}")
+            self.message.setText(f"Couldn't open: {problem_text(result)}")
             return
         self._full, image = result
         self.view.set_images(QPixmap.fromImage(image), None)
@@ -588,7 +589,7 @@ class EditorPage(QWidget):
                         self.view.set_processed(None)
                     self._draft_shown = None
                     self._draft_note = ""
-                    self.message.setText(f"Couldn't process: {result}")
+                    self.message.setText(f"Couldn't process: {problem_text(result)}")
                     self._shown_key = wanted  # don't retry the same failing settings in a loop
                 # else: settings the user has left since failed; what is shown for the current ones stays, and
                 # their own job starts below

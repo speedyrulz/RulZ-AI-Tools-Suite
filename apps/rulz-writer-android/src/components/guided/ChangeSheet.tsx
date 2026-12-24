@@ -59,7 +59,7 @@ export function ChangeSheet() {
             {w}
           </Line>
         ))}
-        {!sameBase && <Line tone="warn">These changes were made for another version of the scene. Reject them, or show that version first.</Line>}
+        {!sameBase && <Line tone="warn">These changes were made for another version of the scene. Show that version (under Versions) to accept or reject them.</Line>}
         {base === undefined && <Line>Loading the scene…</Line>}
         {base !== undefined && count === 0 && <Line>The AI found nothing to change.</Line>}
         {rows.map((r) => {

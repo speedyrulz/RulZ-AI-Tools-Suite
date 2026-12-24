@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { outputLooksLikeError } from '@shared/runOutput'
 import { urlOnComputer } from '../lib/computers'
 import { cn } from '../lib/format'
-import { openInBrowser } from '../lib/native'
+import { openLink } from '../lib/openLink'
 import { nearBottom } from '../lib/uiLogic'
 import { currentComputer } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
@@ -124,7 +124,7 @@ export function RunView() {
           </Button>
         )}
         {run.url && host && (
-          <Button onClick={() => void openInBrowser(urlOnComputer(run.url!, host))}>
+          <Button onClick={() => openLink(urlOnComputer(run.url!, host))}>
             <ExternalLink size={15} /> Open on this phone
           </Button>
         )}

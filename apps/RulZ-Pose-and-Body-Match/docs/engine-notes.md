@@ -1,6 +1,6 @@
 # Engine notes for the adapters
 
-Facts collected on 2026-12-06 for whoever writes the engine adapters (task 1.5b). Each adapter
+Facts behind the engine adapters (task 1.5b), collected from 2026-12-06 on. Each adapter
 turns one engine's output into the `Person` record of [joint-format.md](joint-format.md).
 
 How each fact was established is marked:
@@ -11,8 +11,9 @@ How each fact was established is marked:
 - **[measured]** read from this PC, from the server's response, or from running the model on
   CPU.
 
-RTMW3D-x is installed and has been run on CPU on eight public photos. SAM 3D Body and NLF
-have not been downloaded or run. Nothing has run on a GPU.
+RTMW3D-x runs on the CPU and NLF on an NVIDIA card. Both have adapters and have run on public test
+photos ([test-photos.md](test-photos.md)). NLF is the app's default engine. SAM 3D Body has not
+been downloaded or run.
 
 ## This PC
 
@@ -32,11 +33,12 @@ have not been downloaded or run. Nothing has run on a GPU.
 
 ## RTMW3D-x through rtmlib
 
-**Installed.** The project has a `.venv` made with `--system-site-packages`, and rtmlib 0.0.16
-was installed into it with `pip install --no-deps rtmlib==0.0.16`. rtmlib's declared
-requirements are `numpy`, `onnxruntime`, `opencv-contrib-python`, `opencv-python` and `tqdm`.
+**Installed.** `install.bat` makes a private `.venv` and installs rtmlib 0.0.16 with
+`pip install --no-deps -r requirements-rtmw3d.txt`. (The measurements below were made in an earlier
+`.venv` with `--system-site-packages`.) rtmlib's declared requirements are
+`numpy`, `onnxruntime`, `opencv-contrib-python`, `opencv-python` and `tqdm`.
 **[source]** They were left out on purpose: the CPU-only `onnxruntime` beside the
-`onnxruntime-gpu` already on this PC can hide the GPU providers. rtmlib 0.0.16 calls only OpenCV
+`onnxruntime-gpu` from `requirements.txt` can hide the GPU providers. rtmlib 0.0.16 calls only OpenCV
 functions that plain `opencv-python` has (`resize`, `warpAffine`, `getAffineTransform`, `dnn`,
 drawing), so the contrib build is not needed. **[measured]**
 
@@ -466,8 +468,8 @@ values are kept on this PC in the git-ignored folder `_local/nlf-gpu/`
 **Tests.** The CPU tests use a stand-in model and replay the saved output of the first GPU
 run (`_local/nlf-gpu/run1.json`, skipped when absent). `tests/conftest.py` hides all GPUs in
 every test run and blocks the helper's calls that reach `nvidia-smi` or the CUDA driver.
-The seven tests in `tests/test_nlf_gpu.py` need a card and run only when switched on. They
-passed in 37.1 s from start to end, before the review fixes to `posematch/gpu.py` and
+The nine tests in `tests/test_nlf_gpu.py` need a card and run only when switched on. The first
+seven passed in 37.1 s from start to end, before the review fixes to `posematch/gpu.py` and
 `load()`, and were not run again after them; the harness run that followed loaded and used
 the model through the fixed code:
 

@@ -304,7 +304,7 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
 }
 
 export const BLIND_LOAD_FIRST =
-  "A blind compare of two different models needs both loaded first. Load both models (with 'Unload previous model on load' turned off in Settings if it is on), then try again."
+  "A blind compare of two different models needs both loaded first. Load both models (with 'Unload the previous model when loading another' turned off in Settings if it is on), then try again."
 
 /**
  * A blind compare of two DIFFERENT models runs no load at all: a load shows its model's name in the top bar, which would tell
@@ -355,13 +355,34 @@ export const useCompare = create<CompareState>((set, get) => {
     return next
   }
 
+  /** Sessions whose last save failed. A retry writes the session as it is in memory then (the newest), never an older copy. */
+  const unsaved = new Set<string>()
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleRetry = (): void => {
+    if (retryTimer) return
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      for (const id of [...unsaved]) {
+        const session = sessionOf(id)
+        if (session) void save(session)
+        else unsaved.delete(id)
+      }
+      if (unsaved.size === 0) saveFailed = false
+    }, 5000)
+  }
+
   const save = async (session: CompareSession): Promise<void> => {
     try {
       await invoke('compare:save', session)
-      saveFailed = false
+      // Written as it is in memory now: nothing of it is waiting any more.
+      if (sessionOf(session.id) === session) unsaved.delete(session.id)
+      if (unsaved.size === 0) saveFailed = false
     } catch (e) {
-      if (!saveFailed) toast.error(`Could not save the compare: ${errorMessage(e)}`)
+      // Once per failure streak: the retries would repeat it every few seconds.
+      if (!saveFailed) toast.error(`Could not save the compare: ${errorMessage(e)} It is tried again.`)
       saveFailed = true
+      unsaved.add(session.id)
+      scheduleRetry()
     }
   }
 

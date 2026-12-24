@@ -45,8 +45,8 @@ def installer(tmp_path):
         _wheel(wheels, "torch", version, _torch(version))
     _wheel(wheels, "torchvision", "0.25.0", "")
 
-    def run(*args):
-        env = dict(os.environ, PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheels), PIP_DISABLE_PIP_VERSION_CHECK="1",
+    def run(*args, path=os.environ["PATH"]):
+        env = dict(os.environ, PATH=path, PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheels), PIP_DISABLE_PIP_VERSION_CHECK="1",
                    POSEMATCH_NO_PAUSE="1")
         done = subprocess.run(["cmd", "/d", "/c", "install.bat", *args], cwd=app, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, errors="replace", timeout=300)
@@ -82,6 +82,56 @@ def test_install_repairs_pip_and_keeps_pytorch_in_range(installer):
     init.write_text(f"import os\nos._exit({NTSTATUS})\n", encoding="ascii")
     code, out = installer()
     assert "skipping the PyTorch download" not in out, out
+
+
+def _report_version(venv: Path, major: int, minor: int) -> None:
+    """From now on the Python of this venv says that it is another version (venv --clear undoes it)."""
+    (venv / "Lib" / "site-packages" / "sitecustomize.py").write_text(
+        "import collections, sys\n"
+        "fake = collections.namedtuple('version_info', 'major minor micro releaselevel serial')\n"
+        f"sys.version_info = fake({major}, {minor}, 0, 'final', 0)\n", encoding="ascii")
+
+
+def test_install_rebuilds_a_venv_of_an_unsupported_python(installer):
+    venv = installer.app / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", venv], check=True)  # its pip works: only the version is wrong
+    _report_version(venv, 3, 15)
+    marker = venv / "old.txt"
+    marker.write_text("x")
+    code, out = installer()
+    assert "building .venv again" in out and not marker.exists(), out
+    assert _installed(installer.python) == "2.10.0", out  # the new one was used
+
+
+def test_install_takes_only_a_supported_python(installer, tmp_path):
+    other = tmp_path / "other"  # the only Python on PATH; without C:\Windows there is no real py launcher
+    subprocess.run([sys.executable, "-m", "venv", other], check=True)
+    path = f"{other / 'Scripts'};{os.path.join(os.environ['SystemRoot'], 'System32')}"
+    for minor in (11, 15):
+        _report_version(other, 3, minor)
+        code, out = installer(path=path)
+        assert code == 1 and "Python 3.12, 3.13 or 3.14 was not found" in out, out
+        assert not (installer.app / ".venv").exists(), out
+    (other / "Lib" / "site-packages" / "sitecustomize.py").unlink()
+
+    # now with a py launcher that has 3.13 (really the Python of this test) and nothing else
+    log = tmp_path / "py.log"
+    _wheel(tmp_path / "launcher", "fakepy", "1.0", (
+        "import os, subprocess, sys\n"
+        "def main():\n"
+        f"    with open({str(log)!r}, 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "    if sys.argv[1] != '-3.13': return 103\n"
+        "    os.environ.pop('__PYVENV_LAUNCHER__', None)\n"
+        f"    return subprocess.call([{sys.executable!r}, *sys.argv[2:]])\n"))
+    wheel = next((tmp_path / "launcher").glob("*.whl"))
+    with zipfile.ZipFile(wheel, "a") as z:
+        z.writestr("fakepy-1.0.dist-info/entry_points.txt", "[console_scripts]\npy = fakepy:main\n")
+    subprocess.run([other / "Scripts" / "python.exe", "-m", "pip", "install", "--no-index", wheel], check=True)
+    _report_version(other, 3, 15)
+    code, out = installer(path=path)
+    calls = log.read_text().splitlines()
+    assert "-3.13 -m venv --clear .venv" in calls and not any(c.startswith("-3.14") for c in calls), (calls, out)
+    assert _installed(installer.python) == "2.10.0", out
 
 
 @pytest.fixture

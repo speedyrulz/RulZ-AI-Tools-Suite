@@ -1,5 +1,5 @@
 import { ArrowLeft, MoreVertical, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Adventure, AdventureSetup, AdventureStarter } from '@shared/adventure'
 import type { PhoneModel } from '@shared/phone'
@@ -96,6 +96,19 @@ export function showCreated(adventure: Adventure): void {
   useAdventure.setState({ adventure, position: adventure.currentId })
 }
 
+/** Creating may be answered late: the app goes to the new adventure only when the page it was made on is still open (`pageOpen`: not left and opened again). */
+export function enterCreated(adventure: Adventure, pageOpen: boolean): boolean {
+  const ui = useUi.getState()
+  if (!pageOpen || ui.view !== 'adventure-new') {
+    void useAdventure.getState().load()
+    toast.info(`“${adventure.setup.title}” was created. It is in the list of adventures.`)
+    return false
+  }
+  showCreated(adventure)
+  ui.go('adventure-play')
+  return true
+}
+
 export function Adventures() {
   const { list, error, load, update } = useAdventure()
   const go = useUi((s) => s.go)
@@ -164,6 +177,13 @@ export function Adventures() {
 }
 
 export function AdventureNew() {
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const go = useUi((s) => s.go)
   const [setup, setSetup] = useState(initialSetup)
   const [starters, setStarters] = useState<AdventureStarter[]>([])
@@ -185,8 +205,7 @@ export function AdventureNew() {
     setBusy(true)
     try {
       const adventure = await link.invoke('adventure:create', setup, fromProject ? folder : null)
-      showCreated(adventure)
-      go('adventure-play')
+      if (!enterCreated(adventure, mounted.current)) return
       await useAdventure.getState().play({ adventureId: adventure.id, parentId: null, input: { kind: 'start' } })
     } catch (e) {
       toast.error(adventureError(e))
