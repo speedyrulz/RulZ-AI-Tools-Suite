@@ -12,13 +12,20 @@ from typing import Any, Callable
 from nicegui import background_tasks, ui
 
 from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, race, races, settings, trainer_keys, \
-    yourruns
+    otherpeople, yourruns
 from . import common
 from .common import AppState, Output
 
 
 CAPTION_FILES_SHOWN = 50  # file names listed under a caption issue before "and N more"
 YOUR_RUNS_SHOWN = 5  # runs listed under "Your runs" before "and N more"
+HINTS_SHOWN = 5  # hints from other people's runs shown before the rest are folded away
+HINTS_TITLE = "Hints from your runs of other people"
+HINTS_RULE_LINE = ("From your marks only, no proof of cause: Good runs of at least 2 other people used the value, and a "
+                   "larger share of people in Good runs than in Bad. A person is told apart by the trigger word and "
+                   "the dataset folder names, and counts once.")
+OTHER_RUN_LABEL = "a run of another person"
+OTHER_RECIPE_LINE = "These settings come from a run of another person, not of the person on this page."
 READING_LINE = "Reading your runs in RulZ AI Trainer's history..."
 NO_TRAINER_LINE = "RulZ AI Trainer not found, so your earlier runs cannot be read. Set its folder in Settings."
 NO_RUNS_LINE = "No earlier runs of this model and subject in RulZ AI Trainer's history."
@@ -298,7 +305,8 @@ def build(state: AppState) -> None:
     # "Your runs": gen = the newest history request (an older, slower answer is dropped); status = idle, loading,
     # message (nothing to compare: the line says why) or ready (ev holds the evidence); arch_of = the history's
     # {run id: model family} for the estimate; box = the column of the section
-    yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "box": None}
+    yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "box": None,
+                             "others": None, "picked": None}  # picked: the run chosen among other people's
     # the applied changes (recipes and race sides), the newest last, each undone on its own: {"before": the
     # recommendation before it, "label": what was applied, "note": the rest of the line, "kind": "recipe" or "side"}
     applied: list[dict[str, Any]] = []
@@ -741,7 +749,8 @@ def build(state: AppState) -> None:
         """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
         newest["n"] += 1
         estimate_gen["n"] += 1
-        yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, box=None)
+        yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, box=None, others=None,
+                     picked=None)
         applied.clear()
         state.rec = None
         result_box.clear()
@@ -778,7 +787,10 @@ def build(state: AppState) -> None:
                     srcs = common.source_texts(k, rec.model_id, c.sources)
                     if not srcs and c.origin == "trainer_wizard":
                         srcs.append(common.WIZARD_SOURCE)
-                    mine_run = c.origin == yourruns.YOUR_RUN
+                    mine_run = c.origin in (yourruns.YOUR_RUN, yourruns.OTHER_RUN)
+                    # another person's job name stays out of the table (the chip's tip)
+                    run_job = None if not mine_run else "" if c.origin == yourruns.OTHER_RUN else \
+                        getattr(c, "run_job", "") or ""
                     note = yourruns.setting_line(ev, key, c.value) if ev is not None else None
                     race_info = None
                     if key in raceable and c.confidence == "DISP" and not mine_run:
@@ -786,7 +798,7 @@ def build(state: AppState) -> None:
                     result = raced_row(rec, key) if key in raceable else {}
                     result["mine"] = isinstance(c, races.RaceChoice)
                     rows.append((key, common.fmt_value(c.value), c.why or "", c.confidence, "; ".join(srcs), note,
-                                 (getattr(c, "run_job", "") or "") if mine_run else None, race_info, result))
+                                 run_job, race_info, result))
                 common.settings_table(rows)
             with common.section("Your runs", "history",
                                 "Earlier runs of this model and subject in RulZ AI Trainer's history."):
@@ -815,16 +827,19 @@ def build(state: AppState) -> None:
             return None, {}
         return bridge.history_runs(trainer), marks.load_marks()
 
-    def subject_for(rec: Any) -> str:
+    def trigger_for(rec: Any) -> str | None:
         """The trigger word the recommendation uses (recommend() already cleaned a folder-derived one), else the goals'
-        trigger, else the first scanned folder's name."""
+        trigger."""
         choice = rec.choices.get("trigger_word")
-        trigger = (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
-        return yourruns.subject_of(trigger, [f.name for f in state.folders])
+        return (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
+
+    def subject_for(rec: Any) -> str:
+        """trigger_for(rec), else the first scanned folder's name."""
+        return yourruns.subject_of(trigger_for(rec), [f.name for f in state.folders])
 
     def begin_yours() -> int:
         """A new history request: every older answer is dropped from now on; the section reads "Reading your runs..."."""
-        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None)
+        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, others=None)
         return yours["gen"]
 
     # ------------------------------------------------------------------ the applied change, and your races
@@ -891,7 +906,7 @@ def build(state: AppState) -> None:
     async def load_yours(mine: int) -> None:
         """Read the history and the marks off the UI thread, rank the runs of this model and subject, draw them, and
         refresh the estimate with the history's model families. An answer that is no longer the newest is dropped."""
-        message, ev, arch_of = "", None, None
+        message, ev, arch_of, others = "", None, None, None
         try:
             history, saved = await common.io(load_history)
             if history is None:
@@ -903,6 +918,8 @@ def build(state: AppState) -> None:
                 if mine != yours["gen"] or rec is None:
                     return
                 ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject_for(rec))
+                others = await common.io(otherpeople.collect, history, saved, rec.model_id, trigger_for(rec),
+                                         [str(f) for f in state.folders])
                 arch_of = yourruns.arch_map(history)
         except Exception as e:  # noqa: BLE001
             message = f"Could not read your runs: {e}"
@@ -912,7 +929,7 @@ def build(state: AppState) -> None:
             yours.update(status="message", message=message)
             draw_yours()
             return
-        yours.update(status="ready", ev=ev, arch_of=arch_of)
+        yours.update(status="ready", ev=ev, arch_of=arch_of, others=others)
         show_result()  # the settings table gets its lines about your runs
         background_tasks.create(refresh_estimates(state.rec))
 
@@ -957,6 +974,39 @@ def build(state: AppState) -> None:
             values = yourruns.recipe(ev)
             if values and (not applied or applied[-1]["kind"] != "recipe"):
                 common.secondary_button("Use this run's recipe", "content_paste", lambda: ask_recipe(ev, values))
+            draw_others()
+
+    def draw_others() -> None:
+        """Hints from your runs of other people, under Your runs: no job name outside the recipe picker."""
+        pool, rec = yours["others"], state.rec
+        if pool is None or rec is None:
+            return
+        found = otherpeople.hints(pool, rec.config())
+        if not found:
+            ui.label(otherpeople.missing_text(pool)).classes("text-sm rulz-muted")
+            return
+        ui.label(HINTS_TITLE).classes("text-sm font-semibold")
+        ui.label(HINTS_RULE_LINE).classes("text-xs rulz-muted")
+        for hint in found[:HINTS_SHOWN]:
+            ui.label(otherpeople.line(hint)).classes("text-sm")
+        if len(found) > HINTS_SHOWN:
+            with ui.expansion(f"{len(found) - HINTS_SHOWN} more hints").classes("w-full text-sm"):
+                for hint in found[HINTS_SHOWN:]:
+                    ui.label(otherpeople.line(hint)).classes("text-sm")
+        if skipped := otherpeople.skipped_text(pool):
+            ui.label(skipped).classes("text-xs rulz-muted")
+        runs = {run.id: run for run in otherpeople.recipe_runs(pool)}
+        if not runs:
+            return
+        names: dict[str, str] = {}
+        for ident, run in runs.items():
+            name = run.job or run.id
+            names[ident] = name if name not in names.values() else f"{name} ({ident})"
+        chosen = yours["picked"] if yours["picked"] in names else next(iter(names))  # kept over redraws
+        pick = ui.select(names, label="Good run of another person", value=chosen,
+                         on_change=lambda e: yours.update(picked=e.value)).classes("w-full")
+        ui.label("Takes the whole recipe of the chosen run. You can undo it.").classes("text-xs rulz-muted")
+        common.secondary_button("Use this recipe", "content_paste", lambda: ask_other_recipe(runs.get(pick.value)))
 
     def check_recipe(trainer: Any, new_rec: Any) -> tuple[bool, str]:
         """The config the new recommendation exports (with the job name in the field, else the default one), checked
@@ -969,6 +1019,13 @@ def build(state: AppState) -> None:
     async def ask_recipe(ev: Any, values: dict) -> None:
         with export_card:  # the button's own section is redrawn (a dialog inside it would go with it)
             await recipe_dialog(ev, values)
+
+    async def ask_other_recipe(run: Any) -> None:
+        values = yourruns.recipe(None, run) if run is not None else {}
+        if not values:
+            return
+        with export_card:
+            await recipe_dialog(None, values, run, OTHER_RUN_LABEL)
 
     def change_lines(rec: Any, values: dict, defaults: set) -> None:
         with ui.column().classes("gap-0"):
@@ -1055,15 +1112,21 @@ def build(state: AppState) -> None:
             return
         apply_change(rec, new_rec, label, unchecked, kind)
 
-    async def recipe_dialog(ev: Any, values: dict) -> None:
+    async def recipe_dialog(ev: Any, values: dict, run: Any = None, label: str = "") -> None:
+        """The recipe of ev.best, or of `run` of another person: `label`, then its job name on screen only."""
         rec = state.rec
-        if rec is None or ev.best is None:
+        source = run or (ev.best if ev is not None else None)
+        if rec is None or source is None:
             ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
             return
-        job = ev.best.job or ev.best.id
-        defaults = yourruns.recipe_defaults(ev)
+        job = source.job or source.id
+        if label:
+            job = f"{label} ({job})"
+        defaults = yourruns.recipe_defaults(ev, source)
 
         def body() -> None:
+            if label:
+                ui.label(OTHER_RECIPE_LINE).classes("text-sm")
             change_lines(rec, values, defaults)
             ui.label("Steps, save and probe intervals, batch size and datasets stay as recommended.") \
                 .classes("text-sm rulz-muted")
@@ -1071,8 +1134,9 @@ def build(state: AppState) -> None:
                 ui.label(RECIPE_DEFAULT_LINE).classes("text-sm rulz-muted")
 
         result = await change_dialog(f"Use the recipe of {job}?", "Use recipe", body,
-                                     lambda: yourruns.apply_recipe(rec, values, ev.best))
-        use_change(rec, result, f"Using the recipe of {job}.", "recipe")
+                                     lambda: yourruns.apply_recipe(rec, values, source, *([label] if label else [])))
+        # "other": the button for your own best run stays while another person's recipe is in use
+        use_change(rec, result, f"Using the recipe of {job}.", "other" if label else "recipe")
 
     async def ask_side(rec: Any, key: str, side: str, new: dict) -> None:
         with export_card:  # the clicked button's section is redrawn, and a dialog inside it would go with it
@@ -1159,6 +1223,9 @@ def build(state: AppState) -> None:
         if copied:
             job = " ".join(str(copied[0][1] or "").split())
             text += f"\nValues from your run{' ' + job if job else ''}: {', '.join(k for k, _ in copied)}"
+        other = [k for k, c in rec.choices.items() if c.origin == yourruns.OTHER_RUN]
+        if other:  # no job name: the file belongs to this person and travels with them
+            text += f"\nValues from {OTHER_RUN_LABEL}: {', '.join(other)}"
         from_race = [k for k, c in rec.choices.items() if isinstance(c, races.RaceChoice)]
         if from_race:
             text += f"\nValues from your race: {', '.join(from_race)}"
