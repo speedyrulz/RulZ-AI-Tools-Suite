@@ -218,6 +218,21 @@ def _claim(tmp: str, final: str) -> None:
         _remove_quietly(tmp)
 
 
+def _take_back(path: str, digest: str, old: bytes | None = None) -> None:
+    """The library couldn't save the record after all (its drive is full): undo this call's own write, as long as
+    nothing else has changed the file. ``old``: what RulZ's sidecar held before; None for a new one."""
+    if _hash_of_file(path) != digest:
+        return
+    if old is None:
+        _remove_quietly(path)
+        return
+    tmp = _new_temp(os.path.dirname(path) or ".", old)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        _remove_quietly(tmp)
+
+
 def write_sidecar(db: Database, path: str, data: bytes, create: bool = True) -> str:
     """Write ``data`` as the sidecar ``path``, if the one rule allows it; returns what happened (CREATED, REPLACED,
     SAME, NOTHING, FOREIGN, TAKEN, CHANGED or LINK). ``create``: False when no new sidecar may be made (a photo
@@ -227,7 +242,8 @@ def write_sidecar(db: Database, path: str, data: bytes, create: bool = True) -> 
     * A file there: replaced only if ``xmp_written`` has a record for this path and the file's bytes still hash to
       it, checked right before each attempt; otherwise left alone. Identical content is not written again.
     * A link, or anything that is not a regular file, is never touched.
-    After a write the SHA-256 of ``data`` is recorded for ``path``."""
+    The SHA-256 of ``data`` is recorded for ``path`` together with the write: a library that can't be written makes
+    the write fail, instead of leaving a sidecar RulZ would take for another program's for good."""
     st = _lstat(path)
     if st is not None and (_is_link(st) or not statmod.S_ISREG(st.st_mode)):
         return LINK
@@ -250,7 +266,10 @@ def write_sidecar(db: Database, path: str, data: bytes, create: bool = True) -> 
                 if not create:
                     return NOTHING
                 try:
-                    _claim(tmp, path)
+                    with db.transaction():
+                        _remember(db, path, digest)
+                        _claim(tmp, path)
+                        db.after_commit(lambda: None, lambda: _take_back(path, digest))
                 except FileExistsError:
                     return TAKEN
                 done = True
@@ -260,7 +279,18 @@ def write_sidecar(db: Database, path: str, data: bytes, create: bool = True) -> 
             if _hash_of_file(path) != mine:  # changed by another program since the first look
                 return CHANGED
             try:
-                os.replace(tmp, path)
+                with db.transaction():  # the record is undone when the file can't be replaced
+                    _remember(db, path, digest)
+                    with open(path, "rb") as f:  # again: saving may have waited for a busy library
+                        old = f.read()
+                    same = sha256(old) == mine
+                    if same:
+                        os.replace(tmp, path)
+                        db.after_commit(lambda: None, lambda: _take_back(path, digest, old))
+                    else:
+                        _remember(db, path, mine)
+                if not same:
+                    return CHANGED
                 done = True
                 break
             except PermissionError:  # Windows refuses while a program (an indexer, a viewer) has it open
@@ -270,21 +300,22 @@ def write_sidecar(db: Database, path: str, data: bytes, create: bool = True) -> 
     finally:
         if not done:
             _remove_quietly(tmp)  # this call's own temporary file, never anything else
-    _remember(db, path, digest)
     return REPLACED
 
 
 def _create(db: Database, path: str, data: bytes, digest: str) -> str:
     tmp = _new_temp(os.path.dirname(path) or ".", data)
     try:
-        _claim(tmp, path)
+        with db.transaction():  # the record is undone when the name is taken or the file can't be made
+            _remember(db, path, digest)
+            _claim(tmp, path)
+            db.after_commit(lambda: None, lambda: _take_back(path, digest))
     except FileExistsError:
         _remove_quietly(tmp)
         return TAKEN
     except BaseException:
         _remove_quietly(tmp)
         raise
-    _remember(db, path, digest)
     return CREATED
 
 

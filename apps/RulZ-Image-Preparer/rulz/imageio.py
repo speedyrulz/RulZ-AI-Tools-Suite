@@ -59,17 +59,26 @@ def read(path: str | Path) -> np.ndarray:
     return data
 
 
+TOO_BIG = "This picture is too big for the memory of this PC."
+FLOAT_MAX = 16.0  # the brightest value of a floating-point picture that is taken: white is 1, highlights go over it
+
+
 def decode(data: np.ndarray, name: str, max_side: int | None = None) -> np.ndarray:
     """load() of bytes from read(); `name` is the file's name for the error message."""
     try:
         img = _decode(data, max_side)
-    except cv2.error:  # OpenCV's own message is a wall of C++ details
+    except cv2.error as e:  # OpenCV's own message is a wall of C++ details
+        if e.code == cv2.Error.StsNoMem:  # nothing wrong with the file
+            raise MemoryError(TOO_BIG) from None
         img = None
     if img is None:
         raise ValueError(f"Can't read {name}")
     if img.dtype.kind in "iu" and img.dtype not in (np.uint8, np.uint16):
         # nothing here knows what is black and white in such a picture: cleaned up, it came out as 0s and 1s
         raise ValueError(f"Can't read {name}: only 8-bit and 16-bit pictures are supported")
+    if img.dtype.kind == "f" and np.max(img, initial=0.0, where=np.isfinite(img)) > FLOAT_MAX:
+        # 0 to 255, say: everything over 1 is cut off, so such a picture was saved as solid white
+        raise ValueError(f"Can't read {name}: its brightness values go far over 1; save it as a 16-bit picture first")
     return img
 
 
@@ -344,9 +353,12 @@ def to_qimage(img: np.ndarray) -> QImage:
         code, fmt = cv2.COLOR_BGR2BGRA, QImage.Format_RGB32
     q = QImage(w, h, fmt)
     if q.isNull():
-        raise MemoryError("This picture is too big for the memory of this PC.")
+        raise MemoryError(TOO_BIG)
     cv2.cvtColor(img, code, dst=np.frombuffer(q.bits(), np.uint8).reshape(h, w, 4))  # 4 bytes a pixel: no padding
     return q
+
+
+ICC_MAX = 16 << 20  # bytes; real profiles are a few MB at most
 
 
 def icc_profile(src) -> bytes | None:
@@ -367,7 +379,10 @@ def icc_profile(src) -> bytes | None:
             for kind, start, size in _png_chunks(data):
                 if kind == b"iCCP":  # name, 0, compression method, zlib data
                     body = data[start:start + size].tobytes()
-                    return zlib.decompress(body[body.index(b"\0") + 2:])
+                    # with a limit: a small damaged or malicious file can unpack to gigabytes
+                    unpack = zlib.decompressobj()
+                    icc = unpack.decompress(body[body.index(b"\0") + 2:], ICC_MAX)
+                    return icc if unpack.eof else None
                 if kind == b"IDAT":
                     break
         elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
@@ -706,6 +721,9 @@ def _tiff_params(img: np.ndarray) -> list[int]:
     return []
 
 
+SIDE_MAX = {".webp": 16383, ".jpg": 65500}  # longest side these formats (and OpenCV's writer) can hold
+
+
 def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
          exif: tuple[dict, dict] | None = None) -> None:
     """Write in the format given by the file extension. `icc` is the source's color profile (icc_profile()),
@@ -732,9 +750,16 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         params = _tiff_params(img)
     elif ext == ".bmp":
         img = to_8bit(img)
-    ok, buf = cv2.imencode(ext, img, params)
+    try:
+        ok, buf = cv2.imencode(ext, img, params)
+    except cv2.error as e:
+        if e.code == cv2.Error.StsNoMem:
+            raise MemoryError(TOO_BIG) from None
+        ok = False
     if not ok:
-        raise ValueError(f"Can't encode {Path(path).name}")
+        most = SIDE_MAX.get(ext)
+        why = f": this file type holds at most {most} pixels a side" if most and max(img.shape[:2]) > most else ""
+        raise ValueError(f"Can't encode {Path(path).name}{why}")
     icc = icc if icc and _icc_fits(icc, img) else None
     block = _exif_block(exif, img) if exif and ext in (".jpg", ".png", ".webp") else None
     if not (icc or block):
