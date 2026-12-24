@@ -49,8 +49,31 @@ const STATUS: Record<BenchResultStatus, { label: string; tone: 'neutral' | 'acce
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'The run was stopped before this one finished.' }
 }
 
-/** Progress of the run in progress: n of m, time left, Stop. */
-export function BenchProgress({ run, onStop }: { run: BenchmarkRun; onStop: () => void }) {
+/** Where a queue of several models is: "Model 2 of 5". */
+export interface QueuePosition {
+  at: number
+  total: number
+}
+
+/** Shown between two models of a queue, while the next one is prepared and no run is in progress. */
+export function BenchBetween({ queue, onStop }: { queue: QueuePosition; onStop: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-accent/40 bg-accent-soft/40 p-3">
+      <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium">
+        <LoaderCircle size={14} className="shrink-0 animate-spin text-accent" />
+        <span className="truncate tabular-nums">
+          Benchmark of {queue.total} models: preparing model {queue.at}
+        </span>
+      </div>
+      <Button size="sm" variant="danger" onClick={onStop}>
+        <Square size={12} /> Stop the queue
+      </Button>
+    </div>
+  )
+}
+
+/** Progress of the run in progress: n of m, time left, Stop. `queue`: it is one of several models. */
+export function BenchProgress({ run, queue, onStop }: { run: BenchmarkRun; queue?: QueuePosition; onStop: () => void }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)
@@ -69,13 +92,18 @@ export function BenchProgress({ run, onStop }: { run: BenchmarkRun; onStop: () =
           </span>
         </div>
         <Button size="sm" variant="danger" onClick={onStop}>
-          <Square size={12} /> Stop
+          <Square size={12} /> {queue ? 'Stop the queue' : 'Stop'}
         </Button>
       </div>
       <ProgressBar value={total ? done / total : 0} />
       <div className="mt-1.5 flex flex-wrap gap-x-3 text-[11.5px] text-muted tabular-nums">
+        {queue && (
+          <span>
+            Model {queue.at} of {queue.total}
+          </span>
+        )}
         <span>{current ? `Now: ${comboLabel(current.combo, run.buildLabels)}` : 'Starting the next combination…'}</span>
-        <span>{eta === null ? 'Time left: after the first combination' : `About ${fmtMs(Math.round(eta / 1000) * 1000)} left`}</span>
+        <span>{eta === null ? 'Time left: after the first combination' : `About ${fmtMs(Math.round(eta / 1000) * 1000)} left${queue ? ' for this model' : ''}`}</span>
       </div>
     </div>
   )

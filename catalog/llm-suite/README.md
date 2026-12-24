@@ -118,7 +118,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   than 10% of their median is marked noisy. **Save as defaults** stores a row's settings as the model's defaults. A run
   unloads every loaded model first and leaves nothing loaded; runs are kept in
   `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100), and runs saved before the kinds of text still open, marked
-  as measured with the old repeated-sentence prompt.
+  as measured with the old repeated-sentence prompt. **Several models** (0.101.0): tick up to eight local models and one
+  Start benchmarks them one after another, each from its own saved settings, then shows them in one table (speed per
+  kind of text, prompt speed, time to first token, peak VRAM, context, load time). A failed model does not stop the rest,
+  and Stop ends the whole queue. The table compares speed and memory, not answer quality.
 
   Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
   number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
