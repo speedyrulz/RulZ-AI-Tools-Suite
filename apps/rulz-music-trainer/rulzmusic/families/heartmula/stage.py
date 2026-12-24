@@ -32,7 +32,7 @@ from torch import nn
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_item_audio, mono_entry_current, resolve_device,
                                torch_dtype, unfilled_weights)
 from .settings import (  # noqa: F401 - also read from here
     SAMPLE_RATE, CODEC_RATE, FRAME_RATE, TARGETS, PARTS, AUDIO_SOURCES, PROMPT_FORMAT, MUQ_SLOT, HeartMuLaSettings)
@@ -301,7 +301,7 @@ class HeartMuLaStage(Stage):
         wave = item.get("waveform")
         rate = int(item.get("sample_rate") or SAMPLE_RATE)
         if wave is None:
-            wave, rate = load_audio_stereo(item["audio_path"], CODEC_RATE, s.cache_max_seconds), CODEC_RATE
+            wave, rate = load_item_audio(item, CODEC_RATE, s.cache_max_seconds), CODEC_RATE
         wave = wave.float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)
