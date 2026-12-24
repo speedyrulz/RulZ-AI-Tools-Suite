@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 APP = "RulZ Music Trainer"
@@ -52,6 +53,22 @@ TEMPLATE_TAG = "cuda-12.8.1-auto"  # the image the 0.7.0 GPU checks ran on
 # PC-side overrides of what the install step clones (for testing a branch before it is merged).
 INSTALL_BRANCH_ENV = "RULZMUSIC_INSTALL_BRANCH"
 INSTALL_SUBDIR_ENV = "RULZMUSIC_INSTALL_SUBDIR"
+
+
+SONGS_VERSION = "0.29.0"  # the first app version that reads `exclude` and `trim` in a run config
+
+
+def songs_too_old(config: dict, version) -> str:
+    """Why an instance whose app has this version cannot take this run config: one that leaves out or trims songs is
+    refused by a version before SONGS_VERSION. "" when it can, or when the version is not known."""
+    if not (isinstance(config, dict) and (config.get("exclude") is not None or config.get("trim") is not None)):
+        return ""
+    numbers = [tuple(int(n) for n in m.groups()) for m in (re.match(r"(\d+)\.(\d+)\.(\d+)", str(v or ""))
+                                                           for v in (version, SONGS_VERSION)) if m]
+    if len(numbers) < 2 or numbers[0] >= numbers[1]:
+        return ""
+    return (f"the run leaves out or trims songs, which {APP} can do from version {SONGS_VERSION} on, and the instance has "
+            f"{version}. Update {APP} on the instance first.")
 
 
 def state_home() -> Path:

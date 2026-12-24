@@ -24,7 +24,28 @@ Type the length in either box:
 - **Seconds**, down to hundredths (for example `4.46`).
 - **Frames** (for example `107`).
 
-The other box updates to match. **Whichever you typed last is the one that is exported exactly.** A length longer than the video is clamped to the video, for that video only: the next video you open gets your length back.
+The other box updates to match. **Whichever you typed last is the one that is exported exactly** (a video model changes this, see below). A length longer than the video is clamped to the video, for that video only: the next video you open gets your length back.
+
+## Frames for a video model
+
+Video models are trained at one frame rate and take only certain clip lengths. Pick the model in the **Frames for** menu and every clip comes out with a frame count it accepts.
+
+| Frames for | Frame rate | Valid counts | Shortest |
+| --- | --- | --- | --- |
+| Source video | The clip length is set as above (the default) | | |
+| Wan 2.2 14B | 16 | 4k+1 (5, 9, ... 81, ...) | 5 |
+| Wan 2.2 5B / PAN 2 | 24 | 4k+1 | 5 |
+| LTX | 24 | 8k+1 (9, 17, ... 121, ...) | 9 |
+| MiniMax H3 | 24 | 17n+5 (5, 22, ... 124, ...) | 5 |
+| Custom | You choose | Any | 1 |
+
+- The frames box now counts **exported** frames, at the model's rate, and the seconds box shows how long they last. Typing in either box snaps to the nearest valid count, and the frame arrows step from one valid count to the next.
+- The clip is re-encoded at the model's rate with exactly that many frames. See [Exporting](Clip-Extractor-Exporting#clips-for-a-video-model) for lossless cuts and the frame count check.
+- If the video is too short for the count, this video gets the next lower valid one; if even the shortest does not fit, the model is off for this video. The next video gets your choice back.
+- **Frames as PNG** still writes the source video's frames, one per source frame of the selection.
+- The choice is remembered between runs. It is not part of the launcher's settings backup, and Preferences does not change it.
+
+To fill scenes or a whole video with such clips in one go, use [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (Ctrl+Shift+F).
 
 ## The selection box
 
@@ -69,7 +90,7 @@ To mark all the clips first and export them together, press **A** (Add to list) 
 
 ## Exporting and lossless
 
-Export and Quick export use the selection. Lossless is still offered when both ends happen to land on keyframes and no crop, flip, colour match or distortion repair is active; otherwise the clip is re-encoded. Crop works at the same time. See [Exporting](Clip-Extractor-Exporting).
+Export and Quick export use the selection. Lossless is still offered when both ends happen to land on keyframes and no crop, flip, colour match or distortion repair is active; otherwise the clip is re-encoded. A video model adds a condition: the video must already have that frame rate. Crop works at the same time. See [Exporting](Clip-Extractor-Exporting).
 
 Turning fixed length off restores your In/Out marks.
 

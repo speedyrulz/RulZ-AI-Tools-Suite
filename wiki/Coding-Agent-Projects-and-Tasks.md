@@ -11,6 +11,8 @@ The start screen has two parts:
 
 The arrow at the top left of a project goes back to this screen (not while a task is running).
 
+Text you typed but didn't send stays with its project when you leave it or the phone opens another one (since 0.35.0). It is gone when the app closes.
+
 ## The workspace
 
 The conversation on the left; the task's progress, its steps and the files it changed on the right.
@@ -77,7 +79,10 @@ Since **0.23.0** you can attach PDFs to the message that starts a task: the pape
 
 - The agent reads them with its `read_pdf` tool, in parts for long ones, and can search them. It reads PDFs in the project the same way.
 - Text only: scanned pages without text can't be read.
-- Attached PDFs are copied into the app's data folder. Deleting the message removes them, and **Run again** keeps them. PDFs you attached but never sent are cleared when you open the project again after a day. Ones uploaded from the phone and never sent are removed when the project closes while the phone is still connected (since 0.31.3).
+- Attached PDFs are copied into the app's data folder.
+  - Deleting the message removes them, and **Run again** keeps them.
+  - PDFs you attached but never sent are cleared when you open the project again after a day.
+  - Ones uploaded from the phone and never sent are removed when the project closes while the phone is still connected (since 0.31.3).
 - Practice tasks don't get the tool.
 - With a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer), what is read goes there.
 
@@ -129,7 +134,7 @@ Since 0.12.0 you can type in the message box while a task runs, for example to s
 - A note sent while the agent is writing its final answer makes it keep going, so it can act on the note.
 - If the task ends before a note was read, a notice shows the note that wasn't sent.
 
-When the agent asks you a question, the box answers the question instead.
+When the agent asks you a question, the box answers the question instead. If the question comes while you are typing, the first **Enter** only tells you to read it; a second **Enter** sends your text as the answer (since 0.35.0).
 
 </details>
 
@@ -143,8 +148,14 @@ Hover a message to copy it, or edit and re-run your latest request.
 Since 0.13.0, hover a message in the conversation for its buttons. They are unavailable while a task runs (except Copy).
 
 - **Copy** copies the text of your request or of the agent's reply (without its thinking).
-- **Edit** and **Run again** appear on your latest request. Edit lets you change the wording first. If that task changed files, they are put back first (the same as **Undo last task**) and a notice says so; if there is no restore point, the agent refuses instead of dropping your changes. History keeps the first try, marked as undone.
-- **Delete** on a request removes it, the notes you added while it ran and the agent's replies from the conversation, and the agent forgets them. History still lists the task and its steps. A request whose file changes are still in your project can't be deleted: undo it first, or the agent would forget what it did to your files. Notes are deleted with their request.
+- **Edit** and **Run again** appear on your latest request.
+  - Edit lets you change the wording first.
+  - If that task changed files, they are put back first (the same as **Undo last task**) and a notice says so; if there is no restore point, the agent refuses instead of dropping your changes.
+  - History keeps the first try, marked as undone.
+- **Delete** on a request removes it, the notes you added while it ran and the agent's replies from the conversation, and the agent forgets them.
+  - History still lists the task and its steps.
+  - A request whose file changes are still in your project can't be deleted: undo it first, or the agent would forget what it did to your files.
+  - Notes are deleted with their request.
 - **Delete** on a reply removes just that reply. The steps it took stay.
 
 Deleting asks for confirmation and can't be undone.
@@ -162,12 +173,18 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 - **Start queue** runs the waiting requests in order. Each one is an ordinary task, with its own restore point and **Undo last task**.
 - Nothing is approved for you. At the careful and balanced levels every command waits for your yes, a question waits for your answer and a pause waits for you, here or on the phone. Choose hands-off if you will be away. The conversation says so when the queue starts.
-- After a task that finished, the next request starts at once. The queue **pauses**, and says why, when a task was stopped or failed, when the model's replies kept getting cut off, or when the [saved checks](Coding-Agent-Run-and-Share#saved-checks) after it found something broken or could not run. Later requests usually build on earlier ones, so have a look, then press **Start again** to go on with the next request. The one that failed is not run again; add it again if you want it.
+- After a task that finished, the next request starts at once.
+  - The queue **pauses**, and says why, when a task was stopped or failed, when the model's replies kept getting cut off, or when the [saved checks](Coding-Agent-Run-and-Share#saved-checks) after it found something broken or could not run.
+  - Later requests usually build on earlier ones, so have a look, then press **Start again** to go on with the next request.
+  - The one that failed is not run again; add it again if you want it.
 - When the problem was not the request's own (the connection or the server, the model could not be used, or a rented computer or OpenRouter refused), the queue also pauses, but **Start again** runs that request again.
 - **Pause** pauses once the running task has finished. **Stop queue** stops it now and pauses. **Clear finished** takes the done, stopped and failed requests off the list. When the list is done, the conversation says "The queue is finished."
-- While the queue runs, also between two requests, anything that would start other work is refused with "The queue is running. Pause it first.": typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix these, Run now in Checks, batch runs and opening another project. Answering approvals and questions, notes, Stop and adding to the queue keep working.
+- While the queue runs, also between two requests, anything that would start other work is refused with "The queue is running. Pause it first."
+  - Refused: typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix these, Run now in Checks, batch runs and opening another project.
+  - Still works: answering approvals and questions, notes, Stop and adding to the queue.
 - Settings stay open, but the model, the server address and the API key can only be changed once the queue is paused.
-- With a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) or at [OpenRouter](Coding-Agent-Model-Settings#openrouter-models), **Start queue** asks for your yes first, every time. Before each request the model is checked again, and the queue pauses if it moved off this computer without that yes.
+- With a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) or at [OpenRouter](Coding-Agent-Model-Settings#openrouter-models), **Start queue** asks for your yes first, every time.
+  - Before each request the model is checked again, and the queue pauses if it moved off this computer without that yes.
 - The computer is kept from going to sleep while the queue runs. The screen may still turn off.
 - Up to 30 requests of up to 4,000 characters each, text only (no attachments). The list is saved with the project. If the app is closed while the queue runs, it opens paused, and the request that was running is marked stopped. It never carries on by itself.
 - The phone can add requests to the queue, start, pause and stop it. See the [Android app](Coding-Agent-Android-App#working-on-a-project).
@@ -185,20 +202,33 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 **Undo last task** puts the project back as it was before the last task; **History** can take it back to before any earlier task.
 
+Without [Git for Windows](https://git-scm.com/download/win), what the agent's commands change can't be undone.
+
 <details>
 <summary>More details</summary>
 
 - **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. If **Run my app** is running, it is stopped first.
-- **History** lists the project's tasks (the latest 60), newest first, with when it ran, how many files it changed, and whether it was stopped, didn't finish or was undone. Click a task to see its steps and changed files. **Go back to before this** on any task puts the project back to how it was then. It undoes that task and every later one in a single step, after a confirmation that lists them.
+- **History** lists the project's tasks (the latest 60), newest first, with when it ran, how many files it changed, and whether it was stopped, didn't finish or was undone.
+  - Click a task to see its steps and changed files.
+  - **Go back to before this** on any task puts the project back to how it was then. It undoes that task and every later one in a single step, after a confirmation that lists them.
 
 The agent is told what was undone at the start of its next task.
 
-Your own Git repositories are never touched: restore points live in a private repository in the app's data folder, not in a `.git` inside your project. `node_modules`, `dist`, `.venv`, `target`, files over 50 MB and very big folders your `.gitignore` lists are left out. Since 0.34.0 Undo leaves such files as they are, also when the task made one small enough to fit; before, it could delete them.
+Your own Git repositories are never touched: restore points live in a private repository in the app's data folder, not in a `.git` inside your project.
+
+Package, build and cache folders (`node_modules`, `dist`, `out`, `target`, `.venv`, `venv`, `coverage`, `__pycache__`, `.next`, `.cache` and similar), `*.log` files, files over 50 MB and very big folders your `.gitignore` lists are left out, so Undo does not bring them back. Since 0.34.0 Undo leaves such files as they are, also when the task made one small enough to fit; before, it could delete them.
 
 Since 0.15.0:
 - Your project's `.gitignore` doesn't decide what is kept, because it often lists files that matter, such as `.env` or a data folder. Only a whole ignored folder with more than 1,000 files or 100 MB (build output) stays out.
 - Files are put back byte for byte: `.gitattributes` can't change their line endings.
 - A folder inside the project that has a Git repository of its own (after `git init web` or `cargo new app`) is covered file by file, and its own `.git` is left alone.
+
+Since 0.35.0:
+- A file that another program has locked is left out, and the rest of the task can still be undone. Before, one such file switched Undo off for the whole task.
+- When Undo can't remove a new file because another program still has it open, it names the file. Close that program and undo again.
+- Your own global Git hooks don't run on restore points, so they can't break Undo.
+- Without Git for Windows, Undo says when a task's backup is missing or damaged, and puts none of that task's files back. Before, it could say it had worked.
+- When the disk fills up while the agent writes a file, the file's old content is put back, or the agent is told that the file is incomplete.
 
 Since 0.19.0:
 - The agent won't delete a folder that has a Git repository of its own (its files can still go one by one).
@@ -227,6 +257,19 @@ Choose **Keep going**, **Try another way** (you can type what to try instead) or
 - If the model can't be loaded, the task stays with its first model and asks you again.
 - A task that is being recorded for [reverse-engineering training](Coding-Agent-Extra-Tools-MCP#recording-tasks-for-reverse-engineering-training) stops recording at the switch, so a training sample never mixes two models.
 - Not offered in batch runs, practice tasks, **Check my app**, saved checks or phone notifications (on the phone, use the pause card in the app).
+
+## Saving
+
+The conversation, tasks and queue are saved by themselves. If that fails (a full disk, say), the conversation warns you once, with the reason (since 0.35.0). Until saving works again, new messages, tasks and restore points are lost when the app closes.
+
+<details>
+<summary>After a crash or with a damaged file</summary>
+
+Since 0.35.0:
+- If the window crashes, it loads again by itself, and a running task goes on. After more than two crashes in a minute the app asks what to do.
+- A project file with damaged parts still opens. Those parts are left out, and a copy of the file is kept next to it as `.corrupt-<time>`.
+
+</details>
 
 ## Long conversations
 

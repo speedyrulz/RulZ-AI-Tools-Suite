@@ -119,7 +119,22 @@ Since 5.0.0 the app opens in the new UI, where the same work is under **Datasets
    `.rulz_settings.json` in the app folder: keep them to yourself. *When the queue is empty* can put the PC to sleep,
    hibernate it, shut it down or run a command of yours, once, after a 60 s countdown you can cancel. When the
    countdown ends it looks again and does nothing while a run, a queued run, a LoRA test or a vast.ai run is still
-   going. Both are only offered on a page opened on the PC the WebUI runs on, not over Tailscale or the network.
+   going. A download from vast.ai is waited for instead: a new countdown starts when it has finished. Both are only
+   offered on a page opened on the PC the WebUI runs on, not over Tailscale or the network.
+   **Keep this PC awake while it works** (Windows only, on by default; the *Queue* section, or *Settings* > *This PC*
+   in the new UI) stops Windows from going to sleep by itself during a training run, a queue that is not paused
+   (this PC's or the Fleet's), a LoRA test or scoring, vast.ai runs, sends and downloads, the countdown above, and while
+   **Render on this PC** is switched on for an instance (also between its rounds). The screen
+   can still turn off, and the sleep button and the lid work as before. A training run also keeps the PC awake by
+   itself, so it is covered when the WebUI is closed, even if you switch the setting off while it runs. Not yet tried
+   on a real Windows PC.
+   **Warn when a GPU is already in use** (on by default, from 2.5 GB; the *Queue* section, or *Settings* > *This PC*
+   in the new UI) warns when other programs, such as ComfyUI or a game, already hold that much memory of a GPU the run
+   uses. It names the GPU and how much is taken: in the new UI's summary, on the wizard's last step, in the classic
+   *Before you start* dialog, and in the start message and `train.log`, also for queued runs. The run still starts.
+   0 turns it off. A send to vast.ai never shows it. The program is not named. GPUs the app is using itself are left
+   out, also for half a minute after that work ends, so a queued run that starts right after another is not checked on
+   the same GPU. Not yet tried on a real GPU.
 5. **Collect the result.** `output/<job>/<job>.safetensors` is the final LoRA, and `output/<job>/<job>_<step>.safetensors`
    are the checkpoints saved along the way. The Monitor's *Log & files* view (*Saved files*) downloads any of them (pick one in
    the dropdown), all of them as one zip, the run's logs and settings as a zip, or every probe or sample image as a zip.

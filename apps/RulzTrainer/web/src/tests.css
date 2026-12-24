@@ -31,6 +31,7 @@
 .tl-soupadd { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
 .tl-gpu { display: flex; align-items: center; gap: var(--space-2); font: var(--text-ui); cursor: pointer; }
 .tl-gpu input { accent-color: var(--accent); }
+.tl-base { min-height: 40px; }
 .tl-gpu[data-off] { color: var(--muted); cursor: not-allowed; }
 .tl-check { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
 .tl-check p { margin: 0; }
@@ -58,6 +59,9 @@
 .tr-summary p, .tr-hint { margin: 0; }
 .tr-winner { font: var(--text-card-title); }
 .tr-warn { color: var(--warn-text); font: var(--text-ui); }
+.tr-suggest { font: var(--text-ui); font-weight: 600; }
+.tr-mark { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--warn-text); }
+.tr-mark .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 .tr-exports { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .tr-scroll { overflow: auto; max-height: calc(100vh - 220px); }
 /* a column is at least --tr-col wide and grows to 320 px when the test has few columns, so two files are compared at a size worth looking at */

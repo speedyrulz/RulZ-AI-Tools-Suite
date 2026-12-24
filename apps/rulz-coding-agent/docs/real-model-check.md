@@ -67,7 +67,7 @@ Seen along the way:
 Model: Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated (Q5_K_M, 100K context) served by RulZ LLM Suite on port 1234.
 Driven by `tests/e2e/real-model.e2e.ts`; every approval was answered **Allow** and is listed below.
 
-## Summary
+## Summary of the second run
 
 | Step | Result |
 | --- | --- |
@@ -91,6 +91,11 @@ The first run (same prompts, before these fixes) also built a working app, and s
   own app no longer reads as an error.
 
 ## Full report of the second run
+
+The step-by-step log of the run in the summary above: what was asked, each step and the agent's answers.
+
+<details>
+<summary>Full report</summary>
 
 Model: Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.i1-Q5_K_M
 
@@ -365,3 +370,5 @@ Agent messages:
 Undo restored the project. Files created by task 2: 0; still present after undo: 0.
 
 Finished 2026-10-27T20:08:49.054Z
+
+</details>
