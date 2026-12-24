@@ -488,6 +488,25 @@ Every scored step keeps a checkpoint. **Keep this one** exports that step's LoRA
 before is only replaced once both new files are written. It runs on the CPU in a few seconds and is refused while that
 run is still training.
 
+### Knockout
+
+The **Knockout** card on the Compare page finds one favorite among 2 to 8 checkpoints by ear, one blind pair at a time.
+It plays the probe renders the runs already made, so it uses no GPU.
+
+1. Pick a run and tick its steps, or pick a race and a step, and tick its runs. Up to 8 steps spread over the run are
+   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another run,
+   so entrants can come from different runs (a continued run and the one it came from, say). Step 0, the untrained model,
+   cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but cannot be kept until the
+   checkpoint is downloaded.
+2. Press **Start knockout** and vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). A match is up to three
+   different probes or seeds and ends as soon as the rest cannot change it, so 8 entrants need at most 21 votes. A level
+   match goes to the earlier step. At the same step, two runs of one race go by the race's order, other runs by name.
+3. Names appear at the end, with every match and **Keep this one** for the winner.
+
+While you vote, the page shows no run or step names. **Leave for now** (or closing the page) keeps the knockout, and
+**Resume** goes on from the same song. Until it is finished or discarded, the **Votes** panel is hidden, because it would
+say who was who. The votes also count in that panel. A song whose render file is gone is skipped.
+
 ## Try it
 
 The **Try it** page renders a run's LoRA from your own prompts without a training run: pick a run and a checkpoint
@@ -778,6 +797,8 @@ behaviour.
 
 ## What has been checked
 
+- 0.30.0 adds the [Knockout](#knockout) on the Compare page, checked with tests on the CPU and tried on test tones in a
+  browser on Linux. It has not been tried on Windows or with the renders of a real run yet.
 - 0.29.0 adds [Exclude and trim songs](#exclude-and-trim-songs), checked with tests on the CPU only (short generated audio,
   tiny stand-in models for all four families, a stand-in for vast.ai), not yet on Windows, on a GPU, on a real dataset or
   with a real training.
