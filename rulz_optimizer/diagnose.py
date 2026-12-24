@@ -138,19 +138,23 @@ def is_copying(run: Run, point: ProbePoint) -> bool:
 
 
 def _memorized(run: Run) -> Finding | None:
+    """The finding's evidence 'signals' names every score that is past its limit."""
+    signals = ['copy'] if any(is_copying(run, p) for p in run.probes) else []
+    signals += [name for name in ('face_over', 'body_over') if any(
+        p.step > 0 and (getattr(p, name) or 0) > MEMORIZED_LIMIT for p in run.probes)]
     copies = [p for p in run.probes if is_copying(run, p)]
     if copies:
         worst = max(copies, key=lambda p: p.copy - copy_limit(run, p))
         limit = copy_limit(run, worst)
         verb = 'reached' if worst.copy == limit else 'is above'
         return Finding('memorized', f'Copy score {worst.copy:.2f} at step {worst.step} {verb} the limit {limit:.2f}.',
-                       {'step': worst.step, 'copy': worst.copy, 'limit': limit}, 'warn')
+                       {'step': worst.step, 'copy': worst.copy, 'limit': limit, 'signals': signals}, 'warn')
     over = [(v, p.step) for p in run.probes if p.step > 0 for v in (p.face_over, p.body_over)
             if v is not None and v > MEMORIZED_LIMIT]
     if over:
         value, step = max(over)
         return Finding('memorized', f'Overfit score {value:.2f} at step {step} is above the limit {MEMORIZED_LIMIT:.2f}.',
-                       {'step': step, 'over': value, 'limit': MEMORIZED_LIMIT}, 'warn')
+                       {'step': step, 'over': value, 'limit': MEMORIZED_LIMIT, 'signals': signals}, 'warn')
     return None
 
 
@@ -176,20 +180,37 @@ def detect(run: Run) -> list[Finding]:
         if best.step < run.probes[-1].step * EARLY_FRACTION and last.combined <= best.combined - PEAK_DROP:
             add('peaked_early', 'Likeness peaked well before the final probe.', {'best_step': best.step, 'last_step': last.step})
     jumps = [abs(a.combined - b.combined) for a, b in zip(points, points[1:])]
-    if any((len(s) > 1 and max(s) - min(s) > UNSTABLE_SPREAD) for p in points for s in (p.face_seeds, p.body_seeds)) or (jumps and median(jumps) > UNSTABLE_JUMP):
-        add('likeness_unstable', 'Probe scores vary sharply.', {})
+    # ('signals' names which numbers showed a flaw: lineage only calls it gone when another run measured the same)
+    signals = [name for name, seeds in (('face_spread', 'face_seeds'), ('body_spread', 'body_seeds')) if any(
+        len(s := getattr(p, seeds)) > 1 and max(s) - min(s) > UNSTABLE_SPREAD for p in points)]
+    signals += ['jumps'] if jumps and median(jumps) > UNSTABLE_JUMP else []
+    if signals:
+        add('likeness_unstable', 'Probe scores vary sharply.', {'signals': signals})
     # (step 0 is the base model without the LoRA)
-    if sum(p.step > 0 and (p.body_missing or 0) > 0 for p in run.probes) >= 2 or (best and ((best.kept_share is not None and best.kept_share < KEPT_SHARE) or (best.drift_share is not None and best.drift_share >= DRIFT_SHARE))):
-        add('lost_framing', 'Body probes were missing or prompt checks drifted.', {})
+    signals = ['bodies'] if sum(p.step > 0 and (p.body_missing or 0) > 0 for p in run.probes) >= 2 else []
+    if best and best.kept_share is not None and best.kept_share < KEPT_SHARE:
+        signals.append('kept')
+    if best and best.drift_share is not None and best.drift_share >= DRIFT_SHARE:
+        signals.append('drift')
+    if signals:
+        add('lost_framing', 'Body probes were missing or prompt checks drifted.', {'signals': signals})
     if memorized := _memorized(run):
         findings.append(memorized)
     optimizer = str(run.config.get('optimizer', '')).lower()
     if optimizer.startswith(('automagic', 'keel')) and run.lr_series and sum(v < COLLAPSED_LR for _, v in run.lr_series) > len(run.lr_series) / 2:
         add('lr_collapsed', 'Automagic learning rate was below 1e-5 for most logged steps.', {})
-    if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) or any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors) or (run.status.get('skipped_steps') or 0) > 0:
-        add('nan_or_diverged', 'The log indicates a non-finite or divergent loss.', {}, 'bad')
-    if any(OOM_LINE.search(line) for line in run.errors) or OOM_LINE.search(json.dumps(run.status, default=str)):
-        add('out_of_memory', 'The log or the run status reports an out-of-memory error.', {}, 'bad')
+    signals = ['loss'] if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) else []
+    if any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors):
+        signals.append('log')
+    if (run.status.get('skipped_steps') or 0) > 0:
+        signals.append('status')
+    if signals:
+        add('nan_or_diverged', 'The log indicates a non-finite or divergent loss.', {'signals': signals}, 'bad')
+    signals = ['log'] if any(OOM_LINE.search(line) for line in run.errors) else []
+    if OOM_LINE.search(json.dumps(run.status, default=str)):
+        signals.append('status')
+    if signals:
+        add('out_of_memory', 'The log or the run status reports an out-of-memory error.', {'signals': signals}, 'bad')
     return findings
 
 # Findings that make sense on a run that is still going (the full diagnosis covers a finished run).
