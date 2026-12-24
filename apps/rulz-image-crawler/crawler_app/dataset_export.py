@@ -144,14 +144,16 @@ class Item:
 
 def shown_matches(st: RunStorage, min_confidence: float, tag: str | None = None) -> list[str]:
     """The file names the run's zip download (RunStorage.iter_zip) would hold, each once: visible matches
-    (nothing hidden behind a larger copy) that reach min_confidence, for `tag`'s description only when given.
+    (nothing hidden behind a larger copy, nothing the user removed) that reach min_confidence, for `tag`'s description
+    only when given. RemovedError when the list of removed pictures cannot be used: never more than the user kept.
     Written out here again, as the zip's choice is made inside its generator; tests hold the two together."""
+    removed = st.removed.usable()
     doc = st.view()
     several = len(run_tags(doc)) > 1
     whole = several and tag is None and doc.get("mode") == "all"
     out: list[str] = []
     for e in doc["matches"]:
-        if not is_visible(e):
+        if not is_visible(e) or e["file"] in removed:
             continue
         top = e.get("confidence")
         if whole and not (isinstance(top, (int, float)) and top >= min_confidence):

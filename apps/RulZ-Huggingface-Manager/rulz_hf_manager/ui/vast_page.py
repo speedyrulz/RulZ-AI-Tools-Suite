@@ -20,8 +20,8 @@ from .. import config, hub, kits, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden,
-                     fmt_date, fmt_duration, frame, masked_hint, notify_error, notify_ok, on_switch_busy, prompt,
-                     public_warning, run_job)
+                     fmt_date, fmt_duration, frame, log, masked_hint, notify_error, notify_ok, on_switch_busy, prompt,
+                     public_warning, run_job, save_settings)
 from .pickers import pick_remote_folder
 from .repo_actions import _id_error
 
@@ -1019,8 +1019,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         update_warning()
 
     def on_layout() -> None:
-        settings.vast_layout = layout.value
-        config.save()
+        save_settings(undo=False, vast_layout=layout.value)
         if layout.value == 'cache':
             if use_hf_home():
                 ui.timer(0.01, check_space, once=True)
@@ -1067,7 +1066,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 if mode == 'cache':
                     # Only a folder of the user's own is kept: the next instance has its own HF_HOME.
                     settings.vast_cache_dest = '' if path in homes else path
-                vast.remember_destination(path)
+                try:
+                    vast.remember_destination(path)
+                except OSError:  # the transfer runs: a settings file that cannot be written must not stop here
+                    log.warning('Could not save the last destination', exc_info=True)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
             if not client.is_deleted:
                 with client:
@@ -2452,18 +2454,17 @@ async def vast_page() -> None:
         forget_key_btn.set_visibility(bool(settings.vast_api_key))
 
     async def save_keys() -> None:
-        if new_key := (key_input.value or '').strip():  # an empty box keeps the saved key
-            settings.vast_api_key = new_key
-        settings.ssh_key = (ssh_key_input.value or '').strip()
-        config.save()
+        new_key = (key_input.value or '').strip() or settings.vast_api_key  # an empty box keeps the saved key
+        if not save_settings(vast_api_key=new_key, ssh_key=(ssh_key_input.value or '').strip()):
+            return
         key_input.value = ''
         render_key_box()
         notify_ok('Saved')
         await load_instances()
 
     async def forget_key() -> None:
-        settings.vast_api_key = ''
-        config.save()
+        if not save_settings(vast_api_key=''):
+            return
         render_key_box()
         notify_ok('Forgot the saved vast.ai key')
         await load_instances()

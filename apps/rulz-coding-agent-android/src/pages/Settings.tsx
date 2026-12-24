@@ -1,20 +1,24 @@
 import { ArrowLeft, ChevronDown, FolderOpen } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { MAX_INSTRUCTION_CHARS } from '@shared/defaults'
 import type { Theme, ToolServersInfo } from '@shared/types'
 import { ApprovalChooser, ModelSelect, RentalGoneNote } from '../components/common'
 import { FolderPicker } from '../components/FolderPicker'
 import { ModelSettings } from '../components/ModelSettings'
+import { SavedBox } from '../components/SavedBox'
 import { Button, Field, IconButton, Input, Sheet, Switch, Textarea, TopBar } from '../components/ui'
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
+import { openLink } from '../lib/openLink'
 import { inIntRange } from '../lib/uiLogic'
+import { releasePage } from '../lib/update'
 import { useAlerts } from '../stores/alerts'
 import { activeModelId, useApp } from '../stores/app'
 import { useLink } from '../stores/link'
 import { useUi } from '../stores/ui'
+import { selectAvailable, useUpdate } from '../stores/update'
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'dark', label: 'Dark' },
@@ -31,39 +35,6 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       </div>
       {children}
     </section>
-  )
-}
-
-/**
- * A box saved when it is left. It is filled again when the value changes on the computer, but not while the owner is
- * in it, nor when what they typed could not be saved. `children` gets the value it was filled with and `leave`, for
- * the value it is left with: only one that differs from what was filled in or last sent was edited here, so an old
- * value is never written back over a newer one.
- */
-function SavedBox<T extends string | number>({ saved, save, children }: { saved: T; save: (v: T) => Promise<boolean>; children: (filled: T, leave: (v: T) => void) => ReactNode }) {
-  const [filled, setFilled] = useState(saved)
-  const box = useRef<HTMLDivElement>(null)
-  const last = useRef(saved)
-  const fill = (): void => {
-    last.current = saved
-    setFilled(saved)
-  }
-  useEffect(() => {
-    if (!box.current?.contains(document.activeElement)) fill()
-  }, [saved])
-  const leave = (v: T): void => {
-    if (v === last.current) return fill()
-    const before = last.current
-    last.current = v
-    void save(v).then((ok) => {
-      // Not saved: the text stays, and leaving the box again tries once more.
-      if (!ok && last.current === v) last.current = before
-    })
-  }
-  return (
-    <div ref={box} key={filled} className="contents">
-      {children(filled, leave)}
-    </div>
   )
 }
 
@@ -155,7 +126,7 @@ function Notifications() {
         <Switch checked={prefs.waiting} onCheckedChange={(waiting) => void setPrefs({ waiting })} label="When I'm waiting for you" />
       </Field>
       {isNative && (
-        <Field label="Stay connected in the background" hint="Needed for notifications while the app is closed. Android shows a small ongoing notification for it." inline>
+        <Field label="Stay connected in the background" hint="Needed for notifications while you use other apps. Android shows a small ongoing notification for it. Swiping the app out of the recent apps list ends it." inline>
           <Switch checked={prefs.background} disabled={!any} onCheckedChange={(background) => void setPrefs({ background })} label="Stay connected in the background" />
         </Field>
       )}
@@ -191,6 +162,28 @@ function Notifications() {
         </p>
       )}
     </Section>
+  )
+}
+
+/** The app's version, whether a newer one is out (also after "Not now"), and the switch for asking. */
+function AppVersion() {
+  const on = useUpdate((s) => s.on)
+  const latest = useUpdate(selectAvailable)
+  return (
+    <>
+      <Field label="Tell me about new versions" hint="Asks GitHub once a day. Nothing about your computer or projects is sent." inline>
+        <Switch checked={on} onCheckedChange={(v) => void useUpdate.getState().setOn(v)} label="Tell me about new versions" />
+      </Field>
+      <p className="text-[12px] text-faint">
+        RulZ Coding Agent for Android {__APP_VERSION__}
+        {latest && <span className="text-text"> · RulZ Agent {latest} is available</span>}
+      </p>
+      {latest && (
+        <Button size="sm" variant="outline" onClick={() => openLink(releasePage(latest))}>
+          Open download page
+        </Button>
+      )}
+    </>
   )
 }
 
@@ -355,7 +348,7 @@ export function Settings() {
                 )}
               </div>
             </Field>
-            <p className="text-[12px] text-faint">RulZ Coding Agent for Android {__APP_VERSION__}</p>
+            <AppVersion />
           </Section>
         </div>
       </div>

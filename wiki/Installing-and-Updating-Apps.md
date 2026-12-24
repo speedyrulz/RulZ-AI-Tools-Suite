@@ -150,7 +150,8 @@ If an app installed from source stops during its setup, its card shows **Finish 
 and then adds what the install still owed: the shortcuts and optional parts (such as llama.cpp) you picked.
 
 Others set up their optional extras from inside the app instead: [RulZ Image Preparer](Image-Preparer-Getting-Started#setting-up-best-quality-ai-mode)
-installs its AI parts (about 3 GB) only the first time you pick its AI mode.
+installs its AI parts only the first time you pick its AI mode (about 3 GB) or open
+[Auto crop](Image-Preparer-Auto-Crop#setting-it-up) (1.7 GB more).
 
 </details>
 
@@ -225,8 +226,9 @@ one, except those you [hold](#other-versions-and-hold).
 To see what an update brings before you take it, pick the **Updates** chip on the home page. Each app with an update
 gets a row: the version you have and the new one, when it came out and how big the download is, and one line from the
 notes of each release in between (newest first, up to five, then *and N more releases*). **Full notes** opens the
-newest release on GitHub. Apps installed from source have no release notes; their row has **New commits**, which
-opens GitHub's list of the changes since your copy.
+newest release on GitHub. Apps installed from source have **New commits** instead, which opens GitHub's list of the
+changes since your copy. Their row has no lines from the notes when the only news is changes made after the newest
+release, or when the launcher can't tell which release your copy came from.
 
 <details>
 <summary>More details</summary>
