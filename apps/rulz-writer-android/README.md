@@ -64,10 +64,26 @@ computer or to OpenRouter.
 - **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
   the corner, or Android's back button, brings them back.
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
-  phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
-  the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+  phone's own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since 0.24.0 it
+  stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking
+  the phone, a call or pulling out the headphones pauses it; it never starts again by itself. Other music pauses while
+  it reads. Opening another scene stops the reading of a scene. **Listen** on a chapter in **Chapters and scenes**
+  (0.24.0) reads its scenes in order, each with its title, also offline; scenes whose text can't be read are skipped and
+  named. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+- **Story bible while writing** (0.21.0): the bookmark button beside the scene title lists who and what is in the scene,
+  with each entry's text and the facts true at that point. Find any other entry by name. It only reads, and it works
+  without the computer too.
+- **Continue where you left off** (0.21.0): **Continue** on the Projects page opens your last scene. Each scene comes
+  back at the same scroll position, and at the same cursor if you had tapped or typed there, unless the text around it
+  changed. The phone keeps the place in up to 200 scenes.
+- **Export** (0.21.0): the button in **Chapters and scenes** makes the whole story or one chapter as a Markdown or plain
+  text file and opens Android's share sheet. It uses text your computer doesn't have yet, and works without the computer
+  from the phone's copy. Before anything is shared it lists what you should know: scenes changed on both sides (the
+  phone's text is used), from an older copy, not written yet, or missing.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
-  project's trash on the computer; **Trash** restores them), edit a scene's beats.
+  project's trash on the computer; **Trash** restores them), edit a scene's beats. Since 0.23.0 it opens at the scene you
+  are writing, finds scenes by text or status (also offline), and **Move to chapter** puts a scene at the end of
+  another chapter; in a Guided story it warns you first.
 
 </details>
 
@@ -79,6 +95,15 @@ computer or to OpenRouter.
   alternatives and what each changes; **Accept** puts it in the scene and saves it, **Reject** forgets it. If you
   changed the scene after starting, Accept says "The text changed since this was written." instead of overwriting.
   Results are kept on the computer until you accept or reject them, so they are there again after the phone slept.
+  - **Keep only the good parts** (0.22.0): tick the paragraphs or changes you want, or **Edit** the new text first, then
+    accept it as one Undo step. What you typed is kept on the phone until you accept or reject the result; if the
+    computer forgets the result first (LLM Suite was restarted), it stays under **Your kept text** in the Writing sheet.
+    A rewrite that changes every sentence can't be split: edit it, or take it whole.
+  - **Stop** keeps the alternatives that were already written (0.22.0).
+  - **Retry** (0.22.0) runs a finished, stopped or failed job again with a changed note. The old result stays until you
+    accept or reject it. If the scene changed since, you choose the passage again. Summaries take no note.
+  - **Saved instructions** (0.22.0): keep notes you use often, one list for all projects on this phone; a tap adds one to
+    your note and never replaces what you typed.
 - **Summaries and outline proposals**: summarize a scene or chapter, plan chapters, plan the scenes of a chapter;
   accept them into the outline. Names the AI used that aren't in the story bible are listed.
 - **Guided** (0.5.0 and later; needs RulZ LLM Suite 0.52.0, all of it 0.61.0): the guided writing of the desktop app,
@@ -105,7 +130,12 @@ computer or to OpenRouter.
 <details><summary>Adventures: the details</summary>
 
 - **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
-  choose a path or type an action, and use the map to return to earlier passages. Export shares the current path.
+  choose a path or type an action, and use the map to return to earlier passages. Export shares the current path
+  through Android's share sheet.
+  Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
+  "Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
+  passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this
+  phone are read, once, without the choices.
 
 </details>
 
@@ -127,6 +157,9 @@ computer or to OpenRouter.
   in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
   scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
   replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
+  Since 0.23.0 search looks through the story bible too, and works without the computer in the texts on this phone; it
+  names what it could not search. Replace changes scenes only. Replace and Undo need the computer, and stay off until it
+  has opened the project (also just after a reconnect).
 - **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
   today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
   them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
@@ -150,11 +183,19 @@ computer or to OpenRouter.
   loaded on the computer only.
 - **OpenRouter models** (0.4.0; needs RulZ LLM Suite 0.36.0) ticked **Allow other apps** on the computer are marked
   **OpenRouter** with **Free** or **Paid**; your text goes to OpenRouter when you choose one.
-- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
+- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background
+  (writing jobs, and since 0.23.0 adventure passages started on this phone and Guided chapter plans and scenes),
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
   size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
 
 </details>
+
+## While a job runs
+
+The phone stays awake while a job runs, so its end is not missed. If the connection drops, it stays awake for at most
+10 minutes after the first drop. Each job is told once. Guided jobs are followed only while their project is open: the
+result of one you left is shown when you open the project again. If the connection drops at the moment you start an
+adventure passage, that passage may not notify. The list of running jobs is not kept when Android ends the app.
 
 ## Working offline
 
@@ -190,7 +231,7 @@ computer doesn't have yet.
 <details><summary>What needs the computer</summary>
 
 New projects, Adventures, new scenes, chapters and entries, deleting, changing the
-outline, Write with AI, Guided, State, Check, Interview, Search, Earlier versions and choosing the model. Each says
+outline, Write with AI, Guided, State, Check, Interview, Replace, Earlier versions and choosing the model. Each says
 "This needs your computer" instead of failing.
 
 </details>
