@@ -74,7 +74,7 @@ class _Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tmp.name).resolve()  # as the app knows it: Windows can hand out a short name (RUNNER~1)
         self.patch(mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.tmp / "local")}))
         self.file = config.data_path() / session.FILE_NAME
         config.settings().clear()
