@@ -9,11 +9,14 @@ import type {
   ProjectInfo,
   ProjectState,
   PromptAnswer,
+  ReadOnlyMode,
+  ReviewProgress,
   RunEvent,
   RunState,
   TaskRecord,
   TimelineItem
 } from '@shared/types'
+import { isReadOnlyTask } from '@shared/history'
 import { errorMessage, invoke, on } from '../lib/api'
 
 const MAX_LIVE_OUTPUT = 40_000
@@ -27,6 +30,8 @@ interface WorkspaceState {
   timeline: TimelineItem[]
   tasks: TaskRecord[]
   running: boolean
+  /** The second look going on (not a task: `running` stays false). */
+  reviewing: ReviewProgress | null
   status: AgentStatus
   prompt: PendingPrompt | null
   /** Notes waiting for the running task's next step. */
@@ -40,6 +45,10 @@ interface WorkspaceState {
   runStarts: number
   /** Task whose steps and files the side panel shows; null = the latest. */
   selectedTaskId: string | null
+  /** What Send starts ("Build", "Just ask", "Plan first"). Kept after sending, so a follow-up question doesn't start building. */
+  mode: ReadOnlyMode | 'build'
+  /** Plans the owner changed in "Review my plan", by task, kept while the project is open so closing the box loses nothing. */
+  planEdits: Record<string, string>
 
   open: (path: string) => Promise<boolean>
   create: (name: string, parentDir: string | null) => Promise<boolean>
@@ -49,7 +58,11 @@ interface WorkspaceState {
    * pressed Send) is given. False when it didn't go through, so the typed text can stay.
    * `attachments` (ids of attached PDFs) go only with a message that starts a task; the text may then be empty.
    */
-  send: (text: string, promptId?: string, attachments?: string[]) => Promise<boolean>
+  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode) => Promise<boolean>
+  setMode: (mode: ReadOnlyMode | 'build') => void
+  setPlanEdit: (taskId: string, plan: string) => void
+  /** "Build this": starts building the approved plan of the "Plan first" task `taskId`. */
+  buildPlan: (taskId: string, plan: string) => Promise<boolean>
   stop: () => void
   /** A note for the running task: before its next step, or at once (cutting the model's reply short) with `interrupt`. */
   addNote: (text: string, interrupt: boolean) => Promise<boolean>
@@ -74,6 +87,11 @@ interface WorkspaceState {
   check: () => Promise<void>
   /** "Fix these": a task that fixes the problems the check task `taskId` found. */
   fixCheck: (taskId: string) => Promise<void>
+  /** "Second look": the model reads the task's changes again; the report is kept with the task. */
+  secondLook: (taskId: string) => Promise<void>
+  stopReview: () => void
+  /** "Fix these" under a second look's report. */
+  fixReview: (taskId: string) => Promise<void>
   /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
   changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
@@ -89,23 +107,30 @@ const CLOSED = {
   timeline: [],
   tasks: [],
   running: false,
+  reviewing: null,
   prompt: null,
   notes: [],
   run: null,
   memory: '',
   context: null,
-  status: { phase: 'idle' }
+  status: { phase: 'idle' },
+  mode: 'build',
+  planEdits: {}
 } satisfies Partial<WorkspaceState>
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   /** Shows a project's state; for the project already shown, `same` keeps the selected task and the live status. */
   const apply = (state: ProjectState, same = false): void => {
     dropPending()
+    // Not `same`: Undo passes false for the project already shown, which must keep the chosen mode.
+    const otherProject = !isMine(state.project.path)
     set({
+      ...(otherProject ? { mode: 'build' as const, planEdits: {} } : {}),
       project: state.project,
       timeline: state.timeline,
       tasks: state.tasks,
       running: state.running,
+      reviewing: state.reviewing ?? null,
       prompt: state.prompt,
       notes: state.notes ?? [],
       runCommand: state.runCommand,
@@ -261,6 +286,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       case 'notes':
         set({ notes: e.notes })
         break
+      case 'review':
+        set({ reviewing: e.review })
+        break
       case 'plan':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, plan: e.plan })) }))
         break
@@ -300,6 +328,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     timeline: [],
     tasks: [],
     running: false,
+    reviewing: null,
     status: { phase: 'idle' },
     prompt: null,
     notes: [],
@@ -309,6 +338,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     run: null,
     runStarts: 0,
     selectedTaskId: null,
+    mode: 'build',
+    planEdits: {},
 
     open: async (path) => {
       try {
@@ -339,7 +370,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
-    send: async (text, promptId, attachments) => {
+    send: async (text, promptId, attachments, readOnly) => {
       const project = get().project
       if (!project || (!text.trim() && !(attachments?.length && promptId === undefined))) return false
       const prompt = get().prompt
@@ -355,8 +386,26 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         return true
       }
       try {
-        if (attachments?.length) await invoke('task:start', project.path, text, attachments)
+        if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
+        else if (attachments?.length) await invoke('task:start', project.path, text, attachments)
         else await invoke('task:start', project.path, text)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    setMode: (mode) => set({ mode }),
+
+    setPlanEdit: (taskId, plan) => set((s) => ({ planEdits: { ...s.planEdits, [taskId]: plan } })),
+
+    buildPlan: async (taskId, plan) => {
+      const project = get().project
+      if (!project) return false
+      try {
+        await invoke('task:buildPlan', project.path, taskId, plan)
+        set({ mode: 'build' })
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -509,6 +558,31 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
+    secondLook: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:start', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    stopReview: () => {
+      const project = get().project
+      if (project) void invoke('review:stop', project.path).catch((e) => toast.error(errorMessage(e)))
+    },
+
+    fixReview: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:fix', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
     changedOnPurpose: async (taskId) => {
       const project = get().project
       if (!project) return
@@ -548,6 +622,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   }
 })
 
+/** Why a button that needs an idle project is off during a second look. */
+export const REVIEW_WAIT = 'Wait for the second look to finish, or press its Stop button.'
+
+/** True while a task or a second look runs: nothing else can start in the project. */
+export const useBusy = (): boolean => useWorkspace((s) => s.running || !!s.reviewing)
+
 /** The task the side panel shows. */
 export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskRecord | undefined {
   return (selectedId && tasks.find((t) => t.id === selectedId)) || tasks[tasks.length - 1]
@@ -556,7 +636,8 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
   // The newest task that changed something: if it has no restore point there is nothing to undo here.
-  const last = [...tasks].reverse().find((t) => !t.undone && !t.unchanged && t.outcome !== 'running')
+  // "Just ask" and "Plan first" tasks can't change anything, so they are passed over.
+  const last = [...tasks].reverse().find((t) => !t.undone && !t.unchanged && !isReadOnlyTask(t) && t.outcome !== 'running')
   return last?.snapshot ? last : undefined
 }
 
@@ -564,5 +645,6 @@ export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
 export function tasksUndoneBy(tasks: TaskRecord[], task: TaskRecord): TaskRecord[] {
   // By id: the list is replaced with fresh copies whenever the project changes (from the phone, say).
   const i = tasks.findIndex((t) => t.id === task.id)
-  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && t.outcome !== 'running')
+  // Read-only tasks added nothing, so there is nothing of theirs to remove.
+  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && !isReadOnlyTask(t) && t.outcome !== 'running')
 }

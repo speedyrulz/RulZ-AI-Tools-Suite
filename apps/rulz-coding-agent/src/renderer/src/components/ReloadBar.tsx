@@ -7,7 +7,7 @@ import { errorMessage } from '../lib/api'
 import { cn } from '../lib/format'
 import { useApp } from '../stores/app'
 import { useModelModes, useModes } from '../stores/modes'
-import { useWorkspace } from '../stores/workspace'
+import { useBusy } from '../stores/workspace'
 import { Button } from './ui'
 
 /**
@@ -19,7 +19,7 @@ export function ReloadBar({ mode, className }: { mode: AgentMode; className?: st
   const kept = useModes((s) => s.kept[model])
   const keep = useModes((s) => s.keep)
   const reload = useModes((s) => s.reload)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const offSite = useApp((s) => {
     const m = s.connection.models.find((m) => m.id === model)
     return !!(m?.rental || m?.cloud)
@@ -43,7 +43,7 @@ export function ReloadBar({ mode, className }: { mode: AgentMode; className?: st
     <div className={cn('flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]', className)}>
       <span className="min-w-0 flex-1">
         The model is loaded with other settings than your {MODE_LABEL[mode]} settings in RulZ LLM Suite.
-        {running && <span className="text-faint"> It can be reloaded when the task has finished.</span>}
+        {running && <span className="text-faint"> It can be reloaded when the current work has finished.</span>}
       </span>
       <Button size="sm" variant="primary" disabled={running || busy} onClick={() => void go()}>
         {busy ? <LoaderCircle size={14} className="animate-spin" /> : <RotateCw size={14} />} {offer.label}

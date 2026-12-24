@@ -43,6 +43,7 @@ export const CODING_FOREIGN_FILE_NOTICE =
  */
 export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   'task:start',
+  'task:buildPlan',
   'task:stop',
   'task:answer',
   'task:note',
@@ -51,6 +52,9 @@ export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   'task:undo',
   'task:redo',
   'task:deleteItem',
+  'review:start',
+  'review:stop',
+  'review:fix',
   'project:setMemory',
   'pdf:attachPath',
   'pdf:uploadBegin',
