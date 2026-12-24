@@ -22,8 +22,12 @@ JOIN_AHEAD = 10.0
 def _run(args: list[str], on_start=None) -> str:
     """Run ffprobe and return its output. on_start(proc) receives the process, so another thread
     can kill a long scan; a killed scan raises RuntimeError like any failure."""
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            creationflags=CREATE_NO_WINDOW, encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                creationflags=CREATE_NO_WINDOW, encoding="utf-8", errors="replace")
+    except FileNotFoundError as e:   # (its own text reads as if the video was missing)
+        raise RuntimeError(f"{args[0]} was not found. Install ffmpeg (e.g. winget install Gyan.FFmpeg) "
+                           "and start the app again.") from e
     if on_start is not None:
         on_start(proc)
     out, err = proc.communicate()
@@ -163,8 +167,22 @@ def probe(path: str) -> VideoInfo:
     return info
 
 
+def is_dash_manifest(path: str) -> bool:
+    """A DASH manifest (XML), whatever its name: ffprobe would open every file it points to, a network share
+    included, and the app can't decode it anyway."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(1 << 20)
+    except OSError:
+        return False   # (ffprobe reports it)
+    return b"<mpd" in head.split(b"\0", 1)[0].lower()   # (ffmpeg takes any letter case)
+
+
 def probe_streams(path: str) -> VideoInfo:
     """Container and stream info (fast: reads the header only)."""
+    if is_dash_manifest(path):
+        raise ValueError("This is a streaming playlist (DASH) that points to other files, not a video. "
+                         "Open the video file itself.")
     info = VideoInfo(path=path)
 
     fmt = json.loads(_run([
