@@ -119,12 +119,14 @@ _LYRICS_HEADER = re.compile(r"^\s*#+\s*lyrics?\s*:?\s*(.*)$", re.IGNORECASE)
 _ROLE_LINE = re.compile(r"^\s*(assistant|system|user)\s*:?\s*$", re.IGNORECASE)
 _CHATTER = re.compile(r"^\s*(sure|certainly|of course|okay|ok|here(?:'s| is| are)|the (?:transcription|lyrics|audio)|"
                       r"transcription|i (?:can|will|have|hear)|this (?:audio|song))\b.*[:.]\s*$", re.IGNORECASE)
+_CAPTION_INTRO = re.compile(r"^\s*(sure|certainly|of course|okay|ok|here(?:'s| is| are))\b"
+                            r"(?:.*:|[^.]*\b(?:description|caption)\b[^.]*\.)\s*$", re.IGNORECASE)
 _TAG = re.compile(r"\[[^\]]*\]")
 
 
-def _strip_chatter(lines: list[str]) -> list[str]:
+def _strip_chatter(lines: list[str], chatter: re.Pattern = _CHATTER) -> list[str]:
     out = [ln for ln in lines if not _FENCE.match(ln) and not _ROLE_LINE.match(ln)]
-    while out and (not out[0].strip() or (_CHATTER.match(out[0]) and not out[0].lstrip().startswith("["))):
+    while out and (not out[0].strip() or (chatter.match(out[0]) and not out[0].lstrip().startswith("["))):
         out.pop(0)
     return out
 
@@ -199,8 +201,10 @@ def parse_transcript(text: str, collapse: bool = True) -> dict[str, Any]:
 
 
 def clean_caption(text: str) -> str:
-    """The captioner's answer without code fences, role lines and surrounding blank space."""
-    lines = [ln.rstrip() for ln in _strip_chatter((text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"))]
+    """The captioner's answer without code fences, role lines, an introduction ("Here is the description:") and
+    surrounding blank space. A first line such as "This song is ..." is the caption itself."""
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = [ln.rstrip() for ln in _strip_chatter(raw, _CAPTION_INTRO)]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 

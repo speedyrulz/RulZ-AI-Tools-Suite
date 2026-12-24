@@ -95,8 +95,8 @@ else
     BASE_PYTHON="$(command -v python3 || command -v python)"
     echo "[WARN] /venv/main/bin/python is not here: using ${BASE_PYTHON}; it needs torch installed"
 fi
-if [ ! -x venv/bin/python ]; then
-    "${BASE_PYTHON}" -m venv --system-site-packages venv
+if [ ! -x venv/bin/pip ] || ! venv/bin/python -m pip --version >/dev/null 2>&1; then  # none, or its making was cut off
+    "${BASE_PYTHON}" -m venv --clear --system-site-packages venv
 fi
 
 echo "== Installing the requirements into the venv (without the torch lines)"
