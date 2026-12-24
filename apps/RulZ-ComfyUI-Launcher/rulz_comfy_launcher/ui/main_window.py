@@ -1,6 +1,7 @@
 """The main window: the list of configurations on the left, the selected one on the right."""
 from __future__ import annotations
 
+import html
 import json
 import os
 import socket
@@ -14,10 +15,10 @@ from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnv
                             Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtGui import Qt as QtText   # mightBeRichText is only in QtGui's Qt
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-                               QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
+                               QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
@@ -46,8 +47,8 @@ from .page_opener import PageOpener
 from .ram_bar import RamBar
 from .render_guard import RenderGuard
 from .stop_dialogs import PendingLine
-from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, StatusDot, StatusPill,
-                      fit_button)
+from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
+                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button)
 
 
 def _short_gpu(name: str) -> str:
@@ -55,6 +56,22 @@ def _short_gpu(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix):]
     return name
+
+
+def plain(text: str) -> str:
+    """``text`` for a tooltip or message box, shown as it is. Qt guesses the format, and a configuration named
+    "Flux <s>old</s>" would lose the tag and every line break. Other text is returned unchanged."""
+    if not QtText.mightBeRichText(text):
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
+
+
+class _SingleClicks(QObject):
+    """Event filter that drops the second press of a double click, for buttons whose first click turns them
+    into another action (Start into Stop, Stop into Force stop)."""
+
+    def eventFilter(self, _watched, event):
+        return event.type() == QEvent.Type.MouseButtonDblClick
 
 
 STATUS_INTERVAL_MS = 5000          # how often a running server's queue is read
@@ -204,6 +221,8 @@ class ProfileRow(QWidget):
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setMinimumWidth(64)
         self.button.clicked.connect(lambda: self.action_clicked.emit(self.profile_id))
+        self._single_clicks = _SingleClicks(self)
+        self.button.installEventFilter(self._single_clicks)
         layout.addWidget(self.check)
         layout.addWidget(self.dot)
         layout.addLayout(text, 1)
@@ -223,7 +242,7 @@ class ProfileRow(QWidget):
         """True when the row has become higher or lower."""
         self.name.setText(name or "(no name)")
         self.sub.setText(sub)
-        self.setToolTip(f"{name}\n{sub}")
+        self.setToolTip(plain(f"{name}\n{sub}"))
         self.dot.set_tone(tone)
         if self.check.isChecked() != checked:
             self.check.blockSignals(True)
@@ -264,31 +283,39 @@ class PreferencesDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
         self.setMinimumWidth(460)
-        form = QFormLayout(self)
+        # The settings scroll and the buttons below them do not: the whole list is taller than a small or
+        # scaled screen.
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # Tab goes to the fields, not to the area
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        form = QFormLayout(body)
         form.setContentsMargins(20, 16, 20, 16)
         form.setVerticalSpacing(12)
         form.setHorizontalSpacing(16)
-        self.theme = QComboBox()
+        self.theme = NoWheelComboBox()
         self.theme.addItem("Dark", THEME_DARK)
         self.theme.addItem("Light", THEME_LIGHT)
         self.theme.setCurrentIndex(max(0, self.theme.findData(settings.theme)))
         self.theme.setToolTip("The look of the launcher. The Light mode button in the sidebar switches it too.")
-        self.stagger = QDoubleSpinBox()
+        self.stagger = NoWheelDoubleSpinBox()
         self.stagger.setRange(0.0, 120.0)
         self.stagger.setDecimals(1)
         self.stagger.setSuffix(" s")
         self.stagger.setValue(settings.stagger_seconds)
         self.stagger.setToolTip("When several configurations start together, wait this long between them.")
-        self.stop_timeout = QSpinBox()
+        self.stop_timeout = NoWheelSpinBox()
         self.stop_timeout.setRange(1, 300)
         self.stop_timeout.setSuffix(" s")
         self.stop_timeout.setValue(settings.stop_timeout)
         self.stop_timeout.setToolTip("How long to wait after Ctrl+C before ComfyUI is forced to stop.")
-        self.log_lines = QSpinBox()
+        self.log_lines = NoWheelSpinBox()
         self.log_lines.setRange(200, 200000)
         self.log_lines.setSingleStep(1000)
         self.log_lines.setValue(settings.log_max_lines)
         for spin in (self.stagger, self.stop_timeout, self.log_lines):
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
             spin.lineEdit().setTextMargins(9, 0, 0, 0)   # Qt ignores the style sheet's left padding here
         form.addRow("Theme", self.theme)
         form.addRow("Pause between simultaneous starts", self.stagger)
@@ -341,7 +368,7 @@ class PreferencesDialog(QDialog):
                                    "below the limit set here.")
 
         form.addRow(self._heading("WSL memory"))
-        self.ram_warn = QSpinBox()
+        self.ram_warn = NoWheelSpinBox()
         self.ram_warn.setRange(1, 50)
         self.ram_warn.setSuffix(" %")
         self.ram_warn.setValue(settings.ram_warn_percent)
@@ -351,17 +378,18 @@ class PreferencesDialog(QDialog):
         form.addRow("Warn when WSL RAM available is below", self.ram_warn)
 
         form.addRow(self._heading("Log files"))
-        self.log_file_max_mb = QSpinBox()
+        self.log_file_max_mb = NoWheelSpinBox()
         self.log_file_max_mb.setRange(1, 500)
         self.log_file_max_mb.setSuffix(" MB")
         self.log_file_max_mb.setValue(settings.log_file_max_mb)
         self.log_file_max_mb.setToolTip("A run's log file is split into a new file after this size.")
-        self.log_files_keep = QSpinBox()
+        self.log_files_keep = NoWheelSpinBox()
         self.log_files_keep.setRange(1, 100)
         self.log_files_keep.setValue(settings.log_files_keep)
         self.log_files_keep.setToolTip("How many log files are kept for each configuration. "
                                        "Older ones are deleted.")
         for spin in (self.ram_warn, self.log_file_max_mb, self.log_files_keep):
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
             spin.lineEdit().setTextMargins(9, 0, 0, 0)
         form.addRow("Start a new file after", self.log_file_max_mb)
         form.addRow("Keep the last", self.log_files_keep)
@@ -384,8 +412,33 @@ class PreferencesDialog(QDialog):
         buttons.accepted.connect(self.accept)
         self._focus_cleared = False
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        self._scroll.setWidget(body)
+        for part in (self._scroll.viewport(), body):   # the dialog's own background shows through
+            part.setAutoFillBackground(False)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._scroll, 1)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(20, 12, 20, 16)
+        foot.addWidget(buttons)
+        outer.addLayout(foot)
+        self._body, self._foot = body, foot
 
+    def _fit_to_screen(self):
+        """As tall as the settings, or as the screen allows; wide enough that nothing is cut at the side."""
+        self._body.ensurePolished()
+        bar = self._scroll.verticalScrollBar().sizeHint().width()
+        width = max(self.minimumWidth(), self._body.sizeHint().width() + bar)
+        layout = self._body.layout()
+        height = layout.heightForWidth(width - bar) if layout.hasHeightForWidth() else 0
+        height = max(height, self._body.sizeHint().height()) + self._foot.sizeHint().height()
+        screen = self.screen()
+        if screen is not None:
+            room = screen.availableGeometry()
+            width, height = min(width, room.width() - 20), min(height, room.height() - 60)   # the title bar
+        self.setMinimumWidth(width)
+        self.resize(width, height)
 
     @staticmethod
     def _heading(text: str) -> QLabel:
@@ -403,9 +456,10 @@ class PreferencesDialog(QDialog):
                                         "cannot reach it.")
         self.control_enabled.toggled.connect(self._on_control_toggled)
         form.addRow(self.control_enabled)
-        self.control_port = QSpinBox()
+        self.control_port = NoWheelSpinBox()
         self.control_port.setRange(1024, 65535)
         self.control_port.setValue(settings.control_http_port)
+        self.control_port.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
         self.control_port.lineEdit().setTextMargins(9, 0, 0, 0)
         self.control_port.setToolTip("The service listens on 127.0.0.1 at this port. If the port is taken, "
                                      "it stays off; no other port is tried.")
@@ -502,6 +556,8 @@ class PreferencesDialog(QDialog):
             theme.set_role(self.control_state)
 
     def showEvent(self, event):
+        if not self._focus_cleared:
+            self._fit_to_screen()
         super().showEvent(event)
         if not self._focus_cleared:
             # no field is rung at start-up; Tab brings the ring to the first one
@@ -533,7 +589,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiter: _WslWaiter | None = None
         self._pending_tray: list[str] = []             # tray messages made before the tray icon existed
         self._load_error_pending = bool(store.load_error)
-        self._distros_asked = False                    # wsl.exe -l was started (once per launch)
+        self._distros_asked = False                    # wsl.exe -l was started (again only after it failed)
         self._load_error_deferred = False              # the box waits for the first time the window shows
         self.notifier: Notifier | None = None
         self._ram_low = False                     # the last RAM reading was below the limit
@@ -794,6 +850,8 @@ class MainWindow(QMainWindow):
         self.start_button.clicked.connect(self._start_current)
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self._stop_current)
+        self._single_clicks = _SingleClicks(self)
+        self.stop_button.installEventFilter(self._single_clicks)
         self.restart_button = QPushButton("Restart")
         self.restart_button.clicked.connect(self._restart_current)
         self.open_button = QPushButton("Open in browser")
@@ -1323,7 +1381,8 @@ class MainWindow(QMainWindow):
         if profile is None:
             return
         if self.manager.is_busy(profile.id):
-            QMessageBox.information(self, APP_NAME, f"'{profile.name}' is running. Stop it before deleting it.")
+            QMessageBox.information(self, APP_NAME,
+                                    plain(f"'{profile.name}' is running. Stop it before deleting it."))
             return
         if not self._confirm("Delete configuration",
                              f"Delete the configuration '{profile.name}'?\n\n"
@@ -1334,7 +1393,8 @@ class MainWindow(QMainWindow):
             return
         if self.manager.is_busy(profile.id) or self.store.find(profile.id) is not profile:
             # Started (by rcl or the control service) or changed while the question was open.
-            QMessageBox.information(self, APP_NAME, f"'{profile.name}' is running. Stop it before deleting it.")
+            QMessageBox.information(self, APP_NAME,
+                                    plain(f"'{profile.name}' is running. Stop it before deleting it."))
             return
         index = self.store.profiles.index(profile)
         self.guard.forget(profile.id)
@@ -1389,6 +1449,8 @@ class MainWindow(QMainWindow):
         self._refresh_header()
         self._refresh_preview()
         self._sync_watched_ports()
+        # The folder, Python, distro or user may have changed while the options of the old one were being read.
+        self.editor.options.set_busy(self._catalog_key(profile) in self._catalog_busy)
         if self.editor.options.catalog() is not self.catalog_for(profile):
             self._catalog_timer.start()   # restarted by each keystroke
         else:
@@ -1407,7 +1469,7 @@ class MainWindow(QMainWindow):
         if profile is None:
             return
         self.title.setText(profile.name or "(no name)")
-        self.title.setToolTip(profile.name)
+        self.title.setToolTip(plain(profile.name))
         text, tone, external = self._display_state(profile)
         self.pill.set_status(text, tone)
         state = self.manager.state(profile.id)
@@ -1888,7 +1950,7 @@ class MainWindow(QMainWindow):
             if payload is None or self._quitting:
                 return None
             if errors:
-                QMessageBox.warning(self, cannot_title, "\n\n".join(errors))
+                QMessageBox.warning(self, cannot_title, plain("\n\n".join(errors)))
                 return None
             if all(key in accepted for key, _text in warnings):
                 return payload
@@ -2247,7 +2309,8 @@ class MainWindow(QMainWindow):
         self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
 
     def _ensure_distros(self):
-        """Start ``wsl -l -q`` for the editor's distro list, once per launch."""
+        """Start ``wsl -l -q`` for the editor's distro list: once, and again after it failed (right after
+        sign-in WSL may not answer yet)."""
         if self._distros_asked:
             return
         self._distros_asked = True
@@ -2256,6 +2319,8 @@ class MainWindow(QMainWindow):
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:
             self.editor.set_distros(wsl.parse_distros(out))
+        else:
+            self._distros_asked = False   # asked again when a WSL configuration or the window is shown next
 
     # ======================================================================
     # the option catalog
@@ -2348,8 +2413,8 @@ class MainWindow(QMainWindow):
                 names = [p.name for p in self.store.profiles if self._catalog_key(p) == key]
                 who = f" of '{', '.join(names) if names else name}'" if (names or name) else ""
                 QMessageBox.warning(self, "Could not read the options",
-                                    f"ComfyUI's option list{who} could not be read from this install, so "
-                                    f"the built-in list stays in use.\n\n{detail}")
+                                    plain(f"ComfyUI's option list{who} could not be read from this install, so "
+                                          f"the built-in list stays in use.\n\n{detail}"))
             return
         self.catalogs[key] = Catalog.from_data(data, source="read from this install")
         self._store_catalog(key, data)
@@ -2377,8 +2442,8 @@ class MainWindow(QMainWindow):
             return
         base, interactive = parse_env_dump(out)
         if code != 0 or not interactive:
-            QMessageBox.warning(self, "Import failed", "The environment could not be read from WSL.\n\n"
-                                + (err.strip()[-400:] or "No answer from WSL."))
+            QMessageBox.warning(self, "Import failed", plain("The environment could not be read from WSL.\n\n"
+                                + (err.strip()[-400:] or "No answer from WSL.")))
             return
         found = diff_shell_env(base, interactive)
         if not found:
@@ -2459,6 +2524,7 @@ class MainWindow(QMainWindow):
     def _confirm(self, title: str, text: str, ok_text: str, danger: bool = False) -> bool:
         """A question with its own action word on the answer button (red when it destroys something)."""
         box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)   # names and program output are shown as they are
         yes = box.addButton(ok_text, QMessageBox.ButtonRole.AcceptRole)
         theme.set_role(yes, primary=not danger, danger=danger)
         box.addButton(QMessageBox.StandardButton.Cancel)
@@ -2711,6 +2777,8 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         self._user_opened_window()
+        if self._current is not None and not self._current.is_windows:
+            self._ensure_distros()
 
     def _exit_from_tray(self):
         self.show_and_raise()
