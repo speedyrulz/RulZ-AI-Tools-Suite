@@ -36,6 +36,11 @@ namespace RulZImageGrid
         public bool Transparent;
         public int TextColorMode; // 0 auto, 1 black, 2 white, 3 gray
         public bool Upscale = true;
+        /// <summary>
+        /// Keep rows and columns: an image stays in its slot whatever happens to the others, so it can't end up under
+        /// another label. The grid then always has whole rows, with empty slots where there is no image.
+        /// </summary>
+        public bool KeepPlaces;
         public bool UserSized; // the padding and text sizes were set by hand, so automatic sizing leaves them alone
 
         public string ColLabel(int c) => c < ColLabels.Count ? ColLabels[c].Trim() : "";
@@ -81,11 +86,12 @@ namespace RulZImageGrid
         /// The settings as saved. The editor keeps room for faint "Column 1" / "Row 1" placeholders, but a label
         /// set with nothing typed for any of the grid's columns (or rows) takes no space in the saved image.
         /// </summary>
-        public GridSettings ForExport(int imageCount)
+        /// <param name="slotCount">The grid's slots, empty ones included: counting only the images would lose the last rows' labels.</param>
+        public GridSettings ForExport(int slotCount)
         {
             var c = Clone();
             int cols = Math.Max(1, Columns);
-            int rows = Math.Max(1, (int)Math.Ceiling(imageCount / (double)cols));
+            int rows = Math.Max(1, (int)Math.Ceiling(slotCount / (double)cols));
             if (!Enumerable.Range(0, cols).Any(i => ColLabel(i).Length > 0)) c.ShowColLabels = false;
             if (!Enumerable.Range(0, rows).Any(i => RowLabel(i).Length > 0)) c.ShowRowLabels = false;
             return c;
@@ -107,6 +113,11 @@ namespace RulZImageGrid
 
         /// <summary>What is written under the image.</summary>
         public string Caption => Text ?? Name;
+
+        /// <summary>An empty slot: it takes its place in the grid, and nothing is drawn there.</summary>
+        public static ImageItem Gap() => new ImageItem { Name = "" };
+
+        public bool IsEmpty => PixelW <= 0 || PixelH <= 0;
     }
 
     public static class TextMetrics
@@ -207,6 +218,22 @@ namespace RulZImageGrid
         public ShapeChangedException(string message) : base(message) { }
     }
 
+    /// <summary>A folder and the images in it, in name order.</summary>
+    sealed class ImageFolder
+    {
+        public string Path, Name;
+        public List<string> Files = new List<string>();
+    }
+
+    /// <summary>What was found in dropped or picked paths.</summary>
+    sealed class FoundImages
+    {
+        public List<string> Files = new List<string>();             // all images, in the order to add them in
+        public List<string> Failed = new List<string>();            // what couldn't be read, as messages
+        public List<ImageFolder> Folders = new List<ImageFolder>(); // the folders that can be lined up, in name order; none: just add the images
+        public int WithoutImages;                                   // folders left out of those, as they hold no images
+    }
+
     public static class ImageLoader
     {
         public static readonly string[] Extensions =
@@ -233,11 +260,24 @@ namespace RulZImageGrid
         /// </summary>
         public static (List<string> files, List<string> failed) FindImages(IEnumerable<string> paths)
         {
-            var natural = new NaturalComparer();
-            var files = new List<string>();
-            var failed = new List<string>();
+            var found = Find(paths);
+            return (found.Files, found.Failed);
+        }
+
+        /// <summary>
+        /// The same images, and the folders that can be lined up in rows or columns: two or more folders without loose
+        /// images among them, or the subfolders of a single folder that holds no images itself.
+        /// </summary>
+        /// <param name="foldersAsked">Folders were asked for: the subfolders of a single folder count even beside images of its own.</param>
+        /// <param name="stop">Asked before each path: true leaves the rest.</param>
+        internal static FoundImages Find(IEnumerable<string> paths, bool foldersAsked = false, Func<bool> stop = null)
+        {
+            var found = new FoundImages();
+            List<string> files = found.Files, failed = found.Failed;
+            var folders = new List<ImageFolder>();
             foreach (var p in paths)
             {
+                if (stop?.Invoke() ?? false) return found;
                 try
                 {
                     // Full paths: one given on the command line can be relative, and a file dialog changes the folder
@@ -247,18 +287,71 @@ namespace RulZImageGrid
                         if (IsImage(p)) files.Add(System.IO.Path.GetFullPath(p)); // other files are skipped quietly
                     }
                     else if (Directory.Exists(p))
-                        files.AddRange(Directory.EnumerateFiles(System.IO.Path.GetFullPath(p)).Where(IsImage)
-                            .OrderBy(f => System.IO.Path.GetFileName(f), natural));
+                    {
+                        var folder = ListFolder(System.IO.Path.GetFullPath(p));
+                        files.AddRange(folder.Files);
+                        folders.Add(folder);
+                    }
                     else // both say "no" when it's gone, offline or not ours to read
                         failed.Add($"{p}: not found, or no permission to open it");
                 }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException
-                                           || ex is System.Security.SecurityException || ex is ArgumentException)
+                catch (Exception ex) when (CantRead(ex)) { failed.Add(ex.Message); }
+            }
+
+            // A loose image has no row or column to go in, so with one among them everything is just added.
+            if (files.Count > folders.Sum(f => f.Files.Count)) return found;
+            folders = folders.GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList(); // given twice
+            int needed = 2;
+            bool inside = folders.Count == 1 && (foldersAsked || files.Count == 0);
+            if (inside)
+            {
+                needed = 1;
+                folders = Subfolders(folders[0].Path, failed, stop);
+            }
+            var full = folders.Where(f => f.Files.Count > 0).ToList();
+            if (full.Count < needed) return found;
+            found.WithoutImages = folders.Count - full.Count;
+            // Folders of the same name in different places are told apart by the folder they are in.
+            foreach (var same in full.GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList())
+                foreach (var f in same)
                 {
-                    failed.Add(ex.Message);
+                    string parent = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(f.Path) ?? "");
+                    if (parent.Length > 0) f.Name = parent + "\\" + f.Name;
+                }
+            found.Folders = full.OrderBy(f => f.Name, new NaturalComparer()).ToList();
+            if (inside) found.Files = found.Folders.SelectMany(f => f.Files).ToList();
+            return found;
+        }
+
+        static bool CantRead(Exception ex) => ex is IOException || ex is UnauthorizedAccessException
+            || ex is System.Security.SecurityException || ex is ArgumentException;
+
+        static ImageFolder ListFolder(string path)
+        {
+            string plain = path.TrimEnd('\\', '/'), name = System.IO.Path.GetFileName(plain);
+            return new ImageFolder
+            {
+                Path = name.Length > 0 ? plain : path, // a whole drive keeps its slash: "D:" alone is something else
+                Name = name.Length > 0 ? name : path,
+                Files = Directory.EnumerateFiles(path).Where(IsImage).OrderBy(f => System.IO.Path.GetFileName(f), new NaturalComparer()).ToList(),
+            };
+        }
+
+        static List<ImageFolder> Subfolders(string path, List<string> failed, Func<bool> stop)
+        {
+            var list = new List<ImageFolder>();
+            try
+            {
+                foreach (var d in new DirectoryInfo(path).EnumerateDirectories())
+                {
+                    if (stop?.Invoke() ?? false) break;
+                    if ((d.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                    try { list.Add(ListFolder(d.FullName)); }
+                    catch (Exception ex) when (CantRead(ex)) { failed.Add(ex.Message); }
                 }
             }
-            return (files, failed);
+            catch (Exception ex) when (CantRead(ex)) { failed.Add(ex.Message); }
+            return list;
         }
 
         /// <summary>
@@ -461,8 +554,9 @@ namespace RulZImageGrid
             Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList(), i => items[i].Caption);
 
         public static GridLayout Compute(GridSettings s, IList<Cell> cells) =>
-            Compute(s, cells.Select(c => new Size(c.Image.PixelW, c.Image.PixelH)).ToList(), i => cells[i].Caption);
+            Compute(s, cells.Select(c => c.IsEmpty ? new Size(0, 0) : new Size(c.Image.PixelW, c.Image.PixelH)).ToList(), i => cells[i].Caption);
 
+        /// <param name="sizes">The size of each image; 0 x 0 for an empty slot.</param>
         /// <param name="caption">The text under each image, asked for only when it can take more than one line.</param>
         public static GridLayout Compute(GridSettings s, IList<Size> sizes, Func<int, string> caption = null)
         {
@@ -472,8 +566,9 @@ namespace RulZImageGrid
             L.Rows = Math.Max(1, (int)Math.Ceiling(L.Count / (double)L.Cols));
             L.P = Math.Max(0, s.Padding);
             L.Upscale = s.Upscale;
-            L.CellW = sizes.Count > 0 ? Math.Round(sizes.Max(z => z.Width)) : 400;
-            L.CellH = sizes.Count > 0 ? Math.Round(sizes.Max(z => z.Height)) : 300;
+            bool any = sizes.Any(z => z.Width > 0 && z.Height > 0);
+            L.CellW = any ? Math.Round(sizes.Max(z => z.Width)) : 400;
+            L.CellH = any ? Math.Round(sizes.Max(z => z.Height)) : 300;
 
             if (s.ShowCaptions)
             {
@@ -519,10 +614,11 @@ namespace RulZImageGrid
         public Rect CaptionRect(int i) =>
             new Rect(ColX(i % Cols), RowY(i / Cols) + CellH + CaptionGap, CellW, Math.Max(1, CaptionH - CaptionGap));
 
-        /// <summary>Image fitted inside its cell, centred horizontally and sitting on the caption.</summary>
+        /// <summary>Image fitted inside its cell, centred horizontally and sitting on the caption; the whole cell for an empty slot.</summary>
         public Rect ImageRect(int i, double w, double h)
         {
             var cell = CellRect(i);
+            if (w <= 0 || h <= 0) return cell;
             double sc = Math.Min(CellW / w, CellH / h);
             if (!Upscale) sc = Math.Min(sc, 1);
             double iw = Math.Max(1, Math.Round(w * sc)), ih = Math.Max(1, Math.Round(h * sc));
@@ -532,7 +628,7 @@ namespace RulZImageGrid
         public Rect ColHeaderRect(int c) => new Rect(ColX(c), P, CellW, LabelLineH);
         public Rect RowHeaderRect(int r) => new Rect(P, RowY(r), Math.Max(1, RowHeaderW - LabelGap), CellH);
 
-        /// <summary>Index of the tile under the point, or -1.</summary>
+        /// <summary>Index of the tile (which can be an empty slot) under the point, or -1.</summary>
         public int HitTest(Point p)
         {
             if (p.X < X0 || p.Y < Y0) return -1;

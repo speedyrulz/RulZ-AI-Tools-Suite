@@ -130,12 +130,31 @@ export interface BackupApp {
   stores: Record<string, BackupStore>
 }
 
+/**
+ * An installed app, as noted in a backup. Nothing is installed from this list yet. It says nothing about where the app is:
+ * no folder, program, arguments, date or shortcut file.
+ */
+export interface BackupInstall {
+  id: string
+  /** InstalledInfo.version: a release tag or a commit; null when not known. */
+  version: string | null
+  /** InstalledInfo.versionLabel, when there is one. */
+  label?: string
+  /** False for an app that was found or added by hand. */
+  managed: boolean
+  held?: true
+  components: string[]
+  shortcuts: { desktop: boolean; startMenu: boolean }
+}
+
 export interface BackupFile {
   format: typeof BACKUP_FORMAT
   version: number
   createdAt: string
   launcher: string
   apps: BackupApp[]
+  /** Absent in files of older launchers, which also ignore it. */
+  installs?: BackupInstall[]
 }
 
 // ---------- What the page gets ----------
@@ -150,7 +169,7 @@ export interface SavedApp {
   problem: string | null
 }
 
-export type BackupAnswer = { ok: true; file: string; apps: SavedApp[] } | { ok: false; cancelled: boolean; message: string }
+export type BackupAnswer = { ok: true; file: string; apps: SavedApp[]; installs: number } | { ok: false; cancelled: boolean; message: string }
 
 /** One 'confirm' row: shown with both values, not ticked. */
 export interface ConfirmRow {
@@ -200,6 +219,8 @@ export interface RestorePreview {
   createdAt: string | null
   launcher: string | null
   apps: RestoreAppView[]
+  /** The file's list of installed apps, cleaned. Not used for anything yet but to say that it is there. */
+  installs: BackupInstall[]
 }
 
 export type PreviewAnswer = { ok: true; preview: RestorePreview } | { ok: false; cancelled: boolean; message: string }

@@ -3,7 +3,9 @@ setlocal
 cd /d "%~dp0"
 where python >nul 2>nul
 if errorlevel 1 goto :fail
-if not exist "venv\Scripts\python.exe" python -m venv venv
+rem asks for pip: a venv whose making was cut off holds a python without it, and is made again
+"venv\Scripts\python.exe" -m pip --version >nul 2>nul
+if errorlevel 1 python -m venv --clear venv
 if errorlevel 1 goto :fail
 set PY=venv\Scripts\python.exe
 "%PY%" -m pip install --upgrade pip wheel

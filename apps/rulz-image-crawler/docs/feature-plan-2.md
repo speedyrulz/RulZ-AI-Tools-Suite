@@ -1,6 +1,6 @@
 # RulZ Image Crawler: plan for the 10 new features
 
-Written 2026-12-24 against version 1.17.8. Status: 1.18.0 and 1.19.0 built; the rest not started. The owner accepted all recommended answers. Scope is
+Written 2026-12-24 against version 1.17.8. Status: 1.18.0 to 1.20.0 built; the rest not started. The owner accepted all recommended answers. Scope is
 `apps/rulz-image-crawler/` plus its wiki pages (`wiki/Image-Crawler*.md`) and catalog entry if needed. No launcher or
 other-app changes.
 

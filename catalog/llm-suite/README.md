@@ -5,6 +5,7 @@ llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `12
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
 The plan behind the December 2026 features, document folders (RAG) and voice among them, is in [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md); all nine have shipped.
+The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-plan-2-2026-12.md).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -268,8 +269,8 @@ The plan behind the December 2026 features, document folders (RAG) and voice amo
 ### Chat
 
 - **Chat** — streaming replies with collapsible reasoning ("thinking") blocks, Markdown with tables, LaTeX and
-  highlighted code, and image, PDF and text-file attachments (drag-drop / paste). Chats can be put in folders, pinned and
-  searched.
+  highlighted code, and image, PDF, Word, Excel, PowerPoint (0.96.0) and text-file attachments (drag-drop / paste).
+  Chats can be put in folders, pinned and searched.
 
   <details><summary>Messages, settings per chat and samplers for fiction</summary>
 
@@ -303,13 +304,13 @@ The plan behind the December 2026 features, document folders (RAG) and voice amo
   - Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
 
   </details>
-- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code or PDFs in **Settings ▸ Document folders**
-  and tick them in a chat's settings panel. Each message then gets the parts of those files most related to it, and the
+- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code, PDFs or Word, Excel and PowerPoint files
+  (0.96.0) in **Settings ▸ Document folders** and tick them in a chat's settings panel. Each message then gets the parts of those files most related to it, and the
   reply lists where they came from.
 
   <details><summary>Indexing and what is sent</summary>
 
-  - A message gets 6 parts by default, within a token budget. The reply lists the files and lines (or PDF pages).
+  - A message gets 6 parts by default, within a token budget. The reply lists the files and lines (or PDF pages and slides).
   - The folders are indexed with a small GGUF embedding model you choose (nomic-embed-text, bge-small,
     multilingual-e5...). It runs in its own `llama-server`, on the CPU by default so the chat model keeps the GPUs.
   - The index lives in the app's data and is updated when files change. Your files are only read.
@@ -416,6 +417,8 @@ The plan behind the December 2026 features, document folders (RAG) and voice amo
     another job can use the model; when something else holds it the run waits.
   - **Reviewing**: filters show the undecided, kept, rejected and failed or cut-off outputs. Failed or cut-off ones can
     be written again.
+  - **Flags** (0.97.0): outputs that repeat another of the same input, open like a refusal or were cut off are flagged. The
+    refusals can be rejected together, with Undo.
   - **Export training data…** writes three files into a new folder:
 
     | File | Holds |
@@ -424,7 +427,8 @@ The plan behind the December 2026 features, document folders (RAG) and voice amo
     | `pairs.jsonl` | Each kept output over each rejected one for the same input, and your edits over the model's text |
     | `manifest.json` | What the export covers |
 
-  - Cut-off outputs are left out and email addresses are replaced.
+  - Cut-off outputs are left out, on both sides of a pair (0.97.0), and email addresses are replaced.
+  - The same text for one input is at most one training row (0.97.0).
   - Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`. A run stopped (or cut short by closing the app) continues
     where it left off.
 

@@ -9,6 +9,14 @@ import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safeten
 import { relativeNameParts } from '../win/paths'
 import type { OwnFolders } from './inputs'
 
+/** How a note starts that says the check was not possible. */
+export const LORAS_UNCHECKED = 'The app could not check whether the LoRAs fit'
+
+/** How a note of this check reads. It is known by its words only: a saved sweep keeps its notes as plain sentences. */
+const CHECK_NOTE =
+  /^The app could not check whether the LoRAs fit|, so it was not checked\.$| only changes the text encoder \(\d+ layers\)\.$| layer names, so the app cannot check it before the sweep\.| fits only \d+% of model A's layers; the rest is skipped\.$| also changes the text encoder \(\d+ layers\); a diffusion-model file has none/
+export const isLoraCheckNote = (note: string): boolean => CHECK_NOTE.test(note)
+
 /** `problems` refuse the sweep. `notes` are kept on it: also everything that could not be checked, which never refuses it. */
 export async function checkSweepLoras(recipe: MergeRecipe, folders: OwnFolders): Promise<{ problems: string[]; notes: string[] }> {
   const path = folders.path ?? win32
@@ -38,5 +46,5 @@ export async function checkSweepLoras(recipe: MergeRecipe, folders: OwnFolders):
   )
   const { problems, warnings } = loraRules(infos, recipe.kind, 'sweep')
   // The same LoRA twice says the same twice.
-  return { problems, notes: [...new Set([...notes, ...warnings])] }
+  return { problems: [...new Set(problems)], notes: [...new Set([...notes, ...warnings])] }
 }

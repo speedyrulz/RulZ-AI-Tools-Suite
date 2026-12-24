@@ -443,6 +443,31 @@ Every search writes `seen.json.gz` in its folder, with the addresses and picture
 
 </details>
 
+### Skip pictures already saved
+
+Since 1.20.0, for websites and folders. Tick **Skip pictures already saved by past searches** (off by default) to leave
+out what any search in the output folder has saved, whatever that search was for. A counter shows how many were skipped,
+and opening it lists them, each with a link to the copy you already have.
+
+<details>
+<summary>What counts as already saved, and what the first search costs</summary>
+
+- A picture is skipped when a past search saved the very same file, or a resized or re-compressed copy of it that is at
+  least as large (the **Strict** rule of [Near-duplicates](#near-duplicates), whatever that box says).
+- A **larger** copy than the one you have is still checked, and saved if it matches. The smaller one stays as it is.
+- Saved means listed in a search's `matches.json` with its file still on disk, [removed](#remove-wrong-matches) pictures
+  included. Near-misses do not count.
+- Skipped pictures count toward **Max images**.
+- They do not go into the new search's list of seen pictures: delete the older search, and **Run again, new images only**
+  checks them again.
+- A re-check never skips anything.
+- Older searches kept no fingerprints for some pictures. The first search with the box ticked works them out, which can
+  take a while with many searches: it shows how far it is and can be cancelled. They are kept in `fingerprints.json`;
+  the folders of past searches are not changed.
+- The list is `already_saved.json` in the new search's folder. It holds the first 1,000.
+
+</details>
+
 ### Search queue
 
 Since 1.12.0. **Add to queue** saves the search on the page, as filled in. Queued searches run one at a time, in order.
@@ -552,6 +577,30 @@ Good to know:
 - Expect about 3 s per picture on the GPU (about 3.5 s with crop).
 - A full disk stops the export and says so.
 - Exports can only be started from this PC itself.
+- Since 1.20.0, **Save a source record file** (off by default) writes `dataset-sources.json` into the folder: the search,
+  web addresses and confidence of each picture, and what was left out and why. For a folder search the addresses are
+  file paths on this PC. Leave it off when they must not travel with the dataset.
+
+</details>
+
+### One dataset from several searches
+
+Since 1.20.0. Tick two or more finished searches under **Past searches** and press **Export selected as one dataset**.
+It is the training export above, into one empty or new folder, with each picture once: of identical, resized and
+re-compressed copies, the largest is kept.
+
+<details>
+<summary>What goes in, repeats and removed pictures</summary>
+
+- Every picture the searches keep goes in, whatever its confidence, with one trigger word for all of them.
+- Copies are found with the **Strict** rule of [Near-duplicates](#near-duplicates). Plain or nearly empty pictures count
+  as copies only when the files are identical.
+- Older pictures without a fingerprint are compared first (**Preparing**), with progress and **Cancel**. Until then the
+  numbers in the window can change. The folder is only made once there is something to put into it.
+- [Removed](#remove-wrong-matches) pictures stay out. If another of the searches still keeps one, the window says so and
+  **Leave such pictures out** takes it out of the dataset too.
+- When it is done, the window says how many repeats were left out, and **Pictures left out** lists them and the others.
+- The searches' folders are not changed. Up to 200 searches can be picked.
 
 </details>
 
@@ -581,6 +630,7 @@ first, and nothing is moved or copied.
 | `image_detection/` | the detection engine and the model files (`LLM/`, downloaded by `scripts/download_model.py`); see its README for the API and tuning knobs |
 | `output/` | saved matches, one folder per run |
 | `checklists.json` | your saved checklists (made when you save the first one) |
+| `fingerprints.json` | fingerprints of older saved pictures, so each is worked out once; safe to delete |
 | `queue.json` | the search queue (made when you add the first search) |
 | `sessions/` | saved site sign-ins (cookies and stored page data), one file per site (`CRAWLER_SESSIONS`); keep it private, the app never shares it |
 | `export_settings.json` | the training export's saved options and caption prompt |
@@ -598,7 +648,7 @@ number falls back to the default. The detection engine's own knobs (model server
 | Variable | Default | |
 |---|---|---|
 | `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
-| `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in |
+| `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in (`fingerprints.json` goes beside it) |
 | `CRAWLER_QUEUE` | `queue.json` here | the file the search queue is kept in |
 | `CRAWLER_SESSIONS` | `sessions` here | the folder the saved sign-ins are kept in; the app doesn't start when it is inside the output folder |
 | `CRAWLER_EXPORT_SETTINGS` | `export_settings.json` here | the file the training export's saved options are kept in |
