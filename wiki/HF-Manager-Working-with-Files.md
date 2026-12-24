@@ -12,7 +12,7 @@ Click folders to open them, filter and sort the list, and tick files to work on 
 <summary>More details</summary>
 
 - Click a folder to open it; the path under the toolbar takes you back up (the house is the top level).
-- **Filter…** narrows the list as you type. Click a column heading to sort.
+- **Filter…** narrows the list as you type; Enter [searches all folders](#search-all-folders). Click a column heading to sort.
 - Tick files and folders to work on several at once. The bottom line shows how many and how big.
 - **Xet** and **LFS** badges mark large files stored the Hub's way for big files.
 - **Updated** shows when each file last changed; hover a date to see how long ago that was.
@@ -28,6 +28,30 @@ Click folders to open them, filter and sort the list, and tick files to work on 
   **Branch** picker; the star adds it to your favorites; **Open on HF** opens it on huggingface.co; the gear has
   Rename / transfer, Change visibility, Create branch, Duplicate and Delete (Create branch and Duplicate only for
   repos).
+
+</details>
+
+## Search all folders
+
+Type in the filter box and press **Enter**, or click **Search all folders**. The matches from the open folder and
+everything below it take the place of the file list, with their full paths.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.22.0, in repos and buckets.
+
+- **What matches:** every word you type must be in the path. `*` and `?` work too, such as `*.safetensors`.
+- **What you can do:** tick files, then **Download**, **Delete** or **Send to vast.ai**. Their folders are kept. Each row
+  can also be previewed, renamed or opened in its folder. Move and Copy are not there, because they would put files of
+  different folders into one.
+- **Tick all** ticks what the filter box shows now, on all pages. Ticks that a later filter hides stay, but nothing
+  happens to those files until you see them again.
+- **Deleting:** a file that changed on the Hub since the search is left, and the app says so. From 50 files in a bucket, or
+  501 in a repo, you type the number to confirm.
+- **Limits:** a search stops after 200,000 files and shows the first 5,000 matches. The page says so when that happens;
+  open a subfolder to search only that.
+- **Back to the folder:** the X or **Esc**.
 
 </details>
 
@@ -101,6 +125,9 @@ delete.
 
 On Windows, a file whose name Windows cannot store (ending in a dot or a space, or containing `< > : " | ? *`) stops the
 download before anything is saved. The message names the first such file; download the other files by ticking them.
+
+On Windows, `Lora.bin` and `lora.bin` are the same file. When a download, a copy through your computer or a bucket sync
+would need both, nothing is downloaded and the app names the two (since 1.22.0).
 
 <details>
 <summary>How a download is checked</summary>

@@ -29,7 +29,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator
 from urllib.parse import quote, unquote, urlparse
 
 import httpx2
@@ -850,6 +850,17 @@ def long_path(path: str | Path, limit: int = 247) -> str:
 _WINDOWS_BAD_CHARS = set('<>:"|?*')
 
 
+def refuse_same_names(paths: list[str]) -> None:
+    """To Windows "Lora/x" and "lora/x" are one file, so the second would overwrite the first without a word."""
+    if not _on_windows():
+        return
+    first: dict[str, str] = {}
+    for path in paths:
+        if (other := first.setdefault(path.lower(), path)) != path:
+            raise ValueError(f'Nothing was downloaded: "{other}" and "{path}" differ only in upper and lower case, and '
+                             'Windows would keep only one of them. Take only one of the two.')
+
+
 def windows_name_problem(remote_path: str) -> str | None:
     """Why Windows cannot store a remote path under its own name, or None when it can. Parts that end in "." or a space
     are stored without it (two remote files can collide); < > : " | ? * and control characters are refused.
@@ -1391,6 +1402,22 @@ def copy_operations(a: HfApi, src: RemoteFS, plan: list[tuple[Any, str]], dest: 
     return ops
 
 
+@dataclass
+class Deleted:
+    """What ``delete_as_listed`` did."""
+    files: list[Entry]  # deleted
+    changed: list[Entry]  # other content than when they were listed: left
+    gone: list[Entry]  # not there any more
+
+    @classmethod
+    def sort(cls, entries: list[Entry], now: dict[str, Any], listed: Callable[[Entry], Any]) -> Deleted:
+        """``now``: what each path that is there holds. ``listed``: what the entry held then, None when not known."""
+        gone = [e for e in entries if e.path not in now]
+        changed = [e for e in entries if e.path in now and listed(e) is not None and now[e.path] != listed(e)]
+        left = {e.path for e in (*gone, *changed)}
+        return cls([e for e in entries if e.path not in left], changed, gone)
+
+
 class RemoteFS:
     """Common interface for browsing and editing files in a repo or a bucket."""
 
@@ -1416,8 +1443,12 @@ class RemoteFS:
     def list_dir(self, folder: str) -> list[Entry]:
         raise NotImplementedError
 
-    def list_files(self, folder: str = '') -> list[Entry]:
+    def iter_files(self, folder: str = '') -> Iterator[Entry]:
+        """Every file below ``folder``, page by page as the Hub sends them: whoever stops asking stops the requests."""
         raise NotImplementedError
+
+    def list_files(self, folder: str = '') -> list[Entry]:
+        return list(self.iter_files(folder))
 
     def list_folders(self, folder: str) -> list[str]:
         return sorted(e.path for e in self.list_dir(folder) if e.is_dir)
@@ -1491,6 +1522,11 @@ class RemoteFS:
         raise NotImplementedError
 
     def delete(self, entries: list[Entry], message: str, create_pr: bool = False) -> Any:
+        raise NotImplementedError
+
+    def delete_as_listed(self, entries: list[Entry], message: str, create_pr: bool = False) -> Deleted:
+        """Delete those of these files that are still as they were listed, which can be a while ago. One with other
+        content by now stays: nobody has seen that."""
         raise NotImplementedError
 
     def move(self, plan: list[tuple[Entry, str]], message: str, create_pr: bool = False) -> Any:
@@ -1576,6 +1612,7 @@ class RemoteFS:
                     tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
                 if job:
                     job.set(message='Downloading from bucket...')
+                refuse_same_names([f.path for f in files])
                 # Paths, not the BucketFile from the listing: huggingface_hub 2.5 applies
                 # raise_on_missing_files only to string paths, and a saved object is downloaded by its old hash.
                 self.api.download_bucket_files(self.repo_id, files=[(f.path, local_target(Path(tmp), f.path))
@@ -1635,7 +1672,8 @@ class RemoteFS:
             root = tmp / 'files'
             if len(entries) == 1 and not entries[0].is_dir:
                 return root / entries[0].path, entries[0].name
-            base = entries[0].parent if entries else ''
+            # The folder they all have in common: files found in several folders keep theirs.
+            base = posixpath.commonpath([e.parent for e in entries]) if entries else ''
             name = (entries[0].name if len(entries) == 1 else self.repo_id.split('/')[-1]) + '.zip'
             zip_path = tmp / name
             if job:
@@ -1848,10 +1886,10 @@ class RepoFS(RemoteFS):
                 out[e.path] = e.modified
         return out
 
-    def list_files(self, folder: str = '') -> list[Entry]:
+    def iter_files(self, folder=''):
         items = self.api.list_repo_tree(self.repo_id, path_in_repo=folder or None, recursive=True,
                                         repo_type=self.kind, revision=self.revision)
-        return [self._entry(i) for i in items if not isinstance(i, RepoFolder)]
+        return (self._entry(i) for i in items if not isinstance(i, RepoFolder))
 
     def existing(self, paths: list[str]) -> set[str]:
         if not paths:
@@ -1956,6 +1994,22 @@ class RepoFS(RemoteFS):
                for e in entries]
         return self._commit(ops, message, create_pr)
 
+    def delete_as_listed(self, entries, message, create_pr=False):
+        # As a mirror push deletes: looked at in one commit, which the deletion names as its parent. When somebody
+        # commits in between, the Hub refuses all of it.
+        head, now = self._look_at_head([e.path for e in entries])
+        out = Deleted.sort(entries, now, lambda e: _fingerprint(e) if any(_fingerprint(e)) else None)
+        if out.files:
+            try:
+                self._commit([CommitOperationDelete(path_in_repo=e.path) for e in out.files], message, create_pr,
+                             parent_commit=head or None)
+            except hf_errors.HfHubHTTPError as e:
+                if getattr(e.response, 'status_code', None) != 412:
+                    raise
+                raise ValueError('The repo got a new commit meanwhile, so nothing was deleted. '
+                                 'Press Delete again.') from e
+        return out
+
     def move(self, plan, message, create_pr=False):
         ops = copy_operations(self.api, self, plan, self)
         ops += [CommitOperationDelete(path_in_repo=p) for p in sources_to_delete(plan)]
@@ -1984,6 +2038,7 @@ class RepoFS(RemoteFS):
             if bad:
                 raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(files)} have names Windows '
                                  f'cannot store. First: "{bad[0][0]}": {bad[0][1]}.')
+        refuse_same_names([f.path for f in files])
         if len(entries) == 1 and not entries[0].is_dir:
             # One file: fetch just it. snapshot_download lists the whole repo first, which on a big dataset takes
             # longer than the file itself (and a browser download always starts in a fresh folder).
@@ -2256,11 +2311,11 @@ class BucketFS(RemoteFS):
                 out.append(e)
         return out
 
-    def list_files(self, folder: str = '') -> list[Entry]:
+    def iter_files(self, folder=''):
         folder = folder.strip('/')
         items = self.api.list_bucket_tree(self.repo_id, prefix=folder or None, recursive=True)
         prefix = folder + '/' if folder else ''
-        return [e for e in (self._entry(i) for i in items) if not e.is_dir and e.path.startswith(prefix)]
+        return (e for e in (self._entry(i) for i in items) if not e.is_dir and e.path.startswith(prefix))
 
     def existing(self, paths: list[str]) -> set[str]:
         if not paths:
@@ -2279,6 +2334,13 @@ class BucketFS(RemoteFS):
         if files:
             self.api.batch_bucket_files(self.repo_id, delete=[f.path for f in files])
         return len(files)
+
+    def delete_as_listed(self, entries, message='', create_pr=False):
+        now = {x.path: x.xet_hash for x in self._infos([e.path for e in entries])}
+        out = Deleted.sort(entries, now, lambda e: e.xet_hash)
+        if out.files:
+            self.api.batch_bucket_files(self.repo_id, delete=[e.path for e in out.files])
+        return out
 
     def _server_copy(self, plan: list[tuple[Entry, str]]) -> dict[str, str]:
         """Copy inside the bucket; returns the content hash each source was copied at."""
@@ -2315,6 +2377,7 @@ class BucketFS(RemoteFS):
         files = list({f.path: f for f in self.expand(entries)}.values())
         if not files:
             raise ValueError('Nothing to download: the selection holds no files. Refresh the list and try again.')
+        refuse_same_names([f.path for f in files])
         targets = {f.path: _real_target(local_target(local_dir, f.path)) for f in files}
         local_dir.mkdir(parents=True, exist_ok=True)
         total = sum(f.size or 0 for f in files)
@@ -2398,6 +2461,9 @@ class BucketFS(RemoteFS):
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
         plan = self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
                                     plan=plan_file, quiet=True)
+        if direction == 'down':
+            # What stays or is deleted here counts too: a download would write over the one, and go with the other.
+            refuse_same_names([op.path for op in plan.operations])
         if direction == 'down' and _on_windows():  # the plan, not the bucket's list: an excluded name does no harm
             paths = [op.path for op in getattr(plan, 'operations', None) or [] if op.action == 'download']
             bad = [(p, problem) for p in paths if (problem := windows_name_problem(p))]

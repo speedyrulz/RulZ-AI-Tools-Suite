@@ -16,7 +16,7 @@ from nicegui import events, ui
 from fake_hub import COMMIT, FakeHub
 from rulz_hf_manager import config, hub, safetensors_info as si
 from rulz_hf_manager.ui import browser, tensors
-from test_audit_1213_ui import Browse, event, fresh_settings, fresh_warnings  # noqa: F401 (fixtures)
+from test_audit_1213_ui import Browse, event, fresh_settings, fresh_warnings, own_slot  # noqa: F401 (fixtures)
 
 REPO = 'u/r'
 
@@ -502,7 +502,7 @@ class Inside(Browse):
         monkeypatch.setattr(ui.clipboard, 'write', self.copied.append)
 
     async def click(self, path: str, settle: bool = True) -> None:
-        with self.client:
+        with own_slot(self.table):
             await self.handler(self.table, 'open_entry')(event(self.table, next(r for r in self.rows()
                                                                                 if r['path'] == path)))
         if settle:
@@ -515,7 +515,7 @@ class Inside(Browse):
         """Set a value as the browser does, and wait for the async handler (a test client has no loop for it)."""
         handlers, element._change_handlers = element._change_handlers, []
         try:
-            with self.client:
+            with own_slot(element):
                 element.set_value(value)
                 for handler, _ in handlers:
                     await handler(events.ValueChangeEventArguments(sender=element, client=self.client, value=value,

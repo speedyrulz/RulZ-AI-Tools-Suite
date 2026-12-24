@@ -31,7 +31,7 @@ import urllib.request
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1010,6 +1010,9 @@ class Source:
     revision: str | None = None
     paths: list[str] = field(default_factory=list)  # empty = everything
     dirs: list[str] = field(default_factory=list)  # which of ``paths`` are folders
+    # The folder whose subfolders are kept: '' keeps every file's whole path. None: each of ``paths`` goes without the
+    # folders above it.
+    base: str | None = None
 
     @property
     def whole(self) -> bool:
@@ -1024,11 +1027,15 @@ class Source:
         return f'{self.repo_id} ({len(self.paths)} items)'
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if self.base is None:  # as it was before there was a base (see kits.py)
+            del out['base']
+        return out
 
     @classmethod
-    def from_entries(cls, kind: str, repo_id: str, revision: str | None, entries: list[hub.Entry]) -> Source:
-        return cls(kind, repo_id, revision, [e.path for e in entries], [e.path for e in entries if e.is_dir])
+    def from_entries(cls, kind: str, repo_id: str, revision: str | None, entries: list[hub.Entry],
+                     base: str | None = None) -> Source:
+        return cls(kind, repo_id, revision, [e.path for e in entries], [e.path for e in entries if e.is_dir], base)
 
 
 def source_from_text(text: str) -> Source:
@@ -1098,7 +1105,10 @@ def _relative_to(source: Source) -> Callable[[str], str]:
     """A function that gives a file's path relative to the folder holding the selected item it belongs to (selecting
     ``transformer/`` keeps ``transformer/...``; selecting ``a/b/model.safetensors`` gives ``model.safetensors``): the
     first item of ``source.paths`` that is the file or a folder above it. Looked up by path, not compared with every
-    item (0.4 s for 5,000 ticked files, four times as long for twice as many)."""
+    item (0.4 s for 5,000 ticked files, four times as long for twice as many). With a ``base``: relative to that."""
+    if source.base is not None:
+        above = source.base + '/' if source.base else ''
+        return lambda path: path.removeprefix(above)
     exact: dict[str, int] = {}
     folders: dict[str, int] = {}
     dirs = set(source.dirs)
@@ -1175,7 +1185,7 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
         raise VastError(f'Not found in {source.repo_id}: {", ".join(missing[:5])}')
     dirs = set(source.dirs) | {p for p, (size, _) in info.items() if size is None}
     if dirs != set(source.dirs):
-        source = Source(source.kind, source.repo_id, source.revision, source.paths, sorted(dirs))
+        source = replace(source, dirs=sorted(dirs))
     out: list[tuple[str, int, str, Checksum]] = []
     relative = _relative_to(source)
     folders = [p for p in source.paths if p in dirs]
@@ -1243,7 +1253,7 @@ def without_paths(source: Source, gone: set[str] | list[str]) -> Source | None:
     paths = [p for p in source.paths if p not in out]
     if not paths:
         return None
-    return Source(source.kind, source.repo_id, source.revision, paths, [d for d in source.dirs if d not in out])
+    return replace(source, paths=paths, dirs=[d for d in source.dirs if d not in out])
 
 
 def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:

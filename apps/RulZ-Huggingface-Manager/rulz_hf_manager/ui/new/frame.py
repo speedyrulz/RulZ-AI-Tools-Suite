@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 from typing import Any, Callable
 
 from nicegui import run, ui
@@ -243,6 +244,8 @@ class NewFrame:
 
     def _on_key(self, e: Any) -> None:
         if getattr(e.action, 'keydown', False) and getattr(e.key, 'escape', False):
+            if self._panel is not None and self._panel.visible:
+                self._panel.client.rz_esc_used = time.monotonic()  # what lies under the panel leaves this one alone
             self.close_activity()
 
     def tick(self) -> None:
