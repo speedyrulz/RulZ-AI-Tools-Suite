@@ -52,7 +52,7 @@ Since 1.6.0, **Try the new UI** switches to the new RulZ look. The keys above wo
 | **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (a slider from 75% to 110%, 90% until you choose another size), **New tournament** and **Back to the old UI** |
 | **Help** panel | The keys, and how the bracket works |
 
-Esc closes a panel. Questions such as *Resume your previous tournament?* open in the app's own window, with buttons that say what they do (**Resume**, **Start over**).
+Esc closes a panel. Questions such as *Resume your previous tournament?* open in the app's own window, with buttons that say what they do (**Resume**, **Start over**). Closing the Resume question with Esc keeps the saved tournament for the next start.
 
 ## Drag and drop
 

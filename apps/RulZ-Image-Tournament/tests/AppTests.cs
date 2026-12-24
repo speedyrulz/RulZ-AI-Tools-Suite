@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
@@ -325,6 +325,96 @@ static class AppTests
         Check(File.Exists(files[1]) && !T(form).Contains(moved) && T(form).Remaining == 4, "undo leaves no entry for the file it moved back");
         Check(T(form).Left == files[0] && T(form).Right == files[1], "undo restores the match");
         Close(form);
+    }
+
+    // A loser deleted from the Losers folder (or with all of it) used to block every undo.
+    static void UndoWithoutTheLoser()
+    {
+        foreach (bool wholeFolder in new[] { false, true })
+        {
+            string p = Folder("undogone" + wholeFolder);
+            var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+            string losers = Path.Combine(p, "Losers"), gone = Path.Combine(losers, "4.png");
+            Func<MainForm, int, bool> undone = (f, played) => WaitFor(() => T(f).MatchesPlayed == played && !(bool)Get(f, "_busy") && (bool)Get(f, "_ready"));
+            var form = Open();
+            Add(form, files);
+            Pick(form, true);
+            Pick(form, true);
+            string kept = Path.Combine(p, "2.png.kept");
+            if (wholeFolder) { File.Move(Path.Combine(losers, "2.png"), kept); Directory.Delete(losers, true); }
+            else File.Delete(gone);
+            WithDialog(form.Undo, d => d.DialogResult = DialogResult.No);
+            Check(WaitFor(() => !(bool)Get(form, "_busy")) && T(form).MatchesPlayed == 2, "Keep the pick changes nothing");
+            WithDialog(form.Undo, d => d.DialogResult = DialogResult.Yes);
+            Check(undone(form, 1) && !T(form).Contains(files[3]) && T(form).Contains(files[2]) && T(form).Remaining == 4, "the pick is undone without the image that is gone");
+            if (wholeFolder) File.Move(kept, files[1]); // the user put this one back
+            form.Undo();
+            Check(undone(form, 0) && T(form).Left == files[0] && T(form).Right == files[1] && File.Exists(files[1]), "and so is the pick before it");
+            Check(!T(form).Contains(files[3]) && T(form).Remaining == 5, "still without it");
+            Close(form);
+        }
+        Check(!MainForm.IsGone(Path.Combine(_temp, "x", "..")) && MainForm.IsGone(Path.Combine(_temp, "no", "such.png")), "a missing folder on a drive that is there counts as gone");
+        string missing = Enumerable.Range('D', 23).Select(c => (char)c + @":\").FirstOrDefault(d => !Directory.Exists(d));
+        if (missing != null) Check(!MainForm.IsGone(missing + @"Losers\a.png"), "a drive that isn't there doesn't");
+    }
+
+    // An image put back after an undo without it stays in when an older pick is undone.
+    static void UndoKeepsWhatCameBack()
+    {
+        string p = Folder("cameback");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Pick(form, true);
+        Pick(form, true);
+        File.Delete(Path.Combine(p, "Losers", "4.png"));
+        WithDialog(form.Undo, d => d.DialogResult = DialogResult.Yes);
+        Check(WaitFor(() => T(form).MatchesPlayed == 1 && !(bool)Get(form, "_busy")), "undone without it");
+        Picture(p, "4.png");
+        Add(form, files[3]);
+        form.Undo();
+        Check(WaitFor(() => T(form).MatchesPlayed == 0 && !(bool)Get(form, "_busy")) && T(form).Contains(files[3]), "an image that is back stays in");
+        Close(form);
+    }
+
+    // Esc, the close button and Alt+F4 on "Resume your previous tournament?" used to delete it, as Start over does.
+    static void ResumeOnlyClosed()
+    {
+        string p = Folder("onlyclosed");
+        var files = Enumerable.Range(1, 4).Select(i => Picture(p, i + ".png")).ToArray();
+        var ways = new Dictionary<string, Action<Form>>
+        {
+            { "Esc", d => Call(d, "ProcessDialogKey", Keys.Escape) },
+            { "the close button", d => ((Button)Get(d, "_close")).PerformClick() },
+            { "Alt+F4", d => d.Close() },
+        };
+        foreach (var way in ways)
+        {
+            var form = Open();
+            var t = new Tournament();
+            t.Start(files);
+            using (var w = new StreamWriter(DataFile("tournament.txt"))) t.Save(w);
+            File.WriteAllText(DataFile("picks.txt"), "kept\r\n");
+            string before = File.ReadAllText(DataFile("tournament.txt"));
+            WithDialog(() => Call(form, "OfferResume"), way.Value);
+            Pump(50);
+            Check(File.Exists(DataFile("tournament.txt")) && File.ReadAllText(DataFile("tournament.txt")) == before && File.Exists(DataFile("picks.txt")),
+                way.Key + " keeps the saved tournament");
+            Check(T(form).IsEmpty && !(bool)Get(form, "_resuming"), "and the window is ready for images");
+            bool asked = false;
+            WithDialog(() => form.AddFromAnotherLaunch(files, true), d => { asked = d.Text.StartsWith("Start a new tournament"); d.DialogResult = DialogResult.No; });
+            Check(asked && T(form).IsEmpty, "which ask before they replace it");
+            Close(form);
+            Check(File.ReadAllText(DataFile("tournament.txt")) == before, "closing the app keeps it too");
+        }
+        var last = Open();
+        var saved = new Tournament();
+        saved.Start(files);
+        using (var w = new StreamWriter(DataFile("tournament.txt"))) saved.Save(w);
+        WithDialog(() => Call(last, "OfferResume"), d => ((Button)Get(d, "_no")).PerformClick());
+        Pump(50);
+        Check(!File.Exists(DataFile("tournament.txt")), "nothing is left after Start over");
+        Close(last);
     }
 
     static void AbandonWhileAdding()

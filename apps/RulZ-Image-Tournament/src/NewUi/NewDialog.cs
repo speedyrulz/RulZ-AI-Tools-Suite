@@ -6,7 +6,8 @@ namespace RulZ.ImageTournament
 {
     // The new look's questions and notices (the guide's Dialog): a 560px card on the panel colour with radius 16, a
     // 22px title with a status icon, the text (selectable, so a path can be copied), and the buttons at the bottom
-    // right with the main one last. Esc and the close button answer No (or OK); Enter presses the default button.
+    // right with the main one last. Esc and the close button answer No (or OK, or Cancel with DismissCancels); Enter
+    // presses the default button.
     sealed class NewDialog : Form
     {
         readonly Notice _n;
@@ -60,9 +61,9 @@ namespace RulZ.ImageTournament
             };
             if (yesNo)
                 _no = new NButton { Text = n.NoText ?? "No", Kind = NKind.Secondary, Size96 = 48, Font = NM.Semi(16), DialogResult = DialogResult.No };
-            CancelButton = yesNo ? (IButtonControl)_no : _yes;
             AcceptButton = yesNo && n.Default == MessageBoxDefaultButton.Button2 ? (IButtonControl)_no : _yes;
-            _close.DialogResult = yesNo ? DialogResult.No : DialogResult.OK;
+            _close.DialogResult = !yesNo ? DialogResult.OK : n.DismissCancels ? DialogResult.Cancel : DialogResult.No;
+            CancelButton = !yesNo ? _yes : n.DismissCancels ? _close : _no; // what Esc presses
 
             // The title covers most of the top area the dialog is dragged by.
             _title.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _dragFrom = e.Location; };

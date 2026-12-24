@@ -39,13 +39,13 @@ The status line at the bottom of the window shows the round, which match you're 
 
 ## Undo
 
-**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. After *Send to Recycle Bin* or *Delete permanently*, Undo is unavailable, because the app can't bring those files back. See [Options and Settings](Image-Tournament-Options-and-Settings).
+**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. After *Send to Recycle Bin* or *Delete permanently*, Undo is unavailable, because the app can't bring those files back. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without that image; earlier picks can then be undone as usual. See [Options and Settings](Image-Tournament-Options-and-Settings).
 
 The undo history lasts until you close the app. After you resume a saved tournament, picks made before closing can't be undone (with *Move to Losers folder*, move the file back yourself).
 
 ## Saving and resuming
 
-Progress is saved a moment after every pick, and when the app closes. If you close the app mid-tournament, it offers to resume the next time it starts; answering **No** to that question discards the saved tournament. If saving fails (another program, such as a backup or sync tool, holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed.
+Progress is saved a moment after every pick, and when the app closes. If you close the app mid-tournament, it offers to resume the next time it starts; answering **No** (**Start over** in the new look) discards the saved tournament. In the new look, closing the question with Esc or its close button deletes nothing: the tournament is offered again at the next start. If saving fails (another program, such as a backup or sync tool, holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed.
 
 If the app ended right after a pick had already moved, recycled or deleted its losing image (a Windows shutdown or a crash before the save), resuming records that pick for you, so that image doesn't count as missing. If some images can't be found when you resume (moved or deleted outside the app, or on a drive that isn't connected yet), the app says how many and asks whether to go on without them. **Yes** drops them from the bracket. **No** starts with an empty window but keeps the saved tournament until you start a new one, so you can connect the drive and start the app again. If you add images meanwhile, the app asks before they replace the kept tournament.
 

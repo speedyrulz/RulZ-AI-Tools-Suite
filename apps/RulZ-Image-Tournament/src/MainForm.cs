@@ -106,7 +106,9 @@ namespace RulZ.ImageTournament
         Task<string> _saving; // tournament.txt is being written on a worker thread (see FlushState)
         PendingPick _pick; // the pick being carried out, while its losing file is handled
         UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
-        Task _undoMove;
+        Task<bool> _undoMove; // false: the image is gone (see MoveBack)
+        // Images that undone picks had to do without, because their files are gone. Older undo steps still list them.
+        readonly HashSet<string> _undoneWithout = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Images that lost while a scan for new images is running (true: the file is no longer there). The scan may have
         // listed them before they lost, so AddFound leaves them out.
         readonly Dictionary<string, bool> _lostInScan = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -514,10 +516,10 @@ namespace RulZ.ImageTournament
         void FinishUndoBeforeClosing()
         {
             UndoEntry last = _undoing;
-            Task move = _undoMove;
+            Task<bool> move = _undoMove;
             if (last == null || move == null) return;
             _undoing = null;
-            try { if (!move.Wait(5000)) return; }
+            try { if (!move.Wait(5000) || !move.Result) return; } // an image that is gone: the user wasn't asked yet, so the pick stands
             catch (AggregateException) { return; } // the move back failed: the pick stands
             if (_history.Count == 0 || _history[_history.Count - 1] != last) return;
             UndoPick(last);
@@ -531,6 +533,11 @@ namespace RulZ.ImageTournament
             Interlocked.Increment(ref _undos);
             _t.Restore(last.Before); // images added since the pick stay in
             if (last.MovedTo != null) _t.Remove(last.MovedTo);
+            if (_undoneWithout.Count > 0)
+            {
+                _undoneWithout.RemoveWhere(File.Exists); // put back by the user meanwhile
+                _t.RemoveAll(_undoneWithout);
+            }
             _lostInScan.Remove(last.Loser);
         }
 
@@ -706,8 +713,14 @@ namespace RulZ.ImageTournament
                     Icon = MessageBoxIcon.Question,
                     YesText = "Resume",
                     NoText = "Start over",
+                    DismissCancels = true,
                 });
                 if (IsDisposed || _closing) return; // closed (or logged off) while asking: the file stays for next time
+                if (answer != DialogResult.Yes && answer != DialogResult.No)
+                {
+                    KeepSavedForLater(); // the question was only closed: that must not delete anything
+                    return;
+                }
                 if (answer != DialogResult.Yes)
                 {
                     _resuming = _holdState = false;
@@ -752,11 +765,7 @@ namespace RulZ.ImageTournament
                     if (IsDisposed || _closing) return;
                     if (keepGoing != DialogResult.Yes)
                     {
-                        // Kept for later: _holdState stays set, so images handed in during the questions only start
-                        // a new tournament after AddFound has asked whether to replace the saved one.
-                        _resuming = false;
-                        TrimCache(_onScreen);
-                        AddPendingPaths();
+                        KeepSavedForLater();
                         return;
                     }
                     saved.RemoveAll(missing);
@@ -772,6 +781,15 @@ namespace RulZ.ImageTournament
                 AddPendingPaths(); // images handed in during the questions join the resumed tournament
             }
             finally { _resuming = false; } // never left set by an early return, or adds and New Tournament would stay blocked
+        }
+
+        // The saved tournament is offered again at the next start: _holdState stays set, so images handed in during the
+        // questions only start a new tournament after AddFound has asked whether to replace the saved one.
+        void KeepSavedForLater()
+        {
+            _resuming = false;
+            TrimCache(_onScreen);
+            AddPendingPaths();
         }
 
         // The images whose file isn't there, in the same order. Several are asked about at once: each answer is a wait for
@@ -1684,15 +1702,12 @@ namespace RulZ.ImageTournament
             if (last.MovedTo != null)
             {
                 string from = last.MovedTo, to = last.Loser;
+                bool back;
                 try
                 {
                     _undoing = last;
-                    _undoMove = Task.Run(() =>
-                    {
-                        if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
-                        File.Move(from, to);
-                    });
-                    await _undoMove;
+                    _undoMove = Task.Run(() => MoveBack(from, to));
+                    back = await _undoMove;
                 }
                 catch (Exception ex)
                 {
@@ -1701,7 +1716,7 @@ namespace RulZ.ImageTournament
                     {
                         Title = "Couldn't move the image back",
                         Text = "Couldn't move the image back from the Losers folder:\n" + from + "\n\n" + ex.Message,
-                        Body = "It is still in the Losers folder:\n" + from + "\n\n" + ex.Message,
+                        Body = "It was moved to:\n" + from + "\n\n" + ex.Message,
                         Icon = MessageBoxIcon.Warning,
                     });
                     return;
@@ -1712,7 +1727,7 @@ namespace RulZ.ImageTournament
                     // Windows is shutting down and the close stopped waiting for this move before it was done. The
                     // image is back now, so the undo is recorded and saved; if the close already recorded it, the
                     // entry is no longer the last one and nothing happens twice.
-                    if (_history.Count > 0 && _history[_history.Count - 1] == last)
+                    if (back && _history.Count > 0 && _history[_history.Count - 1] == last)
                     {
                         UndoPick(last);
                         string error;
@@ -1720,11 +1735,53 @@ namespace RulZ.ImageTournament
                     }
                     return;
                 }
+                if (!back)
+                {
+                    // It used to stay the next pick to undo, so no pick before it could be undone either.
+                    var without = Ask(new Notice
+                    {
+                        Title = "Undo the pick without this image?",
+                        Text = "The image is no longer in the Losers folder:\n" + from + "\n\nUndo the pick without it?",
+                        Body = "It is no longer in the Losers folder:\n" + from
+                            + "\n\nThe pick is taken back, but this image can't return to the tournament.",
+                        Buttons = MessageBoxButtons.YesNo,
+                        Icon = MessageBoxIcon.Warning,
+                        YesText = "Undo without it",
+                        NoText = "Keep the pick",
+                    });
+                    if (without != DialogResult.Yes || Stopping) return;
+                    _undoneWithout.Add(to);
+                }
             }
             UndoPick(last);
             SaveStateSoon();
             ShowCurrent();
             _view.Focus();
+        }
+
+        // Runs on a worker thread. Moves an undone pick's loser back; also true when the user already put it back. False when
+        // the image is gone. Throws when it can't be moved, or when that can't be told (its drive isn't connected).
+        static bool MoveBack(string from, string to)
+        {
+            if (IsGone(from))
+            {
+                if (File.Exists(to)) return true;
+                return false;
+            }
+            if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
+            File.Move(from, to);
+            return true;
+        }
+
+        // True only when Windows says there is no such file on a drive that is there. The Losers folder itself may be gone:
+        // the app made it, and deleting all of it is how losers are cleared out.
+        internal static bool IsGone(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return Directory.Exists(Path.GetPathRoot(path)); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         internal void NewTournament(bool confirm)
