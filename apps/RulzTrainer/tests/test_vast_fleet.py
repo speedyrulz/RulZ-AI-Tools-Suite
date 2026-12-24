@@ -804,6 +804,8 @@ def test_an_instance_with_its_own_queue_waiting_or_no_webui_is_not_idle(world):
     assert not world.fleet.idle(inst, dict(snap, webui_running=False))
     assert not world.fleet.idle(inst, dict(snap, queue={"waiting": [{"id": "x", "job": "theirs"}]}))
     assert not world.fleet.idle(inst, dict(snap, ok=False))
+    assert not world.fleet.idle(inst, dict(snap, tests_running=1))  # a LoRA test holds its GPU
+    assert world.fleet.idle(inst, dict(snap, tests_running=0))
     assert not world.fleet.idle(dict(inst, settled=snap["polled"] + 1), snap)  # a look from before our last start
 
 

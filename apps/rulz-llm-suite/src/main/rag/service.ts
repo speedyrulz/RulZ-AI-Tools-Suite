@@ -14,6 +14,7 @@ import {
   type RagHit
 } from '@shared/rag'
 import { cutAt } from '@shared/tools'
+import { readJson } from '../util/jsonFile'
 import { htmlToText } from '../web/html'
 import { chunkPages, chunkText } from './chunk'
 import type { Embedder } from './embedder'
@@ -24,6 +25,8 @@ export const RAG_INDEX_VERSION = 1
 export const MAX_FILES = 20_000
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024
 export const MAX_PDF_BYTES = 200 * 1024 * 1024
+/** A list of folders that could not be read at start-up is tried again this often. */
+const LIST_RETRY_MS = 10_000
 const WATCH_DELAY_MS = 5_000
 /** An index stays in memory this long after its last use (as the embedding server does). */
 const KEEP_LOADED_MS = 5 * 60_000
@@ -31,6 +34,8 @@ const STAT_AT_ONCE = 16
 /** While a folder is indexed, what is done so far is kept this often (less often when that takes long). */
 const CHECKPOINT_MS = 120_000
 const CHECKPOINT_WAIT_FACTOR = 20
+
+const LIST_FILE = 'folders.json'
 
 interface Loaded {
   index: IndexFile
@@ -177,25 +182,56 @@ export class RagService {
   private timers = new Map<string, NodeJS.Timeout>()
   private saving: Promise<void> = Promise.resolve()
   private disposed = false
+  /** Why folders.json could not be read. Until it is, nothing is written over it. */
+  private listError: string | null = null
+  private readingList: Promise<void> | null = null
+  /** catchUp was asked for before the list could be read. */
+  private catchUpLater = false
 
   constructor(private readonly deps: RagDeps) {}
 
   private get listPath(): string {
-    return join(this.deps.dataDir, 'folders.json')
+    return join(this.deps.dataDir, LIST_FILE)
   }
 
   async init(): Promise<void> {
+    await this.readList()
+  }
+
+  /** Reads folders.json (callers that arrive together share one read). One that is damaged is set aside, not lost (readJson). */
+  private readList(): Promise<void> {
+    this.readingList ??= this.readListOnce().finally(() => (this.readingList = null))
+    return this.readingList
+  }
+
+  private async readListOnce(): Promise<void> {
+    let raw: unknown
     try {
-      const raw = JSON.parse(await fs.readFile(this.listPath, 'utf8')) as FolderRecord[]
-      this.folders = Array.isArray(raw) ? raw.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9]+$/.test(f.id) && typeof f.path === 'string') : []
-    } catch {
-      this.folders = []
+      raw = await readJson<unknown>(this.listPath, [])
+    } catch (e) {
+      this.listError = `The list of document folders could not be read (${(e as Error).message}). Another program may be using the file; the app tries again every ${LIST_RETRY_MS / 1000} seconds.`
+      console.warn(this.listError)
+      if (this.disposed) return
+      clearTimeout(this.timers.get(LIST_FILE))
+      const t = setTimeout(() => void this.readList(), LIST_RETRY_MS)
+      t.unref?.()
+      this.timers.set(LIST_FILE, t)
+      return
     }
+    if (this.disposed) return
+    const late = this.listError !== null
+    this.listError = null
+    clearTimeout(this.timers.get(LIST_FILE))
+    this.timers.delete(LIST_FILE)
+    this.folders = Array.isArray(raw) ? raw.filter((f) => f && typeof f.id === 'string' && /^[a-z0-9]+$/.test(f.id) && typeof f.path === 'string') : []
     for (const f of this.folders) this.startWatch(f)
+    if (late) this.changed()
+    if (this.catchUpLater) this.catchUp()
   }
 
   /** Takes in the files changed while the app was closed. Call it once the models are known. */
   catchUp(): void {
+    this.catchUpLater = this.listError !== null
     const model = this.deps.embedder.name()
     if (!model) return
     // Not for an index of another model (that is a full index, started by hand) or a folder that is not there now.
@@ -247,6 +283,8 @@ export class RagService {
     } catch {
       return { ok: false, error: 'That folder does not exist.' }
     }
+    if (this.listError) await this.readList()
+    if (this.listError) return { ok: false, error: this.listError }
     const norm = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
     if (this.folders.some((f) => norm(f.path) === norm(p))) return { ok: false, error: 'That folder is already added.' }
     const rec: FolderRecord = { id: randomBytes(6).toString('hex'), path: p, indexedAt: null, model: null, files: 0, chunks: 0, skipped: 0 }
