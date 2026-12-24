@@ -1,7 +1,7 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import { DATASET_MAX, type DatasetsApi } from '@shared/datasetExport'
-import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
+import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings, TestStatus } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { extendProblem, isVideoFile, isVideoTask } from '@shared/video'
@@ -14,6 +14,7 @@ import { isRentalServerId } from './rental/contract'
 import type { ServerRegistry } from './servers'
 import type { SettingsStore } from './settings'
 import {
+  expectedRender,
   id,
   inputKind,
   parseDatasetOptions,
@@ -29,6 +30,7 @@ import {
   parsePromptHelperRequest,
   parsePromptHelperSettings,
   parsePromptSet,
+  parseRetryRequest,
   parseTestSpec,
   pngBytes,
   scoresAt,
@@ -132,6 +134,20 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     return list
   }
 
+  /** Checked before anything is queued. */
+  const scorePerson = (v: unknown): string | undefined => {
+    if (v === undefined || v === null) return undefined
+    const personId = id(v, 'The person id')
+    if (!d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
+    return personId
+  }
+  const scored = async (made: Promise<TestStatus>, personId: string | undefined): Promise<TestStatus> => {
+    const status = await made
+    if (personId === undefined || !d.likeness?.attach(status.run.id, personId)) return status
+    // the scoring holds the grid back: the answer must not say that a test of finished pictures needs one now
+    return d.tests.list().find((t) => t.run.id === status.run.id) ?? status
+  }
+
   return {
     'servers.list': () => d.servers.list(),
     'servers.status': () => d.scheduler.status(),
@@ -195,6 +211,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
     'queue.cancelBatch': (batchId) => d.scheduler.cancelBatch(id(batchId, 'The batch id')),
     'queue.cancelAll': () => d.scheduler.cancelAll(),
+    'queue.retry': (req) => d.scheduler.retry(parseRetryRequest(req)),
     'queue.freeMemory': (jobId) => d.scheduler.freeMemory(id(jobId, 'The job id')),
     'queue.clearFinished': () => d.scheduler.clearFinished(),
 
@@ -268,15 +285,18 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'tests.run': (spec, scorePersonId) => {
       const parsed = parseTestSpec(spec)
-      const personId = scorePersonId === undefined || scorePersonId === null ? undefined : id(scorePersonId, 'The person id')
-      // the person is checked before anything is queued
-      if (personId !== undefined && !d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
-      return d.tests.run(parsed).then((status) => {
-        if (personId !== undefined) d.likeness?.attach(status.run.id, personId)
-        return status
-      })
+      const personId = scorePerson(scorePersonId)
+      return scored(d.tests.run(parsed), personId)
     },
     'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
+    'tests.previewExtend': (testId, spec) => d.tests.previewExtend(id(testId, 'The test id'), parseTestSpec(spec)),
+    'tests.extend': (testId, spec, expectRender, scorePersonId) => {
+      const tid = id(testId, 'The test id')
+      const parsed = parseTestSpec(spec)
+      const expected = expectedRender(expectRender)
+      const personId = scorePerson(scorePersonId)
+      return scored(d.tests.extend(tid, parsed, expected), personId)
+    },
     'tests.list': () => d.tests.list(),
     'tests.saveGrid': (testId, png, scoresAtTime) => {
       const tid = id(testId, 'The test id')

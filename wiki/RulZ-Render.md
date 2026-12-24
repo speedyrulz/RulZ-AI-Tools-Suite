@@ -8,6 +8,10 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.0**: **Retry** queues a failed or cancelled job again with the same settings and seed, one at a time or a whole
+  batch, on the same card or another. **Whole error** shows and copies the full message. **Extend** makes a bigger test
+  from a finished one and renders only the new pictures; **Fill the gaps** renders only what failed or is missing
+  (`RulZ-Render-Setup-0.23.0.exe`).
 - **0.22.0**: **Use a column** takes the winner of a test to the Create page, saves it as a look or sweeps its strength.
   **Set up again** puts an old test back on the Test page and names files that are gone. Fixed: checkpoint files that
   were missing vanished from a test without a word, and two training runs could both have a column called "step 1000"
@@ -154,7 +158,8 @@ your servers, shows live previews and files every result in a gallery that remem
    fit the recipe's model family, with their trigger words (switch single words off if you like). Choose the batch
    size, the seed mode and the card: one server or **Both**, then **Generate**.
 2. **Queue:** every job with its server, a live preview and, when it waits, the reason. Cancel a job, a batch or
-   everything.
+   everything. **Retry** queues a failed or cancelled job again with the same settings and seed, and **Retry failed**
+   does it for a whole batch; the button next to it chooses another card. **Whole error** shows the full message.
 3. **Gallery:** filter by prompt, recipe, family, model, LoRA, tag, rating or date. Open a picture to see every
    setting; **Use these settings** puts them back on the Create page (same seed, same card gives the same picture),
    **Same with a new seed** does the same with a new seed. Rate, tag, move to the Recycle Bin, send to Image
@@ -183,6 +188,9 @@ your servers, shows live previews and files every result in a gallery that remem
    - **Use a column** (on a finished test): pick the best column, then **Use on Create**, **Save as look** or **Sweep its
      strength**.
    - **Set up again** puts an old test back on the page, so you can change something and run it once more.
+   - **Extend** does the same, but keeps the finished pictures: add seeds, strengths or prompts, and only the new pictures
+     are rendered. **Fill the gaps** renders only the pictures that failed, were cancelled or were deleted. Both make a
+     new test and leave the old one as it was. The page says first how many pictures it reuses and renders, and why.
 
    RulZ Render shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX 50
    card by default). When it ends, the app draws one grid picture labelled with the columns, rows, test name, recipe,

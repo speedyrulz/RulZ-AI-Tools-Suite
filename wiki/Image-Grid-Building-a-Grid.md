@@ -40,7 +40,8 @@ A picture that a folder doesn't have leaves an empty slot. The folder names beco
 file names label the other side if all of them are 24 characters or shorter.
 
 The new grid replaces the pictures and labels you had (**Undo** brings them back) and has
-[Keep rows and columns](#empty-slots-and-keep-rows-and-columns) on. Folders without pictures are left out. If you drop
+[Keep rows and columns](#empty-slots-and-keep-rows-and-columns) on. If the old grid has
+[something to lose](#saving-and-opening-a-grid), the app asks whether to save it first. Folders without pictures are left out. If you drop
 loose pictures along with the folders, everything is just added. A grid has at most 100 columns; if one direction needs
 more, choose the other.
 
@@ -59,7 +60,8 @@ more, choose the other.
   holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid*, *Remove and leave a gap*
   and *Show in File Explorer* (which tells you if the file has gone).
 - Adding pictures in front of the selected one keeps the same picture selected.
-- **Clear All** empties the grid (it asks first). Pictures that were still loading are dropped too. **Undo** brings the grid back.
+- **Clear All** empties the grid (it asks first, and offers to save if
+  [something would be lost](#saving-and-opening-a-grid)). Pictures that were still loading are dropped too. **Undo** brings the grid back.
 
 Removing a picture only takes it out of the grid. Your files are never changed or deleted.
 
@@ -86,12 +88,52 @@ labels. While it's on:
 
 **Ctrl+Z** undoes the last change to the grid. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. Both are also in the **Grid**
 menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which names what will be undone.
+The same menu [saves and opens grids](#saving-and-opening-a-grid).
 
-- It covers adding, moving, removing, sorting, swapping rows and columns, grids from folders, clearing, the text under
-  pictures, labels and layout options.
+- It covers adding, moving, removing, sorting, swapping rows and columns, grids from folders, clearing, opening a grid,
+  finding missing pictures, the text under pictures, labels and layout options.
 - It keeps up to 50 steps, until you close the app. Typing a label, or holding a number button, counts as one step.
 - While you're typing in a box, **Ctrl+Z** undoes your typing in that box instead.
 - A picture that undo brings back is read from its file again. If the file is gone, its tile says *File not found*.
+
+## Saving and opening a grid
+
+You can keep a grid in a file and go on with it later. The **Grid** menu has:
+
+- **Save grid** (Ctrl+S): saves to the grid's file. The first time, it asks for a name.
+- **Save grid as…**: saves to another file.
+- **Open grid…**: opens a saved grid in place of the one on screen. **Undo** brings the old one back.
+- **Find missing images…**: see below.
+
+You can also drop a grid file on the window or on `RulZ Image Grid.exe`. Drop it by itself: with pictures or folders, the
+pictures are added and the grid file is left out. Double-clicking it in File Explorer doesn't open the app.
+
+A grid file ends in `.rulzgrid`. It holds the layout options, row and column labels, the text under pictures, empty slots,
+**Keep rows and columns**, and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
+You can move the grid file **together with its pictures** (the whole folder, for example) and it still finds them.
+
+The title bar shows the file's name, with a `*` while there are changes that aren't saved.
+
+**The app asks whether to save** when closing, **Clear All**, opening another grid or a grid from folders would lose
+something:
+
+- a grid with a file: any change since you saved it;
+- a grid without a file: text you wrote under pictures, labels or gaps you made. Pictures you only dropped in are not
+  asked about.
+
+### Missing pictures
+
+A picture that was moved, renamed or deleted says *File not found* on its tile. Pick **Grid** > **Find missing images…**
+and choose the folder they are in now. The app searches it and its subfolders by file name (not hidden or system folders,
+or links to other folders). If several files match and it can't tell which one is right, the picture stays missing: pick a
+folder closer to it. A file of another shape isn't used. **Save grid** afterwards to keep what was found.
+
+### Pictures on the network
+
+If some of a grid file's pictures are on a network share (a mapped network drive counts), and it isn't the share the grid file is on, the app asks before
+it looks there. Looking at a network share can send your Windows sign-in details to that computer, and a grid file from
+someone else can point anywhere. Say yes only if you know the computer. If you say no, those tiles say *Network image, not
+opened*; **Find missing images…** can look for them in another folder.
 
 ## Zoom
 

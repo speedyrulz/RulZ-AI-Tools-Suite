@@ -122,7 +122,7 @@ After you press **Recommend settings**, the Export panel writes a RulZ AI Traine
 | --- | --- |
 | **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. If that file already exists, Save asks before replacing it (the default job name repeats, and a config you made by hand may sit there). |
 | **Validate** | Loads the file with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python. |
-| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
+| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. A job name that is waiting, running or already has a run's files gets the next free name (`<job>_001`), and the message says so; a trainer older than 4.140.0 refuses it instead. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
 | **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. If the config names other local files, the app lists them and asks before uploading them. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
 | **Open RulZ AI Trainer** | Starts `run_webui.bat` / `run_webui.sh` unless the WebUI already answers on port 7870. |
 
@@ -201,7 +201,8 @@ the run it was made from: **Better**, **Worse** or **Too close to call**.
 **The log.** Every time you save, validate or queue a next config from the Runs tab, the app adds one line to
 `exports.jsonl`, beside `settings.json`: the new job name, the run it was made from, the fixes you ticked and the config
 file. If the log cannot be written, the export still succeeds and a small line says so. A run with no log line shows no
-section.
+section. A job name used twice is told apart by the time, the model and the changed settings; when these do not fit, a
+line says so.
 
 **The parent run** is the folder in the log, else a folder you found under **Find runs** with that name. If it cannot be
 found, the section says which job it was made from and asks you to add its folder under **Find runs**.
@@ -400,8 +401,8 @@ not signed in or out of quota, the tab says so.
 that will be sent*.
 
 - Folder paths are left out: a dataset folder is sent as "(local folder)", and a file in a warning by its name only.
-- The trigger word and the run's job name are sent as they are, so they give away a name you used in them. An empty
-  trigger box takes the trigger from the first dataset folder's name.
+- `<trigger>` replaces your trigger word and the names of your dataset folders, also inside prompts and job names.
+- Your question is sent as you type it, so leave names out of it.
 
 The AI's answer is advice, not an order.
 
