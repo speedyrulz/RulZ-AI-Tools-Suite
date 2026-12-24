@@ -215,7 +215,7 @@ def test_a_big_answer_is_not_copied_value_by_value_on_the_event_loop(past, monke
     assert doc["id"] == name and doc["folder"] == str(folder) and len(doc["matches"]) == 1
     assert c.get(f"/api/runs/{done['id']}").json()["matches"] == doc["matches"]
     assert set(c.get(f"/api/history/{name}/review").json()) == {
-        "near_misses", "near_misses_capped", "capped_message", "labels"}
+        "near_misses", "near_misses_capped", "capped_message", "labels", "stats"}
     assert copied == []
 
 

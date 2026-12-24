@@ -852,6 +852,7 @@ def w8a8_backward_x(grad2d: torch.Tensor, qw: "QuantWeight", mode: str) -> torch
     if mode == "int8":
         g = grad2d * qw.scale.t().to(grad2d.dtype)  # fold the per-output-row weight scale into grad_out
         g_i8, g_scale = quantize_act_int8(g)
+        del g  # [M, N] in the grad dtype: not kept through the GEMM, at the block's backward peak
         gx = None
         if USE_TRITON_INT8_GRAD and grad2d.is_cuda:  # one fused kernel: int8 GEMM + per-token rescale
             try:

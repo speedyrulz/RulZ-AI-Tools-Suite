@@ -14,6 +14,12 @@ export type LinkState =
   /** The phone app and the computer app don't speak the same version. */
   | { kind: 'outdated'; theirs: number; ours: number }
 
+/**
+ * A request that went out, but whose answer never came (the connection dropped, or it took too long): the computer
+ * may have done it. A request the computer refused, or that was never sent, fails with a plain Error.
+ */
+export class UnconfirmedError extends Error {}
+
 const OPEN_TIMEOUT_MS = 8000
 const REQUEST_TIMEOUT_MS = 120_000
 /** Channels that load or restart a model, or finish a big upload: they can take minutes on the computer. */
@@ -145,7 +151,7 @@ export class RemoteLink implements RulzApi {
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
     const socket = this.ws
     if (!socket || !this.connected) {
-      if (this.state.kind !== 'denied' && this.state.kind !== 'outdated') this.retryNow()
+      if (this.state.kind !== 'denied') this.retryNow()
       return Promise.resolve()
     }
     if (this.checking?.socket === socket) {
@@ -214,7 +220,7 @@ export class RemoteLink implements RulzApi {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(new Error('Your computer took too long to answer.'))
+        reject(new UnconfirmedError('Your computer took too long to answer.'))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS, bigAnswerSince: BIG_ANSWER_CHANNELS.has(channel) ? Date.now() : null, check })
       try {
@@ -274,7 +280,7 @@ export class RemoteLink implements RulzApi {
           clearTimeout(openTimer)
           settled = true
           if (msg.protocol !== REMOTE_PROTOCOL) {
-            this.computer = null
+            // The computer is kept: once it is updated, coming back to the app (check) or Try again connects. Nothing retries by itself.
             this.drop()
             this.setState({ kind: 'outdated', theirs: Number(msg.protocol), ours: REMOTE_PROTOCOL })
             return
@@ -355,7 +361,7 @@ export class RemoteLink implements RulzApi {
   private failPending(message: string): void {
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
-      p.reject(new Error(message))
+      p.reject(new UnconfirmedError(message))
     }
     this.pending.clear()
   }

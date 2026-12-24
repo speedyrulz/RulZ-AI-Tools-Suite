@@ -7,7 +7,8 @@ import {
   defaultPrompts, downloadPct, draftOf, draftSig, driverLines, fileText, gridPages, groupsOf, initialState, interpretStart,
   interpretStartError, numbersText, orderColumns, parseNumbers, parseTestPath, pickBlocked, pickNote, pickPlan, pollDelay, progressPct, removeRow, removeSoup,
   restoreState, rowTitle, scoreText, setFile, stateLook, strengthText, testHref, toggleDevice, toggleTick, whereLabel, winnerLine, headerNotes, PickInfo,
-  COPY_TRIES, COPY_TRIES_AFTER_ERROR, gaveUpText
+  COPY_TRIES, COPY_TRIES_AFTER_ERROR, gaveUpText, cellMarks, colLabel, colName, columnMarks, framingText, suggestionLines, toggleBase, GridCell,
+  MAX_COMPANIONS, PanelState, addCompanion, companionLine, removeCompanion, setCompanion
 } from './testsModel'
 
 const file = (name: string, step: number | null, over: Partial<OptFile> = {}): OptFile => ({ key: `run:r1::${name}`, label: step == null ? 'final' : String(step).padStart(6, '0'), name, step, size: 150 * 1024 ** 2, unavailable: null, ...over })
@@ -92,7 +93,7 @@ describe('the panel defaults', () => {
     expect(problems).toEqual([])
     expect(draft).toEqual({
       target: 'pc', name: 'LoRA test', picks: [{ key: 'run:a::a_000900.safetensors' }, { key: 'run:b::b_000500.safetensors' }], soups: [],
-      prompts: [{ text: 'a face of ohwx', kind: 'face' }, { text: 'a body of ohwx', kind: 'body' }], seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0']
+      prompts: [{ text: 'a face of ohwx', kind: 'face' }, { text: 'a body of ohwx', kind: 'body' }], seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0'], base: true
     })
     expect(draftSig(draft)).toBe(JSON.stringify(draft))
   })
@@ -443,5 +444,87 @@ describe('Blind compare of two columns', () => {
   it('lists the grid picture pages', () => {
     expect(gridPages('pc', 't1', 1)).toEqual(['/api/v1/tests/pc/t1/file/grid'])
     expect(gridPages('4242', 't1', 3)).toEqual(['/api/v1/tests/4242/t1/file/grid', '/api/v1/tests/4242/t1/file/grid?page=2', '/api/v1/tests/4242/t1/file/grid?page=3'])
+  })
+})
+
+describe('framing, clarity, copies and the suggestion', () => {
+  const results = (over: Partial<ViewResults> = {}): ViewResults => ({
+    complete: true, scale: 'run', scale_note: null, best_strength: { c1: 1 }, winner: null, render: null,
+    measures: { clarity: { ok: true, note: null }, framing: { ok: true, note: null }, copy: { ok: false, note: 'The copy check is off.' } },
+    suggested: { contestant: 'c1', strength: 0.8, label: 'Run A', why: 'Framing kept 7 of 8, not soft.', not_checked: ['copies'] }, ...over
+  })
+  it('asks for the render without the LoRA by default, also for a form kept from before the box existed', () => {
+    const s = initialState(options())
+    expect(s.base).toBe(true)
+    expect(draftOf(toggleBase(s)).draft.base).toBe(false)
+    const { base: _, ...kept } = s
+    expect(restoreState(kept as typeof s, options()).base).toBe(true)
+    expect(restoreState(toggleBase(s), options()).base).toBe(false)
+  })
+  it('says the suggestion is advice, what was not checked and why a measure is missing', () => {
+    expect(suggestionLines(results())).toEqual([
+      'Suggested (advice): Run A at strength 0.8. Framing kept 7 of 8, not soft.', 'Not checked: copies.', 'The copy check is off.'
+    ])
+    expect(suggestionLines(results({ suggested: { contestant: null, strength: null, why: 'Nothing passed.', not_checked: [] }, measures: null }))).toEqual(['No suggestion: Nothing passed.'])
+    expect(suggestionLines(results({ suggested: null }))).toEqual([])
+    expect(suggestionLines({ complete: true, scale: 'run', scale_note: null, best_strength: {}, winner: null, render: null })).toEqual([]) // an old test
+  })
+  it('names the strength 0 column as no LoRA and never calls it a save', () => {
+    expect(colName(column({ strength: 0 }))).toBe('No LoRA')
+    expect(colLabel(column({ strength: 0 }))).toBe('No LoRA')
+    const winner = { contestant: 'c1', strength: 0, combined: 70, label: 'Run A' }
+    expect(winnerLine(results({ winner }))).toBe('Winner: no LoRA (strength 0), combined 70.0. No save scored higher.')
+    expect(bestLine(results({ best_strength: { c1: 0 } }), [{ id: 'c1', label: 'Run A', kind: 'file', run_id: 'a' }])).toBe('Best strength: Run A none (no LoRA scored highest)')
+  })
+  it('claims nothing about the saves of a stopped test, which may never have been rendered', () => {
+    const winner = { contestant: 'c1', strength: 0, combined: 70, label: 'Run A' }
+    const stopped = results({ complete: false, winner, best_strength: { c1: 0 } })
+    expect(winnerLine(stopped)).toBe('Winner: no LoRA (strength 0), combined 70.0')
+    expect(bestLine(stopped, [{ id: 'c1', label: 'Run A', kind: 'file', run_id: 'a' }])).toBe('Best strength: Run A none')
+  })
+  it('marks a lost framing, a soft column and copies in words', () => {
+    const col = column({ soft: true, copied: 2, copy_limit: 0.5 })
+    const cell: GridCell = { face: null, body: null, gold: null, combined: 60, img: '/x', clarity: 12, kept: false, copy: 0.9, copy_of: 'a.png' }
+    expect(columnMarks(col)).toEqual(['Soft', '2 copies'])
+    expect(cellMarks(cell, col)).toEqual(['framing lost', 'copy'])
+    expect(cellMarks({ ...cell, kept: null, copy: 0.4 }, col)).toEqual([])
+    expect(framingText({ kept: 7, counted: 8, base_miss: 0 })).toBe('7 of 8')
+    expect(framingText(null)).toBe('-')
+    expect(cellScores(cell)).toBe('combined 60.0 | clarity 12.0 | framing lost | closest photo 0.90 (a.png)')
+  })
+})
+
+describe('Also load', () => {
+  it('starts empty, holds up to four rows, and a form kept from before it has none', () => {
+    let s = initialState(options())
+    expect(s.companions).toEqual([])
+    for (let i = 0; i < 6; i++) s = addCompanion(s)
+    expect(s.companions).toHaveLength(MAX_COMPANIONS)
+    expect(removeCompanion(s, s.companions[0].uid).companions).toHaveLength(MAX_COMPANIONS - 1)
+    const old = { ...initialState(options()) } as Record<string, unknown>
+    delete old.companions
+    expect(restoreState(old as unknown as PanelState, options()).companions).toEqual([])
+  })
+
+  it('goes into the draft with number strengths; rows without a file are left out, and a word as strength is a problem', () => {
+    let s = addCompanion(addCompanion(initialState(options())))
+    expect(draftOf(s).draft).not.toHaveProperty('companions')
+    s = setCompanion(s, s.companions[0].uid, { path: '  loras/detail.safetensors ', strength: '0.6' })
+    expect(draftOf(s).draft.companions).toEqual([{ path: 'loras/detail.safetensors', strength: 0.6 }])
+    s = setCompanion(s, s.companions[0].uid, { strength: '' })
+    expect(draftOf(s).problems).toEqual(["Also load: '' is not a number"])
+  })
+
+  it('names strength 0 as no tested LoRA, says how much matched, and shows the warnings while the test runs', () => {
+    expect(colName({ label: 'x', strength: 0 }, true)).toBe('No tested LoRA')
+    expect(colLabel({ label: 'x', strength: 0 }, true)).toBe('No tested LoRA')
+    expect(colName({ label: 'x', strength: 1 }, true)).toBe('x')
+    const r = { complete: true, winner: { contestant: 'c1', strength: 0, combined: 50, label: 'x' }, best_strength: { c1: 0 }, companions: [{ name: 'd', strength: 1 }] } as unknown as ViewResults
+    expect(winnerLine(r)).toContain('no tested LoRA (strength 0)')
+    expect(bestLine(r, [{ id: 'c1', label: 'x', kind: 'file', run_id: null }])).toContain('no tested LoRA scored highest')
+    expect(companionLine({ name: 'd.safetensors', strength: 0.6, matched: 120, missed: 4 })).toBe('d.safetensors at strength 0.60: 120 of 124 layers matched.')
+    expect(companionLine({ name: 'd', strength: 1, matched: null, missed: null })).toContain('was not recorded')
+    expect(headerNotes(view({ active: true, notes: ['partial'] }))).toContain('Warning: partial')
+    expect(headerNotes(view({ active: false, notes: ['partial'] }))).not.toContain('Warning: partial')
   })
 })

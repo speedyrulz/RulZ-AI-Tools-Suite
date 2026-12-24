@@ -20,7 +20,8 @@ Public API:
          'error': str   ('' when the whole file was checked; else a short sentence for the user),
          'checked_bytes': int}
         'zip': PyTorch 1.6+ format, every *.pkl entry (usually archive/data.pkl) is walked, data.pkl and
-               constants.pkl first so that the byte budget and the part cap always cover them.
+               constants.pkl first so that the byte budget and the part cap always cover them. Python and PyTorch
+               can disagree about a crafted zip: when its directory is not where the end record says, `error` is set.
         'pickle': raw pickle stream of any protocol (0 and 1 have no PROTO byte, so every file is walked whatever its
                   first byte is; it is a pickle when the walk reaches a STOP). Old PyTorch files hold several pickles
                   in a row, then raw tensor storage: pickles are walked until the data ends or the bytes stop being a
@@ -29,6 +30,8 @@ Public API:
                   after a dangerous reference is still 'pickle' with `error` set, and so is any damaged file that
                   starts with PROTO. If the 64 MiB limit or the stream cap stops the walk, `error` says coverage is
                   incomplete.
+               A tar with the members PyTorch's oldest format has is 'pickle' too, always with `error` set (raw
+               tensor data between its pickles hides where the next one starts); torch.load tries it first.
         'not-pickle': neither (also safetensors, GGUF, random bytes): nothing else is reported. Decided only by the
                   walk (no header shortcut: a file can be a valid safetensors/GGUF header AND a pickle): the walk broke
                   before a STOP having recorded no reference, unresolved global, EXT, call or BUILD (for a file
@@ -47,6 +50,8 @@ Public API:
         reference as the loader resolves it (attr may be dotted: CPython walks it with getattr).
     RULES_VERSION: bumped whenever the rules change so that verdicts stored by older rules are checked again.
         2: walk-only not-pickle, a real stack model, (module, attr) classification, fail closed, bounded memo/stack.
+        3: a zip whose directory is not where its end record says, zip entries with a second (Unicode) name, and
+           PyTorch's oldest format, a tar.
 
 The walk keeps a stack model (pickletools stack_before/stack_after metadata, marks included) and knows for each slot
 whether it is a known string, so STACK_GLOBAL resolves from the two real top slots. Memo: only strings are kept, at
@@ -61,16 +66,20 @@ import logging
 import os
 import pickletools
 import re
+import struct
+import tarfile
 import zipfile
 
 log = logging.getLogger(__name__)
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ZIP_PICKLES = 32
+MAX_TAR_READS = 10_000  # reads of one tar's headers: a guard against a crafted, endless one
+TAR_PARTS = ('storages', 'tensors', 'pickle')  # the members torch.load reads from its oldest format
 MAX_RAW_STREAMS = 1000  # old PyTorch files hold about 5 pickles in a row; this is only a guard against endless loops
 PROBE_BYTES = 64 * 1024  # a file with an unknown first byte is first tried on this much, so non-pickles stay cheap
 SCAN_SUFFIXES = ('.ckpt', '.pt', '.pth', '.bin')
-RULES_VERSION = 2
+RULES_VERSION = 3
 MAX_MEMO = 1_000_000  # distinct memo keys per pickle stream (a model pickle uses thousands)
 MAX_MEMO_STRINGS = 200_000  # memo entries that hold a string
 MAX_SPARSE_MEMO = 100_000  # memo keys set out of order (by PUT) that are kept to number MEMOIZE exactly
@@ -489,68 +498,150 @@ def scan(path) -> dict:
         return res
 
 
+class _CappedReads:
+    """A file for tarfile that refuses a huge read (a header may claim any length) and an endless number of them."""
+
+    def __init__(self, f) -> None:
+        self._f, self._reads = f, 0
+        self.seek, self.tell = f.seek, f.tell
+
+    def read(self, n: int = -1) -> bytes:
+        self._reads += 1
+        if n is None or n < 0 or n > MAX_BYTES + 1 or self._reads > MAX_TAR_READS:
+            raise tarfile.ReadError('too much to read')
+        return self._f.read(n)
+
+
+def _scan_tar(f, head: bytes) -> dict | None:
+    """PyTorch's oldest format: a tar whose members 'storages', 'tensors' and 'pickle' hold pickles. None when f is no tar
+    or has none of them. Read in memory only, nothing is extracted. Never a complete check (see the module docstring)."""
+    try:
+        tarfile.TarInfo.frombuf(head, 'utf-8', 'surrogateescape')
+    except Exception:  # noqa: BLE001  not a tar header (its checksum does not fit)
+        return None
+    res, acc, found, budget = _result('pickle'), _Acc(), False, MAX_BYTES
+    f.seek(0)
+    try:
+        with tarfile.open(fileobj=_CappedReads(f), mode='r:') as tar:
+            for m in tar:
+                name = m.name[2:] if m.name.startswith('./') else m.name
+                if name not in TAR_PARTS:
+                    continue
+                found = True
+                if not m.isreg() or budget <= 0:
+                    continue
+                data = tar.extractfile(m).read(min(m.size, budget))
+                budget -= len(data)
+                _walk_part(data, acc, multi=True)
+    except Exception as e:  # noqa: BLE001  damaged, cut off or crafted
+        log.debug('tar walk stopped: %s', e)
+        found = True  # what is behind this point is not known
+    if not found:
+        return None
+    res['error'] = 'This is PyTorch\'s old tar format, or looks like it: only part of it could be checked.'
+    return _finish(res, acc)
+
+
 def _scan(path: str) -> dict:
+    """One file can be read as a tar by torch.load and as a plain pickle by pickle.load: then both are looked at."""
     try:
         with open(path, 'rb') as f:
-            head = f.read(64)
-            size = os.fstat(f.fileno()).st_size
+            head = f.read(PROBE_BYTES)
             if head[:4] == b'PK\x03\x04' or head[:4] == b'PK\x05\x06':
                 return _scan_zip(path)
-            # No header shortcut (safetensors, GGUF, ...): a file can carry such a header AND be a loadable pickle, so
-            # only the walk decides. Protocol 0 and 1 pickles have no PROTO opcode, so whatever the first byte is, the
-            # file is walked.
-            f.seek(0)
-            data = f.read(PROBE_BYTES)
-            over = whole = False  # the file goes on past MAX_BYTES; data is the whole budget's read
-            state, probe = _probe(data)
-            # Not decided on the first 64 KiB (a long first value can hide what follows it): look again with the full
-            # budget. Random bytes whose first byte is no opcode stay cheap: they are not read further.
-            if (state != 'ok' and size > len(data) and head
-                    and (state == 'more' or head[0] in _FIRST_BYTES)):
-                # read again from the start: adding to the first bytes would hold old, new and joined at once
-                f.seek(0)
-                data = b''
-                data = f.read(MAX_BYTES)
-                over = len(data) == MAX_BYTES and bool(f.read(1))
-                whole = True
-                state, probe = _probe(data)
-            # A pickle: it reaches a STOP. A file whose walk met any reference, EXT, call or BUILD before it broke is
-            # reported as a damaged pickle, and so is one that starts with PROTO. Anything else (random bytes) is not
-            # a pickle; so is a safetensors/GGUF-shaped file whose walk broke having met no global at all.
-            if (state != 'ok' and not (state == 'more' and size > MAX_BYTES)
-                    and ((not _has_proto(head) and not _saw_anything(probe))
-                         or (_container_header(head, size) and not probe.refs and not probe.unresolved))):
-                return _result('not-pickle')
-            if state == 'ok' and not whole:
-                # A walk that ends before the end of the first bytes (raw tensors behind the pickles) reads the same
-                # bytes and decides the same with the whole file in memory: the rest is not read at all. Tried on what
-                # is in memory, then on 1 MiB; not on more, as each try walks a bigger pickle once more.
-                for step in (PROBE_BYTES, 1024 * 1024):
-                    step = min(step, MAX_BYTES)
-                    if len(data) < step:
-                        data += f.read(step - len(data))
-                    if len(data) >= min(size, MAX_BYTES + 1):
-                        break
-                    acc = _Acc()
-                    error = _walk_part(data, acc, multi=True)
-                    if acc.pos < len(data):
-                        res = _result('pickle')
-                        res['error'] = error
-                        return _finish(res, acc)
-            if not whole and len(data) < min(size, MAX_BYTES + 1):
-                f.seek(0)
-                data = b''  # dropped first, so only one copy of the file is held
-                data = f.read(MAX_BYTES)
-                over = len(data) == MAX_BYTES and bool(f.read(1))
+            tar = _scan_tar(f, head[:tarfile.BLOCKSIZE])
+            f.seek(len(head))
+            raw = _scan_raw(f, head)
     except OSError as e:
         res = _result('unreadable')
         res['error'] = 'The file could not be read (%s).' % (e.strerror or e)
         return res
+    if tar is None:
+        return raw
+    for kind in ('expected', 'dangerous', 'unknown'):
+        tar[kind] = sorted(set(tar[kind]) | set(raw[kind]))
+    for n in ('unresolved', 'reduce', 'build', 'checked_bytes'):
+        tar[n] += raw[n]
+    return tar
+
+
+def _scan_raw(f, data: bytes) -> dict:
+    """data: the file's first PROBE_BYTES, with f right behind them."""
+    head = data[:64]
+    size = os.fstat(f.fileno()).st_size
+    # No header shortcut (safetensors, GGUF, ...): a file can carry such a header AND be a loadable pickle, so
+    # only the walk decides. Protocol 0 and 1 pickles have no PROTO opcode, so whatever the first byte is, the
+    # file is walked.
+    over = whole = False  # the file goes on past MAX_BYTES; data is the whole budget's read
+    state, probe = _probe(data)
+    # Not decided on the first 64 KiB (a long first value can hide what follows it): look again with the full
+    # budget. Random bytes whose first byte is no opcode stay cheap: they are not read further.
+    if (state != 'ok' and size > len(data) and head
+            and (state == 'more' or head[0] in _FIRST_BYTES)):
+        # read again from the start: adding to the first bytes would hold old, new and joined at once
+        f.seek(0)
+        data = b''
+        data = f.read(MAX_BYTES)
+        over = len(data) == MAX_BYTES and bool(f.read(1))
+        whole = True
+        state, probe = _probe(data)
+    # A pickle: it reaches a STOP. A file whose walk met any reference, EXT, call or BUILD before it broke is
+    # reported as a damaged pickle, and so is one that starts with PROTO. Anything else (random bytes) is not
+    # a pickle; so is a safetensors/GGUF-shaped file whose walk broke having met no global at all.
+    if (state != 'ok' and not (state == 'more' and size > MAX_BYTES)
+            and ((not _has_proto(head) and not _saw_anything(probe))
+                 or (_container_header(head, size) and not probe.refs and not probe.unresolved))):
+        return _result('not-pickle')
+    if state == 'ok' and not whole:
+        # A walk that ends before the end of the first bytes (raw tensors behind the pickles) reads the same
+        # bytes and decides the same with the whole file in memory: the rest is not read at all. Tried on what
+        # is in memory, then on 1 MiB; not on more, as each try walks a bigger pickle once more.
+        for step in (PROBE_BYTES, 1024 * 1024):
+            step = min(step, MAX_BYTES)
+            if len(data) < step:
+                data += f.read(step - len(data))
+            if len(data) >= min(size, MAX_BYTES + 1):
+                break
+            acc = _Acc()
+            error = _walk_part(data, acc, multi=True)
+            if acc.pos < len(data):
+                res = _result('pickle')
+                res['error'] = error
+                return _finish(res, acc)
+    if not whole and len(data) < min(size, MAX_BYTES + 1):
+        f.seek(0)
+        data = b''  # dropped first, so only one copy of the file is held
+        data = f.read(MAX_BYTES)
+        over = len(data) == MAX_BYTES and bool(f.read(1))
     res = _result('pickle')
     acc = _Acc()
     truncated = over or len(data) > MAX_BYTES  # the second: the first read alone was already past the budget
     res['error'] = _walk_part(data[:MAX_BYTES], acc, multi=True, truncated=truncated)
     return _finish(res, acc)
+
+
+def _zip_directory_moved(path: str, start: int) -> bool:
+    """zipfile works out where the directory starts (`start`) from its size; PyTorch goes by the offset in the end record.
+    True when the two differ, so the entries listed here may not be the ones PyTorch loads."""
+    with open(path, 'rb') as f:
+        size = f.seek(0, os.SEEK_END)
+        base = max(0, size - (1 << 16) - 22 - 20)  # the longest comment, the end record and the zip64 locator
+        f.seek(base)
+        tail = f.read()
+        end = tail.rfind(b'PK\x05\x06')
+        if end < 0 or len(tail) - end < 22:
+            return True
+        offset = struct.unpack_from('<L', tail, end + 16)[0]
+        if end >= 20 and tail[end - 20:end - 16] == b'PK\x06\x07':  # zip64: its locator says where the real record is
+            record = struct.unpack_from('<Q', tail, end - 12)[0]
+            if record != base + end - 20 - 56:  # zipfile reads the one right before the locator
+                return True
+            f.seek(record)
+            data = f.read(56)
+            if len(data) < 56 or data[:4] != b'PK\x06\x06':
+                return True
+            offset = struct.unpack_from('<Q', data, 48)[0]
+    return offset != start
 
 
 def _scan_zip(path: str) -> dict:
@@ -559,12 +650,19 @@ def _scan_zip(path: str) -> dict:
     errors: list[str] = []
     try:
         with zipfile.ZipFile(path) as zf:
-            parts = [zi for zi in zf.infolist() if zi.filename.lower().endswith('.pkl') and not zi.is_dir()]
-            if not parts:
+            if _zip_directory_moved(path, zf.start_dir):
+                errors.append('The zip\'s directory is not where the file says, so PyTorch may load other parts than the '
+                              'ones checked.')
+            # zipfile takes an entry's name from an extra field when there is one; PyTorch goes by the plain name
+            def names(zi: zipfile.ZipInfo) -> list[str]:
+                return [n.lower() for n in (zi.filename, zi.orig_filename)]
+
+            parts = [zi for zi in zf.infolist() if any(n.endswith('.pkl') for n in names(zi))]
+            if not parts and not errors:
                 return _result('not-pickle')
             # the parts a loader reads first go first, so neither the part cap nor the byte budget can skip them
-            parts.sort(key=lambda zi: zi.filename.replace('\\', '/').rsplit('/', 1)[-1].lower()
-                       not in ('data.pkl', 'constants.pkl'))
+            parts.sort(key=lambda zi: not any(n.replace('\\', '/').rsplit('/', 1)[-1] in ('data.pkl', 'constants.pkl')
+                                              for n in names(zi)))
             if len(parts) > MAX_ZIP_PICKLES:
                 errors.append('The zip holds %d pickle parts; only the first %d were checked.'
                               % (len(parts), MAX_ZIP_PICKLES))

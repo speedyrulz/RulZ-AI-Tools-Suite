@@ -126,6 +126,7 @@ class TermsPanel(QWidget):
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
 
         self.filter_label = QLabel("")
+        self.filter_label.setTextFormat(Qt.PlainText)  # a tag such as <lora:x> is text
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.setToolTip("Show all images again")
         self.filter_row = QWidget()

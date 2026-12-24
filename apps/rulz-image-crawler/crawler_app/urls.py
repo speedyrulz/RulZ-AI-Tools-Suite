@@ -401,7 +401,12 @@ _GOOGLE_SIZE_TAIL = re.compile(r"=[swh]\d+[^/]*$")
 
 
 def looks_like_image_file(url: str) -> bool:
-    return PurePosixPath(urlsplit(url).path.lower()).suffix in IMAGE_EXTS
+    if url[:5].lower() == "data:":  # its text is not an address ("data://[x" cannot even be split)
+        return False
+    try:
+        return PurePosixPath(urlsplit(url).path.lower()).suffix in IMAGE_EXTS
+    except ValueError:
+        return False
 
 
 def _is_resize_param(part: str) -> bool:
