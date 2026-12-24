@@ -1,7 +1,8 @@
 """Getting a picked reference into ComfyUI (in a browser) without the app contacting ComfyUI.
 
 Drag it out, copy the image, copy its path, open its folder, save a copy to a remembered folder;
-for a mirrored match, each of these can hand over a flipped copy instead.
+for a mirrored match, each of these can hand over a flipped copy instead. The pose skeleton of a
+found person (``skeleton.py``) can be copied or saved the same way.
 
 A reference file is never changed, moved or deleted, and nothing is written next to the user's
 images. The flipped files a drag needs are written under ``<data dir>/handover/`` and deleted when
@@ -17,6 +18,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -29,9 +31,12 @@ from PySide6.QtCore import QMimeData, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 
+from posematch.contract import Person
 from posematch.imageio import ImageReadError, load_image
 from posematch.library.datadir import HANDOVER_NAME
 from posematch.library.rank import RankedEntry
+from posematch.library.store import LibraryError, connect_readonly, load_people
+from posematch.skeleton import draw_skeleton
 
 from .inputs import _is_link, clean_folder
 from .settings import Settings
@@ -41,6 +46,12 @@ _JPEG_SUFFIXES = (".jpg", ".jpeg")
 _MAX_NUMBERED = 10_000
 _NAME_ATTEMPTS = 5
 MAX_FLIPPED_COPIES = 10  # the newest flipped copies kept in handover/ while the app runs
+NO_BODY_POINTS = "No body points to draw."
+POSE_GONE = "The saved pose is no longer there. Analyse the library again."
+
+# A person and the (width, height) of the picture they were found in. It is called in a thread and
+# raises HandoverError when there is none.
+PoseSource = Callable[[], tuple[Person, int, int]]
 
 
 class HandoverError(Exception):
@@ -426,6 +437,24 @@ def _create_exclusive(folder: Path, stem: str, suffix: str):
     raise HandoverError("Too many files of that name in the folder")
 
 
+def _save_new(folder: Path, stem: str, suffix: str, write: Callable) -> str:
+    """A new file in ``folder`` (never over an existing one), filled by ``write(open file)``; a
+    half-written one is removed. Returns its path."""
+    if not folder.is_dir():
+        raise HandoverError("The destination folder is not there")
+    target, out = _create_exclusive(folder, stem, suffix)
+    try:
+        with out:
+            write(out)
+    except BaseException:
+        try:
+            target.unlink()  # our own half-written file
+        except OSError:
+            pass
+        raise
+    return str(target)
+
+
 def save_copy(
     path: str,
     dest_dir: str,
@@ -448,7 +477,7 @@ def save_copy(
     def work() -> str:
         if not src.is_file():
             raise HandoverError("The file is no longer there")
-        if not folder.is_dir():
+        if not folder.is_dir():  # before the flip below, which takes a while
             raise HandoverError("The destination folder is not there")
         if flipped:
             suffix, stem = _flipped_suffix(src), src.stem + "-flipped"
@@ -461,36 +490,99 @@ def save_copy(
                 use_ready = (st.st_size, st.st_mtime_ns) == tuple(source_stamp)
             except OSError:
                 use_ready = False
-        target, out = _create_exclusive(folder, stem, suffix)
-        try:
-            with out:
-                fin = None
-                if use_ready:
-                    try:
-                        fin = open(flipped_file, "rb")
-                    except OSError:
-                        fin = None  # the ready copy was deleted meanwhile: flip the original instead
-                if fin is not None:
-                    with fin:
-                        shutil.copyfileobj(fin, out)
-                elif flipped:
-                    _encode_flipped(_flipped_image(src), out, _is_jpeg_name(src))
-                else:
-                    with open(src, "rb") as fin:
-                        shutil.copyfileobj(fin, out)
-        except BaseException:
-            try:
-                target.unlink()  # our own half-written file
-            except OSError:
-                pass
-            raise
-        return str(target)
+
+        def write(out) -> None:
+            fin = None
+            if use_ready:
+                try:
+                    fin = open(flipped_file, "rb")
+                except OSError:
+                    fin = None  # the ready copy was deleted meanwhile: flip the original instead
+            if fin is not None:
+                with fin:
+                    shutil.copyfileobj(fin, out)
+            elif flipped:
+                _encode_flipped(_flipped_image(src), out, _is_jpeg_name(src))
+            else:
+                with open(src, "rb") as fin:
+                    shutil.copyfileobj(fin, out)
+
+        return _save_new(folder, stem, suffix, write)
 
     def finish(result: object) -> None:
         if done is None:
             return
         if isinstance(result, BaseException):
             done(False, _message_of(result, "save the copy"))
+        else:
+            done(True, str(result))
+
+    _run_job(work, finish)
+
+
+# -- the pose skeleton ------------------------------------------------------------------------
+def saved_pose(data_dir: str | Path, engine_id: str, file_id: int, key: str, person: int) -> tuple[Person, int, int]:
+    """The saved person number ``person`` of a reference file, and the size it was analysed at.
+    ``key`` guards against a files row that was freed and used again for another file."""
+    try:
+        conn = connect_readonly(data_dir)
+        try:
+            row = conn.execute(
+                "SELECT a.width, a.height FROM files f JOIN analyses a ON a.file_id = f.id "
+                "WHERE f.id = ? AND f.key = ? AND a.engine_id = ?", (file_id, key, engine_id),
+            ).fetchone()
+            people = load_people(conn, file_id, engine_id) if row else []
+        finally:
+            conn.close()
+    except (LibraryError, sqlite3.Error, OSError, ValueError) as exc:
+        raise HandoverError("The saved pose could not be read.") from exc
+    if not row or not row[0] or not row[1] or not 0 <= person < len(people):
+        raise HandoverError(POSE_GONE)
+    return people[person], int(row[0]), int(row[1])
+
+
+def _skeleton(source: PoseSource, flipped: bool) -> np.ndarray:
+    person, width, height = source()
+    image = draw_skeleton(person, width, height, flipped=flipped)
+    if not image.any():
+        raise HandoverError(NO_BODY_POINTS)
+    return image
+
+
+def _skeleton_name(flipped: bool) -> str:
+    return "flipped pose skeleton" if flipped else "pose skeleton"
+
+
+def copy_skeleton(source: PoseSource, *, flipped: bool, done: Callable[[bool, str], None]) -> None:
+    """Put the pose skeleton on the clipboard, drawn off the UI thread."""
+    serial = _next_clip_serial()
+
+    def finish(result: object) -> None:
+        if serial != _clip_serial:
+            return  # a later copy was asked for
+        if isinstance(result, BaseException):
+            done(False, _message_of(result, "copy the pose skeleton"))
+            return
+        QGuiApplication.clipboard().setImage(result)
+        done(True, f"Copied the {_skeleton_name(flipped)}")
+
+    _run_job(lambda: to_qimage(_skeleton(source, flipped)), finish)
+
+
+def save_skeleton(
+    source: PoseSource, path: str, dest_dir: str, *, flipped: bool, done: Callable[[bool, str], None]
+) -> None:
+    """Save the pose skeleton as ``<name>-pose.png`` (``-flipped-pose``) into ``dest_dir``, off the
+    UI thread. ``path`` is the picture it belongs to. ``done(ok, saved path or message)``."""
+    stem = Path(path).stem + ("-flipped-pose" if flipped else "-pose")
+
+    def work() -> str:
+        image = Image.fromarray(_skeleton(source, flipped))
+        return _save_new(Path(dest_dir), stem, ".png", lambda out: image.save(out, format="PNG", compress_level=1))
+
+    def finish(result: object) -> None:
+        if isinstance(result, BaseException):
+            done(False, _message_of(result, "save the pose skeleton"))
         else:
             done(True, str(result))
 
@@ -521,6 +613,89 @@ def _folder_usable(folder: str) -> bool:
     return answer[0] if answer else True
 
 
+def _add(menu: QMenu, text: str, slot: Callable[[], None]) -> None:
+    menu.addAction(text).triggered.connect(lambda _checked=False: slot())
+
+
+def _saved_note(notify: Callable[[str, str], None]) -> Callable[[bool, str], None]:
+    def saved(ok: bool, text: str) -> None:
+        if ok:
+            where = _folder_label(os.path.dirname(text))
+            notify("muted", f"Saved as {os.path.basename(text)} in {where}")
+        else:
+            notify("error", text)
+
+    return saved
+
+
+def _ask_folder(
+    parent: QWidget, title: str, start: str, settings: Settings, save_settings: Callable[[], None],
+    chosen: Callable[[str], None],
+) -> None:
+    """A folder dialog; the folder picked is remembered and given to ``chosen``."""
+    dialog = QFileDialog(parent, title, settings.save_to_dir or start)
+    dialog.setFileMode(QFileDialog.FileMode.Directory)
+    dialog.setOption(QFileDialog.Option.ShowDirsOnly, True)
+    dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    dialog.setObjectName("handover-folder-dialog")
+
+    def picked(folder: str) -> None:
+        settings.save_to_dir = folder
+        save_settings()
+        chosen(folder)
+
+    dialog.fileSelected.connect(picked)
+    dialog.open()
+
+
+def remembered_folder(settings: Settings) -> str | None:
+    """The save folder of last time, when it can be offered."""
+    folder = settings.save_to_dir
+    return folder if folder and _folder_usable(folder) else None
+
+
+def _menu_label(folder: str) -> str:
+    return _folder_label(folder).replace("&", "&&")  # a single & marks a shortcut
+
+
+def add_skeleton_actions(
+    menu: QMenu,
+    source: PoseSource,
+    path: str,
+    *,
+    versions: tuple[bool, ...] = (False,),
+    save_dir: str | None,
+    settings: Settings,
+    save_settings: Callable[[], None],
+    parent: QWidget,
+    notify: Callable[[str, str], None],
+    start_dir: str | None = None,
+) -> None:
+    """Copy and save of the pose skeleton of the picture ``path``. ``versions``: a flipped flag
+    per group, in the order shown. ``save_dir`` is ``remembered_folder(settings)``. The folder dialog
+    starts in ``start_dir``, else beside the picture, when no folder is remembered."""
+
+    def report(ok: bool, text: str) -> None:
+        notify("muted" if ok else "error", text)
+
+    def save_to(folder: str, flipped: bool) -> None:
+        save_skeleton(source, path, folder, flipped=flipped, done=_saved_note(notify))
+
+    def choose(flipped: bool) -> None:
+        _ask_folder(parent, "Save pose skeleton to folder", start_dir or os.path.dirname(path), settings,
+                    save_settings, lambda folder: save_to(folder, flipped))
+
+    for number, flipped in enumerate(versions):
+        if number:
+            menu.addSeparator()
+        name = _skeleton_name(flipped)
+        _add(menu, f"Copy {name}", lambda f=flipped: copy_skeleton(source, flipped=f, done=report))
+        if save_dir:
+            _add(menu, f"Save {name} to {_menu_label(save_dir)}", lambda f=flipped: save_to(save_dir, f))
+        _add(menu, f"Save {name} to another folder…", lambda f=flipped: choose(f))
+
+
 def add_actions(
     menu: QMenu,
     entry: RankedEntry,
@@ -531,51 +706,33 @@ def add_actions(
     copies: FlippedCopies,
     parent: QWidget,
     notify: Callable[[str, str], None],
-) -> None:
+) -> str | None:
     """Fill a context menu with the hand-over actions for ``entry``. Results and errors go to
-    ``notify(tone, text)`` ("muted" for a result, "error" for a failure)."""
+    ``notify(tone, text)`` ("muted" for a result, "error" for a failure). Returns the remembered
+    folder that was offered, so a further group need not ask the disk again."""
     path = entry.path
 
     def report(ok: bool, text: str) -> None:
         notify("muted" if ok else "error", text)
 
-    def saved(ok: bool, text: str) -> None:
-        if ok:
-            where = _folder_label(os.path.dirname(text))
-            notify("muted", f"Saved as {os.path.basename(text)} in {where}")
-        else:
-            notify("error", text)
-
     def save_to(folder: str, flipped: bool) -> None:
         hit = copies.get_ready(path) if flipped else None  # the file and the stamp it was built from
         ready, stamp = hit if hit is not None else (None, None)
-        save_copy(path, folder, flipped=flipped, done=saved, flipped_file=ready, source_stamp=stamp)
+        save_copy(path, folder, flipped=flipped, done=_saved_note(notify), flipped_file=ready, source_stamp=stamp)
 
     def choose_folder(flipped: bool) -> None:
-        dialog = QFileDialog(parent, "Save copy to folder", settings.save_to_dir or os.path.dirname(path))
-        dialog.setFileMode(QFileDialog.FileMode.Directory)
-        dialog.setOption(QFileDialog.Option.ShowDirsOnly, True)
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.setObjectName("handover-folder-dialog")
-
-        def chosen(folder: str) -> None:
-            settings.save_to_dir = folder
-            save_settings()
-            save_to(folder, flipped)
-
-        dialog.fileSelected.connect(chosen)
-        dialog.open()
+        _ask_folder(parent, "Save copy to folder", os.path.dirname(path), settings, save_settings,
+                    lambda folder: save_to(folder, flipped))
 
     def open_it() -> None:
         if not open_folder(path):
             notify("error", "Could not open the folder")
 
     def add(text: str, slot: Callable[[], None]) -> None:
-        menu.addAction(text).triggered.connect(lambda _checked=False: slot())
+        _add(menu, text, slot)
 
-    save_dir = settings.save_to_dir if settings.save_to_dir and _folder_usable(settings.save_to_dir) else None
-    shown_dir = _folder_label(save_dir).replace("&", "&&") if save_dir else ""  # a single & marks a shortcut
+    save_dir = remembered_folder(settings)
+    shown_dir = _menu_label(save_dir) if save_dir else ""
 
     def original_group() -> None:
         add("Copy image", lambda: copy_image(path, flipped=False, done=report))
@@ -601,3 +758,4 @@ def add_actions(
         original_group()
         menu.addSeparator()
         flipped_group()
+    return save_dir
