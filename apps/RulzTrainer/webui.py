@@ -4570,6 +4570,7 @@ class Form:
             folder_repeats=bool(v("folder_repeats")), caption_lines=bool(v("caption_lines")),
             trigger_word=s("trigger_word"), caption_dropout=float(v("caption_dropout")),
             caption_dropout_keep_trigger=bool(v("caption_dropout_keep_trigger")),
+            cep_gamma=float(v("cep_gamma") or 0),
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
@@ -12350,7 +12351,7 @@ RACE_LABELS = {
     "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "oftlora_oft_lr_ratio": "Combined adapter rotation lr ratio", "combined_lokr_lr_ratio": "Combined adapter LoKr lr ratio",
     "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
     "lora_init": "LoRA start", "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
-    "caption_dropout": "Caption dropout",
+    "caption_dropout": "Caption dropout", "cep_gamma": "Caption embedding noise (CEP gamma)",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -24255,6 +24256,13 @@ def build_page(local: bool = True):
                                     .tooltip("A dropped caption becomes the trigger word alone instead of the empty "
                                              "prompt, so the trigger by itself summons the subject, the way the LoRA "
                                              "is prompted. Off: the empty prompt (FIBO: its null caption).")
+                                w["cep_gamma"] = ui.number("Caption embedding noise, CEP gamma (0 = off)",
+                                                           value=d.cep_gamma, min=0, max=15, step=0.5) \
+                                    .classes("w-72") \
+                                    .tooltip("Conditional Embedding Perturbation: adds a little random noise to the "
+                                             "encoded captions at every training step, so the model memorises the "
+                                             "pictures less. The value is a percentage of each token's size: "
+                                             "OneTrainer suggests 2. Samples and probes never get it.")
                                 w["caption_lines"] = ui.switch("One caption per line", value=d.caption_lines)                                     .tooltip("Every non-empty line of a .txt caption file is its own caption (the "
                                              "trigger word added to each); each time the picture trains, one line "
                                              "is picked at random. Off: the whole file is one caption. A .json "
