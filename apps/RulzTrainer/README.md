@@ -570,6 +570,17 @@ does not change a run that is already going. Fleet work done only from the comma
 covered. A vast.ai run or send that stays listed as going keeps the PC awake until it ends or you switch this off. Not
 yet tried on a real Windows PC.
 
+*A warning when a GPU is already in use* (on by default, from 2.5 GB; the *Queue* section, and *Settings* > *This PC* in
+the new UI). When other programs, such as ComfyUI or a game, already hold that much of a GPU the run uses, you are told
+which GPU and how much of its memory is taken: in the new UI's summary, on the wizard's last step, in the classic
+*Before you start* dialog, and in the start message and `train.log` of a run started directly or by the queue. It is a
+warning only and the run still starts; 0 turns it off. A send to vast.ai never shows it. The app cannot name the program,
+and a GPU it is using itself (a run, a LoRA test, scoring, *Render on this PC*) is left out, also for half a minute after
+that ends: a queued run that starts right after another is therefore not checked on the GPUs the first one used. A heavy
+desktop or browser can pass 2.5 GB by itself: raise the number then. The summary reads the GPUs again only when a
+setting or the run state changes, so it can lag behind after you close a program. An out-of-memory restart does not
+repeat the warning. It needs `nvidia-smi`. Not yet tried on a real GPU.
+
 These are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command
 runs on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.

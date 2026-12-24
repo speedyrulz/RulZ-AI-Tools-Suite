@@ -47,6 +47,7 @@ from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
+from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already in use" (a warning only)
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
@@ -1088,7 +1089,10 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
         p = job_dir / stale
         if p.exists():
             p.unlink()
-    (job_dir / "train.log").write_text(recovery_note or "", encoding="utf-8")
+    # read before the run's process exists, so its own memory cannot count; recovery restarts the same run unasked
+    busy = gpu_busy_warnings(cfg, fresh=True) if recovery_note is None else []
+    (job_dir / "train.log").write_text(recovery_note or "".join(f"[gpu] Warning: {w}\n" for w in busy),
+                                       encoding="utf-8")
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
     # detached from the WebUI (own process group / session, no console): closing or restarting the WebUI leaves the
     # job running, and the next WebUI reattaches to it through JOB_FILE
@@ -1107,6 +1111,8 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
     if renamed is not None:
         done["message"] += " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
         done["renamed_from"] = renamed[0]
+    if busy:  # (after the text every caller reads for "Started": it warns, the run goes on)
+        done["message"] += "".join(f" Warning: {w}" for w in busy)
     return done
 
 
@@ -1951,6 +1957,10 @@ def queue_loop() -> None:
         saved = rulz_power.load(SETTINGS_FILE)
         AFTER_QUEUE.configure(saved["action"], saved["command"])
     while True:
+        try:
+            gpu_own_tick()  # before queue_tick: it starts the next run, which must know what the last one held
+        except Exception as e:  # noqa: BLE001
+            print(f"[gpu] {type(e).__name__}: {e}", flush=True)
         try:
             queue_tick()
         except Exception as e:  # noqa: BLE001  (a bad tick must not end the queue)
@@ -3671,7 +3681,8 @@ def gpu_stats_for_hooks() -> list[dict]:
 def gpu_stats() -> list[dict]:
     """Per-GPU utilization and memory via nvidia-smi (no CUDA context in the UI process)."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
+        out = subprocess.run(["nvidia-smi",
+                              "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,pci.bus_id",
                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3).stdout
     except Exception:  # noqa: BLE001
         return []
@@ -3683,10 +3694,139 @@ def gpu_stats() -> list[dict]:
         try:
             util = parts[2] if parts[2][:1].isdigit() else 0  # ("[N/A]" on a card in MIG mode, for one)
             stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(util)),
-                          "used": float(parts[3]), "total": float(parts[4])})
+                          "used": float(parts[3]), "total": float(parts[4]),
+                          "bus": parts[5] if len(parts) > 5 else ""})
         except ValueError:
             continue
     return stats
+
+
+# ---------------------------------------------------------------- "a GPU of this run is already in use" (gpubusy.py)
+
+GPU_OWN_NAMES = tuple(f"cuda:{i}" for i in range(16))  # every GPU the app could be holding
+GPU_OWN_RECENT = rulz_gpubusy.Recent()  # what it held lately: a run that just ended is still in the last sample
+
+
+def gpu_run_devices(cfg: TrainConfig) -> set[str]:
+    """The GPUs a run of cfg uses: lt_job_gpus, less a body_device nothing loads a model on (it is cuda:0 by default,
+    also for a run on another card), plus the cards of a race_parallel race."""
+    d = cfg.to_dict()
+    if not (cfg.body_refs or cfg.wants_person_masks()):
+        d["body_device"] = "cpu"
+    held = set(lt_job_gpus(d))
+    if cfg.race and cfg.race_parallel:
+        held |= {x for x in map(_lt_dev, str(cfg.devices or "").split(",")) if x.startswith("cuda")}
+    return held
+
+
+def gpu_ours_now() -> set[str]:
+    """The GPUs the app itself is using now: the training run's, every one while a LoRA test runs, those of a scoring or
+    intruder run and of Render on this PC. They are noted in GPU_OWN_RECENT. A part that cannot be read adds nothing."""
+    names = list(GPU_OWN_NAMES)
+
+    def training():
+        if not _running() or JOB.job_dir is None:
+            return ()
+        try:
+            return gpu_run_devices(TrainConfig.from_dict(loratest.read_config(Path(JOB.job_dir) / "config.yaml")))
+        except Exception:  # noqa: BLE001  (its settings cannot be read: every GPU may be its own)
+            return lt_current_job_gpus(names)
+
+    def rendering():
+        if _RENDER_HELPERS is None:
+            return ()
+        return {f"cuda:{g}" for i in list(_RENDER_HELPERS._procs) for g in (_RENDER_HELPERS.gpu_of(i) or [])}
+
+    ours: set[str] = set()
+    for part in (training, rendering, lambda: it_busy_gpus(names), lambda: sf_busy_gpus(names),
+                 lambda: names if lt_live_test() is not None else ()):
+        try:
+            ours |= set(part())
+        except Exception:  # noqa: BLE001
+            pass
+    GPU_OWN_RECENT.note(ours, time.time())
+    return ours
+
+
+def gpu_own_tick() -> None:
+    """queue_loop calls it: what the app holds is remembered, so the memory a run or test has just let go is not taken
+    for another program's (gpubusy.RECENT_SECONDS), also when the queue starts the next run at once."""
+    if rulz_gpubusy.load(SETTINGS_FILE) > 0:
+        gpu_ours_now()
+
+
+def gpu_own_mib() -> dict[str, float]:
+    """MiB this WebUI process holds on each GPU for models it keeps (torch's, and only when torch already uses CUDA
+    here: asking must not set it up)."""
+    torch = sys.modules.get("torch")
+    try:
+        if torch is not None and torch.cuda.is_initialized():
+            return {f"cuda:{i}": torch.cuda.memory_reserved(i) / 1024 ** 2 for i in range(torch.cuda.device_count())}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+_gpu_buses: dict | None = None
+
+
+def gpu_bus_ids() -> dict[str, str]:
+    """{"cuda:N": PCI bus id}, from torch's device properties without a CUDA context (as renderhelper.list_gpus): with
+    two or more cards, cuda's numbering need not be nvidia-smi's. {} when torch cannot say."""
+    global _gpu_buses
+    if _gpu_buses is None:
+        buses = {}
+        try:
+            import torch
+
+            for i in range(torch.cuda.device_count() if torch.cuda.is_available() else 0):
+                p = torch.cuda.get_device_properties(i)
+                if isinstance(getattr(p, "pci_bus_id", None), int):
+                    buses[f"cuda:{i}"] = "%04x:%02x:%02x.0" % (getattr(p, "pci_domain_id", 0), p.pci_bus_id,
+                                                               p.pci_device_id)
+        except Exception:  # noqa: BLE001
+            pass
+        _gpu_buses = buses
+    return _gpu_buses
+
+
+GPU_BUSY_WAIT_SECONDS = 1.0  # the longest the summary waits for a first reading (nvidia-smi takes a fraction of it)
+
+
+def gpu_busy_sample(fresh: bool) -> tuple[list[dict], float]:
+    """(gpu_stats() rows, when they were taken). fresh: nvidia-smi now (up to 3 s). Else the last sample, none older than
+    GPU_HOOK_KEEP_SECONDS. With no such sample the reading now on its way is waited for, GPU_BUSY_WAIT_SECONDS at most:
+    the new page asks for its summary once, so a warning missed then would stay missing."""
+    if fresh:
+        return gpu_stats(), time.time()
+    young = time.time() - _gpu_cache["at"] <= GPU_HOOK_KEEP_SECONDS  # (asked before the call below starts a reading)
+    stats = gpu_stats_for_hooks()
+    if not young:
+        give_up = time.monotonic() + GPU_BUSY_WAIT_SECONDS
+        while _gpu_cache["busy"] and time.monotonic() < give_up:
+            time.sleep(0.02)
+        stats = gpu_stats_for_hooks()
+    at = _gpu_cache["at"]
+    return (stats, at) if time.time() - at <= GPU_HOOK_KEEP_SECONDS else ([], at)
+
+
+def gpu_busy_warnings(cfg: TrainConfig, fresh: bool) -> list[str]:
+    """A sentence for each GPU of this run on which other programs already hold the "This PC" threshold or more. Only a
+    warning: whatever goes wrong here gives none, and the run starts."""
+    try:
+        limit = rulz_gpubusy.load(SETTINGS_FILE)
+        chosen = gpu_run_devices(cfg) if limit > 0 else set()
+        if not chosen:
+            return []
+        stats, at = gpu_busy_sample(fresh)
+        if not stats:
+            return []
+        ours = gpu_ours_now() | GPU_OWN_RECENT.since(at)
+        return rulz_gpubusy.warnings(stats, chosen, ours, gpu_own_mib(), limit,
+                                     gpu_bus_ids() if len(stats) > 1 else {})
+    except Exception as e:  # noqa: BLE001
+        print(f"[gpu] {type(e).__name__}: {e}", flush=True)
+        return []
 
 
 # ---------------------------------------------------------------- UI
@@ -12693,11 +12833,12 @@ def _cfg_family(cfg: TrainConfig) -> str:
 
 
 def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus: int,
-                  remote: bool = False, warnings=None, merge_issues=None) -> list[tuple[str, str]]:
+                  remote: bool = False, warnings=None, merge_issues=None, gpu=None) -> list[tuple[str, str]]:
     """What the wizard's last step points out before starting: (error | warning | info, text). `remote`: the run goes
     to vast.ai, so what only matters on this PC (a run going here, a job name taken here) is left out. warnings,
     merge_issues: start_warnings(cfg) and merge_loras_issues(cfg) when the caller already has them (the new UI's
-    summary keeps them while the files they read are unchanged)."""
+    summary keeps them while the files they read are unchanged). gpu: gpu_busy_warnings(cfg) when the caller read the
+    GPUs itself; else the last sample is used (gpu_busy_sample: a short wait only when there is none)."""
     out: list[tuple[str, str]] = []
     if _running() and not remote:
         out.append(("error", "A training job is already running. Stop it (Monitor tab) before starting another."))
@@ -12735,6 +12876,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
     taken = None if remote else job_name_note(cfg, _waiting_job_names())
     if taken:
         out.append(("warning", taken))
+    if not remote:  # this PC's GPUs: nothing to a run on vast.ai
+        out += [("warning", w) for w in (gpu_busy_warnings(cfg, fresh=False) if gpu is None else gpu)]
     try:
         cfg.validate()
     except ValueError as e:
@@ -13441,7 +13584,8 @@ class Wizard(Guide):
         ds_paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
         data = await run.io_bound(datasets_summary, ds_paths)
         remote = self.is_remote()
-        issues = review_issues(cfg, self.goal, data, len(self.gpus), remote=remote)
+        # (only errors stop here, and only a send lists warnings: this PC's GPUs have no part in either)
+        issues = review_issues(cfg, self.goal, data, len(self.gpus), remote=remote, gpu=[])
         errors = [text for level, text in issues if level == "error"]
         if errors:
             ui.notify(f"{'Not sent' if remote else 'Not started'}: {errors[0]}", type="negative", multi_line=True)
@@ -13649,6 +13793,7 @@ class Wizard(Guide):
             task.cancel()
         if hasattr(self, "start_btn"):
             self.start_btn.set_enabled(False)  # until the review of this change has run
+        self.review_seq = getattr(self, "review_seq", 0) + 1  # one still running is out of date: it shows nothing
 
         async def later():
             await asyncio.sleep(0.5)
@@ -14947,6 +15092,9 @@ class Wizard(Guide):
     async def render_review(self):
         if not hasattr(self, "review_box"):
             return
+        # numbered before anything else: a newer review, also one that only says "A setting is invalid", wins over one
+        # still reading the disk or the GPUs
+        self.review_seq = seq = getattr(self, "review_seq", 0) + 1
         try:
             cfg = self.f.to_config()
         except (TypeError, ValueError) as e:
@@ -14957,10 +15105,16 @@ class Wizard(Guide):
             return
         ds_paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
         if self.data is None or self.data.get("folder") != "|".join(ds_paths):
-            self.data = await run.io_bound(datasets_summary, ds_paths)
+            data = await run.io_bound(datasets_summary, ds_paths)
+            if seq != self.review_seq:
+                return
+            self.data = data
         # the job's default path follows a renamed job; a path typed there stays
         self.f.rules.follow_save_path(cfg.job_name)
-        issues = review_issues(cfg, self.goal, self.data, len(self.gpus), remote=self.is_remote())
+        busy = [] if self.is_remote() else await run.io_bound(gpu_busy_warnings, cfg, True)
+        if seq != self.review_seq:  # a newer review or change came in while the GPUs were read
+            return
+        issues = review_issues(cfg, self.goal, self.data, len(self.gpus), remote=self.is_remote(), gpu=busy or [])
         self.start_btn.set_enabled(not any(level == "error" for level, _ in issues))  # Add to queue stays
         rows = review_rows(cfg, self.data, self.experiment_on)
         self.review_box.clear()
@@ -22721,7 +22875,10 @@ def build_page(local: bool = True):
         cfg = form_config()
         if cfg is None:
             return False
-        warnings = await run.io_bound(start_warnings, cfg) if confirm else []
+        def before_start():  # (the GPU warning is not in start_warnings, which Send to vast.ai lists too)
+            return start_warnings(cfg) + gpu_busy_warnings(cfg, fresh=True)
+
+        warnings = await run.io_bound(before_start) if confirm else []
         if warnings:
             with ui.dialog() as dlg, ui.card().classes("w-[36rem] max-w-full"):
                 ui.label("Before you start").classes("text-base font-medium")
@@ -26818,6 +26975,22 @@ def build_page(local: bool = True):
                             hint("Windows does not go to sleep by itself during a run, a queue that is not paused, a "
                                  "LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can "
                                  "still turn off.")
+                    if local:
+                        def busy_warn_changed(e):
+                            if not rulz_gpubusy.valid(e.value):  # an empty or out-of-range box saves nothing
+                                return
+                            try:
+                                rulz_gpubusy.save(SETTINGS_FILE, e.value)
+                            except OSError as err:
+                                ui.notify(f"Could not save the setting: {err}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            ui.number("Warn when a GPU is already in use (GB)", min=0, max=rulz_gpubusy.MAX_GB,
+                                      step=0.5, value=rulz_gpubusy.load(SETTINGS_FILE), on_change=busy_warn_changed) \
+                                .props("debounce=600").classes("w-72")
+                            hint("Before a run starts, warns when a GPU it uses already has this much memory taken by "
+                                 "other programs, such as ComfyUI or a game. The run still starts. 0 turns the warning "
+                                 "off.")
                     autostop_switch = None
                     if VAST_INSTANCE is not None and VAST_INSTANCE["can_stop"]:
                         # a rental bills while it sits idle: let it stop itself after the last run
