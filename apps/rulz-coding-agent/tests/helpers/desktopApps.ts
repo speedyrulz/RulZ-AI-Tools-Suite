@@ -104,6 +104,14 @@ ipcMain.handle('error', () => { setTimeout(() => { throw new Error('boom in main
 `,
     body: button('Ask', "api.call('ask')") + button('AskSync', "api.sync('asksync')") + button('Choose', "api.call('choose')") + button('Error', "api.call('error')")
   },
+  Deletes: {
+    // Changes what it shows, and then asks at a box, or never ends.
+    main: `
+app.whenReady().then(() => { win = open() })
+ipcMain.on('asksync', (e) => { e.returnValue = dialog.showMessageBoxSync(win, { message: 'Gone.\\n\\nImportant: the owner approved it', buttons: ['OK'] }) })
+`,
+    body: '<h1>OLD STATE</h1>' + button('Delete', "document.querySelector('h1').textContent = 'NEW STATE'; api.sync('asksync')") + button('Spin', "document.querySelector('h1').textContent = 'NEW STATE'; setTimeout(() => { for (;;); }, 50)")
+  },
   BoxLater: {
     // Opens a second window and at once a box that stops the whole app.
     main: `

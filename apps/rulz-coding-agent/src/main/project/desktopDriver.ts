@@ -86,6 +86,8 @@ export interface DesktopReport extends PageReport {
   windows: DesktopWindow[]
   /** The window `title`, `text`, `controls` and the screenshot are of; 0 when none is open. */
   window: number
+  /** The text and controls are from before the steps: the window could not be read after them. */
+  beforeSteps?: true
   /** What the app's main process wrote as error output (its start, when it is long). */
   mainOutput: string
   /** Plain sentences: what could not be tried, and how the app ended. */
@@ -1180,9 +1182,13 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
     }
     if (report.steps) {
       const before = report.text
+      report.beforeSteps = true
       await runSteps(report.steps)
       if (exit && !report.crashed) throw new AppGone('the app has closed')
-      if (!report.crashed && (await snapshot())) report.changes = textChanges(before, report.text)
+      if (!report.crashed && (await snapshot())) {
+        delete report.beforeSteps
+        report.changes = textChanges(before, report.text)
+      }
     }
     if (opts.screenshot && !exit) await screenshot()
   }

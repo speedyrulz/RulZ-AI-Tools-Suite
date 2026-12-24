@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
@@ -26,6 +26,7 @@ import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, 
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
 import { phoneDiff, projectFileHandlers } from './project/projectFiles'
+import { checkDesktopApp, desktopCheckRunning, sweepCheckFolders } from './project/desktopDriver'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
@@ -42,6 +43,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 /** The longest quitting waits for the running task to stop and the project to be saved. */
 const QUIT_WAIT_MS = 3000
+/** The same while a desktop app is being tried out: it is ended first (the driver gives up after 18 seconds). Usually a second is enough. */
+const APP_CHECK_QUIT_WAIT_MS = 20_000
 /** Of that, how long quitting waits for a coding practice run to wind down before the session is closed. */
 const CODING_QUIT_WAIT_MS = 1500
 
@@ -154,7 +157,12 @@ async function main(): Promise<void> {
   const hasGit = gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
-  void childPids.init(join(userData, 'child-pids.json')).catch(() => undefined)
+  // Apps that were being tried out are ended first; then the temporary folders such a crash left are deleted (old ones only).
+  void childPids
+    .init(join(userData, 'child-pids.json'))
+    .catch(() => undefined)
+    .then(async () => sweepCheckFolders(await fs.realpath(tmpdir())))
+    .catch(() => undefined)
 
   // ---- Connection to RulZ LLM Suite ----
   let connection: ConnectionInfo = { status: 'checking', url: '', models: [] }
@@ -478,6 +486,7 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: checkPageInWindow,
+      checkApp: checkDesktopApp,
       // The saved checks use the app "Run my app" runs, when it is this project's.
       appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
@@ -752,7 +761,11 @@ async function main(): Promise<void> {
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
     github.assertIdle()
-    const { runCommand, runCommandByOwner } = requireSession(path).data
+    // Two copies on the screen would get in each other's way, and the owner could not tell which one is being clicked in.
+    if (desktopCheckRunning()) throw new Error("I'm trying out your app right now. Wait until its window has closed, or press Stop, then run it.")
+    const s = requireSession(path)
+    if (s.buildingApp) throw new Error("I'm building your app right now, to try it out. Wait until that is done, or press Stop, then run it.")
+    const { runCommand, runCommandByOwner } = s.data
     return requireRunner(path).start(runCommand, runCommandByOwner === true)
   })
   handle('run:stop', (path) => requireRunner(path).stop())
@@ -941,7 +954,8 @@ async function main(): Promise<void> {
   // is held back while that happens; the quit that follows goes through.
   let readyToQuit = false
   const shutDown = async (): Promise<void> => {
-    const deadline = Date.now() + QUIT_WAIT_MS
+    // An app that is being tried out is ended first, with everything it started: that can take longer than the rest.
+    const deadline = Date.now() + (desktopCheckRunning() ? APP_CHECK_QUIT_WAIT_MS : QUIT_WAIT_MS)
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
     // The same for a coding practice run: it reopens nothing now (the project to go back to stays on disk for the next

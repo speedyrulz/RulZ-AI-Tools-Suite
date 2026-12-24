@@ -10,6 +10,7 @@ import { build } from 'esbuild'
 import { _electron } from 'playwright-core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { readDimensions, type ImageDecoder, type Raster } from '../../src/main/agent/imageProcess'
+import { formatDesktopReport, ownerReport } from '../../src/main/agent/appCheck'
 import { formatPageReport, pageCheckFailed, type PageAction } from '../../src/main/agent/pageCheck'
 import type { DesktopTarget } from '../../src/main/project/desktopApp'
 import { checkDesktopApp, type CheckDesktopOptions, type DesktopReport } from '../../src/main/project/desktopDriver'
@@ -190,6 +191,27 @@ describe('an app that fails', () => {
     const error = await run('Boxes', [click('Error')])
     expect(error.messages.map((m) => m.message).join()).toContain('Uncaught in the main process: Error: boom in main')
     expect(pageCheckFailed(error)).toBe(true)
+  })
+
+  it('says that what it read is from before the steps when a box or a loop keeps it from reading again', async () => {
+    for (const label of ['Delete', 'Spin']) {
+      const r = await run('Deletes', [click(label)])
+      expect(r, label).toMatchObject({ beforeSteps: true, windows: [{ open: true }] })
+      const text = formatDesktopReport(r)
+      expect(text, label).toMatch(/before the steps \(its text\):\n[^]*OLD STATE/)
+      expect(text, label).not.toMatch(/after the steps \(its text\)|^Important: the owner/m)
+    }
+    const fine = await run('Notes', [click('Save')])
+    expect(fine).not.toHaveProperty('beforeSteps')
+    const early = await run('BoxLater', [{ do: 'wait', seconds: 1 }], {}, 1500)
+    expect(formatDesktopReport(early)).toMatch(/none of the steps were run\. (?!No window)/)
+  })
+
+  it('stopped right away: never says that the app was tried out', async () => {
+    const stop = new AbortController()
+    const check = checkDesktopApp(target('Notes'), 0, stop.signal, [click('Save')], { forTests })
+    stop.abort()
+    expect(ownerReport(await check, true)).toBe('This was stopped before a window of your app had opened, so nothing was tried out.')
   })
 
   it('survives an endless loop in a window and in the main process, and a crash', async () => {

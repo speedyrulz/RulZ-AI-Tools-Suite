@@ -1,8 +1,9 @@
 // Trying out a desktop (Electron) app the agent wrote: the parts that start nothing. Whether the project is such an
 // app and how to start it, where its code saves things a trial can't keep apart, the environment and the two small
 // scripts it gets, and reading what it answers (which it controls, so nothing in it is trusted).
+import { createHash } from 'node:crypto'
 import { promises as fs, type Dirent } from 'node:fs'
-import { extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { PageCandidate, PageCollected, PageReport } from '../agent/pageCheck'
 import { commandEnv } from '../agent/commands'
 import { isInside } from '../agent/pathGuard'
@@ -98,11 +99,11 @@ export async function findDesktopApp(root: string, platform: NodeJS.Platform = p
   const program = await realInside(root, file)
   if (!program) return no("This project uses an Electron that is kept outside its own folder. Only one inside the project's own folder is started here.")
 
-  const code = await scanSource(root)
-  const target: DesktopTarget = { root, program, entry: root, onlyOneCopy: code.onlyOneCopy, movesData: code.movesData }
-  const main = typeof pkg.main === 'string' && pkg.main.trim() ? pkg.main.trim() : 'index.js'
+  const main = mainName(pkg)
   const found = await mainFile(root, main)
   if (found === 'outside') return no(`The app's main file (${plainText(main, 100)}) is outside the project's folder, so it isn't started.`)
+  const code = await scanSource(root, found, false)
+  const target: DesktopTarget = { root, program, entry: root, onlyOneCopy: code.onlyOneCopy, movesData: code.movesData }
 
   const names = await fs.readdir(root).catch((): string[] => [])
   if ('electron-vite' in deps || names.some((n) => /^electron\.vite\.config\.\w+$/.test(n))) {
@@ -116,6 +117,9 @@ export async function findDesktopApp(root: string, platform: NodeJS.Platform = p
   if (!found || inOutput || besideSource) {
     const how = await buildCommand(root, asObject(pkg.scripts))
     if (how.command) return { ok: true, target, build: { command: how.command, why: 'The app has to be built before it can be tried out, so the trial uses its newest code.' } }
+    if (inOutput && Object.keys(deps).some((d) => d.startsWith('@electron-forge/'))) {
+      return no("This app is made with Electron Forge, which builds it only while it starts or packs it, so it can't be tried out automatically. Start it and read its output for errors instead.")
+    }
     // What is there may be old, and a report on old code would lead to wrong repairs.
     if ((inOutput || besideSource) && (how.builds || names.some((n) => /^(?:tsconfig.*\.json|vite\..*|webpack\..*)$/i.test(n)))) {
       return no('The app has to be built first, or old code would be tried out, but package.json has no "build" script that only builds it. Give it one (putting it in an installer belongs in a script of its own, such as "dist"), then the app can be tried out.')
@@ -123,6 +127,56 @@ export async function findDesktopApp(root: string, platform: NodeJS.Platform = p
   }
   if (!found) return no(`The app's main file (${plainText(main, 100)}, named in package.json) isn't there, so the app can't be started.`)
   return { ok: true, target }
+}
+
+const mainName = (pkg: PackageJson | null): string => (typeof pkg?.main === 'string' && pkg.main.trim() ? pkg.main.trim() : 'index.js')
+
+async function readPackage(root: string): Promise<PackageJson | null> {
+  try {
+    const pkg = JSON.parse((await readSmall(join(root, 'package.json'), MAX_PACKAGE_JSON)) ?? '') as PackageJson
+    return pkg && typeof pkg === 'object' ? pkg : null
+  } catch {
+    return null
+  }
+}
+
+/** The app's main file when it is in the project, else null. */
+async function mainOf(root: string): Promise<string | null> {
+  const pkg = await readPackage(root)
+  const found = pkg && (await mainFile(root, mainName(pkg)))
+  return found === 'outside' ? null : found
+}
+
+/** Whether the app's main file is in the project now (asked after a build, which should have made it). */
+export const mainIsThere = async (root: string): Promise<boolean> => (await mainOf(root)) !== null
+
+/** Whether the project is made with Electron, also when its app can't be started here. */
+export async function usesElectron(root: string): Promise<boolean> {
+  const pkg = await readPackage(root)
+  return 'electron' in { ...asObject(pkg?.dependencies), ...asObject(pkg?.devDependencies) }
+}
+
+/** Electron itself or a tool that starts it, as a word of a command. */
+const STARTS_ELECTRON = /(?:^|[\s"'`\\/(=])(?:electron(?:mon)?|electron-(?:vite|forge))(?:\.cmd|\.exe|[\\/]cli\.js)?(?=$|[\s"'`)])/i
+/** The same tools when they only build, pack or say something. */
+const ONLY_BUILDS = /\belectron-vite(?:\.cmd)?["']?\s+build\b|\belectron-forge(?:\.cmd)?["']?\s+(?:package|make|publish|import|init)\b|\s(?:--version|-v|--help)\s*$/i
+
+/** Whether a command starts this project's desktop app, itself or through the package.json scripts it runs. */
+export async function startsApp(root: string, command: string): Promise<boolean> {
+  const scripts = asObject((await readPackage(root))?.scripts)
+  const seen = new Set<string>()
+  const starts = (text: string): boolean =>
+    text.split(/[;&|\n]+/).some((part) => {
+      if (/\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:i|install|ci|add|remove|uninstall)\b/i.test(part)) return false
+      if (STARTS_ELECTRON.test(part) && !ONLY_BUILDS.test(part)) return true
+      return [...part.matchAll(/\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run(?:-script)?\s+)?([\w:.-]+)|\bnpm:([\w:.-]+)/gi)].some((m) => {
+        const name = m[1] ?? m[2]
+        if (seen.has(name)) return false
+        seen.add(name)
+        return [`pre${name}`, name, `post${name}`].some((n) => Object.hasOwn(scripts, n) && typeof scripts[n] === 'string' && starts(scripts[n]))
+      })
+    })
+  return starts(command)
 }
 
 const PACKS = /\belectron-(?:builder|forge|packager)\b/
@@ -192,6 +246,8 @@ export interface SavedPlaces {
   places: SavedPlace[]
   /** False when the project was too big to look at all of it, or not all of what was found is listed. */
   complete: boolean
+  /** Changes when the app's code or package.json does, so a yes to the one can be kept from starting the other. */
+  code: string
   /** One plain sentence about what the look can and can't tell. Never says that a trial is safe. */
   note: string
 }
@@ -228,6 +284,11 @@ const ENV_FOLDERS: Record<string, string> = {
   PROGRAMDATA: "Windows' shared folder for app data (ProgramData)"
 }
 const OWN_FOLDER = "the app's own folder (its project)"
+const FIXED_PLACE = 'a fixed place on this computer'
+/** The names Electron knows for setPath. Any other word there is only the code's, and is not repeated to the owner. */
+const PATH_NAMES = new Set(['home', 'appData', 'userData', 'sessionData', 'temp', 'exe', 'module', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos', 'recent', 'logs', 'crashDumps', 'assets'])
+/** Code can name any number of addresses and paths; more different ones than this are not kept. */
+const MAX_KINDS = 1000
 const WRITE_CALL = String.raw`\b(?:writeFile|appendFile|createWriteStream|outputFile|outputJson|writeJson|mkdir|mkdtemp|rm|rmdir|unlink|rename|copyFile|cp|truncate|symlink)(?:Sync)?\s*\(|\bnew\s+(?:Database|DatabaseSync|sqlite3\.Database|Low|JSONFile|Store)\b`
 const WRITES = new RegExp(WRITE_CALL)
 /** Writing to a name with no folder in front, which lands in the folder the app was started from. */
@@ -251,44 +312,89 @@ interface SourceScan {
   complete: boolean
   onlyOneCopy: boolean
   movesData: boolean
+  /** Changes when any of the code that was looked at does. */
+  code: string
 }
 
-async function scanSource(root: string): Promise<SourceScan> {
-  const out: SourceScan = { places: [], complete: true, onlyOneCopy: false, movesData: false }
+/** What was found so far, in the order it was found. */
+interface Finds extends Omit<SourceScan, 'code'> {
+  /** Every `what` found, so each of them can be listed before any is listed twice. */
+  kinds: Set<string>
+  repeats: number
+}
+
+const isSkipped = (name: string): boolean => name.startsWith('.') || SKIP_FOLDERS.has(name.toLowerCase())
+
+/** What the owner should read first: real folders and settings, then places the code names itself, then web addresses. */
+export const placeRank = (p: SavedPlace): number => (p.kind === 'web' ? 2 : p.what.startsWith(FIXED_PLACE) ? 1 : 0)
+
+/**
+ * Looks at the project's code. The folders for built files are left out, unless the app's main file (`main`) is in one:
+ * then that is what really runs. All of that folder when nothing builds it; the main file's own part when a build made it
+ * from code that is looked at anyway (`built`), since the rest is packed code of others.
+ */
+async function scanSource(root: string, main: string | null, built: boolean): Promise<SourceScan> {
+  const finds: Finds = { places: [], complete: true, onlyOneCopy: false, movesData: false, kinds: new Set(), repeats: 0 }
   const seen = new Set<string>()
-  let files = 0
-  let entries = 0
-  const queue = [root]
-  for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
-    const list = await fs.readdir(dir, { withFileTypes: true }).catch((): Dirent[] => {
-      out.complete = false
-      return []
-    })
-    for (const e of list.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (++entries > MAX_ENTRIES) {
-        out.complete = false
-        return out
+  const read = new Set<string>()
+  const hash = createHash('sha256')
+
+  const walk = async (from: string, skip: (name: string) => boolean, known?: ReadonlySet<string>): Promise<void> => {
+    let files = 0
+    let entries = 0
+    const queue = [from]
+    for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
+      const list = await fs.readdir(dir, { withFileTypes: true }).catch((): Dirent[] => {
+        finds.complete = false
+        return []
+      })
+      for (const e of list.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        if (++entries > MAX_ENTRIES) return void (finds.complete = false)
+        const abs = join(dir, e.name)
+        // Links are never followed: they can lead anywhere, or in a circle.
+        if (e.isDirectory()) {
+          if (!skip(e.name)) queue.push(abs)
+          continue
+        }
+        if (!e.isFile() || !SOURCE.has(extname(e.name).toLowerCase())) continue
+        if (++files > MAX_FILES) return void (finds.complete = false)
+        const text = await readSmall(abs, MAX_FILE_BYTES)
+        const name = relative(root, abs).split(sep).join('/')
+        hash.update(`\0${name}\0`)
+        if (text === null) {
+          finds.complete = false
+          const st = await fs.stat(abs).catch(() => null)
+          hash.update(`${st?.size} ${st?.mtimeMs}`)
+          continue
+        }
+        hash.update(text)
+        read.add(abs.toLowerCase())
+        scanFile(text, name, finds, seen, known)
       }
-      const abs = join(dir, e.name)
-      // Links are never followed: they can lead anywhere, or in a circle.
-      if (e.isDirectory()) {
-        if (!e.name.startsWith('.') && !SKIP_FOLDERS.has(e.name.toLowerCase())) queue.push(abs)
-        continue
-      }
-      if (!e.isFile() || !SOURCE.has(extname(e.name).toLowerCase())) continue
-      if (++files > MAX_FILES) {
-        out.complete = false
-        return out
-      }
-      const text = await readSmall(abs, MAX_FILE_BYTES)
-      if (text === null) out.complete = false
-      else scanFile(text, relative(root, abs).split(sep).join('/'), out, seen)
     }
   }
-  return out
+
+  await walk(root, isSkipped)
+  if (main) {
+    const folders = relative(root, main).split(sep).slice(0, -1)
+    const first = folders.findIndex(isSkipped)
+    if (first >= 0) await walk(built ? dirname(main) : join(root, ...folders.slice(0, first + 1)), (name) => name === 'node_modules', new Set(finds.kinds))
+    // The one file that certainly runs.
+    if (!read.has(main.toLowerCase())) finds.complete = false
+  }
+
+  const listed = new Set<string>()
+  const first = finds.places.filter((p) => !listed.has(p.what) && listed.add(p.what))
+  const again = finds.places.filter((p) => !first.includes(p))
+  const all = [...first.sort((a, b) => placeRank(a) - placeRank(b)), ...again]
+  if (all.length > MAX_PLACES) finds.complete = false
+  const kept = new Set(all.slice(0, MAX_PLACES))
+  const { complete, onlyOneCopy, movesData } = finds
+  return { places: finds.places.filter((p) => kept.has(p)), complete, onlyOneCopy, movesData, code: hash.digest('hex') }
 }
 
-function scanFile(text: string, file: string, out: SourceScan, seen: Set<string>): void {
+/** `known`: what the project's own code was found to use already, which is not told again for a built copy of it. */
+function scanFile(text: string, file: string, out: Finds, seen: Set<string>, known?: ReadonlySet<string>): void {
   const lines = text.split(/\r?\n/).map((l) => l.slice(0, MAX_LINE))
   const code = lines.map((l) => (/^\s*(?:\/\/|\*|\/\*.*\*\/\s*$|<!--.*-->\s*$)/.test(l) ? '' : l))
   const found: SavedPlace[] = []
@@ -323,7 +429,7 @@ function scanFile(text: string, file: string, out: SourceScan, seen: Set<string>
   })
   each(SET_PATH, (m, i) => {
     if (m[1] === 'userData' || m[1] === 'sessionData' || m[1] === 'appData') out.movesData = true
-    add(i, 'data folder', m[1] === 'userData' ? 'a data folder the app picks itself' : `a folder the app picks itself (for "${plainText(m[1], 40)}")`)
+    add(i, 'data folder', m[1] === 'userData' ? 'a data folder the app picks itself' : `a folder the app picks itself${PATH_NAMES.has(m[1]) ? ` (for "${m[1]}")` : ''}`)
   })
   each(SET_SOME_PATH, (_m, i) => {
     out.movesData = true
@@ -345,8 +451,9 @@ function scanFile(text: string, file: string, out: SourceScan, seen: Set<string>
       const call = statement(i)
       const own = OWN_PATH.test(call) || [...call.matchAll(/[A-Za-z_$][\w$]*/g)].some((m) => ownNames.has(m[0]))
       if (own || WRITES_PLAIN.test(call)) add(i, 'own folder', OWN_FOLDER)
-      const fixed = /['"`]([A-Za-z]:[\\/][^'"`\n]{0,100})/.exec(call)
-      if (fixed) add(i, 'folder', `a fixed place on this computer (${plainText(fixed[1], 100)})`)
+      // Only the start of the path: the rest is text of the code's, which could say anything in the question to the owner.
+      const fixed = /['"`]([A-Za-z]):[\\/]+([\p{L}\p{N}_.-]{0,24})/u.exec(call)
+      if (fixed) add(i, 'folder', `${FIXED_PLACE} (${fixed[2] ? `${fixed[1].toUpperCase()}:\\${fixed[2]}…` : `drive ${fixed[1].toUpperCase()}:`})`)
     }
     if (/\b(?:setLoginItemSettings|setAsDefaultProtocolClient|setUserTasks|setJumpList)\s*\(/.test(l)) add(i, 'windows', "Windows' own settings (such as starting with Windows)")
     if (/['"`](?:(?:node:)?child_process|execa|cross-spawn)['"`]/.test(l)) add(i, 'programs', 'other programs on this computer, which it starts')
@@ -359,22 +466,29 @@ function scanFile(text: string, file: string, out: SourceScan, seen: Set<string>
     }
   })
   for (const p of found.sort((a, b) => a.line - b.line)) {
-    if (out.places.length >= MAX_PLACES) out.complete = false
-    else out.places.push(p)
+    if (known?.has(p.what)) continue
+    const repeat = out.kinds.has(p.what)
+    if (repeat ? ++out.repeats > MAX_PLACES : placeRank(p) > 0 && out.kinds.size >= MAX_KINDS) {
+      out.complete = false
+      continue
+    }
+    out.kinds.add(p.what)
+    out.places.push(p)
   }
 }
 
 /**
  * Places in the project's own code that a trial's temporary data folder does not cover, for the question to the owner.
- * A quick look, so only a hint: finding nothing does not mean there is nothing.
+ * A quick look, so only a hint: finding nothing does not mean there is nothing. `built`: a build made the main file.
  */
-export async function savedPlaces(root: string): Promise<SavedPlaces> {
-  const { places, complete } = await scanSource(root)
+export async function savedPlaces(root: string, built = false): Promise<SavedPlaces> {
+  const { places, complete, code } = await scanSource(root, await mainOf(root), built)
   const cant = "This is a quick look at the app's code and can miss things."
   const note = places.length
     ? `The trial gives the app an empty data folder of its own, but its code also seems to use these places, which are the real ones. ${cant}`
     : `The trial gives the app an empty data folder of its own. I saw no other place in its code where it saves or sends things. ${cant}`
-  return { places, complete, note: complete ? note : `${note} Not all of the code was looked at or listed.` }
+  const all = createHash('sha256').update(code).update((await readSmall(join(root, 'package.json'), MAX_PACKAGE_JSON)) ?? '').digest('hex')
+  return { places, complete, code: all, note: complete ? note : `${note} Not all of the code was looked at or listed.` }
 }
 
 // ---- What the app gets ----
