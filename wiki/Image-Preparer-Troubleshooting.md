@@ -13,8 +13,9 @@ missing.
 | Message | What to do |
 | --- | --- |
 | *Installing PyTorch failed - see the messages above* | Read the last lines of the messages in the window. The usual causes are listed below this table. |
-| *Download failed: …* | The model download was interrupted or blocked. Check your internet connection and click **Try again**; the download starts over (it's 288 MB). |
+| *Download failed: …* | The model download was interrupted or blocked. Check your internet connection and click **Try again**; it carries on where it stopped (288 MB in all). |
 | *Download failed: fbcnn_color.pth didn't match the expected file (size/checksum)* | The download was damaged on the way. Click **Try again**. |
+| *The folder for the AI model could not be made* | The message names the folder. It can't be made there: often it (or a folder above it) is a link to a drive that isn't connected, or you have no permission. Fix that, then click **Try again**. |
 | *PyTorch installed but can't be loaded* | Close the app, start it again and pick **Best quality (AI)** again. |
 | *These packages can't be added to the packaged app* | Only for a packaged `.exe` copy of the app: the AI mode needs the app installed from source (the launcher does this). |
 
@@ -68,8 +69,10 @@ The app doesn't keep retrying the same settings after an error; move a slider or
 ## A card says "Can't read this file", or *Couldn't open: …*
 
 The file is damaged or empty (the message then says *the file is empty*, often from a download or copy that
-didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`). A few unusual kinds of TIFF can't be read either (see the file formats below):
-save them again as an ordinary 16-bit TIFF or a PNG.
+didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`).
+
+A few unusual kinds of TIFF can't be read either (see the file formats below): save them again as an ordinary
+16-bit TIFF or a PNG. The same goes for a JPG with a side over 65,500 pixels: convert it to PNG.
 
 Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera files) aren't added to the list
 at all. Convert them to JPG, PNG or TIFF first. See
@@ -81,9 +84,17 @@ Everything you dropped is already in the list, or it held no supported pictures.
 
 ## Some pictures failed to save
 
-The message after **Save all** lists each one with the reason. Common causes: the output folder is read-only or on a
-full drive, or a file there is open in another program. Fix it and save again (the app asks before replacing the
-ones that did save).
+The message after **Save all** (or **Crop…**) lists the first 10 with the reason, and says how many more there were.
+Fix the cause and save again; the app asks before replacing the ones that did save.
+
+| Reason | What to do |
+| --- | --- |
+| *The drive is full.* | Free up space, or save to another drive. |
+| *The output folder can't be written to.* | Pick a folder you can write to. |
+| *The output folder is not there any more.* | It was moved, deleted or unplugged. Pick it again. |
+| *The file can't be written: …* | Close the program that has the file open, or save to another folder. |
+| *Can't encode …: this file type holds at most … pixels a side* | The file is really another type than its name says (for example a very long PNG renamed to `.jpg`). Give it its right name, or convert it to PNG. |
+| *This picture is too big for the memory of this PC.* | Close other programs and save again. |
 
 ## The thumbnails don't change when I move the JPEG or Detail slider
 
@@ -106,7 +117,7 @@ Problems setting up or using Auto crop, and what to do.
 | Problem | What to do |
 | --- | --- |
 | *Installing the AI packages failed* in **Set up Auto crop** | Read the last lines of the messages in the window. The causes are the same as for [the Best quality setup](#the-ai-setup-fails); click **Try again**. |
-| *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**. |
+| *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**; an interrupted download carries on where it stopped, a damaged file is fetched again. |
 | **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Pictures where nothing is found are skipped when cropping. |
 | **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. |
 | **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. |

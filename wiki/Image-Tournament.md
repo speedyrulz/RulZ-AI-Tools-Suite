@@ -31,6 +31,15 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |
+| 1.8.6 | Uses less memory; every picture looks exactly the same. |
+| 1.8.5 | Speed-ups for zooming, picks, saving and start; settled pictures and saved data are exactly the same. |
+
+<details>
+<summary>Older versions, and 1.8.6 and 1.8.5 in full</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.8.6 | Uses less memory; every picture looks exactly the same. Opening a 24-megapixel PNG takes 155 MB at its highest instead of 395 MB, and JPG, BMP, JPEG XR, WebP and AVIF pictures need less too. In a tournament of six pictures of that size, the app peaks at about 560 MB instead of over 1 GB with PNGs, and at about 850 MB instead of 1.6 GB with WebPs. With pictures of about 105 megapixels or more, only one picture of the next pair may be loaded ahead, so memory stays closer to its limit; the other is loaded when its match comes up. |
 | 1.8.5 | Speed-ups; settled pictures and saved data are exactly the same. Zooming, panning, resizing and dragging the divider are several times smoother, most of all on a 4K screen. The next pair is drawn while you look at this one, so it appears almost at once after a pick. Saving no longer holds up the window in large tournaments. **Resume** shows its pair sooner and checks for missing images faster, large photos open a bit faster, and after its first start the app shows the first pair a little sooner (it keeps a small `startup.profile` file with its settings for this). |
 | 1.8.4 | For people who build the app: `tools\make_logo.py` makes only the logos and no longer replaces the app icon with an older design. The app itself is unchanged. |
@@ -47,12 +56,6 @@
 | 1.3.0 | New look: the same dark and light colours, fonts and keyboard focus outline as the launcher. Buttons, toggles and the checkbox are now rounded and drawn like the launcher's. The app has its own icon, a trophy. |
 | 1.2.1 | The app now tells .NET it's built for .NET Framework 4.8, so Windows' accessibility improvements for screen readers and high-contrast mode are turned on, and long paths no longer depend on a workaround at start-up. Nothing else looks or works differently. |
 | 1.2.0 | *Send to Recycle Bin* no longer deletes files for good that Windows can't recycle (network drives, most USB sticks, very long paths): they're left alone and the app tells you. Only one copy runs at a time, and a second launch hands its pictures to the open window. Undo uses far less memory and keeps pictures added after the pick; resuming asks before dropping missing pictures. Held-down keys and double-clicks no longer pick several times, the same file under two names can't remove the winner, hidden folders such as `$RECYCLE.BIN` are skipped, and paths over 260 characters work. Zooming and panning large pictures is faster. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | What changed |
-| --- | --- |
 | 1.1.1 | Arrow and number keys no longer pick a winner while a drop-down is open; mouse-wheel zoom keeps working after clicking a checkbox; adding big folders doesn't freeze the window; images load faster. |
 | 1.1.0 | A Light look next to the Dark one, and a *Choose your look* window on first launch. |
 

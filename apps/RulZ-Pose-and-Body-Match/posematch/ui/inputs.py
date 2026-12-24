@@ -14,7 +14,8 @@ import re
 import time
 from pathlib import Path
 
-INPUTS_NAME = "inputs"
+from posematch.library.datadir import INPUTS_NAME
+
 _PATTERN = re.compile(r"pasted-(\d+)-(\d+)\.png")
 _STILL_ACTIVE = 259
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000

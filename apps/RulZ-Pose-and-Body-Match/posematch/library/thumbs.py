@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from .datadir import THUMBS_NAME
 
 THUMB_MAX_SIDE = 320
 THUMB_QUALITY = 85
+# The names this module gives its files (use fullmatch). Nothing else in thumbs/ is ever deleted.
+OWN_NAME = re.compile(r"[0-9a-f]{64}\.jpg|tmp-.*\.tmp")
 
 
 def thumb_name(key: str, size: int | None, mtime_ns: int | None) -> str:
