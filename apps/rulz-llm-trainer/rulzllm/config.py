@@ -22,6 +22,7 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle")
+DETECT_RULES = ("head", "all")
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
 GPU_MODES = ("one", "two_copies", "split", "train_helper")
@@ -60,6 +61,10 @@ class DataConfig:
     held_out: HeldOutConfig = field(default_factory=HeldOutConfig)
     text_window: int = 4096
     text_overlap: int = 256
+    # How `kind: auto` tells an RE export (rows with task ids) from plain chat: "head" by a file's first rows, "all" by
+    # searching the whole file for a task id. Runs made before 0.12.0 have no such key, so the default is their rule
+    # and "head" is left out wherever configs are written, hashed or compared; the WebUI writes "all" for new runs.
+    detect: str = "head"
 
 
 @dataclass
@@ -196,7 +201,7 @@ def _switch(val: Any, key: str):
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
 _BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
-                     (TrainConfig, "keep_best"), (ExportConfig, "best")}
+                     (TrainConfig, "keep_best"), (ExportConfig, "best"), (DataConfig, "detect")}
 
 
 def _blank(cls, f, raw: dict):
@@ -286,6 +291,7 @@ def _check(cfg: RunConfig) -> None:
         need(s.kind in SOURCE_KINDS, f"data.sources[{i}].kind must be one of {', '.join(SOURCE_KINDS)}")
     need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
     need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
+    need(cfg.data.detect in DETECT_RULES, f"data.detect must be one of {', '.join(DETECT_RULES)}")
     need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
     need(cfg.data.held_out.ids is None or isinstance(cfg.data.held_out.ids, (list, tuple)),
          "data.held_out.ids must be a list of sample ids, task ids or document names")
@@ -392,8 +398,28 @@ def load(path: str | Path) -> RunConfig:
     return from_dict(raw)
 
 
+def task_ids_warning(cfg: RunConfig, sources: list[dict]) -> str | None:
+    """Files of a data report's `sources` whose task ids the "head" rule missed, or None."""
+    missed = [f"{Path(str(s.get('file') or '')).name} (from row {s['first_task_row']})" for s in sources
+              if s.get("first_task_row") and s.get("kind") != "re"]
+    if not missed or cfg.data.detect != "head":
+        return None
+    return (f"The task ids in {', '.join(missed)} are not used, so tasks are not kept together when samples are held "
+            f"out. Start a new run with data.detect: all to use them.")
+
+
+def without_default_detect(data: dict) -> dict:
+    """A `data` section as a dict without `detect` when it is "head" (changed in place): a config of a run made before
+    the setting existed then reads, hashes and compares as it always did, and those versions can still read it."""
+    if data.get("detect", "head") == "head":
+        data.pop("detect", None)
+    return data
+
+
 def to_dict(cfg: RunConfig) -> dict:
-    return dataclasses.asdict(cfg)
+    d = dataclasses.asdict(cfg)
+    without_default_detect(d["data"])
+    return d
 
 
 # Keys that do not change what a training step computes (where files go, how often things are saved or exported).

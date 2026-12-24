@@ -23,6 +23,7 @@ data:
   max_tokens: 16384
   long_sessions: cut                      # cut at the last assistant turn that fits
   held_out: {every: 8, ids: []}           # 1 in 8 RE tasks (meta.task) held out, stable by hash
+  detect: all                             # kind auto: look for task ids in the whole file (head: its first 50 rows)
   text_window: 4096
   text_overlap: 256
 lora:

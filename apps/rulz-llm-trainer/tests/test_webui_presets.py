@@ -31,6 +31,7 @@ def filled(**over):
 # the keys a run's config can hold that the form has no field for, and why
 NOT_CARRIED = {
     "output_dir": "made from the output folder and the run name at Start",
+    "data.detect": "set by the app: a new run always searches the whole file (test_data_detect)",
     "model.prepared_dir": "no field; the user is told (dropped_settings)",
     "export.llama_cpp_dir": "comes from Settings; the user is told when it differs (dropped_settings)",
 }

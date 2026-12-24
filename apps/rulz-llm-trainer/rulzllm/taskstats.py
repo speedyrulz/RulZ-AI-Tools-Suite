@@ -154,6 +154,7 @@ def _from_sources(job: Path, *, skip_re: bool = False) -> TrainingTasks:
         cfg = yaml.safe_load((job / "config.yaml").read_text(encoding="utf-8-sig"))
         sources = [s if isinstance(s, dict) else {"path": s} for s in cfg["data"]["sources"]]
         entries = [(Path(str(s["path"])), str(s.get("kind") or "auto")) for s in sources]
+        detect = str(cfg["data"].get("detect") or "head")
         started = (job / "config.yaml").stat().st_mtime  # written when the run (or its last resume) starts
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
         raise _Unknown("the run's config.yaml does not give its data files", keep=False) from None
@@ -165,7 +166,7 @@ def _from_sources(job: Path, *, skip_re: bool = False) -> TrainingTasks:
     train: set[str] = set()
     untagged, doubt = 0, ""
     for path, kind in entries:
-        resolved, file = formats.resolve(path, kind)
+        resolved, file = formats.resolve(path, kind, detect)
         if resolved == "text" or (skip_re and resolved == "re"):
             continue
         if file.stat().st_mtime > started:
