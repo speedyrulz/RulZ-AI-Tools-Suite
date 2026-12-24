@@ -330,6 +330,7 @@ def test_a_sync_does_not_write_over_a_local_file_that_differs_in_case_only(mem, 
     ops = [SimpleNamespace(action=here, path='Lora.bin'), SimpleNamespace(action='download', path='lora.bin')]
     api.sync_bucket = lambda *a, **kw: SimpleNamespace(operations=ops)
     fs = fs_of('bucket')
+    monkeypatch.setattr(hub, '_on_windows', lambda: False)  # the tests run on Windows too
     fs.sync(str(tmp_path), '', 'down', False, None, None, 'plan')
     monkeypatch.setattr(hub, '_on_windows', lambda: True)
     with pytest.raises(ValueError, match='"Lora.bin" and "lora.bin" differ only in'):
