@@ -50,7 +50,7 @@ clean("music_plan")
 """, tmp_path)
 
 
-@pytest.mark.parametrize("module", ["prepare", "prep.health", "race_plan", "probes", "publish", "tryit", "renderhelper",
+@pytest.mark.parametrize("module", ["prepare", "prep.health", "race_plan", "probes", "publish", "tryit", "lorafile", "renderhelper",
                                     "runfolder", "resume", "webui.runqueue", "webui.formstore", "webui.bulkedit",
                                     "runreport", "status",
                                     "webui.knockout"])

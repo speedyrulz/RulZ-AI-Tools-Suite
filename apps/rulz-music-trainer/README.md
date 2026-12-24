@@ -514,8 +514,8 @@ The **Try it** page renders a run's LoRA from your own prompts without a trainin
 without the LoRA first (strength 0, the base model) and then at each strength, all with the same seed, so the only
 difference is the LoRA. **Strength sweep** fills in 0.5, 0.75, 1 and 1.25: a LoRA that sounds best below 1 was
 trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder. A checkpoint
-with a weight average (EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has
-not yet been run with real models.
+with a weight average (EMA) renders the average. It is a GPU job like training and has not yet been run with real
+models. A full fine-tune has no checkpoint to try: use one of its extracted LoRAs as a [LoRA file](#try-a-lora-file).
 
 **ComfyUI workflow at X** (one button per prompt and strength, for ACE-Step 1.5 and Stable Audio 3) writes a workflow
 for what you heard: that checkpoint at that strength, with that prompt, seed, length, sampler steps and guidance. When
@@ -525,6 +525,27 @@ the message names into `ComfyUI/models/loras`. It is refused like **Keep this on
 checkpoint on this PC, or for Stable Audio 3 without its base model. ComfyUI runs its own sampler, so its song is close,
 not identical; ACE-Step's node also needs a BPM, key and time signature, which the render did not have, so the first
 training song's are filled in. These workflows have so far only been checked on the CPU, not loaded into ComfyUI.
+
+### Try a LoRA file
+
+Choose **LoRA files** at the top of the page to render with a `.safetensors` file instead of a run's checkpoint: paste
+its path, or pick it under **From your runs**. The line below says what the file is, or why it cannot be used. The model
+and its variant come from the file, so there is nothing else to set.
+
+- **What works:** files this app made for ACE-Step 1.5 (LoRA, LoKr) and Stable Audio 3 (LoRA, DoRA), also the LoRAs
+  extracted from a full fine-tune. For Stable Audio 3 the whole adapter is in `<name>_sa3.safetensors`; if you choose the
+  ComfyUI file `<name>.safetensors`, the `_sa3` file next to it is used.
+- **Two at once:** add a second file for the same model and set its strength. The strengths under **Render** are the
+  first file's; the second stays at its own. **Also without the LoRA** renders the base model with neither.
+- **What does not:** ACE-Step DoRA, YuE2 and HeartMuLa files (use the run's checkpoint) and files from other tools. A
+  file must fit the model completely: if one layer is missing from the model or has another size, it is refused.
+- **Safety:** only real safetensors files are read, checked by their contents and not just their name. Nothing in a file
+  is ever run.
+
+An XL model is loaded in int8 on cards under 24 GB, as in the wizard. If the first file lies in a run of your output
+folder, that run's own model folders are used, and int8 when the run trained on it. So on a card under 24 GB, an XL run
+that trained in bf16 sounds slightly different from its checkpoint, which is rendered in bf16. The songs go to
+`_lora_files/tryit` in the output folder. There is no ComfyUI workflow button for files.
 
 ### Publish to Hugging Face
 
@@ -797,6 +818,9 @@ behaviour.
 
 ## What has been checked
 
+- 0.31.0 adds [Try a LoRA file](#try-a-lora-file), checked with tests on the CPU only: on tiny stand-in models a run's
+  exported file sounds the same as its checkpoint, and every strength is different. It has not been tried with real
+  models, on a GPU or on Windows yet.
 - 0.30.0 adds the [Knockout](#knockout) on the Compare page, checked with tests on the CPU and tried on test tones in a
   browser on Linux. It has not been tried on Windows or with the renders of a real run yet.
 - 0.29.0 adds [Exclude and trim songs](#exclude-and-trim-songs), checked with tests on the CPU only (short generated audio,
