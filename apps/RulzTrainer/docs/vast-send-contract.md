@@ -2,15 +2,19 @@
 
 RulZ AI Trainer on the user's PC finds and rents a vast.ai instance, shows credit and how long it lasts, and sends a
 run there: datasets, local model files and settings go up, the run starts once everything is in place, results come
-down, and the instance is stopped (default), destroyed or left running. It builds on the existing Fleet
-(`scripts/vast/rulz_fleet.py`, `rulz_remote.py`, `rulz_agent.py`), which already looks at instances, queues and
-dispatches runs, pushes datasets and downloads results.
+down, and the instance is stopped (default), destroyed or left running.
 
-Decided by the owner: after a run the default is **stop**, with destroy and leave running offered per run; model
-files that exist only on this PC are asked about per file (upload straight to the instance, or upload to a Hugging
-Face bucket and let the instance download it from there; a default bucket can be set, is confirmed each time, and is
-asked for when none is set); on-demand and interruptible can be rented, reserved is browse-only with a link to
-vast.ai; a real rental is tested by the owner, not by us (all tests use fakes; read-only API calls are fine).
+It builds on the existing Fleet (`scripts/vast/rulz_fleet.py`, `rulz_remote.py`, `rulz_agent.py`), which already looks
+at instances, queues and dispatches runs, pushes datasets and downloads results.
+
+Decided by the owner:
+
+- after a run the default is **stop**, with destroy and leave running offered per run;
+- model files that exist only on this PC are asked about per file (upload straight to the instance, or upload to a
+  Hugging Face bucket and let the instance download it from there; a default bucket can be set, is confirmed each
+  time, and is asked for when none is set);
+- on-demand and interruptible can be rented, reserved is browse-only with a link to vast.ai;
+- a real rental is tested by the owner, not by us (all tests use fakes; read-only API calls are fine).
 
 App root: `apps/RulzTrainer/`. Python 3.10+, `scripts/vast/*` standard library only (PyYAML and huggingface_hub only
 where a guarded import is stated). Only on the PC: nothing of this shows when `VAST_INSTANCE` is set.
@@ -39,11 +43,13 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
    from a click whose dialog shows price and effect, or for `destroy`, also from the after-run action the user picked
    in the send dialog (rule 6). A restart of the WebUI, a resumed send, the Fleet, the CLI daemon never rent or start.
 2. Rent has no idempotency key. Before the PUT an intent (unique label `rulz-trainer-<8 hex>`, offer id, price, send
-   id) is written and fsynced. The PUT is sent once, never retried, 429 included. A clear refusal (HTTP 4xx with a
-   JSON body, or 200 with `success: false`) drops the intent. Anything else (timeout, dropped connection, 5xx,
-   unreadable, no contract id) leaves it "checking": all pages of `/api/v1/instances/` are searched for the label for
-   10 minutes; found -> adopted; not found -> "unresolved", shown with Check again and Dismiss. While any intent is
-   open no other rent is allowed. Intents left by a crash are settled the same way on start.
+   id) is written and fsynced.
+   - The PUT is sent once, never retried, 429 included. A clear refusal (HTTP 4xx with a JSON body, or 200 with
+     `success: false`) drops the intent.
+   - Anything else (timeout, dropped connection, 5xx, unreadable, no contract id) leaves it "checking": all pages of
+     `/api/v1/instances/` are searched for the label for 10 minutes; found -> adopted; not found -> "unresolved",
+     shown with Check again and Dismiss.
+   - While any intent is open no other rent is allowed. Intents left by a crash are settled the same way on start.
 3. The price shown is the price rented: right before the PUT the offer is looked up again by `ask_contract_id` with
    the same `allocated_storage`; gone -> refused; `dph_total` more than 0.5% above the shown price -> refused with the
    new price. `cancel_unavail: true`. For interruptible the bid (per machine, GPU part, as vast's `bid_price`) must be
@@ -56,18 +62,20 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
 5. A failed setup (rented by the app for this send, never reached a started run) stops the instance, never destroys
    it, unless the user's after-run choice is "leave running". The message says so.
 6. After-run action, only for instances this app rented (for others the choice is "leave running" by default, stop
-   offered, destroy not offered). Executed by the SendManager when ALL hold: every send of that instance is over; a
-   fresh snapshot (taken for this decision) is reachable and shows no job running, an empty queue and no LoRA test; no
-   Fleet queue entry is waiting for, being sent to or uncertain on that instance; no download of it is going; its
-   runs' final downloads finished. Then a 3-minute countdown shown in the WebUI with **Keep running**; every condition
-   is checked again at its end. With several sends the mildest choice wins (leave > stop > destroy).
+   offered, destroy not offered).
+   - Executed by the SendManager when ALL hold: every send of that instance is over; a fresh snapshot (taken for this
+     decision) is reachable and shows no job running, an empty queue and no LoRA test; no Fleet queue entry is waiting
+     for, being sent to or uncertain on that instance; no download of it is going; its runs' final downloads finished.
+   - Then a 3-minute countdown shown in the WebUI with **Keep running**; every condition is checked again at its end.
+     With several sends the mildest choice wins (leave > stop > destroy).
    - stop: if the final download keeps failing, the instance is still stopped (the disk keeps the files) and the
      message says the files are still there.
-   - destroy: additionally requires that EVERY run of that instance on record which this app's sends started ended
-     as "done", that no other run exists in its snapshot's job list, and that `files --what tree` of each run is
-     fully present here (path and size, `pull_plan` empty). Anything missing, failed or unclear -> stop instead, with
-     the reason. `tree` = every file below the job folder except `state_*` folders, `remote_render/`, hidden files and
-     `*.part`; the newest resume state is downloaded by the Fleet's own rule (`states_mode`), older ones are not.
+   - destroy: additionally requires that EVERY run of that instance on record which this app's sends started ended as
+     "done", that no other run exists in its snapshot's job list, and that `files --what tree` of each run is fully
+     present here (path and size, `pull_plan` empty).
+     - Anything missing, failed or unclear -> stop instead, with the reason.
+     - `tree` = every file below the job folder except `state_*` folders, `remote_render/`, hidden files and `*.part`;
+       the newest resume state is downloaded by the Fleet's own rule (`states_mode`), older ones are not.
 7. Backstop for a closed PC: with stop or destroy chosen, a watchdog runs on the instance (section 6), and a timer in the
    machine's own start command guards it from its start-up until that watchdog does (section 14). Both only stop.
 8. Every API key, HF token, signed URL, template environment value and Jupyter token stays out of logs, events,
@@ -100,10 +108,11 @@ A card sold as N GB reports a little under N*1000 MB or N*1024: a minimum of N G
 `external eq false` always. `limit` 1000. Sorts (the site's nine): auto `score desc`, DLPerf/$/hr
 `dlperf_per_dphtotal desc`, DLPerf `dlperf desc`, TFLOPS/$/hr `flops_per_dphtotal desc`, TFLOPS `total_flops desc`,
 price up / down `dph_total`, video RAM `gpu_total_ram desc`, video RAM/$/hr client side.
+
 `default_filters()`: on-demand, 1 GPU, 200 GB, 98%, verified, 24 GB+ per GPU, 500 Mbps down, DLPerf/$/hr.
 `clean_filters(raw) -> dict` forces every value into range and drops unknown keys; `search_body(filters, template)`;
-`client_side(offers, filters)`; `gpu_names(api)` and the country list come from a live wide search, cached a day,
-with a built-in fallback list.
+`client_side(offers, filters)`; `gpu_names(api)` and the country list come from a live wide search, cached a day, with
+a built-in fallback list.
 
 `parse_offer(raw) -> Offer|None` (dataclass; `None` for unusable rows): id, machine_id, host_id, gpu_name, num_gpus,
 gpu_ram_mb, gpu_total_ram_mb, dph_total, dph_base, storage_dph, min_bid, dlperf, dlperf_per_dollar, tflops,
@@ -121,20 +130,23 @@ actual loading / created / scheduling / connecting), else `storage_total_cost` (
 ### Templates
 `templates(api)`: the account's own (`creator_id`), only those that set RulZ Trainer up: env names RULZ_* or a
 PROVISIONING_SCRIPT containing `rulz` and `provision.sh`, or an image named rulztrainer. A script on GitHub (raw
-files, gists) is read without its account's name, so another tool's `provision.sh` under an account called
-...rulz... is not counted (since 4.71.1; the same rule gives an instance its `is_rulz`). Deduplicated by `hash_id`,
-newest first; `current: True` when its provisioning script is the suite's `app/rulz-trainer` branch, older ones
-listed as "older setup". Default: the newest current one, else `BUILTIN` (the payload of `create_template.sh`).
-Fields kept: id, hash_id, name, image, tag, disk, created, current. Nothing of `env` is kept.
+files, gists) is read without its account's name, so another tool's `provision.sh` under an account called ...rulz...
+is not counted (since 4.71.1; the same rule gives an instance its `is_rulz`).
+
+Deduplicated by `hash_id`, newest first; `current: True` when its provisioning script is the suite's
+`app/rulz-trainer` branch, older ones listed as "older setup". Default: the newest current one, else `BUILTIN` (the
+payload of `create_template.sh`). Fields kept: id, hash_id, name, image, tag, disk, created, current. Nothing of `env`
+is kept.
 
 ### Rentals
 `Market(home, api, now)`: `.rent(offer, filters, template, disk, label_note, bid, send_id) -> rental`, `.settle()`,
 `.rentals()`, `.start(id)`, `.stop(id)`, `.destroy(id, require_rental=False)`, `.change_bid(id, price)`,
-`.instances()` (parsed v1 list with a fresh `is_rulz`, `status`, `per_hour`, `ours`), `.ssh_key_state()`
-(`missing` | `on_account` | `not_on_account`), `.add_ssh_key()`, `.prefs()` / `.set_prefs()`.
+`.instances()` (parsed v1 list with a fresh `is_rulz`, `status`, `per_hour`, `ours`), `.ssh_key_state()` (`missing` |
+`on_account` | `not_on_account`), `.add_ssh_key()`, `.prefs()` / `.set_prefs()`.
+
 Rent body: `{"template_hash_id", "disk", "label", "target_state": "running", "cancel_unavail": true}` plus `"price"`
-for a bid; without a template the BUILTIN image / env / onstart / `runtype: "jupyter_direc ssh_direc ssh_proxy"`.
-A CLI (`python scripts/vast/rulz_market.py search|account|templates|instances|rentals`) prints JSON, reads only.
+for a bid; without a template the BUILTIN image / env / onstart / `runtype: "jupyter_direc ssh_direc ssh_proxy"`. A
+CLI (`python scripts/vast/rulz_market.py search|account|templates|instances|rentals`) prints JSON, reads only.
 
 ## 4. `plan_send(config, root) -> SendPlan`
 
@@ -147,15 +159,16 @@ Walks a config (a race's per-configuration settings included) and returns, witho
   local folder, `sample_model_path`, `turbo_lora`, `turbo_lora_2`, `sample_lora`, `training_adapter`, `resume_from`,
   `finetune_resume`, `resume_state`, `nlf_model`, `sam3_model`, `soup_files[]`, `noise_files[]`, `merge_loras[].path`
   (only each row's `path` is rewritten to the uploaded copy; its `strength` and `expert` are kept, and a merge LoRA is
-  never a standard download), and any other path-valued option found in `TrainConfig` (list it in `PATH_KEYS`; a test fails when a new TrainConfig field whose
-  name ends in `_file`, `_path`, `_dir`, `_files`, `_lora`, `_model`, `_state` or `_images`, a digit suffix such as
-  `_2` included, is in neither `PATH_KEYS` nor `NOT_PATHS`). The pictures go like the references (`face_refs[]`,
-  `body_refs[]`, `sample_start_images[]`, `sample_end_images[]`, `sample_reference_images[]`, whose items each hold
-  up to 2 paths separated by `;`, rewritten path by path). Race rows count only in a race (`race: true`). Each
-  `{key(s), path, bytes, kind, standard}`; `standard` = what the instance would download instead when the setting is
-  cleared (the family's own file of the same basename from `comfy_files` / the config tables), else None; Wan 2.2
-  A14B's two experts are standard only together. Default choice: `standard` when there is one, else undecided (the
-  user must choose).
+  never a standard download), and any other path-valued option found in `TrainConfig` (list it in `PATH_KEYS`; a test
+  fails when a new TrainConfig field whose name ends in `_file`, `_path`, `_dir`, `_files`, `_lora`, `_model`,
+  `_state` or `_images`, a digit suffix such as `_2` included, is in neither `PATH_KEYS` nor `NOT_PATHS`).
+  - The pictures go like the references (`face_refs[]`, `body_refs[]`, `sample_start_images[]`, `sample_end_images[]`,
+    `sample_reference_images[]`, whose items each hold up to 2 paths separated by `;`, rewritten path by path).
+  - Race rows count only in a race (`race: true`).
+  - Each `{key(s), path, bytes, kind, standard}`; `standard` = what the instance would download instead when the
+    setting is cleared (the family's own file of the same basename from `comfy_files` / the config tables), else None;
+    Wan 2.2 A14B's two experts are standard only together. Default choice: `standard` when there is one, else
+    undecided (the user must choose).
 - `changes`: settings rewritten for the instance, with the reason: `output_dir` -> `output`, `models_dir` -> `models`,
   `cache_dir` -> "" when absolute, device names beyond the instance's GPU count -> `cuda:0`, `multi_gpu` off on a
   one-GPU instance.
@@ -177,14 +190,15 @@ right size and a `.ok` record is skipped.
   64 MB pieces through `file-put --at OFFSET` (refused when the part is not exactly that long); a dropped connection
   asks again and goes on; `file-done` checks size and sha256, then renames. Progress callback (bytes done, total).
 - Bucket route: `huggingface_hub` (guarded import, >= 1.0 with bucket support; a clear message otherwise).
-  `bucket_state(id)`, `buckets()`, `create_bucket(id, private=True)`, `upload(bucket, path, dest)` to
-  `rulz-trainer/<sha256[:12]>/<name>`, skipped when the same size is there. Then the PC asks
-  `https://huggingface.co/buckets/<id>/resolve/<path>` without following the redirect (token on the PC only) and sends
-  only the short-lived signed address to the instance on ssh stdin; `file-fetch` downloads it there detached, in
-  ranges over 16 connections, resumable, then checks size and sha256. A 401 / 403 asks the PC for a fresh address. A
-  host other than `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `*.xethub.hf.co` or Civitai's download bucket
-  (`civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https only, section 12) is refused, at every redirect hop
-  (`rulz_files.host_allowed` and the agent's `FETCH_PROGRAM.host_allowed` alike).
+  - `bucket_state(id)`, `buckets()`, `create_bucket(id, private=True)`, `upload(bucket, path, dest)` to
+    `rulz-trainer/<sha256[:12]>/<name>`, skipped when the same size is there.
+  - Then the PC asks `https://huggingface.co/buckets/<id>/resolve/<path>` without following the redirect (token on the
+    PC only) and sends only the short-lived signed address to the instance on ssh stdin; `file-fetch` downloads it
+    there detached, in ranges over 16 connections, resumable, then checks size and sha256.
+  - A 401 / 403 asks the PC for a fresh address.
+  - A host other than `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `*.xethub.hf.co` or Civitai's download bucket
+    (`civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https only, section 12) is refused, at every redirect
+    hop (`rulz_files.host_allowed` and the agent's `FETCH_PROGRAM.host_allowed` alike).
 - Token: `HF_TOKEN` > `huggingface_hub.get_token()`. The WebUI can sign in (`huggingface_hub.login`), a password field
   that is cleared at once. Never sent to the instance.
 All names on the instance are built from digests and a cleaned basename; every path is checked to stay below
@@ -193,36 +207,44 @@ All names on the instance are built from digests and a cleaned basename; every p
 ## 6. Watchdog (instance side)
 
 `watchdog arm --idle-minutes N` (default 60, 10..1440) starts a detached stdlib process from a copy written to
-`output/_watchdog/watch.py` with `output/_watchdog/state.json` (pid, created, minutes). Idle = a run was seen running
-since arming and now nothing runs, nothing waits in the WebUI's queue, no LoRA test runs, no file or dataset is
-arriving and no other RulZ trainer on the machine has a live job (amendment 12: a `.webui_*job.json` in a folder beside
-this install or in `/workspace`, or a run its race's `race.json` lists, whose process lives), for N minutes on end.
-Then it stops its own instance with CONTAINER_ID / CONTAINER_API_KEY (as
-`machine.stop_instance`), after marking itself fired so that a restarted instance does not stop again. Arming checks
-with a read of its own instance that the key works and answers `can_stop: false` otherwise. `watchdog disarm`,
-`watchdog status`; `snapshot.watchdog = {armed, idle_since, minutes, fired}`. The SendManager arms it when the run
-starts and again when a look finds it gone, and disarms it when the user picks Keep running or a run is started there
-by hand with leave running.
+`output/_watchdog/watch.py` with `output/_watchdog/state.json` (pid, created, minutes).
+
+Idle = a run was seen running since arming and now nothing runs, nothing waits in the WebUI's queue, no LoRA test
+runs, no file or dataset is arriving and no other RulZ trainer on the machine has a live job (amendment 12: a
+`.webui_*job.json` in a folder beside this install or in `/workspace`, or a run its race's `race.json` lists, whose
+process lives), for N minutes on end.
+
+Then it stops its own instance with CONTAINER_ID / CONTAINER_API_KEY (as `machine.stop_instance`), after marking
+itself fired so that a restarted instance does not stop again. Arming checks with a read of its own instance that the
+key works and answers `can_stop: false` otherwise. `watchdog disarm`, `watchdog status`;
+`snapshot.watchdog = {armed, idle_since, minutes, fired}`.
+
+The SendManager arms it when the run starts and again when a look finds it gone, and disarms it when the user picks
+Keep running or a run is started there by hand with leave running.
 
 ## 7. `SendManager`
 
-A send = `{id, job, created, instance or None, rental intent/label, plan, choices, config, after, steps, state,
-error, entry, run}`; persisted after every change. Steps: `rent` (skipped for an existing instance) -> `boot`
-(vast says running; 25 min) -> `reach` (ssh; 10 min) -> `setup` (RulZ Trainer installed and its WebUI up; 45 min) ->
-`update` (only when asked: an older version there and nothing running) -> `files` -> `datasets` -> `check` (the
-agent's dry run, after the uploads) -> `queue` (Fleet entry pinned to the instance) -> `run` -> `download` ->
-`after`. Each `{state: waiting|going|done|failed|skipped, text, frac, started, ended}`.
-Uploads and the checks run in one worker per instance; the step machine is a `tick()` any test can drive with a fake
-clock, fake market, fake fleet. One process runs it (`send.lock`); others show it. A restart continues where it was;
-a step that was going starts again (all are resumable or idempotent; `queue` looks for its entry id and the job on the
-instance first and never queues twice).
-`cancel(id)`: before `queue`: ends it, leaves the files, asks (UI) whether to stop the instance when this app rented
-it. After: only through the Fleet (Stop). `retry(id)` from the failed step. `keep(id)`: after-run becomes "leave".
+A send = `{id, job, created, instance or None, rental intent/label, plan, choices, config, after, steps, state, error,
+entry, run}`; persisted after every change.
+
+Steps: `rent` (skipped for an existing instance) -> `boot` (vast says running; 25 min) -> `reach` (ssh; 10 min) ->
+`setup` (RulZ Trainer installed and its WebUI up; 45 min) -> `update` (only when asked: an older version there and
+nothing running) -> `files` -> `datasets` -> `check` (the agent's dry run, after the uploads) -> `queue` (Fleet entry
+pinned to the instance) -> `run` -> `download` -> `after`.
+
+Each `{state: waiting|going|done|failed|skipped, text, frac, started, ended}`. Uploads and the checks run in one
+worker per instance; the step machine is a `tick()` any test can drive with a fake clock, fake market, fake fleet. One
+process runs it (`send.lock`); others show it.
+
+A restart continues where it was; a step that was going starts again (all are resumable or idempotent; `queue` looks
+for its entry id and the job on the instance first and never queues twice). `cancel(id)`: before `queue`: ends it,
+leaves the files, asks (UI) whether to stop the instance when this app rented it. After: only through the Fleet
+(Stop). `retry(id)` from the failed step. `keep(id)`: after-run becomes "leave".
+
 Events go into the Fleet's event log (`send_failed`, `send_started`, `instance_stopped_after_run`,
-`instance_destroyed_after_run`).
-A paused Fleet queue is reported on the send (it waits; the dialog offers Resume). Dataset upload progress comes
-from the manager doing the push itself through `Fleet.push_datasets` before queueing (the dispatch then finds the
-marks and skips).
+`instance_destroyed_after_run`). A paused Fleet queue is reported on the send (it waits; the dialog offers Resume).
+Dataset upload progress comes from the manager doing the push itself through `Fleet.push_datasets` before queueing
+(the dispatch then finds the marks and skips).
 
 ## 8. UI
 
@@ -231,11 +253,13 @@ marks and skips).
   vast.ai** (icon `cloud_upload`) and Add to queue is hidden. The footer also shows on the Dataset tab.
 - **Send dialog**: (1) Where: running instances (GPU, $/hour, what runs there, free disk, version), stopped ones with
   **Start** (price, confirm), others greyed with the reason; **Rent a new one** opens the market dialog, and the
-  picked offer returns here. (2) What goes up: datasets with sizes, model files with a choice each (Upload to the
-  instance / Via Hugging Face bucket / Use the standard file), the bucket line (confirm or enter, Change default),
-  estimated upload time, settings that change. (3) After the run: Stop / Destroy / Leave running, idle minutes. (4)
-  Cost: $/hour, credit, time left including this instance, estimated run cost when the run's step time is known.
-  One primary button: **Rent for $X/hour and send** or **Send**.
+  picked offer returns here.
+  - (2) What goes up: datasets with sizes, model files with a choice each (Upload to the instance / Via Hugging Face
+    bucket / Use the standard file), the bucket line (confirm or enter, Change default), estimated upload time,
+    settings that change.
+  - (3) After the run: Stop / Destroy / Leave running, idle minutes. (4) Cost: $/hour, credit, time left including
+    this instance, estimated run cost when the run's step time is known. One primary button: **Rent for $X/hour and
+    send** or **Send**.
 - **Rent GPUs** tab: credit strip, account's instances (Open on vast.ai, Start, Stop, Destroy), filters in
   collapsible groups, results table with sort and Rent, remembered filters, Reset, Reserved rows link to vast.ai.
 - **Credit chip** in the header while anything is billed: `$11.44 · 14 h left`; amber under 6 h, red under 1 h.
@@ -247,32 +271,38 @@ one primary button per view, status always a word plus an icon.
 ## 9. Amendments (principal engineer's review; they override the sections above)
 
 1. **Watchdog from the first contact.** It is armed at `reach` for every rental of a send whose after-run choice is
-   stop or destroy (default 60 minutes). (The install has to be there for it; until then, and before any
-   contact at all, section 14's boot timer guards the machine.) It also fires when no run has started and nothing arrived (no growing file
-   below `models/sent` or `datasets/.rulz_incoming`, no running `file-fetch`, no provisioning) for the same N minutes.
-   The manager's looks touch `output/_watchdog/alive`; while that file is younger than 10 minutes and no run was seen
-   yet, the early rule does not fire (a long upload from a working PC is fine). `setup`'s 45 min, `queue`'s 30 min
-   (counted only while the instance is idle and free for it) and `run`'s start are deadlines that fall under rule 5.
-   A paused Fleet queue does not stop the `queue` deadline; the send says so from the start.
+   stop or destroy (default 60 minutes).
+   - (The install has to be there for it; until then, and before any contact at all, section 14's boot timer guards
+     the machine.)
+   - It also fires when no run has started and nothing arrived (no growing file below `models/sent` or
+     `datasets/.rulz_incoming`, no running `file-fetch`, no provisioning) for the same N minutes.
+   - The manager's looks touch `output/_watchdog/alive`; while that file is younger than 10 minutes and no run was
+     seen yet, the early rule does not fire (a long upload from a working PC is fine).
+   - `setup`'s 45 min, `queue`'s 30 min (counted only while the instance is idle and free for it) and `run`'s start
+     are deadlines that fall under rule 5. A paused Fleet queue does not stop the `queue` deadline; the send says so
+     from the start.
 2. **It survives a container restart.** With supervisor there (`supervisorctl`, as provision.sh), it is a supervisor
    program (`/etc/supervisor/conf.d/rulz-watch.conf`, autostart, autorestart, `output/_watchdog/watch.py`); else a
-   detached process. After a restart of the container (booted differs) a run that was going counts as ended: idle
-   counts from then, a paused queue does not keep it from stopping. It is independent of `machine.AutoStop`; arming
-   disarms nothing, but the manager reports an AutoStop that is armed there ("may stop the instance before the last
-   download"). `can_stop: false`: the send goes on and shows a warning ("cannot stop itself: keep this PC on").
-   A send whose instance was interrupted (bid lost, host reboot) shows "interrupted", keeps watching, and when the
-   instance is back with no run going it is `failed` ("continue it from the saved state with Retry on the instance's
-   own page"), after-run falls to stop.
+   detached process.
+   - After a restart of the container (booted differs) a run that was going counts as ended: idle counts from then, a
+     paused queue does not keep it from stopping.
+   - It is independent of `machine.AutoStop`; arming disarms nothing, but the manager reports an AutoStop that is
+     armed there ("may stop the instance before the last download").
+   - `can_stop: false`: the send goes on and shows a warning ("cannot stop itself: keep this PC on").
+   - A send whose instance was interrupted (bid lost, host reboot) shows "interrupted", keeps watching, and when the
+     instance is back with no run going it is `failed` ("continue it from the saved state with Retry on the instance's
+     own page"), after-run falls to stop.
 3. **Reserved.** Fleet instance field `reserved: <send id>`, set when the rental joins the Fleet and cleared when the
    send ends. `schedule()` gives a reserved instance only the entry whose `send` equals it. Unpinned entries do not
    count as waiting for an instance; pinned, sent_to and uncertain ones do. For an existing instance `reserved` is set
    only while the send uploads and queues.
-4. **Transport.** `Remote.agent` pipes the program on stdin, so bytes cannot follow it. `file-put` is not an agent
-   command: the piece goes with `Remote.run` as a shell command (`[ "$(stat -c %s PART)" = OFFSET ] && cat >> PART`,
-   everything quoted, in_folder), as `send()` does. `file-fetch` gets its signed address in `SENT_CONFIG` (program
-   text on stdin, nothing on the command line or on disk) and hands it to its detached child through a pipe. `file-state`,
-   `file-done` (long: sha256), `file-fetch`, `fetch-state`, `watchdog` have fitting timeouts; short ones go into
-   `SHORT_COMMANDS`, all into `AGENT_COMMANDS`.
+4. **Transport.** `Remote.agent` pipes the program on stdin, so bytes cannot follow it.
+   - `file-put` is not an agent command: the piece goes with `Remote.run` as a shell command
+     (`[ "$(stat -c %s PART)" = OFFSET ] && cat >> PART`, everything quoted, in_folder), as `send()` does.
+   - `file-fetch` gets its signed address in `SENT_CONFIG` (program text on stdin, nothing on the command line or on
+     disk) and hands it to its detached child through a pipe.
+   - `file-state`, `file-done` (long: sha256), `file-fetch`, `fetch-state`, `watchdog` have fitting timeouts; short
+     ones go into `SHORT_COMMANDS`, all into `AGENT_COMMANDS`.
 5. **Entry id = send id.** `plan`/`enqueue` accept an `id`; the send's id is the entry's id, saved before enqueue.
    A send matches its run only by the run record's `entry`, never by job name. A taken job name was refused in `check` until 4.140.0; since then the send takes the next free name there (and
    at `create`, for a name being sent or queued), before anything is queued: see new-ui-contract.md, "4.140.0: a
@@ -293,24 +323,29 @@ one primary button per view, status always a word plus an icon.
     that has not reached that point. A run record "lost" is not final for a send while a look still shows the run.
 11. **Disk.** `check` compares the free disk there with the bytes to come (+ 10%); the rent dialog warns when the
     container size is under models (the family's known download sizes when known, else 60 GB) + uploads + 20 GB.
-12. **Other RulZ trainers on the machine** (2026-12-20, 4.157.0). RulZ Music Trainer can be installed beside RulZ AI
-    Trainer (`/workspace/RulzMusicTrainer`, also as a link) and train there; until then the watchdog, with this app
-    closed, could stop the machine under a paid Music Trainer run. Now a live job of another RulZ trainer counts as in
-    use (`others_busy`, `observe()["others"]`). The watchdog looks in every folder of `/workspace` and of its install's
-    parent folder, once per real path and never in its own install (its own run stays `running`), at each
-    `.webui_*job.json` (training, a race's runner, preparation, encode, ...) and, for a record with a `job_dir`, at the
-    runs of `<folder>/<job_dir>/race.json`. A record counts when it has no final `state` (refused, done, stopped or
-    failed; only a race's runs carry one) and its pid lives and is no zombie, with the recorded `create_time` within 2
-    seconds; a record without `create_time` counts only when its process is a python one and its file was written
-    during this start of the container (when that start time can be read: psutil, else `/proc`). Anything missing, unreadable or of the wrong shape counts as nothing. Such a job holds the watchdog as a
-    LoRA test does (it resets the idle time, and after a stop that did not happen the wait for the next ask), but it is
-    not "a run was seen": `seen_running` and `rebooted` stay as they were. Still not counted: the Music Trainer's
-    install and its uploads before its first job starts (its `models/sent`, `provision_music.sh`), and other work on
-    the machine (section 14, "What it cannot do"). Without psutil the watchdog now reads `/proc/<pid>/stat`: a zombie
-    is not alive, and a recorded create time is compared there too (its own run's included). A machine gets the new
-    program only when the app arms the watchdog again: at a send's first contact, when its minutes change, or when a
-    look finds it gone. With supervisor that arm restarts it (the program text changed); a detached watchdog that is
-    still alive keeps the old program until it is started again.
+12. **Other RulZ trainers on the machine** (2026-12-20, 4.157.0).
+    - RulZ Music Trainer can be installed beside RulZ AI Trainer (`/workspace/RulzMusicTrainer`, also as a link) and
+      train there; until then the watchdog, with this app closed, could stop the machine under a paid Music Trainer
+      run.
+    - Now a live job of another RulZ trainer counts as in use (`others_busy`, `observe()["others"]`).
+    - The watchdog looks in every folder of `/workspace` and of its install's parent folder, once per real path and
+      never in its own install (its own run stays `running`), at each `.webui_*job.json` (training, a race's runner,
+      preparation, encode, ...) and, for a record with a `job_dir`, at the runs of `<folder>/<job_dir>/race.json`.
+    - A record counts when it has no final `state` (refused, done, stopped or failed; only a race's runs carry one)
+      and its pid lives and is no zombie, with the recorded `create_time` within 2 seconds; a record without
+      `create_time` counts only when its process is a python one and its file was written during this start of the
+      container (when that start time can be read: psutil, else `/proc`).
+    - Anything missing, unreadable or of the wrong shape counts as nothing.
+    - Such a job holds the watchdog as a LoRA test does (it resets the idle time, and after a stop that did not happen
+      the wait for the next ask), but it is not "a run was seen": `seen_running` and `rebooted` stay as they were.
+    - Still not counted: the Music Trainer's install and its uploads before its first job starts (its `models/sent`,
+      `provision_music.sh`), and other work on the machine (section 14, "What it cannot do").
+    - Without psutil the watchdog now reads `/proc/<pid>/stat`: a zombie is not alive, and a recorded create time is
+      compared there too (its own run's included).
+    - A machine gets the new program only when the app arms the watchdog again: at a send's first contact, when its
+      minutes change, or when a look finds it gone.
+    - With supervisor that arm restarts it (the program text changed); a detached watchdog that is still alive keeps
+      the old program until it is started again.
 
 ## 10. As built so far, and the interface between the manager and the UI
 
@@ -325,10 +360,11 @@ their code and docstrings for the exact shapes. `rulz_send.py` offers (the UI us
   joined with the Fleet's last look. selectable: running RulZ Trainer instances, or ones that can be started
   (status stopped / exited; `reason` "stopped: starting it bills $X/hour").
 - `create(job, config, root, *, instance=None, start=False, rent=None, choices=None, after="stop", idle_minutes=60,
-  update=False) -> send`. `rent = {"offer": Offer or row, "filters", "template", "disk", "bid"}`; exactly one of
-  instance / rent. `choices = {path: {"how": "upload"|"bucket"|"standard", "bucket": "user/name"}}`. Called from the
-  click: renting (and starting, with start=True) happens inside this call, after the send was saved. Raises
-  `SendError` / `MarketError` (kind "pending": the send exists and waits for the intent).
+  update=False) -> send`.
+  - `rent = {"offer": Offer or row, "filters", "template", "disk", "bid"}`; exactly one of instance / rent.
+    `choices = {path: {"how": "upload"|"bucket"|"standard", "bucket": "user/name"}}`.
+  - Called from the click: renting (and starting, with start=True) happens inside this call, after the send was saved.
+    Raises `SendError` / `MarketError` (kind "pending": the send exists and waits for the intent).
 - `sends(active=False) -> [send]`, newest first; `get(id)`. A send: `{"id", "job", "created", "instance", "label",
   "after", "idle_minutes", "state": "going"|"waiting"|"running"|"done"|"failed"|"cancelled"|"interrupted", "step",
   "steps": [{"key", "label", "state", "text", "frac", "started", "ended"}], "error", "warnings": [str], "per_hour",
@@ -342,29 +378,36 @@ their code and docstrings for the exact shapes. `rulz_send.py` offers (the UI us
 A dataset can come from a password-protected .zip or .7z in a (usually private) Hugging Face repo, one dataset per
 archive (`rulztrainer/hfzip.py`). A link must end in `.zip` or `.7z`; the archive's kind is then read from its first
 bytes (`is_7z`: the 7z signature), so everything below that says "zip" holds for a .7z too, with the 7z notes at the
-end. The source (repo type, repo id, file path, revision, and the checked size, sha256 and commit)
-is kept in `datasets/.rulz_hf_zips.json`, with the unpack record (sha256 unpacked, `dataset_digest` of the folder right
-after); the password only in `~/.rulztrainer/zip_passwords.json` (owner-only), keyed by `"{repo_type}:{repo_id}:{path}"`.
+end.
+
+The source (repo type, repo id, file path, revision, and the checked size, sha256 and commit) is kept in
+`datasets/.rulz_hf_zips.json`, with the unpack record (sha256 unpacked, `dataset_digest` of the folder right after);
+the password only in `~/.rulztrainer/zip_passwords.json` (owner-only), keyed by `"{repo_type}:{repo_id}:{path}"`.
 Passwords never go into a run config, Fleet queue entry, send, note, event, log or error text.
 
 - **Plan** (`plan_send`): a dataset path inside `datasets/<name>` of a source (the folder itself, a subfolder, or a
   reference file in it) gives one entry `{"path": <local folder or "">, "name": <name>, "kind": "hf_zip", "files": 0,
   "bytes": <zip size>, "source": {repo_type, repo_id, path, commit, sha256, size}}`, also when the folder is not on
-  this PC (not a blocker). When the folder is here and its files changed since it was unpacked, it goes the old way
-  (kind `folder`, uploaded) and `plan.notes` says why. A face/body reference file that is not on this PC but lies in a
-  source's folder whose zip is not one of the run's datasets schedules that zip as an hf_zip dataset too (a note says
-  so); a reference that is on this PC goes up as a file as before. A source without a checked sha256 / commit is a
-  blocker. Its name is reserved before other datasets are named. `total_bytes` (the upload) counts it 0.
+  this PC (not a blocker).
+  - When the folder is here and its files changed since it was unpacked, it goes the old way (kind `folder`, uploaded)
+    and `plan.notes` says why.
+  - A face/body reference file that is not on this PC but lies in a source's folder whose zip is not one of the run's
+    datasets schedules that zip as an hf_zip dataset too (a note says so); a reference that is on this PC goes up as a
+    file as before.
+  - A source without a checked sha256 / commit is a blocker. Its name is reserved before other datasets are named.
+    `total_bytes` (the upload) counts it 0.
 - **Before the plan** the Send view calls `hfzip.refresh_source(name)` for every hf_zip dataset of the run: HEAD at
   the saved revision, size / sha256 / commit saved when they changed (a zip replaced on Hugging Face is picked up).
 - **On this PC** (`hfzip`): `fetch_here(name, overwrite_changes=False)` raises `ChangedHere` (a ValueError) before
   anything is downloaded when the folder's files changed since it was unpacked; only one fetch per name and per zip
-  (the `.part` download file is per sha256) runs at once. `list_sources(digests=False)` skips the folder walk
-  (`changed_here` is then False, `here` = the folder exists with an unpack record). `remove_source(name,
-  delete_folder=True)` deletes the folder only when it has this source's unpack record and returns whether it did.
-  `source_containing(path)` is the source whose folder is the path or holds it (`holds(folder, path)`: links
-  resolved, case-insensitive on Windows only; the Send planner uses the same rule); `fetching()` names the sources
-  whose fetch_here runs in this process now.
+  (the `.part` download file is per sha256) runs at once.
+  - `list_sources(digests=False)` skips the folder walk (`changed_here` is then False, `here` = the folder exists with
+    an unpack record).
+  - `remove_source(name, delete_folder=True)` deletes the folder only when it has this source's unpack record and
+    returns whether it did.
+  - `source_containing(path)` is the source whose folder is the path or holds it (`holds(folder, path)`: links
+    resolved, case-insensitive on Windows only; the Send planner uses the same rule); `fetching()` names the sources
+    whose fetch_here runs in this process now.
 - **Disk** (`_check_disk`): an hf_zip dataset whose mark is not on the instance counts 2 x its size (the zip and the
   unpacked copy at once).
 - **Send** (`_w_datasets`): the instance folder's mark is `hfzip:<sha256>` (the same `.rulz_upload` file as a pushed
@@ -373,72 +416,84 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
   1. `rulz_files.fetch_from_repo`: the PC HEADs `https://huggingface.co/{datasets/}<repo>/resolve/<commit>/<path>`
      with the token and without following the redirect (`repo_signed_address`); a relative Location (a file not on
      LFS/Xet, a moved repo), huggingface.co itself, or any host but `*.hf.co` / `*.huggingface.co` is refused, and so
-     is an `X-Linked-ETag` that is not the checked sha256. Only the signed address goes to `file-fetch` (sent config,
-     ssh stdin) into `models/sent/<sha256[:12]>/<file name>`; `fetch-state` is polled; an expired address gets a fresh
-     one (`fetch_signed`, which `fetch_from_bucket` uses too).
+     is an `X-Linked-ETag` that is not the checked sha256.
+     - Only the signed address goes to `file-fetch` (sent config, ssh stdin) into
+       `models/sent/<sha256[:12]>/<file name>`; `fetch-state` is polled; an expired address gets a fresh one
+       (`fetch_signed`, which `fetch_from_bucket` uses too).
   2. `rulz_files.unzip_on_instance`: the password is read from the password file at this moment only and given, with
      the mark, in the sent config of `dataset-unzip --zip <rel> --name <final>`; `unzip-state --name <final>` is
-     polled. A wrong password fails the send (FilesError kind `password`); an interrupted unzip is started again.
-     When the instance's state carries a `note` (Python is decrypting an old ZipCrypto zip, see Agent), it reaches the
-     manager through `unzip_on_instance(note=...)` and the step text reads `<name>: <note>` while it unpacks.
-     Cancelling the send there calls `unzip-stop --name <final>` once (`rulz_files.stop_unzip`, best effort: its
-     failure never replaces the cancel), so the detached child does not publish the dataset after the cancel.
-- **Agent** (`rulz_agent.py`, all three commands short): `dataset-unzip` answers `done` when `datasets/<name>` already has
-  the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and hands
-  it the job, password included, through a pipe (the program itself comes first on that pipe, read by the short
-  `UNZIP_BOOT`: it is too long for a Windows command line). The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>`
-  (touched every minute, so the 6-hour sweep of `rulz_remote.send` leaves it), writes the mark there, renames it to
-  `datasets/<name>`, deletes the zip and its record. Its state file is `output/_fetch/unzip-<key>.json` (pid, done,
-  size, error, kind, and `note` when Python decrypts ZipCrypto), so the watchdog counts a running unzip as arriving. An AES zip without pyzipper there runs
-  `python -m pip install pyzipper` once. `unzip-stop --name <name>` (under the same lock; it waits up to 10 s for a
-  starting child's pid) kills the child and what it started (pid with its create time: a reused pid is not killed),
-  marks its state `failed` kind `cancelled`, and removes `datasets/.rulz_incoming/<name>-<8 hex>` (and `.raw`); the
-  zip and its record stay for a later Send, and `datasets/<name>` is never touched (a child that already renamed it
-  answers `done`). Its answer is unzip-state's plus `stopped`. A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the
-  password is typed into unzip's own prompt through a pseudo-terminal (never on a command line, in the environment or
-  on disk); a second prompt (a wrong password), anything else unusual (no unzip, its error, a stall, other file names)
-  falls back to Python, and so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk.
-  When Python has to decrypt ZipCrypto, the state's `note` says so with an estimate ("old ZipCrypto encryption,
-  unpacking runs at about 1 MB/s (about 2 h 50 min for 10.0 GB); AES-256 zips unpack about 40x faster"). The unpack
-  rules, the system-unzip routes (`unpack`, `system_unzip`, `seven_zip_unzip`, `fast_unzipper`) and
-  `zip_encryption(path) -> "aes" | "zipcrypto" | "none"` are the same code in `hfzip` and `UNZIP_PROGRAM` (a copied
-  block, compared by a test): absolute paths, drive letters, `..`, `:` in a name and symbolic links refused before anything
-  is written; backslashes are folder separators; `__MACOSX` skipped; a single top folder (dotfiles not counted)
-  stripped; the uncompressed size checked against the free disk (+ 256 MB + 2%); any failure removes the stage folder.
+     polled.
+     - A wrong password fails the send (FilesError kind `password`); an interrupted unzip is started again.
+     - When the instance's state carries a `note` (Python is decrypting an old ZipCrypto zip, see Agent), it reaches
+       the manager through `unzip_on_instance(note=...)` and the step text reads `<name>: <note>` while it unpacks.
+     - Cancelling the send there calls `unzip-stop --name <final>` once (`rulz_files.stop_unzip`, best effort: its
+       failure never replaces the cancel), so the detached child does not publish the dataset after the cancel.
+- **Agent** (`rulz_agent.py`, all three commands short): `dataset-unzip` answers `done` when `datasets/<name>` already
+  has the mark, refuses when it exists without it, otherwise (under a lock, once) starts `UNZIP_PROGRAM` detached and
+  hands it the job, password included, through a pipe (the program itself comes first on that pipe, read by the short
+  `UNZIP_BOOT`: it is too long for a Windows command line).
+  - The child unpacks into `datasets/.rulz_incoming/<name>-<8 hex>` (touched every minute, so the 6-hour sweep of
+    `rulz_remote.send` leaves it), writes the mark there, renames it to `datasets/<name>`, deletes the zip and its
+    record.
+  - Its state file is `output/_fetch/unzip-<key>.json` (pid, done, size, error, kind, and `note` when Python decrypts
+    ZipCrypto), so the watchdog counts a running unzip as arriving.
+  - An AES zip without pyzipper there runs `python -m pip install pyzipper` once.
+  - `unzip-stop --name <name>` (under the same lock; it waits up to 10 s for a starting child's pid) kills the child
+    and what it started (pid with its create time: a reused pid is not killed), marks its state `failed` kind
+    `cancelled`, and removes `datasets/.rulz_incoming/<name>-<8 hex>` (and `.raw`); the zip and its record stay for a
+    later Send, and `datasets/<name>` is never touched (a child that already renamed it answers `done`).
+  - Its answer is unzip-state's plus `stopped`.
+  - A ZipCrypto zip goes through the system `unzip` when there is one (Linux): the password is typed into unzip's own
+    prompt through a pseudo-terminal (never on a command line, in the environment or on disk); a second prompt (a
+    wrong password), anything else unusual (no unzip, its error, a stall, other file names) falls back to Python, and
+    so does a zip whose whole content (unzip writes `__MACOSX` too) would not fit the disk.
+  - When Python has to decrypt ZipCrypto, the state's `note` says so with an estimate ("old ZipCrypto encryption,
+    unpacking runs at about 1 MB/s (about 2 h 50 min for 10.0 GB); AES-256 zips unpack about 40x faster").
+  - The unpack rules, the system-unzip routes (`unpack`, `system_unzip`, `seven_zip_unzip`, `fast_unzipper`) and
+    `zip_encryption(path) -> "aes" | "zipcrypto" | "none"` are the same code in `hfzip` and `UNZIP_PROGRAM` (a copied
+    block, compared by a test): absolute paths, drive letters, `..`, `:` in a name and symbolic links refused before
+    anything is written; backslashes are folder separators; `__MACOSX` skipped; a single top folder (dotfiles not
+    counted) stripped; the uncompressed size checked against the free disk (+ 256 MB + 2%); any failure removes the
+    stage folder.
 - **On this PC, ZipCrypto** (`hfzip.unpack`, which `fetch_here` uses): Linux and macOS take the system `unzip` route
   above; Windows takes 7-Zip (`7z` on PATH, else `7-Zip/7z.exe` under Program Files) when the password is plain ASCII:
   `7z x -tzip -y -o<stage>.raw -- <zip>` with no `-p`, the password written once to its standard input (a pipe closed
   after that line, so it cannot ask twice; nothing on the command line, so it never shows in a process list), no
-  console window. Exit code 2 (a wrong password), any other error or a stall falls back to Python, which gives the
-  verdict; each planned file is checked and moved like the unzip route; cancel kills it, and so does any exception
-  while it runs (a progress callback that raised): both routes kill the child (the unzip route its whole process
-  group) before waiting for it, so the busy guard and the folders are always let go. Without either tool, Python
-  unpacks it and the progress text says `<name>: old ZipCrypto encryption, ...` as above.
+  console window.
+  - Exit code 2 (a wrong password), any other error or a stall falls back to Python, which gives the verdict; each
+    planned file is checked and moved like the unzip route; cancel kills it, and so does any exception while it runs
+    (a progress callback that raised): both routes kill the child (the unzip route its whole process group) before
+    waiting for it, so the busy guard and the folders are always let go.
+  - Without either tool, Python unpacks it and the progress text says `<name>: old ZipCrypto encryption, ...` as
+    above.
 - **pyzipper on this PC**: `requirements.txt` has it (install.bat installs it; the launcher's update of a source app
   runs install.bat again, a hand `git pull` does not). `fetch_here` of an AES zip without it runs `<this Python> -m pip
   install pyzipper` once, as the instance does, and fails with what to run when that does not work.
 - **Fleet** (`rulz_fleet.Fleet.plan`, every caller: the Fleet tab's queue, a split race, run again, continue, the CLI,
-  check runs; not a Send to vast.ai's own entry): the fleet sends datasets only as folders of this PC (push). A source's
-  folder that is sent, or named by its full path here, must be here as it was unpacked (same sha256, unchanged);
-  otherwise `Refused("<name> is a Hugging Face zip dataset: send this run with Send to vast.ai, or Download it here
-  first.")` (files changed here: "... whose files changed on this PC since it was unzipped: send this run with Send to
-  vast.ai"). A relative `datasets/<name>` not sent reads the instance's own folder (an earlier Send may have put it
-  there): the entry carries `hf_zip: [names]`, and `check_entries` refuses it with the same advice unless an
-  instance's dry run passed (the folder is not found there, also when another folder is being sent; no instance in
-  reach; ssh failed; the dry run stopped earlier). Continue (`continue_run`) does not call `check_entries`: it goes to
-  the instance the run was on, which has the folder. Files 7-Zip or unzip mark read-only come out writable.
+  check runs; not a Send to vast.ai's own entry): the fleet sends datasets only as folders of this PC (push).
+  - A source's folder that is sent, or named by its full path here, must be here as it was unpacked (same sha256,
+    unchanged); otherwise `Refused("<name> is a Hugging Face zip dataset: send this run with Send to vast.ai, or
+    Download it here first.")` (files changed here: "... whose files changed on this PC since it was unzipped: send
+    this run with Send to vast.ai").
+  - A relative `datasets/<name>` not sent reads the instance's own folder (an earlier Send may have put it there): the
+    entry carries `hf_zip: [names]`, and `check_entries` refuses it with the same advice unless an instance's dry run
+    passed (the folder is not found there, also when another folder is being sent; no instance in reach; ssh failed;
+    the dry run stopped earlier).
+  - Continue (`continue_run`) does not call `check_entries`: it goes to the instance the run was on, which has the
+    folder. Files 7-Zip or unzip mark read-only come out writable.
 - **7z archives** (`extract_7z`, part of the copied block; `unpack` sends any archive with the 7z signature there):
   py7zr (requirements.txt, `py7zr>=1.0`) reads it, plain, AES-256, or AES-256 with encrypted names. py7zr writes
   nothing itself: it is given a writer factory, and each file's bytes go through our writer to the file's checked
-  place in the stage folder (1 MB blocks, progress, cancel, never more bytes than the entry says). Before anything is
-  written the same rules hold as for a zip (absolute paths, drive letters, `..`, `:`, Windows names on Windows,
-  symbolic links, junctions and special files refused; the same file name twice refused; `__MACOSX` skipped; a single
-  top folder stripped; the disk checked); afterwards every planned file must be there at its size. A wrong password
-  (a decode or CRC error of an encrypted archive) is kind `password`; a missing one too. py7zr is opened on a file
-  object, so it unpacks in the calling thread and our cancel reaches it. Without py7zr, `fetch_here` runs `<this
-  Python> -m pip install py7zr` once (`ensure_py7zr`), and so does the instance's child (`ensure_py7zr` in
-  `UNZIP_PROGRAM`; ZipRefused kind `7z` when that fails). Speed (2026-12-04, Linux container, 200 MB of random data,
-  AES-256, LZMA2): about 340 MB/s.
+  place in the stage folder (1 MB blocks, progress, cancel, never more bytes than the entry says).
+  - Before anything is written the same rules hold as for a zip (absolute paths, drive letters, `..`, `:`, Windows
+    names on Windows, symbolic links, junctions and special files refused; the same file name twice refused;
+    `__MACOSX` skipped; a single top folder stripped; the disk checked); afterwards every planned file must be there
+    at its size.
+  - A wrong password (a decode or CRC error of an encrypted archive) is kind `password`; a missing one too. py7zr is
+    opened on a file object, so it unpacks in the calling thread and our cancel reaches it.
+  - Without py7zr, `fetch_here` runs `<this Python> -m pip install py7zr` once (`ensure_py7zr`), and so does the
+    instance's child (`ensure_py7zr` in `UNZIP_PROGRAM`; ZipRefused kind `7z` when that fails).
+  - Speed (2026-12-04, Linux container, 200 MB of random data, AES-256, LZMA2): about 340 MB/s.
 - **Speed** (2026-12-03, this PC, 300 MB of random data, stored): AES-256 through pyzipper 34 MB/s, plain zip 79 MB/s,
   ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s; 7-Zip on ZipCrypto about 100 MB/s (200 MB of
   random data). The UI recommends AES.
@@ -447,33 +502,38 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
 
 The diffusion model (`transformer_file`; SDXL's all-in-one checkpoint) can be a Civitai or Hugging Face link instead
 of a file: `transformer_link` (`rulztrainer/modellink.py`). Only that slot: not the text encoder, VAE or
-`transformer_file_2`. A config with both a link and `transformer_file` is refused, and a link needs `model_source:
-files`, a known family (`model_arch`, or `model_path` naming one; never the moss_image fallback), a family read from
-single files, and not Wan 2.2 A14B (two experts). A race row cannot set it (races share the model).
+`transformer_file_2`.
 
-- **Check** (`modellink.check`, on this PC, with the tokens): Hugging Face is pinned to the commit (HEAD, X-Repo-Commit,
-  X-Linked-ETag = sha256, X-Linked-Size); Civitai to the version and file id (`/api/v1/model-versions/<v>`: the model
-  must be a `Checkpoint`, the file a `.safetensors` with a SHA256; size = `round(sizeKB * 1024)`, exact against the
-  bucket's Content-Range on 2026-12-09) and its download must answer a redirect to the bucket (a signed-out, early
-  access or paid file is refused here, with a plain message). `baseModel` is held against the run's family with a small
-  table (SDXL / Pony / Illustrious / NoobAI = SDXL; SD 1.x, SD 2.x, SD 3.x, Flux.1, Stable Cascade, SVD are not
-  trained); other values pass. The pinned source: `{kind, link, name, size, sha256}` plus `repo_id, path, commit`
-  (hf) or `version, file, model, base_model` (civitai). No token, no address.
+A config with both a link and `transformer_file` is refused, and a link needs `model_source: files`, a known family
+(`model_arch`, or `model_path` naming one; never the moss_image fallback), a family read from single files, and not
+Wan 2.2 A14B (two experts). A race row cannot set it (races share the model).
+
+- **Check** (`modellink.check`, on this PC, with the tokens): Hugging Face is pinned to the commit (HEAD,
+  X-Repo-Commit, X-Linked-ETag = sha256, X-Linked-Size); Civitai to the version and file id
+  (`/api/v1/model-versions/<v>`: the model must be a `Checkpoint`, the file a `.safetensors` with a SHA256; size =
+  `round(sizeKB * 1024)`, exact against the bucket's Content-Range on 2026-12-09) and its download must answer a
+  redirect to the bucket (a signed-out, early access or paid file is refused here, with a plain message).
+  - `baseModel` is held against the run's family with a small table (SDXL / Pony / Illustrious / NoobAI = SDXL; SD
+    1.x, SD 2.x, SD 3.x, Flux.1, Stable Cascade, SVD are not trained); other values pass.
+  - The pinned source: `{kind, link, name, size, sha256}` plus `repo_id, path, commit` (hf) or
+    `version, file, model, base_model` (civitai). No token, no address.
 - **Plan** (`plan_send(..., links=)`): `SendManager.preview` asks `rulz_plan.check_links(config)` once (network);
   `plan_send` itself stays offline and turns each checked link into one `files` entry `{"keys": ["transformer_link"],
   "path": <pinned link>, "name", "bytes": <size>, "kind": "link", "standard": None, "source", "dest":
   "models/sent/<sha256[:12]>/<name>"}`, or a blocker (not checked, its check's message, the offline rules, a race
-  row). `total_bytes` counts it 0 (nothing uploads); the instance disk check counts its size. `create` drops a
-  pasted `token=` from the link, keeps the checked sources in the send (`links`) and every later plan of that send
-  reuses them (a "latest version" or `main` link cannot move under a send).
+  row).
+  - `total_bytes` counts it 0 (nothing uploads); the instance disk check counts its size.
+  - `create` drops a pasted `token=` from the link, keeps the checked sources in the send (`links`) and every later
+    plan of that send reuses them (a "latest version" or `main` link cannot move under a send).
 - **Apply**: `transformer_file` = the entry's `dest`, `transformer_link` = "".
 - **Send** (`_w_files`): `rulz_files.fetch_from_link` = `fetch_signed`; each signed address comes from
-  `modellink.signed_address` on this PC: Hugging Face HEAD at the commit, Civitai `GET
-  https://civitai.com/api/download/models/<v>?fileId=<f>`, both with the token and WITHOUT following the redirect;
-  only the Location goes on, after its host is checked (Hugging Face's CDN; for Civitai only
-  `civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https). Civitai's signature is for GET only (a HEAD
-  answers 403): `file-fetch` reads ranges with GET (`bytes=0-0` first) and never HEADs it. An expired address (401 /
-  403 there) gets a fresh one. A file already there with its record: `file-fetch` answers done at once.
+  `modellink.signed_address` on this PC: Hugging Face HEAD at the commit, Civitai
+  `GET https://civitai.com/api/download/models/<v>?fileId=<f>`, both with the token and WITHOUT following the
+  redirect; only the Location goes on, after its host is checked (Hugging Face's CDN; for Civitai only
+  `civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https).
+  - Civitai's signature is for GET only (a HEAD answers 403): `file-fetch` reads ranges with GET (`bytes=0-0` first)
+    and never HEADs it. An expired address (401 / 403 there) gets a fresh one. A file already there with its record:
+    `file-fetch` answers done at once.
 - **Tokens**: Hugging Face `HF_TOKEN` > huggingface_hub's login; Civitai `CIVITAI_TOKEN` > `~/.rulztrainer/
   civitai_token.json` (owner-only; `save_civitai_token`, `clear_civitai_token`, `civitai_token_status`). A token goes
   only to exactly `huggingface.co` / `civitai.com` over https, never across a redirect, never into an address
@@ -487,23 +547,26 @@ single files, and not Wan 2.2 A14B (two experts). A race row cannot set it (race
 
 A Hugging Face zip dataset (section 11) can keep its cache (face and body analysis, region maps, latents, text
 features: everything in `<dataset>/.rulz_cache`) for later runs on other instances: "Save cache for reuse", a setting
-per source. After a vast.ai run the instance packs that cache into a zip with the dataset zip's own password, this PC
-uploads it to the same repository next to the dataset zip, and every later Send of the dataset puts it back before the
-run, so nothing is computed again. Training code is not changed: the cache's file names are hashes of each picture's
-path, size and modification time, so the pack records every picture's relative path, size, mtime_ns and sha256, and
-putting it back gives each matching picture its recorded time again (the instance folder is always
-`/workspace/RulzTrainer/datasets/<name>`; a different folder path at pack time is rewritten in faces.json /
-bodies.json).
+per source.
+
+After a vast.ai run the instance packs that cache into a zip with the dataset zip's own password, this PC uploads it
+to the same repository next to the dataset zip, and every later Send of the dataset puts it back before the run, so
+nothing is computed again.
+
+Training code is not changed: the cache's file names are hashes of each picture's path, size and modification time, so
+the pack records every picture's relative path, size, mtime_ns and sha256, and putting it back gives each matching
+picture its recorded time again (the instance folder is always `/workspace/RulzTrainer/datasets/<name>`; a different
+folder path at pack time is rewritten in faces.json / bodies.json).
 
 - **Source record** (`rulztrainer/hfzip.py`, `datasets/.rulz_hf_zips.json`): `"save_cache": bool` (default false) and
-  `"cache": {"path", "sha256", "size", "commit", "saved"}` (absent until a pack was uploaded). `set_save_cache(name,
-  on, root=None)` (off keeps a saved pack: it is still put back), `set_cache(name, info | None, root=None)` (checked:
-  path ending `.rulzcache.zip`, 64-hex sha256, positive size, 40-hex commit; `saved` = now unless given),
-  `cache_path_for(source)` = the zip's path with its `.zip` / `.7z` ending replaced by `.rulzcache.zip`,
-  `CACHE_REVISION = "main"` (the branch a pack is uploaded to and looked for). `list_sources` / `_view` add
-  `save_cache` and `cache` (the record, or None). `refresh_source` also HEADs the pack on `main` when there is one: a
-  404 (`hfzip.NotFound`, a ValueError) drops the record, another sha256 or size there (another PC saved a newer one)
-  replaces it, any other answer leaves it.
+  `"cache": {"path", "sha256", "size", "commit", "saved"}` (absent until a pack was uploaded).
+  - `set_save_cache(name, on, root=None)` (off keeps a saved pack: it is still put back),
+    `set_cache(name, info | None, root=None)` (checked: path ending `.rulzcache.zip`, 64-hex sha256, positive size,
+    40-hex commit; `saved` = now unless given), `cache_path_for(source)` = the zip's path with its `.zip` / `.7z`
+    ending replaced by `.rulzcache.zip`, `CACHE_REVISION = "main"` (the branch a pack is uploaded to and looked for).
+  - `list_sources` / `_view` add `save_cache` and `cache` (the record, or None).
+  - `refresh_source` also HEADs the pack on `main` when there is one: a 404 (`hfzip.NotFound`, a ValueError) drops the
+    record, another sha256 or size there (another PC saved a newer one) replaces it, any other answer leaves it.
 - **API** (`rulztrainer/app/datasets.py`, `datasetroutes.py`): `GET /api/v1/datasets/hf` sources add `"save_cache":
   bool` and `"cache": {"size" (bytes), "commit", "saved" (unix time or null)} | null`. `PUT
   /api/v1/datasets/hf/{name}/save_cache` `{"on": true | false}` -> `{"name", "save_cache", "cache"}`; 400
@@ -515,48 +578,55 @@ bodies.json).
   has none); `rulzcache.json` ({"version": 1, "dataset", "root", "made", "pictures": {rel: [size, mtime_ns,
   sha256]}}) and `cache/<path inside .rulz_cache>`; nothing else at the top, so the unzip's single-top-folder rule
   never fires.
-- **Agent** (`rulz_agent.py`): `cache-pack --name <folder>` (password in the sent config only; a detached child writes
-  `output/_cachepack/<name>.rulzcache.zip` via `.part`), `cache-pack-state --name` ({"state": none | starting |
-  running | done | failed | interrupted, "done", "size", "kind" (empty | disk | pyzipper | error), "error", and when
-  done "path", "bytes", "sha256"}), `cache-place --name <folder> --pack <unpacked pack folder>` (hashes the pictures
-  in the call: no short timeout; answers {"mark", "placed", "matched", "changed", "root_same", "kept", "missing",
-  "unrestored", "pictures", "at", "listing", "note"?} and writes `.rulz_cache/rulzcache_placed.json`; removes the pack
-  folder; idempotent). A picture counts as matched only when a fresh stat after `os.utime` shows the recorded
-  `mtime_ns`; one the file system did not keep counts under `unrestored`, and `note` says so. `listing` = a digest of
-  what a pack would take from `.rulz_cache` right after placing (each file's relative path and size, sorted; the
-  placed record and `*.tmp` / `*.part` left out). `cache-state --name` ({"name", "mark", "listing" (now),
-  "placed_listing" (the record's)}).
-- **Transfers** (`scripts/vast/rulz_files.py`): `pack_on_instance(remote, name, password, *, progress, cancel, sleep,
-  poll, restarts=2)` (cache-pack, then cache-pack-state polled; an interrupted pack starts again; the done answer is
-  checked: `path` must be `output/_cachepack/<file>.rulzcache.zip`, `bytes` > 0, a 64-hex `sha256`; every good poll
-  answer gives the dropped-connection budget back; FilesError kinds `empty`, `remote`, `ssh`, `cancelled`). `pull_pack(remote, rel, dest_dir, *, size, sha256, progress, cancel)`: one
-  `cat -- <rel>` over ssh into `<file>.part` (its own ssh process, so a cancel kills a hung copy at once; more bytes
-  than `size` stop it), then size and sha256 checked and renamed (kinds `ssh`, `checksum`, `remote`, `cancelled`).
-  `upload_pack(source, local_zip, *, api=None, progress=None, name=None, check=None, sleep)`: `HfApi(token=<this PC's
-  token>).upload_file` into the source's repo_id / repo_type at `cache_path_for(source)`, revision `main`, message
-  "RulZ AI Trainer: saved cache for <name>"; then `hfzip.check_remote` at the commit made (read up to `CHECK_TRIES` = 3
-  times, `CHECK_PAUSE` = 5 s apart): the sha256 and size must be the file sent; returns {"path", "sha256", "size",
-  "commit"} (kind `hf`, scrubbed: no token, no address). `place_cache(remote, name, pack, *, timeout=1800, tries=2)`
-  (asked at most twice: it can be repeated), `cache_state(remote, name)` -> {"mark", "listing", "placed_listing"},
-  `cache_mark(remote, name)`. cache-pack, cache-pack-state and cache-state are short commands
-  (`rulz_remote.SHORT_COMMANDS`); cache-place is not.
+- **Agent** (`rulz_agent.py`):
+  - `cache-pack --name <folder>` (password in the sent config only; a detached child writes
+    `output/_cachepack/<name>.rulzcache.zip` via `.part`), `cache-pack-state --name` ({"state": none | starting |
+    running | done | failed | interrupted, "done", "size", "kind" (empty | disk | pyzipper | error), "error", and when
+    done "path", "bytes", "sha256"}), `cache-place --name <folder> --pack <unpacked pack folder>` (hashes the pictures
+    in the call: no short timeout; answers {"mark", "placed", "matched", "changed", "root_same", "kept", "missing",
+    "unrestored", "pictures", "at", "listing", "note"?} and writes `.rulz_cache/rulzcache_placed.json`; removes the
+    pack folder; idempotent).
+  - A picture counts as matched only when a fresh stat after `os.utime` shows the recorded `mtime_ns`; one the file
+    system did not keep counts under `unrestored`, and `note` says so.
+  - `listing` = a digest of what a pack would take from `.rulz_cache` right after placing (each file's relative path
+    and size, sorted; the placed record and `*.tmp` / `*.part` left out).
+  - `cache-state --name` ({"name", "mark", "listing" (now), "placed_listing" (the record's)}).
+- **Transfers** (`scripts/vast/rulz_files.py`):
+  `pack_on_instance(remote, name, password, *, progress, cancel, sleep, poll, restarts=2)` (cache-pack, then
+  cache-pack-state polled; an interrupted pack starts again; the done answer is checked: `path` must be
+  `output/_cachepack/<file>.rulzcache.zip`, `bytes` > 0, a 64-hex `sha256`; every good poll answer gives the
+  dropped-connection budget back; FilesError kinds `empty`, `remote`, `ssh`, `cancelled`).
+  - `pull_pack(remote, rel, dest_dir, *, size, sha256, progress, cancel)`: one `cat -- <rel>` over ssh into
+    `<file>.part` (its own ssh process, so a cancel kills a hung copy at once; more bytes than `size` stop it), then
+    size and sha256 checked and renamed (kinds `ssh`, `checksum`, `remote`, `cancelled`).
+  - `upload_pack(source, local_zip, *, api=None, progress=None, name=None, check=None, sleep)`:
+    `HfApi(token=<this PC's token>).upload_file` into the source's repo_id / repo_type at `cache_path_for(source)`,
+    revision `main`, message "RulZ AI Trainer: saved cache for <name>"; then `hfzip.check_remote` at the commit made
+    (read up to `CHECK_TRIES` = 3 times, `CHECK_PAUSE` = 5 s apart): the sha256 and size must be the file sent;
+    returns {"path", "sha256", "size", "commit"} (kind `hf`, scrubbed: no token, no address).
+  - `place_cache(remote, name, pack, *, timeout=1800, tries=2)` (asked at most twice: it can be repeated),
+    `cache_state(remote, name)` -> {"mark", "listing", "placed_listing"}, `cache_mark(remote, name)`. cache-pack,
+    cache-pack-state and cache-state are short commands (`rulz_remote.SHORT_COMMANDS`); cache-place is not.
 - **Putting it back** (`SendManager._hf_zip`, in the datasets step, right after the dataset is on the instance, also
-  when it was already there): only when the plan entry's source has `cache`. `cache-state` of the instance folder
-  equal to `hfzip:<pack sha256>`: nothing. Else (text `<name>: putting back the saved cache`) `fetch_from_repo` of the
-  pack (pinned to its commit) into `models/sent/<pack sha256[:12]>/<file>`, `unzip_on_instance` into
-  `datasets/<folder>.rulzcache` with mark `hfzip:<pack sha256>` and the DATASET's password (read at that moment),
-  then `cache-place` (its timeout = what is left of the budget, at least a minute). All of it within `RESTORE_LIMIT`
-  (20 minutes): past it the restore stops (the unpacking there is stopped too) with a warning. Any failure is a
-  warning on the send ("The saved cache of <name> could not be put back (...): the run computes it again."), never a
-  failed send; a cancel of the send goes through. `root_same: false` (the pack was made in another folder, e.g. a
-  renamed `<name>_<sha8>`) adds the warning "<name>: the saved cache was made in another folder, so only face and
-  body analysis and text features are reused." (latents and region maps are keyed by the full path).
-- **Saving it: the `cache` step** ("Save dataset caches", between `download` and `after`). A send has it only when, at
-  `create`, one of its hf_zip datasets' sources had `save_cache` on (the send keeps `caches: [{"name", "source":
-  {repo_type, repo_id, path}, "protected"}]`); every other send, and every send saved before this step existed, has the old steps
-  (`OPTIONAL_STEPS`; the views list only the steps a send has). Turning save cache on during a run does not add the
-  step to that send; turning it off is honoured (the source is read again when the step runs, and so is whether it
-  still points at the same zip).
+  when it was already there): only when the plan entry's source has `cache`.
+  - `cache-state` of the instance folder equal to `hfzip:<pack sha256>`: nothing.
+  - Else (text `<name>: putting back the saved cache`) `fetch_from_repo` of the pack (pinned to its commit) into
+    `models/sent/<pack sha256[:12]>/<file>`, `unzip_on_instance` into `datasets/<folder>.rulzcache` with mark
+    `hfzip:<pack sha256>` and the DATASET's password (read at that moment), then `cache-place` (its timeout = what is
+    left of the budget, at least a minute).
+  - All of it within `RESTORE_LIMIT` (20 minutes): past it the restore stops (the unpacking there is stopped too) with
+    a warning.
+  - Any failure is a warning on the send ("The saved cache of <name> could not be put back (...): the run computes it
+    again."), never a failed send; a cancel of the send goes through.
+  - `root_same: false` (the pack was made in another folder, e.g. a renamed `<name>_<sha8>`) adds the warning "<name>:
+    the saved cache was made in another folder, so only face and body analysis and text features are reused." (latents
+    and region maps are keyed by the full path).
+- **Saving it: the `cache` step** ("Save dataset caches", between `download` and `after`).
+  - A send has it only when, at `create`, one of its hf_zip datasets' sources had `save_cache` on (the send keeps
+    `caches: [{"name", "source": {repo_type, repo_id, path}, "protected"}]`); every other send, and every send saved
+    before this step existed, has the old steps (`OPTIONAL_STEPS`; the views list only the steps a send has).
+  - Turning save cache on during a run does not add the step to that send; turning it off is honoured (the source is
+    read again when the step runs, and so is whether it still points at the same zip).
   - Skipped (step text says why) when the run did not reach training (not `done`, and no training step past its
     caching stage), or when the run config or a race row sets a relative `cache_dir` (also a warning: the cache is
     not in the dataset folder there).
@@ -564,27 +634,30 @@ bodies.json).
     `<name>_<sha8>`), whose cache would not match later; nothing new was computed (`cache-state`: mark =
     `hfzip:<the source's saved pack sha256>` and `listing` = `placed_listing`, text "cache unchanged: nothing to
     save"); a password-protected zip (`protected` at create, or `has_password` now) whose password `password_for` no
-    longer gives (also a warning: such a cache is never uploaded unencrypted). A zip without a password packs plain.
+    longer gives (also a warning: such a cache is never uploaded unencrypted).
+    - A zip without a password packs plain.
   - Otherwise a worker (lane mark `("cache", send id)`), per dataset in turn: `pack_on_instance` with the zip's
     password read at that moment, `pull_pack` into `<state folder>/cache_uploads/<send id>-<n>` (sha256 checked).
-    `empty` -> "nothing to save" (no warning). A dropped connection (`ssh`, or ssh/OS errors) is tried `CACHE_TRIES`
-    (2) times in all; anything else, and the last try, is a warning "The dataset cache of <name> was not saved: ..."
-    and the next dataset. Each dataset's result is kept in the send (`cache_saved`), so a restart does not do a
-    finished one again.
+    - `empty` -> "nothing to save" (no warning). A dropped connection (`ssh`, or ssh/OS errors) is tried `CACHE_TRIES`
+      (2) times in all; anything else, and the last try, is a warning "The dataset cache of <name> was not saved: ..."
+      and the next dataset.
+    - Each dataset's result is kept in the send (`cache_saved`), so a restart does not do a finished one again.
   - **The upload does not keep the instance**: once every pack is here the step ends (text "<name>: uploading to
-    Hugging Face") and "after" goes on. Each upload (`upload_pack`, then `hfzip.set_cache`, then its folder deleted)
-    runs in a thread of this PC's process (`SendManager.uploader`); its end rewrites the cache step's text ("<name>:
-    saved (N MB)" / "not saved") and a failure adds the warning, also on a send that has ended. A process that exits
-    mid-upload records nothing (the next run saves again); the next holder of `send.lock` deletes the leftover folders
-    below `cache_uploads`.
+    Hugging Face") and "after" goes on.
+    - Each upload (`upload_pack`, then `hfzip.set_cache`, then its folder deleted) runs in a thread of this PC's
+      process (`SendManager.uploader`); its end rewrites the cache step's text ("<name>: saved (N MB)" / "not saved")
+      and a failure adds the warning, also on a send that has ended.
+    - A process that exits mid-upload records nothing (the next run saves again); the next holder of `send.lock`
+      deletes the leftover folders below `cache_uploads`.
   - **Bound** (money rule 6 unchanged: nothing here rents, starts, stops or destroys): the after-run action acts only
     on sends at `after`, and a send at `cache` counts as not over for every other send of the instance, so the stop /
-    destroy waits for this step (pack and copy only). It never waits longer than `CACHE_LIMIT` (60 minutes) from the
-    step's start, counted
-    across restarts: then the step ends with a warning and its worker stops at its next look (a hung copy is killed).
-    The instance stopping or leaving vast.ai during the step ends it (`_late_guard`: "not saved: ..."), and the
-    30-minute unreachable rule of the download step applies. The watchdog (section 6) is a backstop that may stop the
-    instance during the step when its idle minutes run out first; the step then ends unsaved.
+    destroy waits for this step (pack and copy only).
+    - It never waits longer than `CACHE_LIMIT` (60 minutes) from the step's start, counted across restarts: then the
+      step ends with a warning and its worker stops at its next look (a hung copy is killed).
+    - The instance stopping or leaving vast.ai during the step ends it (`_late_guard`: "not saved: ..."), and the
+      30-minute unreachable rule of the download step applies.
+    - The watchdog (section 6) is a backstop that may stop the instance during the step when its idle minutes run out
+      first; the step then ends unsaved.
 - **Secrets**: the password only in the sent configs of cache-pack and dataset-unzip, never in a command line, the
   send record, an event, a warning or the pack's name; the Hugging Face token only in `HfApi` and the HEAD on this PC.
 
@@ -593,8 +666,9 @@ bodies.json).
 Decided by the owner, 2026-12-20. Until 4.152 the watchdog (section 6, amendment 1) was armed by the PC, and only once
 RulZ Trainer was installed there. A PC that went off or lost its connection between the rent and that moment left a
 machine billing with nothing to stop it. Since then every rental this app makes with after-run **stop** or **destroy**
-carries a timer in its own start command. It only ever stops its own instance (money rule 7), never destroys it. Nothing
-in section 2 is loosened.
+carries a timer in its own start command.
+
+It only ever stops its own instance (money rule 7), never destroys it. Nothing in section 2 is loosened.
 
 - **How long**: `rulz_boot.wait_minutes(idle_minutes)` = the send's idle minutes, never less than 30.
 - **Leave running**, and a rent from the Rent GPUs tab (no run, no after-run choice): no timer. Both dialogs say
@@ -632,11 +706,12 @@ Phases, in this order:
    Anything unreadable counts as not in use.
 4. `waiting`: less than the wait since the latest of this start, `contact` and `used`. A time in the future (a clock that
    was set back) does not count, and a clock that jumped by more than a minute gives a full new wait.
-5. `stopping`: the wait is over. The phase is written FIRST, then `off` and `contact` are looked at once more (changed:
-   back to waiting), then the stop is asked for as the watchdog does it (`{"state": "stopped"}` with CONTAINER_API_KEY in
-   a header). Only `success: true` is accepted. Anything else, or no key or id here: asked again every 60 seconds, for ever;
-   `last` says why, never with the key or an address. Accepted but still running: asked again after 10 minutes while still
-   nobody is in contact.
+5. `stopping`: the wait is over. The phase is written FIRST, then `off` and `contact` are looked at once more
+   (changed: back to waiting), then the stop is asked for as the watchdog does it (`{"state": "stopped"}` with
+   CONTAINER_API_KEY in a header).
+   - Only `success: true` is accepted. Anything else, or no key or id here: asked again every 60 seconds, for ever;
+     `last` says why, never with the key or an address.
+   - Accepted but still running: asked again after 10 minutes while still nobody is in contact.
 
 Trouble on the disk: a file that is missing is missing, but a `contact` or `off` that is there and cannot be looked at stops
 nothing at that look. A disk that takes no writes does not keep the timer from stopping (the process has its own copy of
@@ -650,36 +725,43 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 ### Takeover
 
 - **Contact** is every look of the PC: the agent's `snapshot` touches `contact` (only when the folder is there) and
-  returns `boot_timer` (the state, or None). While there is no install yet (the snapshot fails), the manager sends a
-  shell line that needs none: it touches `contact`, removes `off`, and prints the state and whether the program lives. It
-  is sent at `reach`, and at every look without a snapshot, unless the machine itself said `standby` in the last 10
-  minutes. What the PC believes about the watchdog does not count, only what the machine says.
+  returns `boot_timer` (the state, or None).
+  - While there is no install yet (the snapshot fails), the manager sends a shell line that needs none: it touches
+    `contact`, removes `off`, and prints the state and whether the program lives.
+  - It is sent at `reach`, and at every look without a snapshot, unless the machine itself said `standby` in the last
+    10 minutes. What the PC believes about the watchdog does not count, only what the machine says.
 - `watchdog arm` (it succeeded) removes `off`; `watchdog disarm` writes it.
-- **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`: through the agent and, as
-  that needs an install, through a shell line too (it makes the folder when ssh answers before the start command ran).
-  It is kept in `sends.json` first (`timer_offs`, also for a send that has ended), because ssh can take a minute to give up
-  and the app may be closed in that minute. Then it is tried at each look until it worked or the instance left vast.ai;
-  a stop and start in between does not end it. While another live send on the machine wants it stopped or destroyed, its
-  guards stay on, and this waits until that send is over.
+- **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`: through the agent
+  and, as that needs an install, through a shell line too (it makes the folder when ssh answers before the start
+  command ran).
+  - It is kept in `sends.json` first (`timer_offs`, also for a send that has ended), because ssh can take a minute to
+    give up and the app may be closed in that minute.
+  - Then it is tried at each look until it worked or the instance left vast.ai; a stop and start in between does not
+    end it. While another live send on the machine wants it stopped or destroyed, its guards stay on, and this waits
+    until that send is over.
 - A cancel with **stop** whose stop request fails switches nothing off: the machine's own guards are then what stops it.
-- **Started again later**: the same rules from the beginning of that start. A machine rented with stop or destroy that is
-  started again therefore stops itself when this PC does not connect and nothing runs on it, for the same wait. Every look
-  of the Fleet is a contact, so this is for a PC that is off or the app that is closed: see "What it cannot do". That is
-  what the armed watchdog always did after a restart; a watchdog that had fired (section 6: spent) did not, and left a
-  machine that was started again unguarded.
+- **Started again later**: the same rules from the beginning of that start.
+  - A machine rented with stop or destroy that is started again therefore stops itself when this PC does not connect
+    and nothing runs on it, for the same wait.
+  - Every look of the Fleet is a contact, so this is for a PC that is off or the app that is closed: see "What it
+    cannot do".
+  - That is what the armed watchdog always did after a restart; a watchdog that had fired (section 6: spent) did not,
+    and left a machine that was started again unguarded.
 
 ### On the PC
 
-- `Market.rent(..., boot_minutes=None)`: None gives exactly the body it always gave. With a number the start command goes
-  into the body: for a template its own `onstart` is read fresh from the account's template list, used for this body only,
-  never logged, saved or shown (it may hold secrets, as `env` does: rule 8). `template_hash_id` stays; `onstart` in the
-  request overrides the template's (vast.ai's rule for single values). The list could not be read: refused before the PUT,
-  nothing rented.
+- `Market.rent(..., boot_minutes=None)`: None gives exactly the body it always gave.
+  - With a number the start command goes into the body: for a template its own `onstart` is read fresh from the
+    account's template list, used for this body only, never logged, saved or shown (it may hold secrets, as `env`
+    does: rule 8).
+  - `template_hash_id` stays; `onstart` in the request overrides the template's (vast.ai's rule for single values).
+    The list could not be read: refused before the PUT, nothing rented.
 - `Market.boot_timer_problem(template) -> str`: "" when the timer can be added, else one sentence why not (its start
-  command is too long, is not a shell script or was not in vast.ai's answer, the template does not use one, or it is not
-  in the account's list). Both
-  dialogs show `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a template is
-  still rented. A refusal of vast.ai that repeats any of the template's start command is shown without vast.ai's reason.
+  command is too long, is not a shell script or was not in vast.ai's answer, the template does not use one, or it is
+  not in the account's list).
+  - Both dialogs show `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a
+    template is still rented. A refusal of vast.ai that repeats any of the template's start command is shown without
+    vast.ai's reason.
 - The rental's record (and the intent, so that a lost answer keeps it) has `boot_timer: {"minutes", "state", "why"}` or
   None: `set` (the instance vast.ai shows carries our start command), `missing` (it shows another one), `unknown` (it shows
   none), `uncovered` (`why`: the problem). `Market.boot_timer_of(instance_id)` returns it. Anything but `set` is a warning
@@ -688,12 +770,12 @@ A second copy of the program ends at once (a lock). The program reads nothing of
   said last (`boot_timer.off`) and `boot_timer_of` then answers the state `off`, until a contact or an arm took it away.
 - **Start and send** of a stopped instance: its confirm says `covered_text` when its rental is `set`, else `NO_TIMER_TEXT`.
   The start command of an instance cannot be changed without making the instance anew, so nothing is added there.
-- **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and either the
-  whole wait went by since the start or the last contact before it was first seen at rest, or it said `stopping` at the
-  last contact or in the 5 minutes before it: a machine whose stop is accepted may answer once more, as `waiting`, before
-  it goes down): the
-  send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy it), not with "did
-  not start within 25 minutes" or "interrupted". One that somebody stopped earlier stays "interrupted", however long ago.
+- **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and
+  either the whole wait went by since the start or the last contact before it was first seen at rest, or it said
+  `stopping` at the last contact or in the 5 minutes before it: a machine whose stop is accepted may answer once more,
+  as `waiting`, before it goes down): the send fails with that reason and what to do (start it on the Rent GPUs tab
+  and press Retry, or destroy it), not with "did not start within 25 minutes" or "interrupted".
+  - One that somebody stopped earlier stays "interrupted", however long ago.
 
 ### What it cannot do
 

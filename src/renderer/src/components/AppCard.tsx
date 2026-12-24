@@ -35,6 +35,12 @@ export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?:
         <Wrench className="size-3" /> Setup incomplete
       </Badge>
     )
+  if (view.closedEarly)
+    return (
+      <Badge tone="warn">
+        <AlertTriangle className="size-3" /> Closed early
+      </Badge>
+    )
   if (view.updateAvailable)
     return (
       <Badge tone="accent">

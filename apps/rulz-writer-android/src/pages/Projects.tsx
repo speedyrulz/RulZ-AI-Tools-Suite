@@ -1,4 +1,4 @@
-import { BookOpen, Plus, RefreshCw, Settings as SettingsIcon, Signpost } from 'lucide-react'
+import { BookOpen, ChevronRight, PenLine, Plus, RefreshCw, Settings as SettingsIcon, Signpost } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CaptureQueue } from '../components/CaptureQueue'
 import { LogoMark } from '../components/Logo'
@@ -11,6 +11,7 @@ import { useGoals } from '../stores/goals'
 import { useLink } from '../stores/link'
 import { useOffline } from '../stores/offline'
 import { useProject } from '../stores/project'
+import { useResume } from '../stores/resume'
 import { useUi } from '../stores/ui'
 
 /** Today's words against the daily goal, and the run of days the goal was met. Shown only while a goal is set. */
@@ -48,6 +49,7 @@ export function Projects() {
   const loadList = useProject((s) => s.loadList)
   const go = useUi((s) => s.go)
   const computer = useLink((s) => s.computers.find((c) => c.id === s.currentId))
+  const last = useResume((s) => (computer ? s.data.last[computer.id] : undefined))
   const [creating, setCreating] = useState(false)
   const [title, setTitle] = useState('')
   const [opening, setOpening] = useState<string | null>(null)
@@ -65,6 +67,11 @@ export function Projects() {
       setOpening(null)
     }
   }
+
+  /** Whether the project can't be opened now: the list is from the phone and there is no copy of it. */
+  const noCopyOf = (folder: string): boolean => !canOpenFromCopy({ listFromCopy, loaded: copiesKnown, copies, folder })
+  // Where the owner was last. Not shown when that project is gone, or another one is in its folder now.
+  const lastProject = last && projects.find((p) => p.folder === last.folder && (last.projectId === undefined || p.id === last.projectId))
 
   const create = async (): Promise<void> => {
     if (creatingNow.current || busy || !title.trim()) return
@@ -101,6 +108,16 @@ export function Projects() {
       </TopBar>
       <div className="px-safe pb-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-3 px-4 py-4">
+          {last && lastProject && (
+            <button className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopyOf(last.folder)} onClick={() => void open(last.folder)}>
+              <PenLine size={21} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[16px] font-medium">Continue</span>
+                <span className="block truncate text-[13px] text-faint">{noCopyOf(last.folder) ? NOT_ON_PHONE : `${lastProject.title} · ${last.sceneTitle}`}</span>
+              </span>
+              {opening === last.folder ? <Spinner className="text-accent" /> : <ChevronRight size={18} className="shrink-0 text-muted" />}
+            </button>
+          )}
           <GoalCard />
           <CaptureQueue />
           <WaitingTexts />
@@ -113,7 +130,7 @@ export function Projects() {
           {!loading && !error && projects.length === 0 && <p className="py-10 text-center text-[14px] text-faint">No projects yet. Start one here, or in the Writing page on the computer.</p>}
           {listFromCopy && projects.length > 0 && <p className="px-1 text-[12.5px] text-faint">{FROM_COPY_LINE}</p>}
           {projects.map((p) => {
-            const noCopy = !canOpenFromCopy({ listFromCopy, loaded: copiesKnown, copies, folder: p.folder })
+            const noCopy = noCopyOf(p.folder)
             return (
             <button key={p.folder} className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopy} onClick={() => void open(p.folder)}>
               <BookOpen size={21} className="shrink-0 text-accent" />

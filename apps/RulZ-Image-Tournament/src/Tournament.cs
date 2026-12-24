@@ -21,11 +21,12 @@ namespace RulZ.ImageTournament
         public sealed class Snapshot
         {
             internal List<string> Round, Winners;
-            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept;
+            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept, Results, Culled;
         }
 
         List<string> _round = new List<string>();
         List<string> _winners = new List<string>();
+        List<MatchResult> _results = new List<MatchResult>(); // every match played, oldest first
         int _pos; // index of the left image of the current match
         int _kept; // 1 + the place in _winners of a kept pair that stands together (see KeepBoth), 0 for none
         // How many times each path is still in the running (_round from _pos, plus _winners),
@@ -34,12 +35,21 @@ namespace RulZ.ImageTournament
 
         public int Round { get; private set; }
         public int MatchesPlayed { get; private set; }
+        public int Culled { get; private set; } // how many images Cull took out, for the standings
 
         // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
         // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
         // and a file saved without it gets a new one when loaded). Settable for tests.
         internal int Id { get; set; }
         static readonly Random IdSource = new Random();
+
+        public IList<MatchResult> Results { get { return _results; } }
+
+        // The results file the saved tournament names (see ResultsFile); 0 for none.
+        internal int ResultsNumber { get; set; }
+
+        // The matches read from it.
+        internal void SetResults(List<MatchResult> results) { _results = results; }
 
         public Tournament()
         {
@@ -67,9 +77,10 @@ namespace RulZ.ImageTournament
             Id = NewId();
             _round = images.ToList();
             _winners = new List<string>();
+            _results = new List<MatchResult>();
             _pos = _kept = 0;
             Round = 1;
-            MatchesPlayed = 0;
+            MatchesPlayed = Culled = 0;
             RebuildAlive();
             Advance();
         }
@@ -92,11 +103,16 @@ namespace RulZ.ImageTournament
         }
 
         // Records the current match and returns the losing image's path.
-        public string Choose(bool keepLeft)
+        public string Choose(bool keepLeft) { return Choose(keepLeft, LoserFate.Unknown, null); }
+
+        // fate, movedTo: what became of the loser's file, for the standings. leftMade, rightMade: the settings of the two images,
+        // for the tally; null when they aren't known.
+        public string Choose(bool keepLeft, LoserFate fate, string movedTo, ShortSettings leftMade = null, ShortSettings rightMade = null)
         {
             if (!HasMatch) throw new InvalidOperationException("No match in progress.");
             string winner = keepLeft ? Left : Right;
             string loser = keepLeft ? Right : Left;
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = keepLeft ? MatchOutcome.Left : MatchOutcome.Right, Fate = fate, MovedTo = movedTo, LeftMade = leftMade, RightMade = rightMade });
             _winners.Add(winner);
             _pos += 2;
             MatchesPlayed++;
@@ -129,10 +145,11 @@ namespace RulZ.ImageTournament
         // Sends both images of the current match to the next round. Nobody is knocked out, so it isn't counted as a decided
         // match. One goes before and one after the winners so far, so they don't meet again right away. In the round's first match
         // nobody is in between: _kept marks the pair, and Advance parts it if it would be a match.
-        public bool KeepBoth()
+        public bool KeepBoth(ShortSettings leftMade = null, ShortSettings rightMade = null)
         {
             if (!CanKeepBoth) return false;
             var winners = new List<string>(_winners.Count + 2);
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = MatchOutcome.Both, LeftMade = leftMade, RightMade = rightMade });
             winners.Add(Right);
             winners.AddRange(_winners);
             winners.Add(Left);
@@ -188,6 +205,23 @@ namespace RulZ.ImageTournament
             return before - Remaining;
         }
 
+        // Before anything was decided, with an image to spare: two must stay.
+        public bool CanCull
+        {
+            get { return MatchesPlayed == 0 && Round == 1 && _pos == 0 && _winners.Count == 0 && _results.Count == 0 && _round.Count >= 3; }
+        }
+
+        // Takes images out before the first pick (Quick cull). False, with nothing changed, if fewer than two would stay or none
+        // of them is in the tournament. RemoveAll builds new lists, for the undo snapshots.
+        public bool Cull(IList<string> rejects)
+        {
+            if (!CanCull) return false;
+            int drop = rejects.Where(Contains).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            if (drop == 0 || Remaining - drop < 2) return false;
+            Culled += RemoveAll(rejects);
+            return true;
+        }
+
         public IEnumerable<string> AliveImages()
         {
             return _round.Skip(_pos).Concat(_winners);
@@ -209,7 +243,7 @@ namespace RulZ.ImageTournament
             {
                 Round = _round, RoundCount = _round.Count,
                 Winners = _winners, WinnersCount = _winners.Count,
-                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept,
+                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept, Results = _results.Count, Culled = Culled,
             };
         }
 
@@ -225,6 +259,8 @@ namespace RulZ.ImageTournament
             Round = s.RoundNumber;
             MatchesPlayed = s.Played;
             _kept = s.Kept;
+            Culled = s.Culled;
+            _results = _results.GetRange(0, Math.Min(s.Results, _results.Count));
             RebuildAlive();
             foreach (var p in now)
                 if (!Contains(p))
@@ -244,8 +280,11 @@ namespace RulZ.ImageTournament
                 _pos = _pos,
                 _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
                 _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
         }
@@ -273,9 +312,12 @@ namespace RulZ.ImageTournament
                 _round = new List<string>(_round),
                 _winners = new List<string>(_winners),
                 _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 _pos = _pos,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
         }
@@ -348,6 +390,8 @@ namespace RulZ.ImageTournament
             w.WriteLine("pos=" + _pos);
             w.WriteLine("id=" + Id);
             if (_kept > 0) w.WriteLine("kept=" + _kept); // older versions skip it
+            if (ResultsNumber > 0) w.WriteLine("results=" + ResultsNumber); // older versions skip it
+            if (Culled > 0) w.WriteLine("culled=" + Culled); // older versions skip it
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
@@ -383,6 +427,8 @@ namespace RulZ.ImageTournament
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
                     case "kept": t._kept = value; break;
+                    case "culled": t.Culled = Math.Max(0, value); break;
+                    case "results": t.ResultsNumber = value; break;
                     case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }
             }

@@ -30,8 +30,10 @@ import { lpipsInstalledIn } from '../lpips/lpips'
 import type { MergeConnection } from '../merge/runner'
 import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
 import { pythonOf } from '../server/launch'
+import { applyInputNames, stageInputs, type OwnFolders } from './inputs'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { freshScores } from './scoreFresh'
 import { buildScoreSpec, parseScoreLine, type ScoreSummary } from './scoreScripts'
 import pythonScript from './score_images.py?raw'
 import { NEWER_TEXT, ScoreStore } from './scoreStore'
@@ -62,8 +64,12 @@ export interface ScoreServiceDeps {
   engineDir: () => string
   /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
   helpersDir: string
+  /** Why nothing may be scored now (the likeness of a grid is being scored), or null. */
+  blocked?: () => string | null
   /** The folder the app installs lpips into (<app data>\python-libs\lpips); it is used when it holds the package. */
   lpipsDir: string
+  /** The folders of the own server that runs, or null. Absent: no input files are brought over. */
+  ownFolders?: () => OwnFolders | null
   now?: () => number
   newId?: () => string
   template?: {
@@ -187,7 +193,7 @@ export class ScoreService extends EventEmitter {
       // The page stays usable; scoring is off with this reason.
       return { entries: [], pureA: null, blocked: (e as Error).message, setupProblem: this.setupProblem(), sweepServerVersion: null }
     }
-    const entries = read.file ? Object.values(read.file.entries) : []
+    const entries = read.file ? Object.values(read.file.entries).map((e) => freshScores(job, e)) : []
     let pureA: PureARender | null = null
     const render = read.file?.pureARender
     if (render && rendersFit(job, render) && (await this.filesExist(job.id, render.files))) pureA = render
@@ -220,6 +226,8 @@ export class ScoreService extends EventEmitter {
   async start(gridIdIn: unknown, referenceIn: unknown, rerenderIn: unknown): Promise<ScoreJobState> {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.starting || this.running()) throw new Error('Scores are already being made. Wait for them to finish or cancel them first.')
+    const other = this.d.blocked?.() ?? null
+    if (other) throw new Error(other)
     this.starting = true
     this.startingPure = (referenceIn as { kind?: unknown } | null)?.kind === 'pureA'
     try {
@@ -379,6 +387,15 @@ export class ScoreService extends EventEmitter {
     await this.checkServer(url, client, recipe)
     if (run.cancelled) return null
 
+    const pagePrompt = (page: number): Record<string, unknown> => {
+      const row = gridRowOf(job.request, page, 0)
+      return t.buildGridPrompt(templateJson as Record<string, unknown>, info, recipe, gridCellPrompt(job.request, row), gridCellSeed(job.request, row))
+    }
+    // The same input files as the sweep's cells read (see inputs.ts). The pages differ only in the prompt text and the seed.
+    const folders = conn.own ? (this.d.ownFolders?.() ?? null) : null
+    const inputs = folders ? (await stageInputs([pagePrompt(0)], folders)).renames : []
+    if (run.cancelled) return null
+
     const pages = gridPageCount(job.request)
     const st: RenderState = {
       client,
@@ -409,8 +426,7 @@ export class ScoreService extends EventEmitter {
           return null
         }
         this.progress(run, 'rendering', page, pages, true)
-        const row = gridRowOf(job.request, page, 0)
-        const prompt = t.buildGridPrompt(templateJson as Record<string, unknown>, info, recipe, gridCellPrompt(job.request, row), gridCellSeed(job.request, row))
+        const prompt = applyInputNames(pagePrompt(page), inputs)
         st.promptId = null
         const r = await renderPrompt(st, prompt, outputs, `rulz-model-merger-ref-${job.id}`, { pollMs: this.d.pollMs, historyRetryMs: this.d.historyRetryMs })
         if (r.status === 'cancelled') {

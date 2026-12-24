@@ -67,6 +67,9 @@ Open or create projects, give tasks, answer questions, add notes, queue tasks an
   to open or close); turn on **Keep thinking open after the answer** in Settings to leave it open. When thinking is off
   or its budget is 0 in Model settings, the status says so instead. Thoughts need RulZ Coding Agent 0.10.0 on the
   computer, and keeping them open needs 0.11.0.
+- **Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android
+  stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a
+  note or cleared; a half-typed answer is only kept for its own question. Attached PDFs are not kept.
 - **Notes while a task runs** (needs RulZ Coding Agent 0.11.0): the box turns into **Note for the agent**. **Add note**
   gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies
   at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to
@@ -105,6 +108,12 @@ Answer **Is this OK?**, follow the steps and changed files, read the project's f
   "N of M done" (needs RulZ Coding Agent 0.20.0). When the task used
   a draft model (MTP), **Drafts** above the steps shows how many drafted tokens the model accepted and the time that
   saved; tap it for the counts (needs RulZ Coding Agent 0.10.0).
+- **Review the changes** (0.25.0): after a task that changed files, the end of the chat shows "N files changed" with
+  **Review** (also for a stopped or failed task; not once it is undone or its messages are deleted). A file's diff has
+  **Previous**, "2 of 5" and **Next** to step through the task's files, and a button that wraps long lines instead of
+  scrolling sideways (kept while the app is open).
+- **Ask about this file** (0.25.0): the question-mark button on a diff, and on a file in **Browse**, adds the file's path to
+  your message and goes to the chat. Nothing is sent. While the agent is asking a question it becomes part of your answer.
 - **Browse** (0.21.0; the tab shows when the computer has RulZ Coding Agent 0.30.0 or later): the open project's
   folders and files, read-only, kept up to date while the agent works (0.24.1); tap a file to read it with colours (the first 5000 lines). Back closes the file or
   goes up a folder. Only projects opened or created on the computer at least once can be browsed; never a whole
@@ -204,6 +213,10 @@ messages go to OpenRouter.
 - **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
   its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
   RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
+- **New versions** (0.25.0): at most once a day, when you open the app, it asks GitHub whether a newer RulZ Agent release
+  exists. If one does, a card on the Projects and Computers pages offers **Open download page** (in the browser; the app
+  never downloads or installs anything itself) and **Not now**, which hides it for that version. Settings > This phone
+  keeps showing it, and turns it off with **Tell me about new versions**.
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.
@@ -253,6 +266,10 @@ Start reverse-engineering and practice tasks, run batches, see the scoreboards.
 - The phone never receives the pairing code back, and can't change phone access, open dialogs on the computer, open
   its browser, or show files in Explorer.
 - The pairing code is kept in the app's private storage on the phone.
+- Unsent drafts (0.25.0) are kept there too, are left out of Android backups, and go when you forget their computer.
+- Apart from your own computers, the app contacts only GitHub (0.25.0): a plain request to `api.github.com`, at most once
+  a day, for the list of releases. It sends nothing about your computers or projects, no account and no cookie (GitHub
+  sees the phone's address, as with any web request). **Tell me about new versions** in Settings turns it off.
 
 ## How it works
 

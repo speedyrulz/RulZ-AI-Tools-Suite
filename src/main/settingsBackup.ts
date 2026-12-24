@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
+import { CATALOG } from '@shared/catalog'
 import { JOBS_RUNNING } from '@shared/maintenance'
 import {
   BACKUP_FORMAT,
@@ -10,6 +11,7 @@ import {
   type BackupAnswer,
   type BackupApp,
   type BackupFile,
+  type BackupInstall,
   type BackupStore,
   type CollectionSpec,
   type ConfirmRow,
@@ -44,7 +46,7 @@ import {
   type Plain,
   type Refusal
 } from '@shared/settingsCheck'
-import type { AppView, InstalledInfo } from '@shared/types'
+import type { AppView, CatalogApp, InstalledInfo } from '@shared/types'
 import { CONFIRM_TTL_MS, STEP_MS, StepTimeout, within } from './cleanup'
 import { compareVersions } from './github'
 import {
@@ -97,6 +99,8 @@ export interface SettingsBackupDeps {
   launcherVersion: string
   now: () => number
   views: () => AppView[]
+  /** The apps a backup's list of installed apps may name; unset is the launcher's catalog (tests make up their own). */
+  catalog?: readonly CatalogApp[]
   /** Whether each of these apps runs now; null when that can't be told. One call is one look at the PC's programs. */
   runsNow: (appIds: string[]) => Promise<ReadonlyMap<string, boolean | null>>
   /** An install, update, repair or removal runs. */
@@ -268,10 +272,78 @@ interface OpenedFile {
   createdAt: string | null
   launcher: string | null
   apps: OpenedApp[]
+  installs: BackupInstall[]
+}
+
+// ---------- The list of installed apps ----------
+
+const MAX_INSTALLS = 200
+/** A release tag or a commit. Neither a folder nor a web address can be spelled with these characters. */
+const INSTALL_VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/
+/** A release as the launcher labels it: "v1.0.0", "v1.0.0 + 3 commits". */
+const RELEASE_LABEL = /^v\d+(\.\d+)+(-[0-9A-Za-z.]+)?( \+ \d+ commits?)?$/
+
+/** A source install without a release is labelled with its app's own branch: "app/x @ abc1234". */
+function isLabel(label: string, app: CatalogApp): boolean {
+  if (label.length > 60) return false
+  const branch = `${app.branch} @ `
+  return RELEASE_LABEL.test(label) || (label.startsWith(branch) && /^[0-9a-f]{7}$/.test(label.slice(branch.length)))
+}
+
+/**
+ * One entry of the list, rebuilt from what passes; null when its app is not in the catalog. The same for what is saved and
+ * what is read, so a file never holds what would not be taken from it.
+ */
+function cleanInstall(entry: unknown, catalog: readonly CatalogApp[]): BackupInstall | null {
+  const id = member(entry, 'id')
+  const app = catalog.find((a) => a.id === id)
+  if (!app) return null
+  const version = member(entry, 'version')
+  const label = member(entry, 'label')
+  const components = member(entry, 'components')
+  const shortcuts = member(entry, 'shortcuts')
+  const listed: readonly unknown[] = Array.isArray(components) ? components : []
+  return {
+    id: app.id,
+    // "unknown" is what a git install records when it can't read its commit.
+    version: typeof version === 'string' && version !== 'unknown' && INSTALL_VERSION.test(version) ? version : null,
+    ...(typeof label === 'string' && isLabel(label, app) ? { label } : {}),
+    managed: member(entry, 'managed') === true,
+    ...(member(entry, 'held') === true ? { held: true as const } : {}),
+    components: (app.components ?? []).map((c) => c.id).filter((c) => listed.includes(c)),
+    shortcuts: { desktop: member(shortcuts, 'desktop') === true, startMenu: member(shortcuts, 'startMenu') === true }
+  }
+}
+
+/** A list from a file: what is no list is an empty one, and a bad entry is passed over alone. */
+function readInstalls(list: unknown, catalog: readonly CatalogApp[]): BackupInstall[] {
+  const out: BackupInstall[] = []
+  for (const entry of Array.isArray(list) ? list.slice(0, MAX_INSTALLS) : []) {
+    const one = cleanInstall(entry, catalog)
+    if (one && !out.some((x) => x.id === one.id)) out.push(one)
+  }
+  return out
+}
+
+/** What an install record says about an app that may travel: never a folder, program, argument, date or shortcut file. */
+function noteInstall(app: CatalogApp, info: InstalledInfo): BackupInstall | null {
+  // A setup that did not finish has not added its shortcuts and parts yet: what Repair will add is what was asked for.
+  const pending = info.needsSetup ? info.pending : undefined
+  const entry = {
+    id: app.id,
+    version: info.version,
+    label: info.versionLabel,
+    managed: info.managed,
+    held: info.held,
+    // Parts of an earlier install stay when Repair finishes, so they are part of it too.
+    components: [...(info.components ?? []), ...(pending?.components ?? [])],
+    shortcuts: pending ? { desktop: pending.desktop, startMenu: pending.startMenu } : { desktop: !!info.shortcuts?.desktop, startMenu: !!info.shortcuts?.startMenu }
+  }
+  return cleanInstall(entry, [app])
 }
 
 /** Reads a backup's text. Nothing in it is trusted yet: each value is checked when it is planned. A string says why it is refused. */
-export function readBackupText(text: string): OpenedFile | string {
+export function readBackupText(text: string, catalog: readonly CatalogApp[] = CATALOG): OpenedFile | string {
   const notOurs = 'This is not a settings backup of the launcher.'
   const body = text.replace(/^\ufeff/, '')
   if (!withinLimits(body)) return notOurs
@@ -296,7 +368,7 @@ export function readBackupText(text: string): OpenedFile | string {
   }
   const created = member(data, 'createdAt')
   const time = typeof created === 'string' && created.length <= 40 ? Date.parse(created) : NaN
-  return { createdAt: Number.isNaN(time) ? null : new Date(time).toISOString(), launcher: text_(member(data, 'launcher'), 40), apps }
+  return { createdAt: Number.isNaN(time) ? null : new Date(time).toISOString(), launcher: text_(member(data, 'launcher'), 40), apps, installs: readInstalls(member(data, 'installs'), catalog) }
 }
 
 // ---------- The undo record ----------
@@ -709,9 +781,18 @@ export class SettingsBackup {
           saved.push(one.saved)
           if (one.saved.fields) apps.push(one.app)
         }
-        if (!apps.length) return no('There are no settings to save yet.')
+        // Every app with an install record, also one without settings here or whose files can't be reached now.
+        const installs = views.flatMap((v) => (v.installed ? (noteInstall(v.app, v.installed) ?? []) : []))
+        if (!apps.length && !installs.length) return no('There are no settings to save yet.')
 
-        const file: BackupFile = { format: BACKUP_FORMAT, version: BACKUP_VERSION, createdAt: new Date(this.d.now()).toISOString(), launcher: this.d.launcherVersion, apps }
+        const file: BackupFile = {
+          format: BACKUP_FORMAT,
+          version: BACKUP_VERSION,
+          createdAt: new Date(this.d.now()).toISOString(),
+          launcher: this.d.launcherVersion,
+          apps,
+          ...(installs.length ? { installs } : {})
+        }
         const text = `${JSON.stringify(file, null, 2)}\n`
         if (leaks(text, skeleton(file), [...secrets])) {
           this.log('Settings backup: a key was found in the finished file, nothing was saved')
@@ -746,7 +827,7 @@ export class SettingsBackup {
           return no("The file couldn't be written there. Choose another folder.")
         }
         this.log(`Settings backup: saved ${plural(apps.length, 'app')}`)
-        return { ok: true, file: target, apps: saved }
+        return { ok: true, file: target, apps: saved, installs: installs.length }
       },
       () => no(T.failed)
     )
@@ -846,7 +927,7 @@ export class SettingsBackup {
         if (live.state === 'tooBig') return no('This file is too big for a settings backup.')
         if (live.state !== 'ok' || live.bytes.length > BACKUP_MAX_BYTES) return no("This file can't be read.")
         const text = decodeText(live.bytes)
-        const file = text === null ? 'This file is damaged or is not a settings backup.' : readBackupText(text)
+        const file = text === null ? 'This file is damaged or is not a settings backup.' : readBackupText(text, this.d.catalog)
         if (typeof file === 'string') return no(file)
         const opened: Opened = { confirmId: randomUUID(), expires: this.d.now() + CONFIRM_TTL_MS, fileName: shownName(basename(path), 120), file, offered: new Map() }
         const preview = await this.makePreview(opened)
@@ -927,7 +1008,7 @@ export class SettingsBackup {
     }
     await this.setRunStates(ask)
     opened.offered = offered
-    return { confirmId: opened.confirmId, fileName: opened.fileName, createdAt: opened.file.createdAt, launcher: opened.file.launcher, apps }
+    return { confirmId: opened.confirmId, fileName: opened.fileName, createdAt: opened.file.createdAt, launcher: opened.file.launcher, apps, installs: opened.file.installs }
   }
 
   /**
@@ -1783,7 +1864,7 @@ function holdsSecret(value: unknown, secrets: readonly string[]): boolean {
   return textsIn(value).some((t) => secrets.some((s) => t.includes(s)))
 }
 
-/** The backup with everything taken out that came from an app: what is left are names of the table. */
+/** The backup with everything taken out that came from an app: what is left are names of the table and of the catalog. */
 function skeleton(file: BackupFile): string {
   const blank = (fields: Record<string, unknown>): unknown => Object.fromEntries(Object.keys(fields).map((k) => [k, null]))
   const store = (s: BackupStore): unknown => ({
@@ -1794,7 +1875,8 @@ function skeleton(file: BackupFile): string {
     ...file,
     createdAt: null,
     launcher: null,
-    apps: file.apps.map((a) => ({ id: a.id, version: null, stores: pairs(a.stores).map(([id, s]) => ({ [id]: store(s as BackupStore) })) }))
+    apps: file.apps.map((a) => ({ id: a.id, version: null, stores: pairs(a.stores).map(([id, s]) => ({ [id]: store(s as BackupStore) })) })),
+    installs: file.installs?.map((i) => ({ ...i, version: null, ...(i.label === undefined ? {} : { label: null }) }))
   })
 }
 

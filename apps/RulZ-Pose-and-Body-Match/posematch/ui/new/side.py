@@ -2,7 +2,8 @@
 
 Settings holds the same fields as the old look's Settings dialog (it is that dialog, shown in the
 panel): the engine, the card and the idle minutes still wait for **Apply** (a new engine or
-card restarts the engine). The appearance choices apply at once: light mode, the page size and **Back to the old UI**.
+card restarts the engine). **Look for new images** and the appearance choices (light mode, the page size
+and **Back to the old UI**) apply at once.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ class SettingsSection(SettingsDialog):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
         self.applied.connect(window._on_settings_applied)
+        self.new_files_switch.toggled.connect(self._new_files_toggled)
         self.clear_results_requested.connect(window._confirm_clear_results)
         window.settings_dialog = self
         window._sync_clear_button()
@@ -127,6 +129,11 @@ class SettingsSection(SettingsDialog):
         self._window.set_page_size(snapped)
         self.page_spin.setFixedWidth(theme.px(96))
 
+    def _new_files_toggled(self, on: bool) -> None:
+        """It applies at once, not with Apply (which is about the engine)."""
+        self._initial["check_new_files"] = on
+        self.applied.emit({"check_new_files": on})
+
     def apply(self) -> None:
         """Apply what changed and stay open: what the panel shows is now the starting point."""
         self.applied.emit(self.changed())
@@ -160,14 +167,60 @@ _HELP = [
     ("Minimum score and Show top", [
         "Results under the minimum score are hidden, and only the best ones up to Show top are shown.",
     ]),
+    ("Search options", [
+        "Facing wanted: look for references that face another way than the input does, for example "
+        "in profile. The pose stays the same.",
+        "Compare: turn arms, legs or head off to leave them out of the score. A part stays on when "
+        "too little of the input would be left to compare.",
+        "Check everyone in a photo: rank each picture by the best matching person in it, not only "
+        "the main one. A result matched by someone else outlines that person.",
+        "Show only: hide results by the way they face, by how many limbs were compared, or when "
+        "their arms or legs are not in frame. In frame means inside the picture. With the NLF "
+        "engine, a limb hidden behind something still counts.",
+        "Reset options puts all of this back.",
+    ]),
+    ("Similar poses", [
+        "Group similar poses, in Search options, shows nearly the same poses, facing the same way, "
+        "as one tile: the best of them. Show top then counts tiles. Similar sets how alike they must "
+        "be: higher means more alike. Only the first 500 results are grouped.",
+        "A +4 badge marks a tile that stands for four more. Click the badge, press Space or choose "
+        "Show similar to see them; Back or Esc returns to the list. Copy, save, drag, pin and hide "
+        "act only on the tiles you selected: hide a group's tile and the next best takes its place. "
+        "Select all similar opens a group with every one selected.",
+    ]),
     ("Into ComfyUI", [
         "Right-click a result (or use the buttons in the compare window) to copy the image, copy its "
         "path, open its folder or save a copy, flipped when the match is mirrored. Drag a result "
         "into ComfyUI to drop the file there.",
     ]),
+    ("Shortlist", [
+        "Right-click a result to pin or hide it. A hidden picture leaves the matches. The Pinned and "
+        "Hidden chips above the results show the marked pictures of this ranking, whatever the "
+        "minimum score, Show top and Show only say; Show again brings a hidden one back.",
+        "A pin badge marks a pinned picture, a check one you have copied, saved or dragged out. "
+        "Clear used mark takes the check away, Clear all used marks every one.",
+        "Select several results with Ctrl+click, Shift+click or Ctrl+A, then right-click one of them "
+        "to save copies of all, or to pin or hide them. Save mirrored ones flipped chooses how the "
+        "mirrored matches are saved; the Stop saving button ends a long save.",
+        "Marks belong to the picture, in every library. They stay when you clear the saved results "
+        "or remove a library. A moved or renamed picture has none.",
+    ]),
+    ("New images", [
+        "The Library panel says how many images are new or changed since the last Analyse, when you "
+        "choose a library or come back to the window. Nothing is analysed until you press Analyse. "
+        "Look for new images in Settings turns this off.",
+    ]),
+    ("Pose skeleton", [
+        "Right-click a result, or the input or reference in the compare window, to copy or save the "
+        "pose skeleton: the OpenPose picture that ControlNet reads. A mirrored match also offers it "
+        "flipped.",
+        "It has no hands and no face, and where a hidden limb is drawn it is the model's guess.",
+    ]),
     ("Keys", [
-        "Ctrl+V pastes an image as the input. Enter opens the selected result. Esc closes a panel "
-        "or dialog. Tab moves between the controls.",
+        "Ctrl+V pastes an image as the input. Enter opens the current result. P pins and H hides "
+        "the selected results; when all of them already are, it takes the mark away. Ctrl+A selects "
+        "every result shown. Space opens a tile's similar poses and Esc goes back. Esc closes a panel or "
+        "dialog. Tab moves between the controls.",
     ]),
 ]
 

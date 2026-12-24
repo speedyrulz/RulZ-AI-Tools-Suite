@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
     parser.add_argument("--open", action="store_true", help="open the WebUI in the browser on start")
     args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:  # Linux would wrap 78900 to 13364 and listen there
+        parser.error(f"the port must be from 1 to 65535, got {args.port}")
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "httpcore", "watchfiles"):

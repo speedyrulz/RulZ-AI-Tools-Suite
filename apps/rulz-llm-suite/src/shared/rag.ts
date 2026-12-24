@@ -1,4 +1,4 @@
-// Document folders (RAG, 0.80.0): folders of notes, PDFs and code are split into chunks and indexed with a small
+// Document folders (RAG, 0.80.0): folders of notes, PDFs, Office files and code are split into chunks and indexed with a small
 // embedding model (its own llama-server, on the CPU by default); a chat that has folders attached gets the most relevant
 // chunks added to each of your messages, and the reply lists the files they came from. Read-only on your files; nothing
 // leaves this PC unless you allow the chunks to go to OpenRouter chats. Shared by main and the renderer.
@@ -34,6 +34,8 @@ export interface RagFolder {
   chunks: number
   /** Files that were skipped (too large, unreadable, unsupported). */
   skipped: number
+  /** Office files of which only the start is indexed (their text is very long). */
+  cut?: number
   indexedAt: number | null
   /** The embedding model the index was made with (its name). */
   model: string | null
@@ -48,7 +50,7 @@ export interface RagSource {
   folder: string
   /** Path relative to the folder, with forward slashes. */
   file: string
-  /** 1-based lines of a text file, or the page of a PDF. */
+  /** 1-based lines of a text file, or the page of a PDF or slide of a presentation. */
   lines?: [number, number]
   page?: number
   score: number
@@ -80,6 +82,7 @@ export const RAG_TEXT_EXTENSIONS = new Set([
   'sh', 'bash', 'zsh', 'ps1', 'psm1', 'bat', 'cmd', 'sql', 'graphql', 'proto', 'css', 'scss', 'less', 'vue', 'svelte', 'cmake', 'gradle', 'qml', 'glsl', 'hlsl', 'cu', 'zig', 'nim', 'ex', 'exs', 'erl', 'hs', 'ml', 'clj', 'el', 'vim'
 ])
 export const RAG_PDF_EXTENSIONS = new Set(['pdf'])
+export const RAG_OFFICE_EXTENSIONS = new Set(['docx', 'docm', 'xlsx', 'xlsm', 'pptx', 'pptm'])
 /** Folders never walked into. */
 export const RAG_SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build', 'out', 'target', 'bin', 'obj', '.git', '$recycle.bin', 'system volume information'])
 
@@ -91,12 +94,12 @@ export function ragExtension(path: string): string {
 
 export function isRagFile(path: string): boolean {
   const ext = ragExtension(path)
-  return RAG_TEXT_EXTENSIONS.has(ext) || RAG_PDF_EXTENSIONS.has(ext)
+  return RAG_TEXT_EXTENSIONS.has(ext) || RAG_PDF_EXTENSIONS.has(ext) || RAG_OFFICE_EXTENSIONS.has(ext)
 }
 
-/** Where a source is, for people: "notes/a.md, lines 10-24" or "book.pdf, page 3". */
+/** Where a source is, for people: "notes/a.md, lines 10-24", "book.pdf, page 3" or "talk.pptx, slide 3". */
 export function sourceLabel(s: Pick<RagSource, 'file' | 'lines' | 'page'>): string {
-  if (s.page) return `${s.file}, page ${s.page}`
+  if (s.page) return `${s.file}, ${/\.ppt[xm]$/i.test(s.file) ? 'slide' : 'page'} ${s.page}`
   if (s.lines) return s.lines[0] === s.lines[1] ? `${s.file}, line ${s.lines[0]}` : `${s.file}, lines ${s.lines[0]}-${s.lines[1]}`
   return s.file
 }

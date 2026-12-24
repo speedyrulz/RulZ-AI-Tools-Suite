@@ -1,14 +1,16 @@
 """Small reusable widgets."""
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
                            QTextDocument, QTextOption)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
-                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+from PySide6.QtGui import Qt as QtText   # mightBeRichText is only in QtGui's Qt
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
+                               QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
@@ -18,8 +20,27 @@ from ..textstream import TextStream
 from . import theme
 
 
+def plain(text: str) -> str:
+    """``text`` for a tooltip or message box, shown as it is. Qt guesses the format, and a configuration named
+    "Flux <s>old</s>" would lose the tag and every line break. Other text is returned unchanged."""
+    if not QtText.mightBeRichText(text):
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
+
+
 class NoWheelComboBox(QComboBox):
     """A combo box that does not change when the page is scrolled over it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    """NoWheelSpinBox for numbers with decimals."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -244,7 +265,9 @@ class LogHighlighter(QSyntaxHighlighter):
         self._format.setForeground(theme.colour("danger-text"))
 
     def highlightBlock(self, text: str) -> None:
-        if text and not text.startswith(_LAUNCHER_PREFIX) and _ERROR_LINE.search(text):
+        if (text and not text.startswith(_LAUNCHER_PREFIX)
+                and (_ERROR_LINE.search(text) or "IMPORT FAILED" in text
+                     or ("Cannot import " in text and " module for custom nodes" in text))):
             self.setFormat(0, len(text), self._format)
 
 

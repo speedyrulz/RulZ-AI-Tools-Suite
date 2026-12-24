@@ -72,6 +72,7 @@ def make_race(output_root: str | Path, name: str, setting: str, values: Sequence
     """Validate and write a race: `race.json` and a folder with `config.yaml` for every value. Returns the race
     folder. A ValueError says what is wrong; nothing is written then."""
     from .probes import held_out_songs
+    from .runsettings import song_edits
     from .webui.jobs import job_name_error, job_taken
 
     root = Path(output_root)
@@ -91,8 +92,11 @@ def make_race(output_root: str | Path, name: str, setting: str, values: Sequence
 
     base = copy.deepcopy(base_config)
     probes = base["probes"]
-    # The same held-out songs for every run, fixed now even if the dataset file changes during the race.
-    probes["held_out"] = held_out_songs(str(base.get("dataset") or ""), probes.get("held_out"))
+    # The same songs, trims and held-out songs for every run, fixed now (also when there are none) even if the dataset
+    # file changes during the race.
+    dataset = str(base.get("dataset") or "")
+    base["exclude"], base["trim"] = song_edits(dataset, base.get("exclude"), base.get("trim"))
+    probes["held_out"] = held_out_songs(dataset, probes.get("held_out"), exclude=base["exclude"])
     race_dir = root / name
     runs = []
     race_dir.mkdir(parents=True, exist_ok=True)

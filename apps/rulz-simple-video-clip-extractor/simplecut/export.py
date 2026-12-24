@@ -8,8 +8,10 @@ from bisect import bisect_left
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+import av
 from PySide6.QtCore import QObject, QProcess, Signal
 
+from .framegrid import same_rate
 from .mp4edit import hide_last_frame, last_frame_is_hidden
 from .probe import VideoInfo
 
@@ -78,6 +80,22 @@ class ExportSettings:
     # Distortion repair (simplecut.repair.export.RepairExport), re-encode only. With it the export
     # runs through Python (make_export_job), and crop is in the corrected frame.
     repair: object | None = None
+    # Exactly this many frames in the finished clip, whatever the range's own length rounds to
+    # (re-encodes with fps set only, see exact_frames).
+    frames: int | None = None
+
+
+def exact_frames(s: ExportSettings) -> int | None:
+    """The frame count a re-encode has to give, or None. A lossless cut keeps the source's frames."""
+    return s.frames if s.mode != "lossless" and s.frames and s.fps else None
+
+
+def reencode_end(start: float, end: float, s: ExportSettings) -> float:
+    """Where a re-encode stops reading. For an exact count that is half an output frame after its end: the
+    frame-rate filter lays the frames on a grid counted from the keyframe, so the last one can come up to a
+    frame after start + (frames - 1) / fps. That can let one more through, which -frames:v stops."""
+    n = exact_frames(s)
+    return end if n is None else start + float((n + Fraction(1, 2)) / Fraction(s.fps))
 
 
 def gop_frames(info: VideoInfo, s: ExportSettings) -> int:
@@ -232,6 +250,19 @@ def has_extra_frame(info: VideoInfo, end: float) -> bool:
 
 # Output types whose extra last frame is hidden with an edit list (mp4edit.py)
 HIDES_FRAME_EXTS = (".mp4", ".m4v", ".mov", ".qt", ".3gp")
+
+
+def exact_lossless_ok(info: VideoInfo, start: float, end: float, fps: str) -> bool:
+    """Whether a lossless cut of this range also has the frame count asked for at `fps`. That the cut itself is
+    possible is for lossless_start_ok and lossless_end_ok to tell. Not with an extra last frame, even a hidden
+    one (it is still in the file's frame count), nor where the video ends first or its frame rate varies. Nor for
+    a single frame, which some containers' cuts leave out. A frame missing from the source doesn't show here: the
+    finished file is counted for that."""
+    fd = info.frame_duration
+    return ((end - start) * float(Fraction(fps)) >= 1.5
+            and same_rate(info.fps, fps, end - start) and end <= info.end_time + fd / 2
+            and (info.min_gap is None or info.min_gap >= 0.75 * fd)
+            and not has_extra_frame(info, end))
 
 
 def can_hide_frame(out_path: str) -> bool:
@@ -433,7 +464,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         # keep every audio packet from the keyframe onward and hide them with an
         # edit list, which some players (MPC-HC, Explorer) report as extra length.
         start = picture_start(info, start)
-        duration = max(end - start, 0.0)
+        duration = max(reencode_end(start, end, s) - start, 0.0)
         k = seek_keyframe(info, start)
         if hwaccel:
             cmd += gpu_decoding(info)
@@ -450,7 +481,8 @@ def build_command(info: VideoInfo, start: float, end: float,
         if muxer:
             cmd += ["-f", muxer]
     else:
-        cmd += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
+        n = exact_frames(s)
+        cmd += ["-map", "0:v:0", *(["-frames:v", str(n)] if n else []), "-c:v", s.codec, "-preset", s.preset,
                 "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
                 "-g", str(gop_frames(info, s))]
         if s.codec == "hevc_nvenc":
@@ -578,7 +610,7 @@ def frames_file_re(stem: str) -> "re.Pattern[str]":
 
 def frames_settings(s: ExportSettings) -> ExportSettings:
     """The settings of a frames export: the picture options as they are, no rate change, no audio."""
-    return replace(s, mode="nvenc", fps=None, audio="none")   # (mode: command_cwd and the repair route)
+    return replace(s, mode="nvenc", fps=None, audio="none", frames=None)   # (mode: command_cwd and the repair route)
 
 
 def is_rgb_source(info: VideoInfo) -> bool:
@@ -784,7 +816,8 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     src = os.path.abspath(info.path)
     out_path = out_path if frames else os.path.abspath(out_path)   # (a frames pattern is made absolute already)
     start = picture_start(info, start)
-    duration = max(end - start, 0.0)
+    exact = None if frames else exact_frames(s)
+    duration = max((reencode_end(start, end, s) if exact else end) - start, 0.0)
     k = seek_keyframe(info, start)
     offset = max(start - k, 0.0)
     rate = output_rate(info, s)
@@ -848,7 +881,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     enc += ["-i", "pipe:0"]
     if audio:
         enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
-    enc += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
+    enc += ["-map", "0:v:0", *(["-frames:v", str(exact)] if exact else []), "-c:v", s.codec, "-preset", s.preset,
             "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
             "-g", str(gop_frames(info, s))]
     if s.codec == "hevc_nvenc":
@@ -874,11 +907,42 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         from .repair.export import PipedExportJob
         return PipedExportJob(info, start, end, out_path, s, parent)
     if s.mode == "lossless":
-        extra = has_extra_frame(info, end)
+        if s.frames and s.fps:   # (exact_lossless_ok let it through: there is no extra frame to hide)
+            finish = lambda: lossless_frames_off(out_path, s.frames)  # noqa: E731
+        else:
+            finish = (lambda: hide_extra_frame(out_path)) if has_extra_frame(info, end) else None
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
-                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED,
-                         finish=(lambda: hide_extra_frame(out_path)) if extra else None)
-    return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s))
+                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED, finish=finish)
+    n = exact_frames(s)
+    return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s),
+                     finish=(lambda: frames_off(out_path, n)) if n else None)
+
+
+# What the warning about a clip without the exact frame count it should have starts with: the clip list and
+# the batch look for it (one about dropped tracks can stand before it).
+FRAMES_OFF_PREFIX = "The clip has "
+
+
+def count_frames(path: str) -> int:
+    """The video frames in a file: as its header says, else (Matroska has no count) its packets."""
+    with av.open(path) as c:
+        st = c.streams.video[0]
+        return st.frames or sum(1 for p in c.demux(st) if p.size)
+
+
+def frames_off(out_path: str, wanted: int) -> str:
+    """The warning for a finished clip that doesn't have the frames it should ('' when it does)."""
+    try:
+        n = count_frames(out_path)
+    except Exception:  # noqa: BLE001 - whatever stops the check, the export itself went well
+        return f"{FRAMES_OFF_PREFIX}been saved, but its frames could not be counted ({wanted} expected)."
+    return "" if n == wanted else f"{FRAMES_OFF_PREFIX}{n} frame{'s' if n != 1 else ''} instead of {wanted}."
+
+
+def lossless_frames_off(out_path: str, wanted: int) -> str:
+    """The same for a lossless cut, which can only have the frames that the source has there."""
+    text = frames_off(out_path, wanted)
+    return f"{text} A re-encode gives the exact count." if text else ""
 
 
 def hide_extra_frame(out_path: str) -> str:

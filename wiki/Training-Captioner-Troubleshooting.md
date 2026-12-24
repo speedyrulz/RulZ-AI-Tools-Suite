@@ -150,7 +150,7 @@ Edits are saved when you **click out of the box** (or press `Tab`). Closing the 
 Captions are written as UTF-8. Files that aren't UTF-8 are read as Windows-1252 (the usual Windows encoding for Western languages), so captions from older Windows tools load correctly, and Notepad's "Unicode" (UTF-16) files are read too (since 1.5.0). Other encodings (for example a Chinese or Japanese Windows code page) can still show odd characters; re-save those files as UTF-8.
 
 ### I captioned the wrong images
-**Caption Selected** always overwrites. Since 1.6.0 **Edit ▸ Undo** (`Ctrl+Z`) takes back the whole captioning run as one step, as long as the app stays open (it keeps the last 30 steps and forgets them when the app closes or the list is cleared). Keep a backup of your `.txt` files if the old captions matter.
+**Caption Selected** always overwrites. Since 1.6.0 **Edit ▸ Undo** (`Ctrl+Z`) takes back the whole captioning run as one step, as long as the app stays open (it keeps the last 30 steps and forgets them when the app closes or the list is cleared). Since 2.9.0 **Captions ▸ Restore points…** brings the old captions back later too, also after the app was closed (see [Restore points and run review](Training-Captioner-Using-the-Grid#restore-points-and-run-review-290)). Points are kept for 30 days and always the last 10, so keep a backup of your `.txt` files if you need them for longer.
 
 ## App problems
 

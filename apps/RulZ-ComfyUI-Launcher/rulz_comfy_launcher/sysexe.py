@@ -1,4 +1,4 @@
-"""Full paths of the Windows programs the launcher runs (wsl.exe, powershell.exe).
+"""Full paths of the Windows programs the launcher runs (wsl.exe, powershell.exe, nvidia-smi.exe).
 
 A bare name is looked up in the working folder and on PATH first, so a planted ``wsl.exe`` there would run
 instead of Windows' own. No Qt here, so startup.py (Qt-free on purpose) and wsl.py share it.

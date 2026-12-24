@@ -15,7 +15,7 @@ import { useUi } from './ui'
 // Starting writing jobs from the screens. Each one builds the request from the open project and the editor.
 
 /** The scene's text and base hash: the open buffer for the scene being written, else the file as the computer has it. */
-async function sceneText(sceneId: string): Promise<{ text: string; baseHash: string } | null> {
+export async function sceneText(sceneId: string): Promise<{ text: string; baseHash: string } | null> {
   const project = useProject.getState().state
   const found = project && findScene(project.outline, sceneId)
   if (!project || !found) return null
@@ -70,16 +70,16 @@ export async function startSummarizeChapter(chapterId: string): Promise<void> {
   await start(cardRequest(project.folder, 'summarizeChapter', null, { chapterId }))
 }
 
-export async function startPlanChapters(count: number, note: string): Promise<void> {
+export async function startPlanChapters(count: number, note: string): Promise<WritingJob | null> {
   const project = useProject.getState().state
-  if (!project) return
-  await start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }))
+  if (!project) return null
+  return start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }))
 }
 
-export async function startPlanScenes(chapterId: string, count: number, note: string): Promise<void> {
+export async function startPlanScenes(chapterId: string, count: number, note: string): Promise<WritingJob | null> {
   const project = useProject.getState().state
-  if (!project) return
-  await start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }))
+  if (!project) return null
+  return start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }))
 }
 
 /** Check and Update state read the scene as the computer has it, so unsaved text is saved first. */

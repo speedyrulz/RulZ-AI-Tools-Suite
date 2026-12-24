@@ -355,7 +355,8 @@ def verify_shards(folder: Path, manifest: dict) -> None:
                 f"prepared base {folder}: shard {fname} fails its sha256 check (manifest {meta.get('sha256')}, file "
                 f"{got}). The file is damaged; delete {folder} so the base is prepared again from the original.")
     if missing is not None:
-        raise PreparedBaseError(f"prepared base {folder}: shard {shards[missing][0]} is missing")
+        raise PreparedBaseError(f"prepared base {folder}: shard {shards[missing][0]} is missing; "
+                                f"delete {folder} so the base is prepared again from the original.")
 
 
 def build_skeleton(folder: Path, manifest: dict, dtype: torch.dtype) -> nn.Module:
@@ -363,7 +364,11 @@ def build_skeleton(folder: Path, manifest: dict, dtype: torch.dtype) -> nn.Modul
     import transformers
     from transformers import AutoConfig
 
-    config = AutoConfig.from_pretrained(folder)
+    try:
+        config = AutoConfig.from_pretrained(folder)
+    except (OSError, ValueError) as e:
+        raise PreparedBaseError(f"prepared base {folder}: its config.json cannot be read ({e}); delete {folder} so the "
+                                f"base is prepared again from the original.") from e
     cls = getattr(transformers, manifest["model_class"])
     with torch.device("meta"):
         return cls._from_config(config, dtype=dtype)

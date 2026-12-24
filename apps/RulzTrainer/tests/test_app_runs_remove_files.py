@@ -246,3 +246,24 @@ def test_what_is_never_a_folder_to_delete(tmp_path):
     assert ok(out / "to-outside") == runremove.LINK
     assert ok(out / "to-outside" / "x") == runremove.OUTSIDE  # reached through a link: its real place is outside
     assert runs.local_token(job) == H.folder_key(job)
+
+
+@pytest.mark.parametrize("name", [H.HIDDEN_FOLDERS, H.HIDDEN_VAST])
+@pytest.mark.parametrize("files", [True, False])
+def test_nothing_goes_while_a_list_of_removed_runs_is_held(world, monkeypatch, name, files):
+    """Another program holds a hidden list: the removal is refused before a folder or a record goes, and says so."""
+    rid = world.info["runs"]["failed"]["id"]
+    folder = Path(world.info["runs"]["failed"]["folder"])
+    plan = plan_of(world, [rid])
+    read = Path.read_text
+
+    def held(self, *a, **k):
+        if self.name == name:
+            raise PermissionError(13, "held", str(self))
+        return read(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", held)
+        got = remove(world, plan) if files else post(world, "/runs/remove", {"ids": [rid]})
+    assert got.status_code == 409 and "nothing was removed" in got.text
+    assert folder.is_dir() and rid in rows(world)

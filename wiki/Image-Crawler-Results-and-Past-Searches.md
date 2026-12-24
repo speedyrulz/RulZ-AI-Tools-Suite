@@ -70,6 +70,25 @@ Above the cards:
 - **Send to Image Preparer**, on a finished search, opens every kept picture in RulZ Image Preparer; the slider does
   not change what is sent. At most 20,000 pictures at once ([what it needs](Settings-and-Launcher-Updates#send-to)).
 
+## Remove wrong matches
+
+Since 1.19.0. On a finished search, each match has a **Remove** button. A removed match is left out of the match count,
+the zip, **Export as training dataset**, **Send to Image Preparer** and **Re-check this run**.
+
+- Nothing is deleted: the picture stays in the search's folder. **Show removed** shows the removed ones, and **Restore**
+  puts one back.
+- With several descriptions, Remove takes the picture out of the whole search.
+- Remove does not mark the picture **Wrong**. In **Review** it stays visible with a "Removed" label, so you can still
+  mark it.
+- **Run again, new images only** still counts a removed picture as seen, so it does not come back.
+- The list is kept in `removed.json` in the search's folder. If that file is damaged or can't be read, the page says so,
+  shows every picture, and gives out no zip or export until it is fixed.
+
+## Sort the matches
+
+Since 1.19.0. **Sort by** above the cards changes the order of the matches, also while a search runs. Your choice is
+remembered in the browser. It does not change the zip or the export.
+
 ## Where the files are
 
 Every search gets its own folder inside the app's `output` folder, named after the date, the site or folder, and
@@ -126,6 +145,12 @@ side by side.
   `image_detection\scripts\eval_labeled.py`. That check is for advanced users: it also needs the separate detection
   service running ([README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-image-crawler/README.md#readme)).
 
+**Suggested confidence** (since 1.19.0). Once at least 3 pictures are marked Right and 3 Wrong for a description, Review
+shows two figures for the confidence the search used: how many of the kept pictures are right, and how many of the
+right pictures were kept. Next to it is the confidence that gives the best balance of the two on your marks.
+**Use this confidence** sets the slider and is used by **Re-check this run**. The figures only cover the pictures you
+marked, so mark a fair mix; with few marks they are a rough guide.
+
 Searches made before 1.12.0 have no near-misses, but their matches can still be marked and re-checked.
 
 ## Export as training dataset
@@ -154,6 +179,24 @@ Good to know:
 - The export runs in the background with progress and **Cancel**. Expect about 3 seconds per picture on the GPU (about
   3.5 seconds with crop).
 - Exports can only be started on this PC itself.
+
+**Save a source record file** (since 1.20.0, off by default) also writes `dataset-sources.json` into the folder: the
+search, address and confidence of each picture, and what was left out and why. The addresses are web addresses, or file
+paths on your PC for a folder search, so leave it off if you share the dataset and they must not go with it.
+
+## One dataset from several searches
+
+Since 1.20.0. Under **Past searches**, tick two or more finished searches and press **Export selected as one dataset**.
+It works like the export above, with one trigger word for everything, and puts each picture in once: of identical,
+resized and re-compressed copies only the largest is used.
+
+- Every match of the searches goes in, whatever its confidence. Removed matches stay out.
+- If you removed a picture in one search and another still keeps it, the window says so. Tick **Leave such pictures
+  out** if you don't want it in the dataset either.
+- Older pictures may first have to be compared (**Preparing**). You can cancel that; the folder is only made once there is
+  something to put into it.
+- At the end the window says how many repeats were left out. **Pictures left out** lists them, with links.
+- The searches themselves are not changed.
 
 ## Run again, new images only
 

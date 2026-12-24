@@ -13,21 +13,36 @@ if ! command -v "$PYTHON" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [ ! -x "$VENV/bin/python" ]; then
-    echo "Creating virtual environment in $VENV ..."
-    if ! "$PYTHON" -m venv "$VENV"; then
-        echo
-        echo "Could not create a virtual environment. On Ubuntu/WSL run:"
-        echo "    sudo apt update && sudo apt install -y python3-venv"
-        rm -rf "$VENV"
-        exit 1
-    fi
-fi
+# NiceGUI 4 needs Python 3.11 or newer.
+new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; }
+libraries_ok() { [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -m rulz_hf_manager.depcheck >/dev/null 2>&1; }
+# An environment whose libraries can still be installed: not one from an older Python, or one that was cut off half-made.
+can_install() { new_enough "$VENV/bin/python" && "$VENV/bin/python" -c 'import pip' >/dev/null 2>&1; }
 
-if ! "$VENV/bin/python" -m rulz_hf_manager.depcheck >/dev/null 2>&1; then
+if ! libraries_ok; then
+    if ! can_install; then
+        if ! new_enough "$PYTHON"; then
+            echo "Python 3.11 or newer is needed; $PYTHON is $("$PYTHON" -V 2>&1)."
+            echo "Install a newer one (for example python3.12 and python3.12-venv) and start with:  PYTHON=python3.12 ./start-linux.sh"
+            exit 1
+        fi
+        rm -rf "$VENV"  # nothing yet, or one that cannot be used any more
+        echo "Creating virtual environment in $VENV ..."
+        if ! "$PYTHON" -m venv "$VENV"; then
+            echo
+            echo "Could not create a virtual environment. On Ubuntu/WSL run:"
+            echo "    sudo apt update && sudo apt install -y python3-venv"
+            rm -rf "$VENV"
+            exit 1
+        fi
+    fi
     echo "Installing dependencies ..."
-    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
-    "$VENV/bin/python" -m pip install -r requirements.txt
+    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null || true
+    if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
+        # offline with older libraries: they may still work
+        "$VENV/bin/python" -c "import nicegui, huggingface_hub" >/dev/null 2>&1 || exit 1
+        echo "The dependencies could not be updated; starting with the installed ones."
+    fi
 fi
 
 exec "$VENV/bin/python" -m rulz_hf_manager "$@"
