@@ -700,3 +700,42 @@ def diff_shell_env(base: dict[str, str], interactive: dict[str, str]) -> list[li
             text = _literal(value)
         result.append([name, text])
     return result
+
+
+def merge_env(rows: list, found: list) -> list[list[str]]:
+    """The environment table after an import. Rows are applied top to bottom, so a variable that is already
+    there keeps its place: the imported value goes into its first row and later rows of the same name are
+    dropped (they would override it). Only new names are added at the end."""
+    values = dict(found)
+    result: list[list[str]] = []
+    placed: set[str] = set()
+    for name, value in rows:
+        if name not in values:
+            result.append([name, value])
+        elif name not in placed:
+            placed.add(name)
+            result.append([name, values[name]])
+    result += [[name, value] for name, value in values.items() if name not in placed]
+    return result
+
+
+# argparse's answer to an option ComfyUI does not have (it then exits with USAGE_EXIT).
+_UNKNOWN_ARGS = re.compile(r"^main\.py: error: unrecognized arguments: (.+?)\s*$")
+USAGE_EXIT = 2
+
+
+def unknown_arguments(line: str) -> list[str]:
+    """The option names in ComfyUI's "unrecognized arguments" line, or [] for any other line. A line without
+    an option (only stray values) gives the whole rest of the line."""
+    match = _UNKNOWN_ARGS.match(line)
+    if not match:
+        return []
+    rest = match.group(1)
+    names = [word.split("=", 1)[0] for word in rest.split() if word.startswith("--")]
+    return list(dict.fromkeys(names)) or [rest]
+
+
+def unknown_arguments_hint(names: list[str]) -> str:
+    it, them = ("It", "it") if len(names) == 1 else ("They", "them")
+    return (f"This ComfyUI does not know {', '.join(names)}. {it} may have been removed by an update. "
+            f"Untick {them} under ComfyUI options (or remove {them} from Extra arguments), then start again.")

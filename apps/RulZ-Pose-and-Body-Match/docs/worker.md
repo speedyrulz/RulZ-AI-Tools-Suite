@@ -59,6 +59,10 @@ The parent starts `[python, "-m", "posematch.engine.worker"]` with `stdin`, `std
 `stderr` as pipes and, on Windows, `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`. Only the three
 standard handles are inherited (`close_fds=True`).
 
+In the portable build the command is `posematch.exe worker` (the console exe next to the window
+exe). On Windows, when the window runs under `pythonw.exe` and there is a `python.exe` beside it,
+that `python.exe` is used. An explicit `python=` always wins.
+
 Environment: a copy of the parent's, plus
 
 - `PYTHONPATH`: the folder that contains the `posematch` package first, so the child imports
@@ -82,7 +86,8 @@ child too. Observed here: after the full test suite no process with `posematch.e
 its command line was left, and in a real NLF run the card's memory came back after `close()`,
 although the pid `nvidia-smi` listed on the card was the interpreter's, not the launcher's. So do
 not match a process by the pid of the `Popen` object (for example against `nvidia-smi` output);
-match by the command line, or by the memory coming back.
+match by the command line (`posematch.exe worker` in the portable build), or by the memory coming
+back.
 
 The child:
 
@@ -146,10 +151,10 @@ Replies and events (child to parent), all with the request's `id`:
 
 | `kind` | Fields | Meaning |
 | --- | --- | --- |
-| `unreadable` | `message` | the image could not be read |
+| `unreadable` | `message`, `temporary` (bool; a missing value counts as false) | the image could not be read; `temporary` when the cause is not its content (a locked file, a network error, too little memory, no pillow-heif), so a later try may work |
 | `load_failed` | `type_name`, `message` | creating the engine or the load raised |
 | `not_enough_vram` | `phase` (`load` or `analyse`), `message`, `card_name`, `free_mib`, `need_mib` (null when unknown) | see section 6 |
-| `engine_error` | `type_name`, `message`, `width`, `height`, `thumbnail_b64` | `engine.analyse` raised, or a person failed `validate_person`, or the thumbnail failed |
+| `engine_error` | `type_name`, `message`, `width`, `height`, `thumbnail_b64`, `stage` (`engine` or `thumbnail`; a missing value counts as `engine`) | `engine.analyse` raised, or a person failed `validate_person`, or the thumbnail failed |
 
 Only creating the engine and the load itself are load failures; anything else in an `analyse`
 request is an `engine_error` for that image.
@@ -161,11 +166,11 @@ request is an `engine_error` for that image.
 | `EngineWorkerError` | base class |
 | `EngineLoadError` (`type_name`, `message`, `engine_load_failure` = the engine id) | the load failed, or the worker crashed, timed out or broke the protocol before it was loaded, or it would not start, or the card name is unknown, or the worker's `engine_id` differs from the parent's (type name `EngineIdMismatch`: saved results are keyed by engine id and must never mix) |
 | `NotEnoughVramError` | see section 6 |
-| `EngineAnalyseError` (`type_name`, `message`, `width`, `height`, `thumbnail_jpeg`) | the engine failed on one image |
+| `EngineAnalyseError` (`type_name`, `message`, `width`, `height`, `thumbnail_jpeg`, `stage` = `engine` or `thumbnail`) | the engine failed on one image |
 | `WorkerCrashed`, `WorkerTimeout` (subclasses of `EngineAnalyseError`) | the process ended or did not answer during an image. The message has the exit code and the last error-output lines |
 | `WorkerProtocolError` (subclass of `WorkerCrashed`) | a broken frame during an image |
 | `WorkerStopped` | `unload()` or `close()` ended a call in flight |
-| `posematch.imageio.ImageReadError` | the image cannot be read |
+| `posematch.imageio.ImageReadError` | the image cannot be read; its attribute `temporary` is the field of the frame |
 
 `str()` of `EngineLoadError` and `EngineAnalyseError` is `TypeName: message`. Calls after
 `close()` raise `EngineWorkerError`.
@@ -181,6 +186,9 @@ starting is an `EngineLoadError`; after `loaded` it is `WorkerCrashed` or `Worke
 - After a crash, timeout or protocol error during an image, and after not enough VRAM during an
   image, the worker is ended; the next call starts a fresh worker and loads again.
 - After `unreadable` or `engine_error` the worker stays up with its model loaded.
+- Except after an `engine_error` from the engine that says CUDA itself failed (`errors.is_cuda_failure`:
+  a driver reset, a failed kernel). Every later call in that process would fail too, so the worker is
+  ended and the next call starts a fresh one. The image keeps its `engine_error`.
 
 ## 6. Not enough VRAM
 
@@ -213,7 +221,8 @@ it also sets `engine_load_failure`.
   no request is in flight, otherwise a kill; a call in flight raises `WorkerStopped`.
 - Idle unload: with `idle_unload_s` set, a daemon timer thread ends the worker after that many
   seconds with no request. It re-checks "idle and nothing in flight" under the request lock
-  before ending it. The window passes 300; the command line passes None. `set_idle_unload(seconds)`
+  before ending it. The window passes the idle minutes from Settings times 60 (300 by
+  default); the command line passes None. `set_idle_unload(seconds)`
   changes the time while the worker runs (None switches it off), without touching the process.
 - Killing: `kill()`, `wait()`, join the threads, close the pipes.
 - A stop request is never lost while the worker is being started: every `unload()`, `close()`
@@ -250,15 +259,16 @@ it also sets `engine_load_failure`.
   `close()` or a crash (once the process has ended), and false before the first load.
 - `InProcessRunner` has the same keyword and the same property.
 
-## 8. What the window (phase 3) must do
+## 8. What the window does
 
-- Make one `EngineWorker` for the chosen engine and card; call `ensure_loaded()` for a preload,
-  on its own thread. Call `analyse_file` from one thread at a time (a second caller waits).
-- Show `NotEnoughVramError` with `cards` (offer the other card), `EngineLoadError`,
-  `WorkerCrashed` and `WorkerTimeout` (offer a retry; the next call restarts the worker).
-- To stop at once, call `unload()` or `close()` from the UI thread: the call in flight raises
-  `WorkerStopped`.
-- Pass `idle_unload_s=300` to free the card when nothing is happening. Call `close()` when the
+- Makes one `EngineWorker` for the chosen engine and card on first use. It does not preload: the model
+  loads with the first search or analysis. Calls `analyse_file` from one thread at a time (a second caller waits).
+- Shows `NotEnoughVramError` with `cards` (offers the other card), `EngineLoadError`,
+  `WorkerCrashed` and `WorkerTimeout` (offers a retry; the next call restarts the worker).
+- To stop at once, calls `unload()` or `close()` on a background thread (directly only when the window
+  closes): the call in flight raises `WorkerStopped`.
+- Passes the idle time from Settings as `idle_unload_s`, to free the card when nothing is
+  happening. Calls `close()` when the
   window closes (the worker also ends by itself when the window's process dies).
-- Use a worker that is kept across runs with `index_library(..., runner=worker)`: the library
+- Uses a worker that is kept across runs with `index_library(..., runner=worker)`: the library
   code never closes a runner it was given.

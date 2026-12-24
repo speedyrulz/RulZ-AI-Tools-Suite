@@ -16,6 +16,7 @@ import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
+import { openFolderPath } from './openFolder'
 import { PromptStore } from './prompts/store'
 import { DatasetService } from './dataset/service'
 import { JudgeService } from './judge/service'
@@ -66,6 +67,7 @@ import { ReBatchService } from './re/batchApi'
 import { PracticePool, type PoolHost } from './re/pool'
 import { SkillLibrary } from './re/skills'
 import { poolHandlers } from './re/poolIpc'
+import { quitQuestion } from './remote/quitQuestion'
 import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
@@ -889,12 +891,7 @@ async function main(): Promise<void> {
     return { path: r.filePath, count: await prompts.exportFile(r.filePath) }
   })
   handle('shell:showItem', (path) => shell.showItemInFolder(path))
-  handle('shell:openPath', async (path) => {
-    // Every caller opens a folder; opening any other path would run or open a file the window names.
-    const isDir = typeof path === 'string' && (await fs.stat(path).then((s) => s.isDirectory(), () => false))
-    if (!isDir) throw new Error('Only folders can be opened this way.')
-    await shell.openPath(path)
-  })
+  handle('shell:openPath', (path) => openFolderPath(path, (p) => shell.openPath(p)))
 
   const discoverTable = discoverHandlers(discover)
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
@@ -1757,24 +1754,24 @@ async function main(): Promise<void> {
   const settleRentals = (): Promise<boolean> => {
     if (rentalsSettled) return Promise.resolve(true)
     asking ??= (async () => {
-      const { running } = remote.rentals.quitSummary()
-      if (!running.length) return true
-      const lines = running.map((r) => `${r.label}: ${r.dollarsPerHour > 0 ? `$${r.dollarsPerHour.toFixed(2)} per hour` : 'price not reported'}. ${r.stopsItself ?? 'It will not stop by itself.'}`)
+      const q = quitQuestion(remote.rentals.quitSummary())
+      if (!q) return true
       const opts = {
         type: 'warning' as const,
         title: 'RulZ LLM Suite',
-        message: running.length === 1 ? 'A vast.ai rental is still running.' : `${running.length} vast.ai rentals are still running.`,
-        detail: `${lines.join('\n')}\n\nStopping ends a batch run or setup on it. A stopped rental still bills its disk.`,
-        buttons: ['Stop and quit', 'Leave running and quit', 'Cancel'],
-        defaultId: 2,
-        cancelId: 2,
+        message: q.message,
+        detail: q.detail,
+        buttons: q.buttons,
+        defaultId: q.actions.indexOf('cancel'),
+        cancelId: q.actions.indexOf('cancel'),
         noLink: true
       }
       const { response } = mainWindow && !mainWindow.isDestroyed() ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
-      if (response === 2) return false
+      const choice = q.actions[response]
+      if (choice !== 'quit' && choice !== 'stop') return false
       // The user is quitting: a run that ends because its rental is stopped below is not announced as failed.
       quitting = true
-      if (response === 1) return true
+      if (choice === 'quit') return true
       const errors = await remote.rentals.stopAllForQuit()
       if (!errors.length) return true
       const again = await dialog.showMessageBox({ type: 'error', title: 'RulZ LLM Suite', message: 'Not every rental was stopped.', detail: errors.join('\n'), buttons: ['Quit anyway', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true })
@@ -1791,7 +1788,7 @@ async function main(): Promise<void> {
       })
     return asking
   }
-  const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && remote.rentals.quitSummary().running.length > 0
+  const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && quitQuestion(remote.rentals.quitSummary()) !== null
   let sessionEnding = false
   let poolDisposed = false
   let discoverDisposed = false

@@ -470,3 +470,15 @@ describe('a reply swapped for another of its versions', () => {
     expect(json.messages[1].replacedReplies).toEqual([{ content: ANSWER_A, originalContent: ANSWER_C, incomplete: true, model: 'Model A', stopReason: 'length' }])
   })
 })
+
+describe('a chat without a valid date', () => {
+  it.each([undefined, null, 'yesterday', 9e15])('is exported with the others, its date left empty (%j)', async (bad) => {
+    const date = bad as number
+    const odd = chat([m('user', 'Capital?'), m('assistant', ANSWER_A, { rating: 'up', createdAt: date })], { id: 'odd', createdAt: date, updatedAt: date })
+    expect(chatToJsonObject(odd)).toMatchObject({ createdAt: null, updatedAt: null, messages: [{}, { createdAt: null }] })
+    expect(chatToMarkdown(odd)).toContain(ANSWER_A)
+    const { train } = chatRows(odd)
+    expect(train).toHaveLength(1)
+    expect(train[0].meta.at).toBeNull()
+  })
+})

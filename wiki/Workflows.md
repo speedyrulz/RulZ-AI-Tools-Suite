@@ -15,6 +15,10 @@ models. Everything runs on this PC; renting a vast.ai machine comes in a later v
 The apps a workflow uses must be installed: Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and
 RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
+To crop around words, first add a picture in RulZ Image Preparer and open **Auto crop** once, so that it can
+[set itself up](Image-Preparer-Auto-Crop#setting-it-up). In a workflow, cropping around words needs an NVIDIA
+graphics card.
+
 ## The steps
 
 | Step | App | What it does |

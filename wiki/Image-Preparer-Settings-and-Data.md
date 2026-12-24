@@ -1,6 +1,7 @@
 # Settings and Data
 
-The app has no settings page. It simply remembers what you last used.
+The app has no settings page. It simply remembers what you last used. **The list of pictures, their own values and
+painted shadow areas are not kept**, so save before you close.
 
 ## What it remembers
 
@@ -14,7 +15,7 @@ The app has no settings page. It simply remembers what you last used.
 | The shadow **Brush** size and the **Show areas** tick box | Yes |
 | Dark or light look (the **Light mode** / **Dark mode** button in the top bar, or **Ctrl+Shift+L**) | Yes (dark until you choose) |
 | The list of pictures | No: it starts empty each time |
-| Per-picture (**Custom**) values, painted shadow areas and their **Shadow lift** / **Edge blend** | No: they last until you close the app |
+| Per-picture (**Custom**) values, painted shadow areas and their **Shadow lift** / **Edge blend** / **Keep lit spots** | No: they last until you close the app |
 
 These are stored in the Windows registry, under `HKEY_CURRENT_USER\Software\RulZ\RulZ Image Preparer`. To go back
 to the default sliders, close the app and delete that key (for example with Registry Editor).
@@ -40,5 +41,5 @@ The app never changes, moves or deletes your original pictures.
 ## Uninstalling
 
 **Uninstall** (in the app's **⋯** menu in the launcher) moves the app's folder, including PyTorch, to the Recycle
-Bin. The AI model in `%LOCALAPPDATA%\RulZ\Image Preparer` and the remembered settings stay; delete them by hand if
-you want them gone. Your saved pictures are wherever you saved them, so they aren't touched.
+Bin. The AI models in `%LOCALAPPDATA%\RulZ\Image Preparer` and the remembered settings stay; delete them by hand
+if you want them gone. Your saved pictures are wherever you saved them, so they aren't touched.
