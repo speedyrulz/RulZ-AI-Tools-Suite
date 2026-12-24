@@ -466,6 +466,32 @@ each score.
 
 </details>
 
+### Held-out loss (0.32.0)
+
+A chart on the Monitor with the loss on songs the run does not train on, for runs with **Probes and scores** and at least
+one held-out song. While it falls, the LoRA still learns something that also fits new songs. When it stops falling and
+starts to rise, the LoRA is probably memorizing your songs. It is a rough aid and marks no best step: decide by ear.
+
+<details>
+<summary>More details</summary>
+
+- **What is measured:** up to four held-out songs, always with the same crops, noise and timesteps, so the points can be
+  compared. These songs are never trained on, and the training's result is exactly the same with and without the chart.
+- **When:** at step 0, about 20 times during the run (at least 25 steps apart), and at every save, sample set and the last
+  step.
+- **What it costs:** the log gives the seconds of each check. When the checks would take more than 10% of the run, every
+  second one still to come is left out.
+- **If it fails** (out of GPU memory, for example), the training goes on without it and the log says why.
+- **[Continued runs](#continue-a-run-0250)** keep the earlier curve when the songs, their content and the settings that
+  change the loss are the same. Otherwise the curve starts again and the card says so. A continued full fine-tune always
+  starts a new curve.
+- Older runs have no such card, nor do runs on a vast.ai instance that was set up with an older version.
+
+Tested on the CPU only, with small stand-in models. How well it shows overfitting with real models, and how long a check
+takes on a GPU, is not known yet.
+
+</details>
+
 ## Compare and keep
 
 Play two test renders side by side (blind if you like), vote, and keep the checkpoint you like best.
@@ -1148,6 +1174,10 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.32.0:** **Held-out loss.** A new chart on the Monitor shows the loss on up to four held-out songs, measured the same way
+  each time, as a rough aid to see when a LoRA starts to memorize its songs. It marks no best step and does not change the
+  training. See [Held-out loss](#held-out-loss-0320).
+  - Tested on the CPU only, with tiny stand-in models, not yet with real models, on a GPU or on Windows.
 - **0.31.1:** **Safer sharing, and mistakes are caught before a run starts.** From an audit:
   - **Publish to Hugging Face** no longer uploads the caption and lyrics that the ComfyUI workflow contains. The uploaded
     copy has them emptied; your own file keeps them. If you published a LoRA with an earlier version, look at the

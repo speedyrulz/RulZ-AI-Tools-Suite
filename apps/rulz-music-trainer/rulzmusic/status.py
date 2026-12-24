@@ -9,8 +9,13 @@ run's config names them only when they were fixed there).
 Two optional keys are there for a time estimate, which compares runs on the same GPU: `gpu` (torch's name of the GPU
 the run trains on) and `timing`, in seconds: `micro_batch` (one of the grad_accum x batch_size parts of a step: the
 median of the last steps), `render_unit` (one sampler step for one second of one sample song, scoring included: the
-median of the sets rendered here) and `encode_song` (one freshly encoded song, the mean). A number is left out until it
-was measured. `resumed_from` ({"step", "checkpoint"}) is there when the run continued from a checkpoint.
+median of the sets rendered here), `encode_song` (one freshly encoded song, the mean) and `held_out_check` (one
+measurement of the held-out loss, the median). A number is left out until it was measured. `resumed_from` ({"step",
+"checkpoint"}) is there when the run continued from a checkpoint.
+
+`held_loss` is there when the run measures the loss on held-out songs (rulzmusic.heldout): {"songs": [the songs measured],
+"points": [[step, loss], ...]} and sometimes "note", a sentence about the curve. checkpoints/probes_state.json has the
+values of every song and draw.
 """
 from __future__ import annotations
 
@@ -169,7 +174,7 @@ class StatusWriter:
         self._recent: deque[float] = deque(maxlen=AVERAGE_OVER)
         self._dts: deque[float] = deque(maxlen=TIMED_STEPS)  # step times; the ETA uses the last AVERAGE_OVER
         self.micro_batches = 1  # micro-batches per optimizer step (grad_accum x batch_size), for timing.micro_batch
-        self._timed: dict[str, list[float]] = {"render_unit": [], "encode_song": []}
+        self._timed: dict[str, list[float]] = {"render_unit": [], "encode_song": [], "held_out_check": []}
         self._last_step_time: float | None = None
         self._last_loss: list[float] | None = None
         self._last_write = float("-inf")
@@ -255,6 +260,10 @@ class StatusWriter:
                 self._stride *= 2
         self.write()
 
+    def pause_steps(self) -> None:
+        """Something that is no training step comes now: the time until the next step is not counted as one's."""
+        self._last_step_time = None
+
     def _losses_out(self) -> list[list[float]]:
         last = self._last_loss
         if last is None:
@@ -264,8 +273,9 @@ class StatusWriter:
         return [*self._committed, last]  # the last step is always present
 
     def timed(self, key: str, seconds: float, units: float = 1) -> None:
-        """Keep one measurement for `timing`: `seconds` spent on `units` of `key` (render_unit or encode_song). It
-        goes into the file with the next write; a value that says nothing (no units, no time) is dropped."""
+        """Keep one measurement for `timing`: `seconds` spent on `units` of `key` (render_unit, encode_song or
+        held_out_check). It goes into the file with the next write; a value that says nothing (no units, no time) is
+        dropped."""
         if units > 0 and seconds > 0:
             self._timed[key].append(seconds / units)
 
@@ -279,6 +289,8 @@ class StatusWriter:
             out["render_unit"] = statistics.median(self._timed["render_unit"])
         if self._timed["encode_song"]:
             out["encode_song"] = statistics.fmean(self._timed["encode_song"])
+        if self._timed["held_out_check"]:
+            out["held_out_check"] = statistics.median(self._timed["held_out_check"])
         return {k: float(f"{v:.4g}") for k, v in out.items() if v > 0}  # 0: too short for the clock, not measured
 
     def add_sample(self, sample: dict[str, Any]) -> None:
