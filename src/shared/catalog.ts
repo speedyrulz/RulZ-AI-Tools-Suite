@@ -763,7 +763,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Huggingface Manager',
