@@ -71,6 +71,7 @@ FIELD_OF = {
     "data.sources": "sources", "data.max_tokens": "max_tokens", "data.long_sessions": "long_sessions",
     "data.held_out": "held_out_every", "data.held_out.every": "held_out_every", "data.held_out.ids": "held_out_ids",
     "data.text_window": "text_window", "data.text_overlap": "text_overlap",
+    "data.duplicates": "drop_duplicates", "data.held_out.stable": "held_out_stable",
     "lora.rank": "rank", "lora.alpha": "alpha", "lora.rslora": "rslora", "lora.targets": "targets",
     "lora.exclude": "exclude",
     "train.epochs": "epochs", "train.max_steps": "max_steps", "train.tokens_per_step": "tokens_per_step",
@@ -126,6 +127,7 @@ def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
         "max_tokens": d.data.max_tokens, "long_sessions": d.data.long_sessions,
         "held_out_every": d.data.held_out.every, "held_out_ids": "",
         "text_window": d.data.text_window, "text_overlap": d.data.text_overlap,
+        "drop_duplicates": d.data.duplicates == "drop", "held_out_stable": d.data.held_out.stable,
         "rank": d.lora.rank, "alpha": d.lora.alpha, "rslora": d.lora.rslora, "targets": "all-linear",
         "target_list": "", "exclude": "",
         "epochs": d.train.epochs, "max_steps": None, "tokens_per_step": d.train.tokens_per_step, "lr": d.train.lr,
@@ -219,6 +221,11 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
     if llama_cpp_dir:
         export["llama_cpp_dir"] = str(llama_cpp_dir)
     limit = _num(form, "vram_limit_gb", "The memory limit", optional=True)
+    held_out: dict[str, Any] = {"every": _num(form, "held_out_every", "Hold out one in", integer=True), "ids": held_ids}
+    # written only when on: at their defaults the config stays one that versions before 0.14.0 can read
+    if form.get("held_out_stable"):
+        held_out["stable"] = True
+    duplicates = {"duplicates": "drop"} if form.get("drop_duplicates") else {}
     return {
         "gpus": _gpus_raw(form),
         "name": str(form.get("name") or "").strip() or Path(str(job_dir)).name,
@@ -228,7 +235,8 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "sources": sources,
             "max_tokens": _num(form, "max_tokens", "Longest sample", integer=True),
             "long_sessions": form.get("long_sessions"),
-            "held_out": {"every": _num(form, "held_out_every", "Hold out one in", integer=True), "ids": held_ids},
+            "held_out": held_out,
+            **duplicates,
             "text_window": _num(form, "text_window", "Text window", integer=True),
             "text_overlap": _num(form, "text_overlap", "Text overlap", integer=True),
             # Not a form field: every new run searches a whole file for task ids. A resume never comes through here (it
@@ -327,7 +335,8 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     d = cfg.data
     form.update(max_tokens=d.max_tokens, long_sessions=d.long_sessions, held_out_every=d.held_out.every,
                 held_out_ids=", ".join(str(i) for i in d.held_out.ids or []), text_window=d.text_window,
-                text_overlap=d.text_overlap)
+                text_overlap=d.text_overlap, drop_duplicates=d.duplicates == "drop",
+                held_out_stable=d.held_out.stable)
     lo = cfg.lora
     form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude or []),
                 targets="all-linear" if lo.targets == "all-linear" else "custom",

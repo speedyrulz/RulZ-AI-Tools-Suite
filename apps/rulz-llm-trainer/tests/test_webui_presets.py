@@ -41,7 +41,7 @@ SAMPLES = {
     "name": "other-run", "model.path": "Qwen/Qwen3-14B", "model.base_format": "4bit", "model.revision": "abc123",
     "data.sources.path": "other.jsonl", "data.sources.kind": "chat", "data.max_tokens": 8192,
     "data.long_sessions": "drop", "data.held_out.every": 5, "data.held_out.ids": ["a", "b"],
-    "data.text_window": 2048, "data.text_overlap": 128,
+    "data.text_window": 2048, "data.text_overlap": 128, "data.duplicates": "drop", "data.held_out.stable": True,
     "lora.rank": 32, "lora.alpha": 64.0, "lora.rslora": True, "lora.targets": ["q_proj", "v_proj"],
     "lora.exclude": ["lm_head"],
     "train.epochs": 3.0, "train.max_steps": 50, "train.tokens_per_step": 8192, "train.lr": 2e-4,

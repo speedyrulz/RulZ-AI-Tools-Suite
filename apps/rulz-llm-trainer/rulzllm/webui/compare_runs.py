@@ -49,6 +49,7 @@ LABELS = {
     "data.long_sessions": "Longer sessions", "data.held_out.every": "Hold out one in",
     "data.held_out.ids": "Held-out ids", "data.text_window": "Text window (tokens)",
     "data.text_overlap": "Text overlap (tokens)", "data.detect": "Search for task ids",
+    "data.duplicates": "Exact copies", "data.held_out.stable": "Keep chats together in the split",
     "lora.rank": "LoRA rank", "lora.alpha": "LoRA alpha", "lora.rslora": "rsLoRA", "lora.targets": "LoRA layers",
     "lora.exclude": "Modules left out",
     "train.epochs": "Epochs", "train.max_steps": "Maximum steps", "train.tokens_per_step": "Tokens per step",
@@ -71,6 +72,7 @@ LABELS = {
 CHOICES = {
     "model.base_format": runconfig.BASE_FORMAT_CHOICES, "data.long_sessions": runconfig.LONG_SESSION_CHOICES,
     "data.detect": {"head": "First rows of each file", "all": "Whole file"},
+    "data.duplicates": {"keep": "Kept", "drop": "Left out"},
     "lora.targets": runconfig.TARGET_CHOICES, "train.schedule": runconfig.SCHEDULE_CHOICES,
     "memory.loss": runconfig.LOSS_CHOICES, "memory.keep_blocks": {"auto": "Auto"},
     "gpus.mode": runconfig.GPU_MODE_CHOICES, "gpus.balance": runconfig.BALANCE_CHOICES,
@@ -150,8 +152,10 @@ def read_config(job_dir: str | Path) -> dict | None:
         cfg = rcfg.normalised(raw)
     except Exception:  # noqa: BLE001  (missing, half-written, not YAML)
         return None
-    if cfg is not None:
-        cfg["data"].setdefault("detect", rcfg.DataConfig.detect)  # left out of a config at its default
+    if cfg is not None:  # settings that are left out of a config at their default
+        cfg["data"].setdefault("detect", rcfg.DataConfig.detect)
+        cfg["data"].setdefault("duplicates", rcfg.DataConfig.duplicates)
+        cfg["data"]["held_out"].setdefault("stable", rcfg.HeldOutConfig.stable)
     return cfg
 
 

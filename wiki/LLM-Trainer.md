@@ -188,6 +188,8 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Longest sample (tokens) | `data.max_tokens` | 16384 | The token limit of a sample, at least 256 |
 | Longer sessions | `data.long_sessions` | `cut` | `cut`, `parts` (also trains the turns after the cut), `drop` or `middle` (drops middle turns) |
 | Hold out one in | `data.held_out.every` | 8 | Holds out about 1 in this many tasks, documents or rows. 0 turns it off |
+| Keep chats together | `data.held_out.stable` | off | Holds out whole chats, sessions and documents, with the ones that share text |
+| Leave out exact copies | `data.duplicates` | `keep` | `drop` uses only the first of the samples that are the same |
 | Held-out ids | `data.held_out.ids` | empty | Sample ids, task ids or document names to hold out as well. An id that matches nothing gives a warning |
 | Window, Overlap (tokens) | `data.text_window`, `data.text_overlap` | 4096, 256 | How plain text is cut |
 
@@ -314,6 +316,21 @@ keeps its tasks together when samples are held out. Runs made before 0.12.0 look
 doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 </details>
+
+### The same rows in several exports
+
+A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice. **Check data** says how
+many rows are exact copies of another one, how many samples come out the same, and which chats went on after an earlier
+export. A copy has the same messages and tools, or the same document text. Its title, rating, file and line do not count.
+Two switches on the Data page act on this. Both are off, so nothing changes unless you turn them on:
+
+- **Leave out exact copies** uses only the first of them. A row that brings a new task ID stays, and so does a row that only has
+  the same ID as another one but other content. Rows left out are counted under **Refused**.
+- **Keep chats together** holds out whole chats and sessions instead of single rows. A chat export has a row for each rated
+  reply, so without it one chat can be trained and held out at once, and the held-out loss looks better than it is. Chats that
+  share text stay together too. With a few dozen chats or more, nearly all stay on their side when you export again.
+  - The held-out loss does not compare with runs made with the switch off, as other rows are held out.
+  - Nothing is held out when all rows belong to one chat or share text. **Check data** says so.
 
 ### Training a long session in parts
 
@@ -722,6 +739,7 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | File | What it holds |
 | --- | --- |
 | `config.yaml` | The settings the run started with |
+| `data_rows.json` | Which rows the run trained and which it held out, by ids and hashes. No text |
 | `status.json`, `train.log`, `console.log` | What the Monitor reads, the trainer's log and the process's own output |
 | `checkpoints/step-N/` | The raw LoRA factors, the optimizer and schedule state, the random states and the position in the data: enough to resume exactly |
 | `export/` | The trainer's own export: `peft/` (a PEFT adapter folder), `<name>-stepN-lora-f32.gguf` (a GGUF adapter) and the logits check results |
@@ -893,6 +911,11 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.14.0:** **See and leave out repeated rows, and an honest split for chat exports.**
+  - **Check data** shows which rows are exact copies of another one, for example after joining an old and a new export.
+    **Leave out exact copies** trains only the first of them. It is off by default.
+  - **Keep chats together** puts all rows of a chat on one side of the held-out split. It is off by default.
+  - Each run writes `data_rows.json`, which says which rows it trained and which it held out. It has no text in it.
 - **0.13.0:** **Train long sessions in parts, and queue runs.**
   - **Split into parts**, a new choice for sessions over the limit, also trains the turns that a cut leaves out. It is off
     by default, and an epoch takes longer with it.

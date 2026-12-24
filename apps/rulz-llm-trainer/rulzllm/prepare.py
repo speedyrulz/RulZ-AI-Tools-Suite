@@ -94,8 +94,9 @@ def unmatched_ids(report: dict) -> str | None:
 
 def summary(build, cfg=None) -> dict:
     """The data report in short (no histograms): totals, per-source counts and refusals, the held-out split, the
-    fingerprint and held_out_key (rulzllm.data; None when nothing is held out). What status.json's `data` and
-    `--check` carry; the whole report is `python -m rulzllm.prepare`."""
+    repeated samples (rulzllm.data.report's `duplicates` without its examples), the fingerprint and held_out_key
+    (rulzllm.data; None when nothing is held out). What status.json's `data` and `--check` carry; the
+    whole report is `python -m rulzllm.prepare`."""
     from rulzllm.data import held_out_key
 
     rep = build.report
@@ -116,7 +117,9 @@ def summary(build, cfg=None) -> dict:
                      **({"first_task_row": s["first_task_row"]} if "first_task_row" in s else {})}
                     for s in rep.get("sources", [])],
         "held_out_split": {k: held.get(k) for k in ("every", "groups", "groups_held_out", "ids_unmatched",
-                                                       *(["copies_held_out"] if "copies_held_out" in held else []))},
+                                                    *(k for k in ("copies_held_out", "by_chat") if k in held))},
+        **({"duplicates": {k: v for k, v in rep["duplicates"].items() if k != "examples"}} if "duplicates" in rep
+           else {}),
         "settings": rep.get("settings", {}),
         "fingerprint": build.fingerprint,
         "held_out_key": held_out_key(build.held_out),

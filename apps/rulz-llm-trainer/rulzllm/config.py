@@ -23,6 +23,7 @@ BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle", "parts")  # as rulzllm.data.cutting has them
 DETECT_RULES = ("head", "all")
+DUPLICATE_RULES = ("keep", "drop")  # as rulzllm.data.rows has them
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
 GPU_MODES = ("one", "two_copies", "split", "train_helper")
@@ -51,6 +52,9 @@ class SourceConfig:
 class HeldOutConfig:
     every: int = 8
     ids: list[str] = field(default_factory=list)
+    # Hold out whole chats, sessions and texts by what they are instead of by their line in a file, so a newer export
+    # keeps every row on its side. Off is the rule of every run made before 0.14.0; left out of configs like `detect`.
+    stable: bool = False
 
 
 @dataclass
@@ -65,6 +69,9 @@ class DataConfig:
     # searching the whole file for a task id. Runs made before 0.12.0 have no such key, so the default is their rule
     # and "head" is left out wherever configs are written, hashed or compared; the WebUI writes "all" for new runs.
     detect: str = "head"
+    # Samples that repeat an earlier one word for word: "keep" trains them all and only reports them, as every version
+    # before 0.14.0 did; "drop" leaves them out. Left out of configs at its default like `detect`.
+    duplicates: str = "keep"
 
 
 @dataclass
@@ -201,7 +208,8 @@ def _switch(val: Any, key: str):
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
 _BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
-                     (TrainConfig, "keep_best"), (ExportConfig, "best"), (DataConfig, "detect")}
+                     (TrainConfig, "keep_best"), (ExportConfig, "best"), (DataConfig, "detect"),
+                     (DataConfig, "duplicates"), (HeldOutConfig, "stable")}
 
 
 def _blank(cls, f, raw: dict):
@@ -292,6 +300,8 @@ def _check(cfg: RunConfig) -> None:
     need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
     need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
     need(cfg.data.detect in DETECT_RULES, f"data.detect must be one of {', '.join(DETECT_RULES)}")
+    need(cfg.data.duplicates in DUPLICATE_RULES, f"data.duplicates must be one of {', '.join(DUPLICATE_RULES)}")
+    need(isinstance(cfg.data.held_out.stable, bool), "data.held_out.stable must be true or false")
     need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
     need(cfg.data.held_out.ids is None or isinstance(cfg.data.held_out.ids, (list, tuple)),
          "data.held_out.ids must be a list of sample ids, task ids or document names")
@@ -408,17 +418,20 @@ def task_ids_warning(cfg: RunConfig, sources: list[dict]) -> str | None:
             f"out. Start a new run with data.detect: all to use them.")
 
 
-def without_default_detect(data: dict) -> dict:
-    """A `data` section as a dict without `detect` when it is "head" (changed in place): a config of a run made before
-    the setting existed then reads, hashes and compares as it always did, and those versions can still read it."""
-    if data.get("detect", "head") == "head":
-        data.pop("detect", None)
+def without_defaults(data: dict) -> dict:
+    """A `data` section as a new dict without the settings that came later (`detect`, `duplicates`, `held_out.stable`)
+    when they are at their default: a config of a run made before them then reads, hashes and compares as it always
+    did, and those versions can still read it."""
+    late = {"detect": DataConfig.detect, "duplicates": DataConfig.duplicates}
+    data = {k: v for k, v in data.items() if k not in late or v != late[k]}
+    if isinstance(data.get("held_out"), dict) and not data["held_out"].get("stable"):
+        data["held_out"] = {k: v for k, v in data["held_out"].items() if k != "stable"}
     return data
 
 
 def to_dict(cfg: RunConfig) -> dict:
     d = dataclasses.asdict(cfg)
-    without_default_detect(d["data"])
+    d["data"] = without_defaults(d["data"])
     return d
 
 

@@ -9,8 +9,8 @@ Files, per key in the cache folder (`<job>/data_cache/` for the trainer):
 
     <key>.safetensors   the token arrays: input_ids and labels of every sample concatenated (int32), offsets (int64)
     <key>.json          everything else, written last: per sample its id, source, kind, task id, n_trained, cut and
-                        split; the data report; the fingerprint; the arrays file's sha256 and size; and the sha256 of
-                        all of that (a flipped bit in the JSON is caught too)
+                        split; the data report; the rows (rows.py); the fingerprint; the arrays file's sha256 and
+                        size; and the sha256 of all of that (a flipped bit in the JSON is caught too)
 
 Nothing in a cache file runs code when it is read: JSON and safetensors only (no pickle). A load checks the key, the
 JSON's own sha256, the arrays' sha256, size and shapes, every sample's n_trained against its labels, and recomputes the
@@ -227,7 +227,7 @@ def save(cache_dir, key: str, build) -> Path | None:
                    "arrays": arrays, "fingerprint": build.fingerprint,
                    "samples": [[s.sample_id, s.source, s.kind, s.task_id, int(s.n_trained), s.cut, split]
                                for split, s in samples],
-                   "report": report}
+                   "report": report, "rows": build.rows}
         tmp_meta = _tmp(meta_path)
         with open(tmp_meta, "w", encoding="utf-8") as f:
             json.dump({"format": CACHE_FORMAT, "sha256": _sha256_json(payload), "payload": payload}, f,
@@ -339,11 +339,13 @@ def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
         report = payload["report"]
         if not isinstance(report, dict):
             raise CacheInvalid("no report")
+        if not isinstance(payload.get("rows"), dict):
+            raise CacheInvalid("no list of rows")
     except CacheInvalid:
         raise
     except Exception as e:  # noqa: BLE001  (unreadable, truncated, wrong types: rebuilt, never trusted)
         raise CacheInvalid(f"{type(e).__name__}: {e}") from None
-    return DatasetBuild(train=train, held_out=held_out, report=report, fingerprint=fp)
+    return DatasetBuild(train=train, held_out=held_out, report=report, fingerprint=fp, rows=payload["rows"])
 
 
 def held_out_key(cache_dir, fingerprint: str) -> str | None:
