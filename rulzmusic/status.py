@@ -2,6 +2,15 @@
 
 The file is replaced whole (temporary file, then os.replace), so a reader sees the old or the new status, never half.
 During training it is written at most once a second; a state change and the end always write.
+
+`excluded` and `trim` are the songs the run leaves out and the part it uses of a song, as it read them when it started (the
+run's config names them only when they were fixed there).
+
+Two optional keys are there for a time estimate, which compares runs on the same GPU: `gpu` (torch's name of the GPU
+the run trains on) and `timing`, in seconds: `micro_batch` (one of the grad_accum x batch_size parts of a step: the
+median of the last steps), `render_unit` (one sampler step for one second of one sample song, scoring included: the
+median of the sets rendered here) and `encode_song` (one freshly encoded song, the mean). A number is left out until it
+was measured. `resumed_from` ({"step", "checkpoint"}) is there when the run continued from a checkpoint.
 """
 from __future__ import annotations
 
@@ -10,6 +19,7 @@ import logging
 import math
 import os
 import re
+import statistics
 import time
 import uuid
 from collections import deque
@@ -25,6 +35,8 @@ STATES = ("starting", "downloading", "encoding", "training", "sampling", "scorin
 FINAL_STATES = ("done", "stopped", "failed")
 MAX_LOSSES = 2000  # the losses list stays under this many entries
 AVERAGE_OVER = 20  # avg_loss and the ETA use the last 20 steps
+TIMED_STEPS = 200  # timing.micro_batch is the median over this many step times
+MIN_TIMED_STEPS = 20  # with fewer step times than this no timing.micro_batch is written
 MIN_INTERVAL = 1.0  # seconds between throttled writes
 REPLACE_TRIES = 6  # on Windows a reader can briefly lock the file
 
@@ -134,7 +146,8 @@ class StatusWriter:
     """Keeps the status dict of the contract and writes it to `<job_dir>/status.json`.
 
     `set_state` and `finish` always write; `step`, `encode_progress` and `update` are throttled. `clock` and
-    `vram` can be replaced (tests).
+    `vram` can be replaced (tests); steps are timed with `clock` too then, else with perf_counter, because time.time
+    can move in ticks of about 16 ms on Windows.
     """
 
     def __init__(self, job_dir: str | Path, job: str, steps: int, *, clock: Callable[[], float] = time.time,
@@ -143,6 +156,7 @@ class StatusWriter:
         self.job_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.job_dir / STATUS_NAME
         self._clock, self._vram, self._min_interval = clock, vram, min_interval
+        self._step_clock = time.perf_counter if clock is time.time else clock
         now = clock()
         self.data: dict[str, Any] = {
             "version": VERSION, "job": job, "run_id": _run_id(self.path), "state": "starting", "step": 0, "steps": int(steps),
@@ -153,7 +167,9 @@ class StatusWriter:
         self._committed: list[list[float]] = []  # thinned loss history
         self._stride = 1  # a step is kept when (step - 1) % stride == 0
         self._recent: deque[float] = deque(maxlen=AVERAGE_OVER)
-        self._dts: deque[float] = deque(maxlen=AVERAGE_OVER)
+        self._dts: deque[float] = deque(maxlen=TIMED_STEPS)  # step times; the ETA uses the last AVERAGE_OVER
+        self.micro_batches = 1  # micro-batches per optimizer step (grad_accum x batch_size), for timing.micro_batch
+        self._timed: dict[str, list[float]] = {"render_unit": [], "encode_song": []}
         self._last_step_time: float | None = None
         self._last_loss: list[float] | None = None
         self._last_write = float("-inf")
@@ -168,6 +184,9 @@ class StatusWriter:
         self.data["updated"] = now
         self.data["peak_vram_gb"] = self._vram()
         self.data["losses"] = self._losses_out()
+        timing = self._timing_out()
+        if timing:
+            self.data["timing"] = timing
         payload = json.dumps(self.data).encode("utf-8")  # ASCII: a file name may not be valid UTF-8
         tmp = self.path.with_name(f"{STATUS_NAME}.{os.getpid()}.tmp")
         try:
@@ -214,15 +233,15 @@ class StatusWriter:
         """One optimizer step finished (1-based). Updates loss, average, ETA and the thinned history; throttled.
         A non-finite (or missing) loss, such as a step the loop left out, advances step, lr and ETA only: `loss` is
         None for it and it stays out of the average and the history (JSON has no NaN). A non-finite lr is None."""
-        now = self._clock()
+        now = self._step_clock()
         if self._last_step_time is not None:
             self._dts.append(max(0.0, now - self._last_step_time))
         self._last_step_time = now
         loss, lr = _finite(loss), _finite(lr)
         d = self.data
         d["step"], d["loss"], d["lr"] = int(step), loss, lr
-        d["eta_seconds"] = (round(sum(self._dts) / len(self._dts) * max(0, d["steps"] - step))
-                            if self._dts else None)
+        recent = list(self._dts)[-AVERAGE_OVER:]
+        d["eta_seconds"] = round(sum(recent) / len(recent) * max(0, d["steps"] - step)) if recent else None
         if loss is None:
             self.write()
             return
@@ -243,6 +262,24 @@ class StatusWriter:
         if self._committed and self._committed[-1][0] == last[0]:
             return list(self._committed)
         return [*self._committed, last]  # the last step is always present
+
+    def timed(self, key: str, seconds: float, units: float = 1) -> None:
+        """Keep one measurement for `timing`: `seconds` spent on `units` of `key` (render_unit or encode_song). It
+        goes into the file with the next write; a value that says nothing (no units, no time) is dropped."""
+        if units > 0 and seconds > 0:
+            self._timed[key].append(seconds / units)
+
+    def _timing_out(self) -> dict[str, float]:
+        """The `timing` section as measured so far. Medians: one step with a save in it, or the first sample set (which
+        loads the scoring models), does not move them."""
+        out = {}
+        if len(self._dts) >= MIN_TIMED_STEPS:
+            out["micro_batch"] = statistics.median(self._dts) / max(1, self.micro_batches)
+        if self._timed["render_unit"]:
+            out["render_unit"] = statistics.median(self._timed["render_unit"])
+        if self._timed["encode_song"]:
+            out["encode_song"] = statistics.fmean(self._timed["encode_song"])
+        return {k: float(f"{v:.4g}") for k, v in out.items() if v > 0}  # 0: too short for the clock, not measured
 
     def add_sample(self, sample: dict[str, Any]) -> None:
         self.data["samples"].append(sample)
