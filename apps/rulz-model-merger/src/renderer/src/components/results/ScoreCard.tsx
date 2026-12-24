@@ -6,6 +6,7 @@ import { PURE_A_NOTE, SCORE_HELP, choiceReference, jobText, lpipsAbsentText, ref
 import { gridIsActive } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
+import { useLikeness } from '../../stores/likeness'
 import { useScores } from '../../stores/scores'
 import { Button, CancelButton, Card, Field, SELECT_CLASS, StatusChip } from '../ui'
 import { LpipsInstall } from './LpipsInstall'
@@ -21,6 +22,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
   const start = useScores((s) => s.start)
   const cancel = useScores((s) => s.cancel)
   const sweepRunning = useGrid((s) => s.grids.some((g) => gridIsActive(g.status)))
+  const likenessRunning = useLikeness((s) => s.job?.status === 'running' && s.job.kind === 'score')
   const status = useApp((s) => s.status)
   const connected = !!status?.reachable && (status.own || status.sharedQueueAccepted)
   const { entry } = useShownEntry(job)
@@ -29,7 +31,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
   const ref = choiceReference(job, choice)
   const running = run && run.status === 'running' ? run : null
   const mine = run && run.gridId === job.id ? run : null
-  const action = ref ? scoreAction({ job, reference: ref, scores, hasEntry: !!entry, busy: !!running || calling, sweepRunning, connected }) : null
+  const action = ref ? scoreAction({ job, reference: ref, scores, hasEntry: !!entry, busy: !!running || calling, sweepRunning, connected, likenessRunning }) : null
   const absent = lpipsAbsentText(entry?.lpipsAbsent ?? null)
   const note = serverNote(job, entry?.pureA, scores?.sweepServerVersion)
 

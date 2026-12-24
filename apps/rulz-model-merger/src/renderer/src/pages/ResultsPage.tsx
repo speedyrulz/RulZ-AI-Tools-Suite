@@ -10,6 +10,7 @@ import { PageSwitch } from '../components/grid/PageSwitch'
 import { SweepWarnings } from '../components/grid/SweepWarnings'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
+import { LikenessCard } from '../components/results/LikenessCard'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
@@ -222,6 +223,8 @@ function GridResults() {
       </Card>
 
       <ScoreCard job={job} />
+
+      <LikenessCard job={job} />
 
       <Card
         title="Cells"

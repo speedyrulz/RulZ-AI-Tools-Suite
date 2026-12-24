@@ -10,6 +10,7 @@ export interface HeavyServices {
   quant: { isBusy(): boolean }
   grids: { isBusy(): boolean }
   scores: { isBusy(): boolean }
+  likeness?: { isBusy(): boolean }
 }
 
 /** Words for "Waiting for <what> to finish.", or null when nothing runs. */
@@ -23,5 +24,6 @@ export function heavyBusyWhat(s: HeavyServices): string | null {
   if (s.quant.isBusy()) return 'a quantize run'
   if (s.grids.isBusy()) return 'a sweep'
   if (s.scores.isBusy()) return 'the scores or a reference image'
+  if (s.likeness?.isBusy()) return 'the likeness scores'
   return null
 }
