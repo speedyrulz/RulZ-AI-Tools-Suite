@@ -468,13 +468,13 @@ const poseMatch: AppSpec = {
         auto('allow_mirror', BOOL, 'Allow mirrored matches'),
         auto('min_score', int(0, 100), 'Lowest score shown'),
         auto('top_n', int(1, 100000), 'Most results shown'),
-        auto('save_to_dir', FOLDER, 'Folder for saved results', { nullOk: true }),
+        auto('save_to_dir', FOLDER, 'Folder for saved copies', { nullOk: true }),
         ask('device', text(200), 'Graphics card (a card name, cpu or auto)')
       ],
       secrets: []
     }
   ],
-  notIncluded: 'The library, its index, models and the last chosen library are not in a backup.'
+  notIncluded: 'The library, its index, models, the last chosen library, which UI opens (old or new) and the page size of the new UI are not in a backup.'
 }
 
 // ---------- RulZ Model Quantization Optimizer ----------
@@ -915,7 +915,7 @@ const imageGrid: AppSpec = {
       secrets: []
     }
   ],
-  notIncluded: 'Nothing but the look is saved by this app.'
+  notIncluded: 'Which UI opens (old or new) and the page size of the new UI are not in a backup.'
 }
 
 // ---------- RulZ Clip Extractor (Windows registry) ----------

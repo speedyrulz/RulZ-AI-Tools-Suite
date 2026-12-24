@@ -2,8 +2,8 @@
 
     python -m rulzmusic.publish <run folder> <lora file name> <user/repo> [--public] [--samples] [--dry-run]
 
-What goes up: the LoRA, the files that belong to it (its ComfyUI workflow, Stable Audio 3's NOTICE and LICENSE, the
-Stability-format copy), a README.md model card (base model, adapter and training settings, the rights you recorded,
+What goes up: the LoRA, the files that belong to it (its ComfyUI workflow with the prompt emptied, Stable Audio 3's
+NOTICE and LICENSE, the Stability-format copy), a README.md model card (base model, adapter and training settings, the rights you recorded,
 how to load it) and, only when asked, the sample renders of that step. Never the dataset, its captions or lyrics,
 local paths or the run's logs. The repository is created private unless asked otherwise; an existing repository keeps
 its visibility. A run whose rights are unknown is refused: record them on the Dataset page first.
@@ -105,7 +105,11 @@ def sample_files(run: str | Path, step: int | None, limit: int = MAX_SAMPLES) ->
         samples = json.loads((run / "status.json").read_text(encoding="utf-8")).get("samples") or []
     except (OSError, ValueError, AttributeError):
         return []
-    rows = [s for s in samples if isinstance(s, dict) and s.get("path") and isinstance(s.get("step"), int)]
+    from .webui.jobs import safe_relative
+
+    # the text is checked before the disk is touched: status.json may come from a rented machine
+    rows = [s for s in samples if isinstance(s, dict) and isinstance(s.get("path"), str) and safe_relative(s["path"])
+            and isinstance(s.get("step"), int)]
     if not rows:
         return []
     steps = sorted({s["step"] for s in rows})
@@ -124,9 +128,11 @@ def custom_tag(cfg: dict) -> str:
     if not str(cfg.get("dataset") or "") or not dataset.is_dir():
         return ""
     try:
-        from .runsettings import read_sidecars, scan_dataset
+        from .runsettings import read_sidecars, scan_dataset, song_edits
 
-        for audio in scan_dataset(dataset)[:50]:
+        excluded, _ = song_edits(dataset, cfg.get("exclude"), {})
+        songs = [p for p in scan_dataset(dataset) if p.relative_to(dataset).as_posix() not in excluded]
+        for audio in songs[:50]:
             tag = str(read_sidecars(audio).get("custom_tag") or "").strip()
             if tag:
                 return tag
@@ -146,7 +152,8 @@ def check_rights(meta: dict[str, str], cfg: dict) -> dict[str, str]:
 
 # ---- the card
 def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, str], repo_id: str,
-               samples: list[str], tag: str = "", rights_note: bool = False, samples_step: int | None = None) -> str:
+               samples: list[str], tag: str = "", rights_note: bool = False, samples_step: int | None = None,
+               workflow: bool = False) -> str:
     family = str(cfg.get("family") or "acestep15")
     model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
     train = cfg.get("train") if isinstance(cfg.get("train"), dict) else {}
@@ -178,8 +185,7 @@ def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, st
         loader = "LoraLoader* (model and CLIP)" if family == "yue2" else "LoraLoaderModelOnly*"
         lines.append(f"- **ComfyUI:** put `{lora.name}` in `models/loras` and load it with *{loader} on the "
                      f"{FAMILY_NAMES.get(family, family)} model. "
-                     + (f"`{lora.stem}.workflow.json` is a ready workflow: drag it into ComfyUI. " if
-                        lora.with_name(lora.stem + ".workflow.json").is_file() else "")
+                     + (f"`{lora.stem}.workflow.json` is a ready workflow: drag it into ComfyUI. " if workflow else "")
                      + "Start at strength 1 and try 0.5 to 1.25.")
     else:
         lines.append(f"- `{lora.name}` names its layers after heartlib's own parameters (`<module>.lora_A.weight` and "
@@ -223,6 +229,27 @@ def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, st
 
 
 # ---- staging and upload
+
+def workflow_without_prompt(path: Path) -> str | None:
+    """The ComfyUI workflow's JSON with its prompts emptied: the export fills them with a training song's caption and
+    lyrics. None when the file is not a workflow that can be read (it is then left out)."""
+    try:
+        graph = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(graph, dict):
+        return None
+    empty = {"TextEncodeAceStepAudio1.5": ["", "[Instrumental]"], "CLIPTextEncode": [""]}
+    for node in graph.get("nodes") if isinstance(graph.get("nodes"), list) else []:
+        texts = empty.get(str(node.get("type"))) if isinstance(node, dict) else None
+        widgets = node.get("widgets_values") if texts else None
+        if isinstance(widgets, list):
+            node["widgets_values"] = texts + widgets[len(texts):]
+        elif texts:  # a shape this app does not write: nothing of it goes up
+            node.pop("widgets_values", None)
+    return json.dumps(graph, indent=1, ensure_ascii=False)
+
+
 def stage(run: str | Path, lora_name: str, repo_id: str, folder: str | Path, include_samples: bool = False,
           rights_note: bool = False) -> list[str]:
     """Put everything that will be uploaded into `folder`; returns the file names (README.md first)."""
@@ -239,6 +266,14 @@ def stage(run: str | Path, lora_name: str, repo_id: str, folder: str | Path, inc
     folder.mkdir(parents=True, exist_ok=True)
     names = []
     for path in [lora, *companions(lora)]:
+        if path.name.endswith(".workflow.json"):
+            text = workflow_without_prompt(path)
+            if text is None:
+                log.warning("%s cannot be read and is left out", path.name)
+                continue
+            (folder / path.name).write_text(text, encoding="utf-8")
+            names.append(path.name)
+            continue
         shutil.copy2(path, folder / path.name)
         names.append(path.name)
     sa3_license = next((n for n in names if n.endswith(".LICENSE.md")), None)
@@ -253,7 +288,7 @@ def stage(run: str | Path, lora_name: str, repo_id: str, folder: str | Path, inc
             names.append(f"samples/{s.name}")
     at = re.fullmatch(r"step-(\d+)", samples[0].parent.name) if samples else None
     card = model_card(cfg, lora, meta, rights, repo_id, [s.name for s in samples], custom_tag(cfg), rights_note,
-                      int(at.group(1)) if at else None)
+                      int(at.group(1)) if at else None, workflow=f"{lora.stem}.workflow.json" in names)
     if sa3_license:
         card = card.replace("license_name: stability-ai-community\n",
                             "license_name: stability-ai-community\nlicense_link: LICENSE.md\n", 1)
@@ -297,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
         result = publish(args.run, args.lora, args.repo, not args.public, args.samples, args.rights_note)
     except PublishError as e:
         log.error("%s", e)
+        return 1
+    except Exception as e:  # noqa: BLE001 - Hugging Face or the network refused: a sentence, not a traceback
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        hint = " (sign in with: hf auth login)" if code in (401, 403) or "Token" in type(e).__name__ else ""
+        log.error("Not published: %s: %s%s", type(e).__name__, e, hint)
         return 1
     log.info("published to %s: %s", result["url"], ", ".join(result["files"]))
     return 0

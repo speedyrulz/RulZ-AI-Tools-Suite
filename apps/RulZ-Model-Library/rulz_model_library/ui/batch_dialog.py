@@ -13,7 +13,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, notify_error, page_slot
+from .common import fmt_size, in_slot, notify_error, page_slot
 
 POLL_SECONDS = 0.5
 CHANGED_TEXT = 'The files changed since this list was made'
@@ -83,6 +83,7 @@ class BatchDialog:
         self.notice = ''  # shown above the plan (the files changed since the last plan)
         self.stage = 'planning'  # planning | plan | running | result
         self.pending = True  # a plan is being made
+        self.page: Any = None  # the page's own layout, for messages after the dialog is gone
         self.closed = False
         self.dialog: Any = None
         self.body: Any = None
@@ -110,7 +111,8 @@ class BatchDialog:
     # ---- building
 
     def build(self) -> BatchDialog:
-        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[760px] max-w-full p-5 gap-3'):
+        self.page = page_slot()
+        with self.page, ui.dialog() as dlg, ui.card().classes('rulz-card w-[760px] max-w-full p-5 gap-3'):
             ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')
@@ -376,7 +378,8 @@ class BatchDialog:
             return
         except Exception as exc:
             self._starting = False
-            notify_error(f'Could not start the batch: {exc}')
+            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
+                notify_error(f'Could not start the batch: {exc}')
             if not self.closed:
                 self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
                 self._render()
