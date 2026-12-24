@@ -9,8 +9,12 @@ import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, 
 
 // Every field falls back to its default on its own, so one bad value never resets the rest.
 const L = DEFAULT_LOAD_CONFIG
+/** A whole number: a typed fraction is rounded, so it does not cost the setting. `limits` adds the range. */
+const whole = (limits: (n: z.ZodNumber) => z.ZodNumber = (n) => n) => z.number().transform(Math.round).pipe(limits(z.number().int()))
+/** At most `max` texts: a longer list keeps its first ones instead of being replaced by the default. */
+const texts = (max: number) => z.array(z.string()).transform((list) => list.slice(0, max))
 const kvType = z.enum(KV_CACHE_TYPES as [string, ...string[]])
-const posIntOrNull = z.number().int().positive().nullable()
+const posIntOrNull = whole((n) => n.positive()).nullable()
 
 /** Most adapters one model can load. */
 export const MAX_ADAPTERS = 16
@@ -35,13 +39,13 @@ export function parseChatAdapters(raw: unknown): LoadAdapter[] | null {
 
 export const loadConfigSchema = z.object({
   contextLength: posIntOrNull.catch(L.contextLength),
-  gpuLayers: z.union([z.literal('auto'), z.literal('all'), z.number().int().min(0)]).catch(L.gpuLayers),
-  cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1)]).catch(L.cpuMoe),
+  gpuLayers: z.union([z.literal('auto'), z.literal('all'), whole((n) => n.min(0))]).catch(L.gpuLayers),
+  cpuMoe: z.union([z.literal('off'), z.literal('all'), whole((n) => n.min(1))]).catch(L.cpuMoe),
   moeCache: z.boolean().catch(L.moeCache),
   moeCacheKeep: z.boolean().catch(L.moeCacheKeep),
   overrideTensors: z.string().catch(L.overrideTensors),
   splitMode: z.enum(['auto', 'single', 'custom', 'fill']).catch(L.splitMode),
-  mainGpu: z.number().int().min(0).catch(L.mainGpu),
+  mainGpu: whole((n) => n.min(0)).catch(L.mainGpu),
   tensorSplit: z.string().catch(L.tensorSplit),
   fillLimitGb: z.number().min(0.5).max(1024).nullable().catch(L.fillLimitGb),
   flashAttention: z.enum(['auto', 'on', 'off']).catch(L.flashAttention),
@@ -56,8 +60,8 @@ export const loadConfigSchema = z.object({
   mmprojOnCpu: z.boolean().catch(L.mmprojOnCpu),
   useDraft: z.boolean().catch(L.useDraft),
   draftFile: z.string().min(1).nullable().catch(L.draftFile),
-  draftTokens: z.number().int().min(1).max(64).nullable().catch(L.draftTokens),
-  draftMinTokens: z.number().int().min(0).max(64).nullable().catch(L.draftMinTokens),
+  draftTokens: whole((n) => n.min(1).max(64)).nullable().catch(L.draftTokens),
+  draftMinTokens: whole((n) => n.min(0).max(64)).nullable().catch(L.draftMinTokens),
   draftPMin: z.number().min(0).max(1).nullable().catch(L.draftPMin),
   draftSampling: z.enum(['auto', 'greedy', 'probabilistic']).catch(L.draftSampling),
   draftGpu: z.enum(['auto', 'gpu', 'cpu']).catch(L.draftGpu),
@@ -67,28 +71,28 @@ export const loadConfigSchema = z.object({
   decensorStrength: z.number().min(0.1).max(2).catch(L.decensorStrength),
   draftCacheTypeK: kvType.catch(L.draftCacheTypeK),
   draftCacheTypeV: kvType.catch(L.draftCacheTypeV),
-  seed: z.number().int().nullable().catch(L.seed),
+  seed: whole().nullable().catch(L.seed),
   chatTemplateFile: z.string().catch(L.chatTemplateFile),
   engineDir: z.string().max(1000).catch(L.engineDir),
   thinking: z.enum(['auto', 'on', 'off']).catch(L.thinking),
   reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]).catch(L.reasoningEffort),
-  thinkingBudget: z.number().int().min(0).max(1_000_000).nullable().catch(L.thinkingBudget),
-  parallel: z.number().int().min(1).max(64).catch(L.parallel),
+  thinkingBudget: whole((n) => n.min(0).max(1_000_000)).nullable().catch(L.thinkingBudget),
+  parallel: whole((n) => n.min(1).max(64)).catch(L.parallel),
   extraArgs: z.string().catch(L.extraArgs),
   adapters: z.unknown().transform(cleanAdapters).catch([]),
   sampling: z
     .object({
       temperature: z.number().min(0).max(5).nullable().catch(null),
-      topK: z.number().int().min(0).nullable().catch(null),
+      topK: whole((n) => n.min(0)).nullable().catch(null),
       topP: z.number().min(0).max(1).nullable().catch(null),
       minP: z.number().min(0).max(1).nullable().catch(null),
       repeatPenalty: z.number().min(0).max(5).nullable().catch(null),
       presencePenalty: z.number().min(-2).max(2).nullable().catch(null),
       dryMultiplier: z.number().min(0).max(5).nullable().catch(null),
       dryBase: z.number().min(1).max(10).nullable().catch(null),
-      dryAllowedLength: z.number().int().min(1).max(1000).nullable().catch(null),
-      dryPenaltyLastN: z.number().int().min(-1).nullable().catch(null),
-      drySequenceBreakers: z.array(z.string()).max(64).nullable().catch(null),
+      dryAllowedLength: whole((n) => n.min(1).max(1000)).nullable().catch(null),
+      dryPenaltyLastN: whole((n) => n.min(-1)).nullable().catch(null),
+      drySequenceBreakers: texts(64).nullable().catch(null),
       xtcProbability: z.number().min(0).max(1).nullable().catch(null),
       xtcThreshold: z.number().min(0).max(1).nullable().catch(null),
       override: z.boolean().catch(false)
@@ -99,7 +103,7 @@ export const loadConfigSchema = z.object({
 const S = DEFAULT_SAMPLING
 export const samplingSchema = z.object({
   temperature: z.number().min(0).max(5).catch(S.temperature),
-  topK: z.number().int().min(0).catch(S.topK),
+  topK: whole((n) => n.min(0)).catch(S.topK),
   topP: z.number().min(0).max(1).catch(S.topP),
   minP: z.number().min(0).max(1).catch(S.minP),
   repeatPenalty: z.number().min(0).catch(S.repeatPenalty),
@@ -107,20 +111,20 @@ export const samplingSchema = z.object({
   frequencyPenalty: z.number().catch(S.frequencyPenalty),
   dryMultiplier: z.number().min(0).max(5).catch(S.dryMultiplier),
   dryBase: z.number().min(1).max(10).catch(S.dryBase),
-  dryAllowedLength: z.number().int().min(1).max(1000).catch(S.dryAllowedLength),
-  dryPenaltyLastN: z.number().int().min(-1).catch(S.dryPenaltyLastN),
-  drySequenceBreakers: z.array(z.string()).max(64).catch(S.drySequenceBreakers),
+  dryAllowedLength: whole((n) => n.min(1).max(1000)).catch(S.dryAllowedLength),
+  dryPenaltyLastN: whole((n) => n.min(-1)).catch(S.dryPenaltyLastN),
+  drySequenceBreakers: texts(64).catch(S.drySequenceBreakers),
   xtcProbability: z.number().min(0).max(1).catch(S.xtcProbability),
   xtcThreshold: z.number().min(0).max(1).catch(S.xtcThreshold),
-  avoidWords: z.array(z.string()).max(500).catch(S.avoidWords),
+  avoidWords: texts(500).catch(S.avoidWords),
   avoidStrength: z.number().min(0).max(100).catch(S.avoidStrength),
   maxTokens: posIntOrNull.catch(S.maxTokens),
   stop: z.array(z.string()).catch(S.stop),
-  seed: z.number().int().nullable().catch(S.seed),
+  seed: whole().nullable().catch(S.seed),
   jsonSchema: z.string().catch(S.jsonSchema),
   thinking: z.enum(['auto', 'on', 'off']).catch(S.thinking),
   reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]).catch(S.reasoningEffort),
-  thinkingBudget: z.number().int().min(0).nullable().catch(S.thinkingBudget),
+  thinkingBudget: whole((n) => n.min(0)).nullable().catch(S.thinkingBudget),
   thinkingBudgetMessage: z.string().catch(S.thinkingBudgetMessage)
 })
 
@@ -143,15 +147,15 @@ export const settingsSchema = z.object({
   python: z
     .object({
       enabled: z.boolean().catch(D.python.enabled),
-      timeoutSeconds: z.number().int().min(PYTHON_TIMEOUT_MIN).max(PYTHON_TIMEOUT_MAX).catch(D.python.timeoutSeconds)
+      timeoutSeconds: whole((n) => n.min(PYTHON_TIMEOUT_MIN).max(PYTHON_TIMEOUT_MAX)).catch(D.python.timeoutSeconds)
     })
     .catch(D.python),
   rag: z
     .object({
       embeddingModelId: z.string().max(2000).nullable().catch(D.rag.embeddingModelId),
-      gpuLayers: z.number().int().min(0).max(999).catch(D.rag.gpuLayers),
-      topK: z.number().int().min(1).max(RAG_TOPK_MAX).catch(D.rag.topK),
-      budgetTokens: z.number().int().min(RAG_BUDGET_MIN).max(RAG_BUDGET_MAX).catch(D.rag.budgetTokens),
+      gpuLayers: whole((n) => n.min(0).max(999)).catch(D.rag.gpuLayers),
+      topK: whole((n) => n.min(1).max(RAG_TOPK_MAX)).catch(D.rag.topK),
+      budgetTokens: whole((n) => n.min(RAG_BUDGET_MIN).max(RAG_BUDGET_MAX)).catch(D.rag.budgetTokens),
       allowCloud: z.boolean().catch(D.rag.allowCloud)
     })
     .catch(D.rag),
@@ -163,7 +167,7 @@ export const settingsSchema = z.object({
       whisperGpu: z.boolean().catch(D.voice.whisperGpu),
       ttsModel: z.string().max(2000).catch(D.voice.ttsModel),
       ttsVocoder: z.string().max(2000).catch(D.voice.ttsVocoder),
-      ttsGpuLayers: z.number().int().min(0).max(999).catch(D.voice.ttsGpuLayers),
+      ttsGpuLayers: whole((n) => n.min(0).max(999)).catch(D.voice.ttsGpuLayers),
       autoRead: z.boolean().catch(D.voice.autoRead)
     })
     .catch(D.voice),
@@ -181,20 +185,20 @@ export const settingsSchema = z.object({
     .object({ planModelId: z.string().catch(''), writingModelId: z.string().catch('') })
     .catch(D.guidedModels),
   phoneEnabled: z.boolean().catch(D.phoneEnabled),
-  phonePort: z.number().int().min(1).max(65535).catch(D.phonePort),
+  phonePort: whole((n) => n.min(1).max(65535)).catch(D.phonePort),
   phoneToken: z.string().catch(D.phoneToken),
   toolsEnabled: z.boolean().catch(D.toolsEnabled),
   confirmToolCalls: z.boolean().catch(D.confirmToolCalls),
   allowedTools: z.array(z.string()).catch(D.allowedTools),
   disabledTools: z.array(z.string()).catch(D.disabledTools),
   toolMode: z.enum(['auto', 'all', 'dynamic']).catch(D.toolMode),
-  toolBudgetTokens: z.number().int().min(500).max(200000).catch(D.toolBudgetTokens),
+  toolBudgetTokens: whole((n) => n.min(500).max(200000)).catch(D.toolBudgetTokens),
   compactToolResults: z.boolean().catch(D.compactToolResults),
-  keepFullToolResults: z.number().int().min(0).max(100).catch(D.keepFullToolResults),
+  keepFullToolResults: whole((n) => n.min(0).max(100)).catch(D.keepFullToolResults),
   apiServer: z
     .object({
       autoStart: z.boolean().catch(D.apiServer.autoStart),
-      port: z.number().int().min(1).max(65535).catch(D.apiServer.port),
+      port: whole((n) => n.min(1).max(65535)).catch(D.apiServer.port),
       bind: z.enum(['localhost', 'lan']).catch(D.apiServer.bind),
       apiKey: z.string().catch(D.apiServer.apiKey),
       cors: z.boolean().catch(D.apiServer.cors),
@@ -217,10 +221,10 @@ export const settingsSchema = z.object({
       kitDir: z.string().catch(D.re.kitDir),
       collect: z.boolean().catch(D.re.collect),
       autoApproveStatic: z.boolean().catch(D.re.autoApproveStatic),
-      maxToolRounds: z.number().int().min(1).max(500).catch(D.re.maxToolRounds),
-      toolBudgetTokens: z.number().int().min(500).max(200000).catch(D.re.toolBudgetTokens),
+      maxToolRounds: whole((n) => n.min(1).max(500)).catch(D.re.maxToolRounds),
+      toolBudgetTokens: whole((n) => n.min(500).max(200000)).catch(D.re.toolBudgetTokens),
       recordApi: z.boolean().catch(D.re.recordApi),
-      cloneMaxToolRounds: z.number().int().min(1).max(2000).catch(D.re.cloneMaxToolRounds),
+      cloneMaxToolRounds: whole((n) => n.min(1).max(2000)).catch(D.re.cloneMaxToolRounds),
       skills: z.boolean().catch(D.re.skills),
       skillsDir: z.string().catch(D.re.skillsDir),
       practiceSkills: z.boolean().catch(D.re.practiceSkills)
