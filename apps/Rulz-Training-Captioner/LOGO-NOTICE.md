@@ -10,6 +10,8 @@ logo:
 - `assets/logo_light.png`
 - `assets/icon.png`
 - `assets/icon.ico`
+- `assets/mark.png`
+- `assets/mark-light.png`
 
 They are included only so the app can display its own branding. You may not
 use them, or anything derived from them, in other projects or to identify
