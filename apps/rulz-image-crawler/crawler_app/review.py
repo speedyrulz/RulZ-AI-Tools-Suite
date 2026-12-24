@@ -165,10 +165,10 @@ class NearMissStore:
             folder = self.folder / REVIEW_DIR
             folder.mkdir(parents=True, exist_ok=True)
             tmp = folder / (NEAR_MISSES_FILE + ".part")
-            tmp.write_bytes(json_bytes(doc, indent=2))
             try:
+                tmp.write_bytes(json_bytes(doc, indent=2))
                 replace_retrying(tmp, folder / NEAR_MISSES_FILE)
-            except PermissionError:
+            except BaseException:
                 _unlink_quietly(tmp)
                 raise
             self._written = max(self._written, version)
@@ -265,14 +265,26 @@ class LabelStore:
         """Sets (true / false) or clears (None) one mark; the marks of that description afterwards."""
         path = folder / LABELS_FILE
         with self._lock:
-            labels = self._read(folder)
-            if path.exists():
+            # Read once, and written only from what was read: a file that another program holds for a moment is
+            # neither damaged nor empty, and its marks must not be lost.
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            except OSError as e:
+                raise LabelError(500, f"Could not read the marks, so nothing was changed. Try again. ({e})")
+            labels: dict[str, dict[str, bool]] = {}
+            if raw is not None:
                 try:
-                    doc = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
+                    doc = json.loads(raw.decode("utf-8"))
+                except ValueError:
                     doc = None
+                labels = self._clean(doc)
                 if not isinstance(doc, dict) or not isinstance(doc.get("labels"), dict):
-                    move_aside(path)  # damaged: kept, never overwritten
+                    try:
+                        move_aside(path)  # damaged: kept, never overwritten
+                    except OSError as e:
+                        raise LabelError(500, f"The saved marks are damaged and could not be moved aside: {e}")
                 elif type(doc.get("version")) is int and doc["version"] != FORMAT_VERSION:
                     raise LabelError(409, "These marks were saved by a newer version of the app; update it to change them.")
             marks = labels.setdefault(tag_id, {})

@@ -21,6 +21,9 @@ Added in RulZ Image Preparer 0.3.0.
 **Save all** writes the brightened pictures, and so does Auto crop when **Also remove noise and JPEG damage
 first** is ticked.
 
+**Painted areas aren't kept after you close the app**, so save before you close. They belong to the picture you
+painted them on.
+
 ## Controls
 
 Paint (`B`) to mark a shadow, Erase (`E`) to rub out, and more.
@@ -41,7 +44,8 @@ Paint (`B`) to mark a shadow, Erase (`E`) to rub out, and more.
 | **Edge blend** (0–100, default 40) | How softly the brightened area fades into the rest of the picture. Raise it if you see an edge. |
 
 **Shadow lift**, **Edge blend** and **Keep lit spots** belong to the picture you're on, like the painted areas:
-every picture starts at 70, 40 and off. Setting **Shadow lift** to 0 turns the brightening off without losing what you painted.
+every picture starts at 70, 40 and off. Setting **Shadow lift** to 0 turns the
+brightening off without losing what you painted.
 
 A picture with painted shadows shows **Shadows** on its card in the grid (in the red **Custom** badge), and its
 thumbnail shows the change.
@@ -85,25 +89,29 @@ How to get the best result: paint each shadow separately, and more.
   differ a lot, do the deeper one and save, then the lighter one.
 - Paint the soft edge of the shadow too. Any part of the shadow left unpainted stays dark and can show as a
   darker outline.
-- A lit spot with shadow all around it (sun through leaves, light through a window onto a shaded floor) looks
-  just like a bright object in the shadow, so it's brightened too. Not even its colour tells them apart:
-  sunlight is warmer than a shadow's skylight, just as a tan or orange thing is warmer than grey ground. Tick
-  **Keep lit spots** to leave the lit spots in the painted shadow lit, in any light. While it's on, a thing in
-  the shadow about as bright as the sunlit ground isn't brightened either (a much brighter one still is), so
-  when the shadow holds both, leave it off and rub the spots out with **Erase** instead. On ground whose own
-  pattern is strong (grass, gravel), it also takes some of the pattern's lighter patches for lit spots and
-  leaves them a little dark, mostly in a faint shadow, beside something dark, or where the shadow also covers
-  smoother ground; if that shows, leave it off there too. Even with it on, some spots come out too bright:
-  with something bright in them (a pale stone, or on strongly patterned ground the pattern's own lighter
-  bits), or narrower than about a fiftieth of the picture. Erase those. The same goes for a lit strip so narrow that its middle is still in the shadows' soft edges, and often for a lit strip in a
-  faint shadow on busy ground (gravel, grass), where the ground's own pattern is about as strong as the shadow.
-  Something bright in a lit strip or where it starts (a white line, a pale stone, a person in the sun) makes the
-  part of the strip near it count as a bright object too, as can lighting that changes a lot across the picture.
-  Erase whatever part of a lit strip still comes out too bright.
+- **Lit spots inside a shadow** (sun through leaves, light through a window onto a shaded floor) look just like a
+  bright object in the shadow, so they're brightened too. Not even their color tells them apart: sunlight is
+  warmer than a shadow's skylight, just as a tan or orange thing is warmer than grey ground. Tick
+  **Keep lit spots** to leave the lit spots in the painted shadow lit, in any light.
+- **When to leave Keep lit spots off:**
+  - The shadow also holds a thing about as bright as the sunlit ground: it isn't brightened either (a much
+    brighter one still is). Rub the spots out with **Erase** instead.
+  - The ground's own pattern is strong (grass, gravel) and some of its lighter patches stay a little dark. They
+    are taken for lit spots, mostly in a faint shadow, beside something dark, or where the shadow also covers
+    smoother ground.
+- **Spots that come out too bright even with it on:** ones with something bright in them (a pale stone, or on
+  strongly patterned ground the pattern's own lighter bits), or narrower than about a fiftieth of the picture.
+  Erase those.
+- **Lit strips that come out too bright.** Erase the part that does. It happens with:
+  - a strip so narrow that its middle is still in the shadows' soft edges;
+  - often, a strip in a faint shadow on busy ground (gravel, grass), where the ground's own pattern is about as
+    strong as the shadow;
+  - something bright in the strip or where it starts (a white line, a pale stone, a person in the sun), which
+    makes the part near it count as a bright object too;
+  - lighting that changes a lot across the picture.
 - If the brightened area looks flat or too bright, lower **Shadow lift** to 50–70. This happens most on ground
   whose brightness changes a lot across the shadow (a dune's slope, a wall lit at an angle): the light level is
   filled in from around the shadow, so it comes out a little too bright toward the brighter side.
-- Painted areas are for this picture only and aren't kept after you close the app.
 - Painting over something that is simply dark (a black car, dark hair) where there's no shadow does nothing
   useful. It works on shadows cast onto surfaces.
 

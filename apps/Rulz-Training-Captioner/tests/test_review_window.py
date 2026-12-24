@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from captioner import config, restore, review_window
+from captioner import config, restore, review_window, theme
 from captioner.model import caption_path, read_caption, tidy, write_caption
 from captioner.review_window import ReviewWindow, changed_words
 
@@ -221,9 +221,99 @@ def test_typed_text_is_never_written_over_an_unseen_caption(tmp_path, monkeypatc
     for _ in range(2):  # stepping again and again does not write over it
         w.step(1)
         assert name(w) == "img0.png" and txt(changes[0]) == "theirs" and w.now.toPlainText() == "mine"
-    assert "theirs" in w.error.text() and "Ctrl+Enter" in w.error.text()
+    assert w.before.toPlainText() == "theirs" and w.before_head.text() == "IN THE FILE NOW"
+    assert w.now_head.text() == "TYPED, NOT SAVED"
+    assert "Ctrl+Enter" in w.error.text()
     w.save_and_next()  # asked for, after having been shown
     assert txt(changes[0]) == "mine" and name(w) == "img1.png"
+    assert w.before.toPlainText() == "old 1" and w.before_head.text() == "BEFORE" and w.now_head.text() == "NOW"
+
+
+def test_typing_taken_back_after_a_refusal_shows_the_file(tmp_path):
+    c = change(tmp_path, "a")
+    w = opened([c])
+    w.now.insertPlainText("!")
+    os.remove(caption_path(c.path))
+    assert not w.save_typed()
+    assert w.before.toPlainText() == "" and w.before.placeholderText() == "There is no caption file now"
+    w.now.textCursor().deletePreviousChar()
+    assert w.save_typed() and w.now.toPlainText() == "" and w.error.isHidden()
+    assert w.before.toPlainText() == "old words" and w.before_head.text() == "BEFORE"
+
+
+@pytest.fixture(params=[(False, 90), (True, 75), (True, 90), (True, 100), (True, 110)],
+                ids=["old look", "new look 75", "new look", "new look 100", "new look 110"])
+def look(request):
+    app = QApplication.instance()
+    was = app.styleSheet(), app.palette(), app.font(), app.style().objectName()
+    theme.set_look(*request.param)
+    theme.apply(app, theme.DARK)
+    yield
+    theme.set_look(False, 90)
+    app.setStyle(was[3])
+    app.setPalette(was[1])
+    app.setFont(was[2])
+    app.setStyleSheet(was[0])
+
+
+def test_a_refused_save_stays_usable_with_a_long_caption_at_the_smallest_size(tmp_path, look):
+    long = " ".join(["A woman in a red dress stands near the window, soft light falling on her face."] * 25)
+    c = change(tmp_path, "a", after=long)
+    host = Host()
+    w = opened([c, change(tmp_path, "b")], host)
+    w.resize(w.minimumSize())
+    w.splitter.setSizes([10000, 1])  # the text side as narrow as it goes
+    QApplication.processEvents()
+    size = w.size()
+    w.now.insertPlainText(" typed")
+    theirs = long + " changed elsewhere"
+    write_caption(c.path, theirs)
+    host.refuse = "Could not write " + "C:\\a folder\\" + "very_long_name_" * 12 + ".txt: " + "because " * 60
+    w.step(1)
+    for _ in range(5):
+        QApplication.processEvents()
+    for b in (w.prev_btn, w.keep_btn, w.revert_btn, w.next_btn, w.close_btn):
+        assert b.width() >= b.sizeHint().width(), b.text()
+    assert w.size() == size and w.error.height() >= w.error.heightForWidth(w.error.width())  # not clipped
+    words = max(w.error.fontMetrics().horizontalAdvance(x) for x in w.error.text().split())
+    assert words <= w.error.width() and w.error.text().endswith("Ctrl+Enter saves what you typed in its place.")
+    assert w.error.toolTip() == "Not saved: " + host.refuse
+    line = w.now.fontMetrics().lineSpacing()
+    assert min(w.before.viewport().height(), w.now.viewport().height()) >= 3 * line
+    assert w.before.toPlainText() == theirs and w.before.verticalScrollBar().maximum() > 0  # all of it, by scrolling
+    assert w.now.toPlainText() == long + " typed"
+    assert w.hint_keys.isHidden()
+    host.refuse = ""
+    w.now.undo()
+    w.step(1)
+    assert w.error.isHidden() and not w.hint_keys.isHidden()
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_refused_undo_of_a_revert_is_no_revert_any_more(tmp_path, typed):
+    changes = three(tmp_path)
+    w = opened(changes)
+    w.revert()
+    write_caption(changes[0].path, "another program")
+    if typed:
+        w.now.insertPlainText("!")
+        w.step(1)
+    else:
+        w.revert()
+    assert w.error.isVisible() and w.state_line.text() == "Changed since the run"
+    assert w.progress.text() == "0 kept, 0 reverted" and name(w) == "img0.png"
+
+
+def test_a_revert_stays_one_when_undoing_it_is_refused_for_another_reason(tmp_path):
+    host, changes = Host(), three(tmp_path)
+    w = opened(changes, host)
+    w.revert()
+    host.refuse = "A job is running."
+    w.revert()
+    assert w.state_line.text() == "Reverted: it is as it was before" and w.progress.text() == "0 kept, 1 reverted"
+    host.refuse = ""
+    w.revert()
+    assert txt(changes[0]) == "new 0" and w.progress.text() == "0 kept, 0 reverted"
 
 
 def test_close_twice_on_a_failed_save_asks_to_discard(tmp_path, monkeypatch):

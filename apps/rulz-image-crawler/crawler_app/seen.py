@@ -15,13 +15,12 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import os
 import threading
 import zlib
 from pathlib import Path
 from typing import Iterable
 
-from .storage import _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, replace_retrying
 
 SEEN_FILE = "seen.json.gz"
 VERSION = 1
@@ -77,7 +76,7 @@ class SeenSet:
             tmp = folder / (SEEN_FILE + ".part")
             try:
                 tmp.write_bytes(gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
-                os.replace(tmp, target)
+                replace_retrying(tmp, target)
             except BaseException:
                 _unlink_quietly(tmp)
                 raise

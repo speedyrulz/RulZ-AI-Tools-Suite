@@ -356,6 +356,8 @@ export interface TaskRecord {
   /** Snapshot taken before the task, for Undo. */
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
+  /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
+  unsent?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
   request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[] }
   /** Set for a reverse-engineering task (from the RE panel). */
@@ -579,6 +581,10 @@ export interface WireMessage {
   item?: string
   /** Kept here only, never sent: set on a message the app made up to carry a page screenshot. It is no request of the owner's. */
   synthetic?: 'screenshot'
+  /** Kept here only, never sent, on the message that opens a task: the app's notes its text starts with (they stay when the exchange is removed). */
+  notes?: string[]
+  /** Kept here only, never sent, on the message that opens a task: older steps of that task were folded into the summary. */
+  folded?: boolean
 }
 
 /** Omit that works on each member of a union separately. */
