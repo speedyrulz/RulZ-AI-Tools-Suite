@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections import namedtuple
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import config, filelock, vast_ignore, winjob
@@ -160,8 +161,10 @@ def api_key(s):
         return k, "VAST_API_KEY environment variable"
     for f in _key_files():
         try:
-            k = f.read_text(encoding="utf-8").strip()
-        except OSError:
+            raw = f.read_bytes()
+            # a file made with PowerShell's > is UTF-16, one from Notepad may start with a byte order mark
+            k = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig").strip()
+        except (OSError, ValueError):
             continue
         if k:
             return k, f"vastai CLI ({f})"
@@ -248,8 +251,10 @@ class VastApi:
                 contract = int(contract)
             if isinstance(contract, int) and not isinstance(contract, bool) and contract > 0:
                 return contract
+        listed = False
         for _ in range(6):
             found = self.find_by_label(label)
+            listed = listed or found is not None
             if found:
                 # destroyed what is visible now, but a late rental could still appear: the run stays unresolved
                 gone = [i for i in found if self.destroy(i)]
@@ -257,8 +262,10 @@ class VastApi:
                                     f"labelled {label}" + ("" if len(gone) == len(found) else
                                                            f"; destroy {sorted(set(found) - set(gone))} on vast.ai now"))
             self.sleep(5)
-        raise UnclearCreate(f"vast.ai's answer to the rental was unclear and no instance labelled {label} was found; "
-                           "check the vast.ai console and destroy it if it is there")
+        raise UnclearCreate("vast.ai's answer to the rental was unclear and " + (
+            f"no instance labelled {label} was found" if listed else
+            f"its list of instances could not be read (no internet, or a wrong key?), so instance {label} may exist")
+            + "; check the vast.ai console and destroy it if it is there")
 
     def _gone(self, ident):
         try:
@@ -490,7 +497,8 @@ sleep 3;kill -0 $(cat wd.pid) 2>/dev/null||{ st failed "The watchdog did not sta
 
 # setup.sh: uploaded and started by the app over ssh after the watchdog is confirmed running. Values are baked in by
 # setup_script() (checked there); the HF token, if any, comes from the instance's environment into a curl config
-# on stdin, never argv.
+# on stdin, never argv. A download that stalls (under 10 kB/s for a minute) is ended and goes on where it was: dl()
+# has no --retry, because curl's own retry starts again from where that curl began.
 SETUP = r"""W=@REMOTE@;cd $W||exit 1;echo $$>setup.pid
 st(){ grep -qx done status 2>/dev/null&&return;echo "${2:-}">message;echo "$1">status; }
 fail(){ st failed "$1";exit 1; }
@@ -501,9 +509,10 @@ TAG=@TAG@
 st downloading "Installing llama.cpp $TAG"
 need=;command -v curl>/dev/null||need="curl ca-certificates";ldconfig -p 2>/dev/null|grep -q 'libgomp\.so\.1'||need="$need libgomp1"
 if [ -n "$need" ];then export DEBIAN_FRONTEND=noninteractive;{ apt-get update -qq&&apt-get install -y $need; }>apt.log 2>&1||fail "apt-get could not install $need";fi
+CT="-fsSL --connect-timeout 30 --speed-limit 10000 --speed-time 60"
 G=https://github.com/ggml-org/llama.cpp/releases/download/$TAG;mkdir -p eng
 for a in llama cudart-llama;do
- curl -fsSL --retry 5 --retry-delay 3 -o $a.tgz "$G/$a-$TAG-bin-ubuntu-cuda-@CUDA@-x64.tar.gz"&&tar -xzf $a.tgz -C eng||fail "Could not get llama.cpp $TAG ($a)"
+ curl $CT --retry 5 --retry-delay 3 -o $a.tgz "$G/$a-$TAG-bin-ubuntu-cuda-@CUDA@-x64.tar.gz"&&tar -xzf $a.tgz -C eng||fail "Could not get llama.cpp $TAG ($a)"
  rm -f $a.tgz
 done
 S=$(find $W/eng -name llama-server -type f|head -1);[ -n "$S" ]||fail "llama-server is not in the llama.cpp package"
@@ -511,11 +520,11 @@ chmod +x $S;export LD_LIBRARY_PATH=$(find $W/eng -name '*.so*' -printf '%h\n'|so
 $S --version>ver.log 2>&1||fail "llama-server does not start: $(tail -n 2 ver.log|tr '\n' ' ')"
 HF=$(ev HF_TOKEN)
 dl(){ local i n
- for i in 1 2 3 4 5;do
+ for i in $(seq 15);do
   st downloading "Downloading $3 (try $i)"
-  if [ -n "$HF" ];then printf 'header = "Authorization: Bearer %s"\n' "$HF"|curl -fsSL --retry 5 -C - --config - -o $3 "$1"
-  else curl -fsSL --retry 5 -C - -o $3 "$1";fi
-  n=$(stat -c%s $3 2>/dev/null||echo 0);[ "$n" = "$2" ]&&return 0;[ "$n" -gt "$2" ]&&rm -f $3;sleep 5
+  if [ -n "$HF" ];then printf 'header = "Authorization: Bearer %s"\n' "$HF"|curl $CT -C - --config - -o $3 "$1"
+  else curl $CT -C - -o $3 "$1";fi
+  n=$(stat -c%s $3 2>/dev/null||echo 0);[ "$n" = "$2" ]&&return 0;[ "$n" -gt "$2" ]&&rm -f $3;sleep 10
  done
  fail "Could not download $3 ($2 bytes)"; }
 dl '@MODEL_URL@' @MODEL_SIZE@ model.gguf
@@ -608,6 +617,16 @@ def ssh_opts(known_hosts):
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 CANCELLED_RC = 130   # Remote._run: the command was killed because the run was cancelled (124 = timed out)
 CANCEL_STEP_S = 0.5
+
+
+def missing_ssh():
+    """What to tell the user when ssh or scp is not on this PC, or "". Asked before anything is rented."""
+    gone = [n for n in ("ssh", "scp") if not shutil.which(n)]
+    if not gone:
+        return ""
+    return (f"{' and '.join(gone)} could not be found, and the app needs both to reach a rented instance. Add "
+            "Windows' OpenSSH Client (Settings > System > Optional features), then restart the app. Nothing was "
+            "rented.")
 
 
 class Remote:
@@ -727,7 +746,7 @@ def parse_poll(out):
         elif tag == "@P":
             try:
                 fields["progress"] = json.loads(val) if val.strip() else None
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         elif tag == "@L":
             try:
@@ -748,7 +767,7 @@ def records(data):
     for line in data.splitlines():
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # (nested thousands deep)
             continue
         if isinstance(rec, dict) and "id" in rec:
             out.append(rec)
@@ -765,6 +784,25 @@ def run_dir(run_id):
 
 
 _runs_lock = threading.Lock()
+
+
+@contextmanager
+def _runs_file_lock(wait=3.0):
+    """Holds vast_runs.lock, so two windows that save at the same moment don't drop each other's run. After `wait`
+    seconds, or where no lock can be made, the save goes on without it: a record is never lost to a lock."""
+    fd, end = None, time.monotonic() + wait
+    while True:
+        try:
+            fd = filelock.take(runs_file().with_name("vast_runs.lock"))
+            break
+        except filelock.Held:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        unlock_run(fd)
 
 
 def _read_runs():
@@ -801,7 +839,7 @@ def save_run(run, tries=5, wait=0.3):
     read at every start."""
     path = runs_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _runs_lock:
+    with _runs_lock, _runs_file_lock():
         for attempt in range(tries):
             tmp = path.with_name(f"vast_runs.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
             try:

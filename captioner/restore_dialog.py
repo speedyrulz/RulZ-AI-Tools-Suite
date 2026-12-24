@@ -148,6 +148,7 @@ class RestoreDialog(QDialog):
         self.info = None          # the point whose captions are asked for or shown
         self.changes = []         # all of its changes, for "Step through…"
         self.same = 0             # of them, already as they were before (not listed)
+        self._kept_ticks = (None, {})  # what was ticked when the same point is read again, see _keep_ticks
         self._points_gen = 0      # numbers of the latest requests: older answers are ignored
         self._rows_gen = 0
         self._points_busy = False
@@ -272,7 +273,8 @@ class RestoreDialog(QDialog):
 
     # -- the points
     def reload(self):
-        """Read the list of points again, off the UI thread. The picked point stays picked."""
+        """Read the list of points again, off the UI thread. The picked point stays picked, and so do its ticks."""
+        self._keep_ticks()
         self._points_gen += 1
         gen, sig = self._points_gen, self._sig
         self._points_busy = True
@@ -346,6 +348,21 @@ class RestoreDialog(QDialog):
         self.changes, self.same = [], 0
         self.model.set_rows([])
 
+    def _keep_ticks(self):
+        """Remember the ticks, with what each caption held: they count again only for one that still holds that."""
+        if self.info is not None and self.model.rows:
+            self._kept_ticks = (self.info.id, {r["change"].path: (r["state"], r["text"], r["exists"], r["ticked"])
+                                               for r in self.model.rows})
+
+    def _put_ticks_back(self, rows):
+        (id, kept), self._kept_ticks = self._kept_ticks, (None, {})
+        if id != self.info.id:
+            return
+        for r in rows:
+            *held, ticked = kept.get(r["change"].path, (None, None))
+            if held == [r["state"], r["text"], r["exists"]]:
+                r["ticked"] = ticked
+
     def _picked(self, item, previous=None):
         if previous is not None:
             self._done_message = ""  # the user moved to another point
@@ -401,6 +418,7 @@ class RestoreDialog(QDialog):
             self._update_buttons()
             return
         self.changes, rows, self.same = result
+        self._put_ticks_back(rows)
         self.model.set_rows(rows)
         self._show_status()
         self._update_buttons()
@@ -413,7 +431,8 @@ class RestoreDialog(QDialog):
         parts = [self._done_message] if self._done_message else []
         parts.append(f"{_plural(changed)} can be restored." if changed else "No caption is left to restore.")
         if since:
-            parts.append(f"{since:,} changed since: not ticked.")
+            by_hand = sum(r["state"] == restore.OTHER and r["ticked"] for r in rows)  # kept from before a reload
+            parts.append(f"{since:,} changed since: {f'{by_hand:,} ticked by you' if by_hand else 'not ticked'}.")
         if other:
             parts.append(f"{other:,} can't be restored.")
         if self.same:
