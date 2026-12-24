@@ -44,15 +44,27 @@ final class TaskAction {
     private static final long REPLY_TIMEOUT_MS = 60_000;
     /** "Started" and "Added to the queue" go by themselves. */
     private static final long SUCCESS_MS = 10_000;
+    /** "Started" quotes at most this much of the request. */
+    private static final int SHOWN_CHARS = 200;
     /** Android may not list a notification yet this soon after it was posted. */
     private static final long JUST_POSTED_MS = 1500;
     /** A reply whose notification's id a newer one took goes on under an id this much higher, or twice, up to MAX_ASIDE times (nothing else uses those, see alertIds in src/lib/alerts.ts). */
     private static final int ASIDE = 100;
     private static final int MAX_ASIDE = 8;
 
-    // Kept on "Sending…" itself: all that is left of it when Android closes the app at once (see afterRestart).
-    private static final String EXTRA_SENDING = "rulz.sending";
+    // What was typed, and what it is about, kept on its notification itself: all that is left when Android ends the app
+    // (see restore). The lock screen's version of the notification has none of it.
+    private static final String EXTRA_RUN = "rulz.run";
     private static final String EXTRA_TEXT = "rulz.text";
+    private static final String EXTRA_TITLE = "rulz.title";
+    private static final String EXTRA_BODY = "rulz.body";
+    private static final String EXTRA_COMPUTER = "rulz.computer";
+    private static final String EXTRA_PROJECT = "rulz.project";
+    private static final String EXTRA_TASK = "rulz.task";
+    private static final String EXTRA_SENDING = "rulz.sending";
+    private static final String EXTRA_CAN_REPLY = "rulz.canReply";
+    /** This run of the app: what it posted itself is in `entries`, or was given up. */
+    private static final String RUN = UUID.randomUUID().toString();
 
     /** One notification about a finished task, or about the reply to it. */
     private static final class Entry {
@@ -139,6 +151,8 @@ final class TaskAction {
      * with Reply, while the background connection runs. It always takes its id: a reply still under it moves aside.
      */
     static synchronized void show(Context context, int id, JSObject reply, String title, String body, NotificationCompat.Builder n) {
+        // Also right after a restart: a reply from before it must not be written over.
+        if (!entries.containsKey(id)) restore(context);
         moveAside(context, id);
         Entry e = new Entry(id, str(reply, "computerId"), str(reply, "projectPath"), str(reply, "taskId"), title, body);
         e.canReply = !e.computerId.isEmpty() && !e.projectPath.isEmpty() && !e.taskId.isEmpty() && ConnectionService.isRunning();
@@ -191,6 +205,7 @@ final class TaskAction {
         String token = UUID.randomUUID().toString();
         JSObject event = new JSObject();
         synchronized (TaskAction.class) {
+            if (!entries.containsKey(id)) restore(context);
             Entry e = entries.get(id);
             if (e == null || !e.isAbout(data)) {
                 // Posted before the app was last started, or a newer one took its id while the owner was typing: that one stays.
@@ -246,20 +261,25 @@ final class TaskAction {
         e.sending = false;
         e.canReply = !ok && retry;
         e.title = title;
-        e.body = body;
+        // "Started" says what: it isn't sent back here, as Capacitor logs such calls in a test build.
+        e.body = ok && body.isEmpty() && e.text != null ? clip(e.text) : body;
         e.success = ok;
         if (ok) {
             // Kept without the text, so this notification's Reply never counts again.
             e.text = null;
             e.token = null;
             if (there) post(context, e);
-            // Swiped away, or tapped: it stays away.
+            // Swiped away: it stays away.
             else NotificationManagerCompat.from(context).cancel(e.id);
         } else if (there || wasSending) {
             // Also when it was swiped away while sending: the owner must not think it was sent, nor lose what they typed.
             // Once they saw how it went, swiping it away is for good.
             post(context, e);
         }
+    }
+
+    private static String clip(String text) {
+        return text.length() <= SHOWN_CHARS ? text : text.substring(0, SHOWN_CHARS - 1) + "…";
     }
 
     private static synchronized void timedOut(Context context, String token) {
@@ -277,19 +297,34 @@ final class TaskAction {
         }
     }
 
-    /** The app starts: a "Sending…" of a run that Android ended at once still shows, and nobody knows how it went. */
+    /** The app starts (KeepAlivePlugin.load): see restore. */
     static synchronized void afterRestart(Context context) {
+        restore(context);
+    }
+
+    /**
+     * Takes over the replies that still show from a run of the app that Android ended, so nothing writes over what was
+     * typed. They stay as they are, with their Reply button if they had one: it was only there because nothing had been
+     * sent, and pressing it says so if it can't be sent now either. Only a "Sending…" changes: nobody knows how it went.
+     */
+    private static void restore(Context context) {
         try {
             for (StatusBarNotification n : context.getSystemService(NotificationManager.class).getActiveNotifications()) {
                 Bundle x = n.getNotification().extras;
-                if (x == null || !x.getBoolean(EXTRA_SENDING) || entries.containsKey(n.getId())) continue;
-                Entry e = new Entry(n.getId(), "", "", "", "Not sure it arrived", "The app was closed while sending. Open it to check.");
-                e.text = x.getString(EXTRA_TEXT, "");
+                String text = x == null ? null : x.getString(EXTRA_TEXT);
+                if (text == null || RUN.equals(x.getString(EXTRA_RUN)) || entries.containsKey(n.getId())) continue;
+                Entry e = new Entry(n.getId(), x.getString(EXTRA_COMPUTER, ""), x.getString(EXTRA_PROJECT, ""), x.getString(EXTRA_TASK, ""), x.getString(EXTRA_TITLE, ""), x.getString(EXTRA_BODY, ""));
+                e.text = text;
+                e.canReply = x.getBoolean(EXTRA_CAN_REPLY);
                 entries.put(e.id, e);
+                if (!x.getBoolean(EXTRA_SENDING)) continue;
+                e.canReply = false;
+                e.title = "Not sure it arrived";
+                e.body = "The app was closed while sending. Open it to check.";
                 post(context, e);
             }
         } catch (RuntimeException e) {
-            // It keeps saying "Sending…", with the text on it.
+            // They stay as they are, with the text on them.
         }
     }
 
@@ -325,7 +360,8 @@ final class TaskAction {
             .setContentText(e.body.isEmpty() ? full : e.body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(full))
             .setContentIntent(ConnectionService.openApp(context, "project", e.computerId, e.id))
-            .setAutoCancel(true)
+            // With typed text on it, opening the app must not take the only copy away: it goes when it is swiped away.
+            .setAutoCancel(e.text == null)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -339,14 +375,22 @@ final class TaskAction {
                 .build();
             n.setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(locked);
         }
-        if (e.sending) {
+        boolean reply = e.canReply && ConnectionService.isRunning();
+        if (e.text != null) {
             Bundle x = new Bundle();
-            x.putBoolean(EXTRA_SENDING, true);
+            x.putString(EXTRA_RUN, RUN);
             x.putString(EXTRA_TEXT, e.text);
+            x.putString(EXTRA_TITLE, e.title);
+            x.putString(EXTRA_BODY, e.body);
+            x.putString(EXTRA_COMPUTER, e.computerId);
+            x.putString(EXTRA_PROJECT, e.projectPath);
+            x.putString(EXTRA_TASK, e.taskId);
+            x.putBoolean(EXTRA_SENDING, e.sending);
+            x.putBoolean(EXTRA_CAN_REPLY, e.canReply);
             n.addExtras(x);
         }
         if (e.success) n.setTimeoutAfter(SUCCESS_MS);
-        if (e.canReply && ConnectionService.isRunning()) n.addAction(replyButton(context, e));
+        if (reply) n.addAction(replyButton(context, e));
         e.postedAt = SystemClock.elapsedRealtime();
         try {
             NotificationManagerCompat.from(context).notify(e.id, n.build());

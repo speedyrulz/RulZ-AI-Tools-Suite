@@ -196,6 +196,21 @@ To get them while you use other apps, turn on **Stay connected in the background
 - On the lock screen, the buttons and the command only show when your lock screen shows notification content. When it hides sensitive content, you see only the title and unlock first.
 - After a press the notification says "Sending your answer…" and goes away once the computer has it. If it can't be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to open the app. When the connection dropped before the computer confirmed it, it says **Answer sent, not confirmed**, and once connected again it goes away or asks you again (since 0.24.6).
 
+**Progress and Stop** (0.28.0): while a task runs, the chat's status line and the ongoing notification show how long it has been running and how many steps it took. The notification also shows a bar when the agent keeps a checklist, and a **Stop** button.
+
+- Stop is one tap, without unlocking the phone, as long as your lock screen shows notification content.
+- A tap within one second of the button appearing, or moving to another task, is ignored. An old button never stops a newer task.
+- In a [queue](Coding-Agent-Projects-and-Tasks#the-queue), Stop ends the task and pauses the queue. During a practice batch there is no Stop, because it would only skip one try: stop the batch in the app.
+- The notification says "Stopping…" until the task has ended, or why it couldn't be stopped.
+
+**Reply to a finished task** (0.28.0): while **Stay connected in the background** is on, a finished task's notification has **Reply**. What you type starts the next task in the same project on the same computer.
+
+- On Android 12 and later it asks you to unlock the phone first. On Android 7 to 11 it opens the app instead.
+- When something else is running there, your request goes into the queue, and the notification says whether it runs by itself or waits until you start the queue.
+- When another project is open on the computer by then, nothing starts.
+- If it can't be sent, the notification says why and keeps what you typed until you swipe it away. The lock screen never shows your text.
+- If the connection drops while sending, it says **Not sure it arrived**: open the app to check. A request is never sent twice.
+
 </details>
 
 ### Widget and Quick Settings tile
@@ -266,6 +281,7 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later; this table says whi
 | Sending pictures, and **See my app** (phone app 0.26.0) | RulZ Coding Agent 0.37.0 |
 | A notification when a queue ends (phone app 0.27.0) | RulZ Coding Agent 0.29.0 |
 | A notification when a practice batch ends (phone app 0.27.0) | RulZ Coding Agent 0.22.0 |
+| A reply that goes into the queue when the computer is busy (phone app 0.28.0) | RulZ Coding Agent 0.29.0 |
 | **Browse** tab (phone app 0.21.0) | RulZ Coding Agent 0.30.0 |
 | **Coding practice** sheet, read only (phone app 0.22.0) | RulZ Coding Agent 0.31.0 |
 | No **Allow for this task** on questions that are asked every time (phone app 0.23.2) | RulZ Coding Agent 0.31.2 |

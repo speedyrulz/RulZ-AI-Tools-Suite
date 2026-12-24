@@ -19,6 +19,8 @@ const phone = vi.hoisted(() => ({
   /** The ongoing notification, every time it was posted. */
   ongoing: [] as unknown[],
   busy: false,
+  /** Every replyDone. */
+  told: [] as object[],
   prefs: {} as Record<string, string>,
   /** Android's list of notifications, by id. */
   shown: new Map<number, unknown>(),
@@ -64,9 +66,10 @@ vi.mock('@capacitor/core', () => ({
     },
     // As TaskAction.done: only the notification that still shows this reply, and Reply again only after a sure no.
     replyDone: async (o: { token: string; ok: boolean; retry?: boolean; title: string; message: string }) => {
+      phone.told.push(o)
       for (const n of phone.shown.values() as Iterable<Notice & { about?: About }>) {
         if (n.token !== o.token) continue
-        Object.assign(n, { title: o.title, body: o.message, reply: o.retry ? n.about : undefined })
+        Object.assign(n, { title: o.title, body: o.message || n.typed, reply: o.retry ? n.about : undefined })
         if (o.ok) Object.assign(n, { token: undefined, typed: undefined })
       }
     },
@@ -241,7 +244,7 @@ beforeEach(() => {
   pcs = { [A]: fresh(), [B]: fresh() }
   Socket.all = []
   shown.clear()
-  Object.assign(phone, { active: [], press: null, task: null, ongoing: [], busy: false, prefs: {}, sounds: [], allowed: true })
+  Object.assign(phone, { active: [], press: null, task: null, ongoing: [], busy: false, told: [], prefs: {}, sounds: [], allowed: true })
 })
 afterEach(() => {
   vi.clearAllTimers()
@@ -606,9 +609,47 @@ describe('the ongoing notification', () => {
     await ms(9000)
     drop(B)
     await stop({ ...old, taskId: 'U' })
-    expect(ongoing().text).toBe('Not connected to pc-b.')
+    expect(ongoing().text).toBe('Not connected to pc-b, so nothing was sent.')
     await stop({ ...old, computerId: 'gone' })
     expect([stops(A), stops(B)]).toEqual([0, 0])
+  })
+
+  it('the task ended and the queue’s next one began while the press was on its way: nothing is stopped', async () => {
+    await boot()
+    await open(false)
+    await ask(B, question('q1'))
+    await ms(1000)
+    // Not told to the phone yet: that news comes just before the answer to its question.
+    const s = Socket.all.find((x) => x.host === B && x.readyState === 1)!
+    const real = s.send.bind(s)
+    s.send = (data) => {
+      if (data.includes('app:info')) {
+        finish(B)
+        begin(B, 'U')
+      }
+      real(data)
+    }
+    await stop()
+    await ms(2000)
+    expect([stops(A), stops(B)]).toEqual([0, 0])
+    expect(pcs[B].tasks.at(-1)).toMatchObject({ id: 'U', outcome: 'running' })
+    expect(ongoing().title).not.toMatch(/^(Stopping|Stop sent)/)
+  })
+
+  it('a connection that is dead without knowing it: nothing is sent, and it says so', async () => {
+    await boot()
+    await open(false)
+    await ask(B, question('q1'))
+    await ms(1000)
+    for (const s of Socket.all) if (s.host === B) s.dead = true
+    await stop()
+    expect(ongoing().title).toMatch(/^Stopping/)
+    await stop({ computerId: 'b', projectPath: 'C:\\p', taskId: 'T' })
+    await ms(5000)
+    expect(ongoing()).toMatchObject({ title: 'Couldn’t stop “Make it”', text: 'Not connected to pc-b, so nothing was sent.' })
+    await ms(20_000)
+    expect(stops(B)).toBe(0)
+    expect(ongoing().task).toMatchObject({ computerId: 'b', canStop: true })
   })
 
   it('in a queue: Stop ends the task, the queue pauses by itself, and that sounds nothing', async () => {
@@ -714,7 +755,7 @@ describe('Reply on a finished notification', () => {
     for (const [id, host, name] of [[100, A, 'pc-a'], [1100, B, 'pc-b']] as const) {
       const n = await reply(id, ' Now make it blue ')
       expect(pcs[host].asked).toEqual(['task:start Now make it blue'])
-      expect(n).toMatchObject({ title: `Started on ${name}`, body: 'Now make it blue', typed: undefined })
+      expect(n).toMatchObject({ title: `Started on ${name}`, body: ' Now make it blue ', typed: undefined })
     }
     expect(phone.busy).toBe(true)
   })
@@ -799,6 +840,10 @@ describe('Reply on a finished notification', () => {
     await reply(1100, 'my secret')
     await pass(1)
     expect(JSON.stringify(said.map((x) => x.mock.calls))).not.toContain('my secret')
+    // Nor back to Android in a call, which its side of Capacitor logs in a test build.
+    await reply(100, 'my secret')
+    expect(phone.told).toHaveLength(2)
+    expect(JSON.stringify(phone.told)).not.toContain('my secret')
     const { Capacitor } = await import('@capacitor/core')
     expect(Capacitor.isLoggingEnabled).toBe(false)
     for (const x of said) x.mockRestore()

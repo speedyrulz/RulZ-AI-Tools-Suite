@@ -344,5 +344,5 @@ One builder at a time per file, in this order:
 | Extra: Coding Agent 0.37.1 | Merged 2026-12-24 (PR 1023): a coding practice page could read files outside its folder through a web worker |
 | B. Android 0.25.0 | Released 2026-12-24 (PR 1007). To test on the phone |
 | C. Android 0.26.0 | Released 2026-12-24 (PR 1165), after the owner's test on the phone |
-| D. Android 0.27.0 | Built 2026-12-24. Waits for the owner's test on the phone before it is merged |
-| E | Not started |
+| D. Android 0.27.0 | Released 2026-12-24 (PR 1167), after the owner's test on the phone |
+| E. Android 0.28.0 | Built 2026-12-24. Waits for the owner's test on the phone before it is merged |

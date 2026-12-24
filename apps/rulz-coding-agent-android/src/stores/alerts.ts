@@ -580,8 +580,10 @@ export const useAlerts = create<AlertsState>((set, get) => {
       })
 
       if (isNative) {
-        // A test build of the app writes every message between here and Android to the phone's log, and what the owner
-        // types into a notification is one.
+        // In a test build this side of Capacitor writes every call and event between here and Android, with all it
+        // carries, to the web view's console, which goes to the phone's log. What the owner types into a notification comes
+        // in as such an event. This turns that off. Android's own side still logs what every call to it carries, and
+        // can't be told from here: what was typed must not go into one (see ReplyResult).
         Capacitor.isLoggingEnabled = false
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
         void KeepAlive.addListener('taskAction', (press) => void onTaskPress(press))

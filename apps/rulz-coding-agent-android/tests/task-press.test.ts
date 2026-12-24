@@ -19,6 +19,8 @@ describe('Stop on the ongoing notification', () => {
   let now: TaskTarget | null
   let sent: string[]
   let answer: () => Promise<unknown>
+  /** The ping before it: whether the computer answered. */
+  let check: () => Promise<boolean>
   let stopper: Stopper
   const press = (over: Partial<StopPress> = {}): Promise<void> => stopper.press({ token: 'k', computerId: 'b', projectPath: P, taskId: 'T', at: Date.now(), ...over })
   const says = (): string | undefined => {
@@ -29,7 +31,8 @@ describe('Stop on the ongoing notification', () => {
     now = running()
     sent = []
     answer = async () => null
-    const link = { check: async () => undefined, invoke: (channel: string, path: string) => (sent.push(`${channel} ${path}`), answer()) }
+    check = async () => true
+    const link = { check: () => check(), invoke: (channel: string, path: string) => (sent.push(`${channel} ${path}`), answer()) }
     stopper = new Stopper({ target: () => now, link: () => link as never, changed: () => undefined })
   })
 
@@ -38,7 +41,7 @@ describe('Stop on the ongoing notification', () => {
     expect(checkStop(p, running())).toBeNull()
     // Also while it waits for an answer: the prompt doesn't matter here.
     expect(checkStop(p, null)).toMatch(/isn’t saved/)
-    expect(checkStop(p, running('T', { connected: false }))).toBe('Not connected to pc-b.')
+    expect(checkStop(p, running('T', { connected: false }))).toBe('Not connected to pc-b, so nothing was sent.')
     expect(checkStop(p, running('T', { projectPath: 'C:\\other' }))).toMatch(/Another project/)
     expect(checkStop(p, running('U'))).toMatch(/already ended/)
     expect(checkStop(p, target())).toMatch(/already ended/)
@@ -72,16 +75,22 @@ describe('Stop on the ongoing notification', () => {
     void press()
     void press({ token: 'l' })
     void press({ token: 'm', taskId: 'U', computerId: 'a' })
+    await pass(0)
+    void press({ token: 'k2' })
+    await pass(0)
     expect(sent).toHaveLength(1)
     // Given up on: then it may be tried again.
     await pass(STOP_CONFIRM_MS + STOP_NOTICE_MS)
     void press({ token: 'n' })
+    await pass(0)
     expect(sent).toHaveLength(2)
   })
 
   it('is never stuck: no answer, and an answer without an end', async () => {
     answer = () => new Promise(() => undefined)
     void press()
+    expect(says()).toBe('Stopping “Make it”… | Telling your computer.')
+    await pass(0)
     expect(says()).toBe('Stopping “Make it”… | Telling your computer.')
     await pass(STOP_CONFIRM_MS)
     expect(says()).toBe('Stop sent, not confirmed | No answer from your computer yet. Open the app to check.')
@@ -115,6 +124,72 @@ describe('Stop on the ongoing notification', () => {
     expect(says()).toBeUndefined()
   })
 
+  it('asks the computer first: the task ended and the queue’s next began, with that news on its way, sends nothing', async () => {
+    for (const news of [running('U'), target(), running('T', { projectPath: 'C:\\other' })]) {
+      now = running()
+      check = async () => { now = news; return true }
+      await press()
+      expect(sent).toEqual([])
+      expect(stopper.notice()).toBeNull()
+    }
+    // Looked at meanwhile, as the ongoing notification does with every change: the same.
+    now = running()
+    check = async () => { now = running('U'); expect(stopper.notice()).toBeNull(); return true }
+    await press()
+    expect(sent).toEqual([])
+    // Found to be a practice batch's: said.
+    now = running()
+    check = async () => { now = running('T', { batchTask: true }); return true }
+    await press()
+    expect(says()).toMatch(/^Couldn’t stop.*practice batch/)
+    expect(sent).toEqual([])
+  })
+
+  it('a connection that turns out dead or too slow: nothing is sent, and it never says that it was', async () => {
+    check = async () => { now = running('T', { connected: false, connecting: true }); return false }
+    await press()
+    expect(says()).toBe('Couldn’t stop “Make it” | Not connected to pc-b, so nothing was sent.')
+    // Connected again: not sent after all.
+    now = running()
+    await pass(STOP_NOTICE_MS)
+    expect(says()).toBeUndefined()
+    check = async () => false
+    await press({ token: 'l' })
+    expect(says()).toBe('Couldn’t stop “Make it” | Your computer took too long to answer, so nothing was sent. Press Stop again.')
+    expect(sent).toEqual([])
+  })
+
+  it('the time runs out during the check: nothing is sent then, nor when the answer still comes', async () => {
+    let done: (v: boolean) => void = () => undefined
+    check = () => new Promise((r) => (done = r))
+    // It took a second to get here.
+    void press({ at: Date.now() - 1000 })
+    await pass(STOP_CONFIRM_MS - 1001)
+    expect(says()).toMatch(/^Stopping/)
+    void press({ token: 'l' })
+    await pass(1)
+    expect(says()).toMatch(/^Couldn’t stop.*took too long to answer, so nothing was sent/)
+    done(true)
+    await pass(0)
+    expect(sent).toEqual([])
+    await pass(STOP_NOTICE_MS)
+    expect(says()).toBeUndefined()
+    // Timers held back while Android slept: the clock counts, not they.
+    check = async () => { vi.setSystemTime(Date.now() + STOP_CONFIRM_MS); return true }
+    await press({ token: 'm' })
+    expect(sent).toEqual([])
+    expect(says()).toMatch(/too long/)
+  })
+
+  it('goes over the connection there is after the check', async () => {
+    const used: string[] = []
+    const over = (name: string) => ({ check: async () => { link = over('new'); return true }, invoke: async () => void used.push(name) })
+    let link = over('old')
+    stopper = new Stopper({ target: () => now, link: () => link as never, changed: () => undefined })
+    await press()
+    expect(used).toEqual(['new'])
+  })
+
   it('a press Android gave up on already is not sent', async () => {
     await press({ at: Date.now() - STOP_CONFIRM_MS })
     expect(sent).toEqual([])
@@ -131,6 +206,8 @@ describe('Reply on a finished notification', () => {
   let log: string[]
   let reports: ReplyResult[]
   let replier: Replier
+  /** A new one, as after the app was started again. */
+  let again: () => Replier
   let answers: Record<string, () => Promise<unknown>>
   let check: () => Promise<unknown>
   const queue = (state: QueueState['state'], items: [string, string][] = [], over: Partial<QueueState> = {}): QueueState => ({ projectPath: P, state, items: items.map(([id, text]) => ({ id, text, status: 'waiting' })), ...over })
@@ -147,7 +224,7 @@ describe('Reply on a finished notification', () => {
     answers = { 'task:start': async () => null, 'queue:state': async () => queue('idle'), 'queue:add': async () => queue('idle', [['1', 'Make it blue']]), 'projects:current': async () => project(['T'], []) }
     check = async () => undefined
     const link = { check: () => (log.push('check'), check()), invoke: (channel: string, ...args: unknown[]) => (log.push([channel, ...args].join(' ')), answers[channel]()) }
-    replier = new Replier({
+    again = () => new Replier({
       target: () => now,
       link: () => link as never,
       ready: async (_, ms) => {
@@ -156,13 +233,15 @@ describe('Reply on a finished notification', () => {
       },
       report: (_, r) => reports.push(r)
     })
+    replier = again()
   })
 
   it('proves the connection, then starts the task with the trimmed text, once per press', async () => {
     await press()
     await press()
     expect(log).toEqual(['check', `task:start ${P} Make it blue`])
-    expect(reports).toEqual([{ ok: true, title: 'Started on pc-b', message: 'Make it blue' }])
+    // The text itself doesn't go back to Android, whose side of the call may be logged.
+    expect(reports).toEqual([{ ok: true, title: 'Started on pc-b', message: '' }])
   })
 
   it('reads the state only after the check: what came in meanwhile counts', async () => {
@@ -294,7 +373,7 @@ describe('Reply on a finished notification', () => {
       await pass(5 * 60_000)
       now = target()
       await pass(1000)
-      expect(reports.slice(1)).toEqual(arrived ? [{ ok: true, title: 'Started on pc-b', message: 'Make it blue' }] : [])
+      expect(reports.slice(1)).toEqual(arrived ? [{ ok: true, title: 'Started on pc-b', message: '' }] : [])
       expect(sends()).toHaveLength(1)
     }
   })
@@ -320,6 +399,69 @@ describe('Reply on a finished notification', () => {
     expect(sends()).toHaveLength(2)
   })
 
+  it('one task or queue entry settles one press only, and in doubt none', async () => {
+    const lose = async () => { now = target({ connected: false, connecting: true }); throw new UnconfirmedError('Lost the connection to pc-b.') }
+    const settled = (): number => reports.filter((r) => r.ok).length
+    // Two that went out with the same words, and one task: it can be either's.
+    for (const [tasks, sure] of [[['T', 'U'], 0], [['T', 'U', 'V'], 2]] as const) {
+      reports = []
+      answers['task:start'] = lose
+      answers['projects:current'] = async () => project([...tasks], tasks.slice(1).map((id) => [id, 'Make it blue']))
+      now = target()
+      replier = again()
+      await press({ token: 'a' })
+      now = target()
+      await press({ token: 'b' })
+      now = target()
+      await pass(1000)
+      expect(settled()).toBe(sure)
+    }
+
+    // One not sure, then one that surely started "U": that task is the second one's.
+    for (const newest of ['U', 'T']) {
+      reports = []
+      now = target()
+      replier = again()
+      answers['task:start'] = lose
+      await press({ token: 'a' })
+      answers['task:start'] = async () => void (now = target({ newestTask: newest, connected: false, connecting: true }))
+      now = target()
+      await press({ token: 'b' })
+      // Also when it isn't known which task was started (newest still "T").
+      answers['projects:current'] = async () => project(['T', 'U'], [['U', 'Make it blue']])
+      now = target({ newestTask: 'U' })
+      await pass(1000)
+      expect(reports).toMatchObject([{ unknown: true }, { ok: true }])
+    }
+  })
+
+  it('the same for the queue, also when its entry became the task', async () => {
+    const lost = (): never => { now = running('T', { connected: false, connecting: true }); throw new UnconfirmedError('Lost the connection to pc-b.') }
+    let q = queue('running')
+    answers['queue:state'] = async () => q
+    answers['queue:add'] = async () => lost()
+    now = running()
+    await press({ token: 'a' })
+    answers['queue:add'] = async () => (q = queue('running', [['1', 'Make it blue']]))
+    now = running()
+    await press({ token: 'b' })
+    await pass(1000)
+    expect(reports).toMatchObject([{ unknown: true }, { ok: true }])
+
+    // One meant to start, not sure; another with the same words went into the queue and has become a task.
+    reports = []
+    replier = again()
+    q = queue('running')
+    now = target()
+    answers['task:start'] = async () => lost()
+    await press({ token: 'c' })
+    answers['projects:current'] = async () => project(['T', 'U'], [['U', 'Make it blue']])
+    now = running()
+    await press({ token: 'd' })
+    await pass(1000)
+    expect(reports).toMatchObject([{ unknown: true }, { ok: true }])
+  })
+
   it('a slow answer: not sure first, then what it says', async () => {
     for (const late of [async () => null, async () => { throw new Error('Wait for Undo to finish first.') }] as (() => Promise<unknown>)[]) {
       reports = []
@@ -337,13 +479,13 @@ describe('Reply on a finished notification', () => {
 
   it('finds a request only in a newer task of the same project, as a request of its own', () => {
     const s = project(['S', 'T', 'U'], [['S', 'a'], ['U', 'b']])
-    expect(startedIn(s, 'c:\\P', 'T', 'b')).toBe(true)
-    expect(startedIn(s, P, 'T', 'a')).toBe(false)
-    expect(startedIn(s, P, null, 'a')).toBe(true)
-    expect(startedIn(s, P, 'gone', 'b')).toBe(false)
-    expect(startedIn(s, 'C:\\other', 'T', 'b')).toBe(false)
-    expect(startedIn(null, P, 'T', 'b')).toBe(false)
+    expect(startedIn(s, 'c:\\P', 'T', 'b')).toEqual(['U'])
+    expect(startedIn(s, P, 'T', 'a')).toEqual([])
+    expect(startedIn(s, P, null, 'a')).toEqual(['S'])
+    expect(startedIn(s, P, 'gone', 'b')).toEqual([])
+    expect(startedIn(s, 'C:\\other', 'T', 'b')).toEqual([])
+    expect(startedIn(null, P, 'T', 'b')).toEqual([])
     ;(s.timeline[1] as { note?: string }).note = 'queued'
-    expect(startedIn(s, P, 'T', 'b')).toBe(false)
+    expect(startedIn(s, P, 'T', 'b')).toEqual([])
   })
 })

@@ -87,7 +87,7 @@ export class RemoteLink implements RulzApi {
   /** Counts the messages from the computer: any of them shows the connection still works. */
   private received = 0
   /** The check waiting for an answer, and on which socket: one at a time, whoever asks meanwhile waits for it too. */
-  private checking: { socket: SocketLike; done: Promise<void> } | null = null
+  private checking: { socket: SocketLike; done: Promise<boolean> } | null = null
   backgroundIdle = false
   /** The longest wait between tries while the app is open (watchers of other computers wait longer, to save battery). */
   maxBackoffMs = MAX_BACKOFF_MS
@@ -149,15 +149,16 @@ export class RemoteLink implements RulzApi {
 
   /**
    * After the phone slept, the connection can look open but be dead; a quick request tells. `limitMs`: how long the
-   * answer may take when nothing else is on its way.
+   * answer may take when nothing else is on its way. Resolves true when the computer answered: everything it said before
+   * that has arrived too. False: not connected, or no answer in time (slow, or dead and being connected again).
    */
-  check(limitMs = CHECK_TIMEOUT_MS): Promise<void> {
+  check(limitMs = CHECK_TIMEOUT_MS): Promise<boolean> {
     // A refused code isn't tried again by itself: each try would count towards the computer's
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
     const socket = this.ws
     if (!socket || !this.connected) {
       if (this.state.kind !== 'denied') this.retryNow()
-      return Promise.resolve()
+      return Promise.resolve(false)
     }
     if (this.checking?.socket === socket) {
       // A shorter check doesn't wait for the longer one under way. Whichever ends first reconnects; the other then sees another socket.
@@ -185,17 +186,19 @@ export class RemoteLink implements RulzApi {
     return pending.length ? Math.max(CHECK_TIMEOUT_MS, limitMs) : limitMs
   }
 
-  private async checkSocket(socket: SocketLike, limitMs: number): Promise<void> {
+  private async checkSocket(socket: SocketLike, limitMs: number): Promise<boolean> {
     const before = this.received
     try {
       // Any answer will do, so the smallest one: server:status would send the computer's whole model list each time.
       await this.request('app:info', [], this.checkTimeout(limitMs), true)
+      return true
     } catch {
-      if (!this.computer || this.ws !== socket) return
+      if (!this.computer || this.ws !== socket) return false
       // Something else arrived meanwhile: slow, not dead. Dropping it would fail everything on its way.
-      if (this.received !== before) return
+      if (this.received !== before) return false
       this.drop()
       this.open()
+      return false
     }
   }
 

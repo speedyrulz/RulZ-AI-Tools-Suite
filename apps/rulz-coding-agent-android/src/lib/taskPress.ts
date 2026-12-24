@@ -46,7 +46,9 @@ export interface PressDeps {
 }
 
 const NOT_SAVED = 'That computer isn’t saved in the app any more.'
+const TOO_SLOW = 'Your computer took too long to answer, so nothing was sent. Press Stop again.'
 const DROPPED = 'The connection dropped before your computer confirmed it. Open the app to check.'
+const notConnected = (t: TaskTarget): string => `Not connected to ${t.computerName}, so nothing was sent.`
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const sleep = (ms: number): Promise<'late'> => new Promise((resolve) => setTimeout(() => resolve('late'), Math.max(0, ms)))
 
@@ -61,7 +63,10 @@ export interface StopPress {
   at: number
 }
 
-/** Without the computer's answer, "Stopping…" ends after this. Same as ConnectionService.STOP_TIMEOUT_MS (android/). */
+/**
+ * Without the computer's answer, "Stopping…" ends after this. Also how old a press may be when it is sent. Same as
+ * ConnectionService.STOP_TIMEOUT_MS (android/), after which Android says itself that there was no answer.
+ */
 export const STOP_CONFIRM_MS = 8000
 /** The computer has it, but ending the task can take a moment (a command that has to be ended first). */
 export const STOP_END_MS = 30_000
@@ -71,7 +76,7 @@ export const STOP_NOTICE_MS = 8000
 /** Whether the press may be sent right now; else the reason. */
 export function checkStop(press: StopPress, t: TaskTarget | null): string | null {
   if (!t) return NOT_SAVED
-  if (!t.connected) return `Not connected to ${t.computerName}.`
+  if (!t.connected) return notConnected(t)
   if (!samePath(t.projectPath, press.projectPath)) return 'Another project is open on the computer now.'
   if (!t.running || t.task?.id !== press.taskId) return 'That task had already ended.'
   if (t.batchTask) return 'A practice batch is running. Stop it in the app.'
@@ -88,8 +93,11 @@ export interface StopNotice {
 interface Stopping {
   press: StopPress
   name: string
-  /** `sending`: no answer yet. `sent`: the computer has it. `failed`, `unsure`: over, said for a while. */
-  phase: 'sending' | 'sent' | 'failed' | 'unsure'
+  /**
+   * `checking`: nothing was sent yet. `sending`: it went out, no answer yet. `sent`: the computer has it. `failed` (it
+   * surely did nothing), `unsure`: over, said for a while.
+   */
+  phase: 'checking' | 'sending' | 'sent' | 'failed' | 'unsure'
   reason: string
   until: number
 }
@@ -103,21 +111,33 @@ export class Stopper {
 
   async press(p: StopPress): Promise<void> {
     // One at a time: a second press while one is on its way sends nothing.
-    if (this.notice() && (this.now?.phase === 'sending' || this.now?.phase === 'sent')) return
+    if (this.notice() && this.now && this.now.phase !== 'failed' && this.now.phase !== 'unsure') return
     const t = this.deps.target(p.computerId)
     const link = this.deps.link(p.computerId)
     const task = t?.task?.id === p.taskId ? t.task : null
-    const s: Stopping = { press: p, name: task ? `“${clip(task.title, 40)}”` : 'the task', phase: 'sending', reason: '', until: 0 }
+    const s: Stopping = { press: p, name: task ? `“${clip(task.title, 40)}”` : 'the task', phase: 'checking', reason: '', until: 0 }
     this.now = s
+    const left = (): number => p.at + STOP_CONFIRM_MS - Date.now()
     // Android said there was no answer already: stopping it now would come out of nowhere.
-    const late = Date.now() - p.at >= STOP_CONFIRM_MS ? 'The app answered too late, so nothing was sent. Press Stop again.' : null
-    const no = late ?? checkStop(p, t) ?? (link ? null : `Not connected to ${t?.computerName}.`)
-    if (no || !t?.projectPath || !link) return this.go(s, 'failed', STOP_NOTICE_MS, no ?? NOT_SAVED)
+    const late = left() <= 0 ? 'The app answered too late, so nothing was sent. Press Stop again.' : null
+    const no = late ?? checkStop(p, t) ?? (link || !t ? null : notConnected(t))
+    if (no || !t || !link) return this.go(s, 'failed', STOP_NOTICE_MS, no ?? NOT_SAVED)
+    this.go(s, 'checking', left())
+    // task:stop names only the project, and what the app shows can be old: the connection may be dead without knowing it,
+    // or this task may have ended and the queue's next one begun, with that news still on its way. The answer comes after
+    // all news from before it.
+    const answered = await Promise.race([link.check(RESUME_CHECK_TIMEOUT_MS).catch(() => false), sleep(left())])
+    // From here to the request nothing waits: what is checked is what is sent to. It may be over by now: the news said
+    // that the task ended, or the time is up.
+    this.notice()
+    if (this.now !== s || s.phase !== 'checking') return this.deps.changed()
+    const t2 = this.deps.target(p.computerId)
+    const link2 = this.deps.link(p.computerId)
+    const no2 = checkStop(p, t2) ?? (answered === true && link2 ? null : TOO_SLOW)
+    if (no2 || !t2?.projectPath || !link2) return this.go(s, 'failed', STOP_NOTICE_MS, no2 ?? NOT_SAVED)
     this.go(s, 'sending', STOP_CONFIRM_MS)
-    // A connection that is dead without knowing it is found out at the same time.
-    void link.check(RESUME_CHECK_TIMEOUT_MS).catch(() => undefined)
     try {
-      await link.invoke('task:stop', t.projectPath)
+      await link2.invoke('task:stop', t2.projectPath)
       this.go(s, 'sent', STOP_END_MS)
     } catch (e) {
       if (e instanceof UnconfirmedError) this.go(s, 'unsure', STOP_NOTICE_MS, DROPPED)
@@ -164,7 +184,8 @@ export class Stopper {
   }
 
   private expire(s: Stopping): void {
-    if (s.phase === 'sending') this.set(s, 'unsure', STOP_NOTICE_MS, 'No answer from your computer yet. Open the app to check.')
+    if (s.phase === 'checking') this.set(s, 'failed', STOP_NOTICE_MS, TOO_SLOW)
+    else if (s.phase === 'sending') this.set(s, 'unsure', STOP_NOTICE_MS, 'No answer from your computer yet. Open the app to check.')
     else if (s.phase === 'sent') this.set(s, 'unsure', STOP_NOTICE_MS, 'Your computer got it, but the task hasn’t ended yet. Open the app to check.')
     else this.end()
   }
@@ -185,7 +206,8 @@ export interface ReplyPress {
 
 /**
  * How a reply went, for its notification. `unknown`: it went out but wasn't confirmed. `retry`: it surely did nothing, so
- * the notification may offer Reply again.
+ * the notification may offer Reply again. An empty `message` with `ok`: Android shows the request itself, which it still
+ * has. What the owner typed never goes back to it: a test build writes such calls to the phone's log.
  */
 export interface ReplyResult {
   ok: boolean
@@ -213,7 +235,7 @@ const BUSY = /already running|queue is running|batch run is going/i
 
 const failed = (reason: string): ReplyResult => ({ ...SURE, title: 'Not sent', message: reason })
 const unsure = (): ReplyResult => ({ ok: false, unknown: true, title: 'Not sure it arrived', message: 'Open the app to check.' })
-const started = (t: TaskTarget, text: string): ReplyResult => ({ ok: true, title: `Started${t.on}`, message: clip(text, 200) })
+const started = (t: TaskTarget): ReplyResult => ({ ok: true, title: `Started${t.on}`, message: '' })
 
 function queued(t: TaskTarget, q: QueueState): ReplyResult {
   // Pausing: it stops after the running task, so what waits doesn't run by itself.
@@ -231,14 +253,14 @@ export function checkReply(press: Pick<ReplyPress, 'projectPath'>, t: TaskTarget
   return null
 }
 
-/** Whether the project shows a task started after `newest` with exactly this request. */
-export function startedIn(state: ProjectState | null, projectPath: string, newest: string | null, text: string): boolean {
-  if (!state || !samePath(state.project.path, projectPath)) return false
+/** The project's tasks started after `newest` with exactly this request, oldest first. */
+export function startedIn(state: ProjectState | null, projectPath: string, newest: string | null, text: string): string[] {
+  if (!state || !samePath(state.project.path, projectPath)) return []
   const at = newest === null ? -1 : state.tasks.findIndex((x) => x.id === newest)
   // The task it is measured from is gone (deleted): nothing to tell old from new by.
-  if (newest !== null && at < 0) return false
-  const later = new Set(state.tasks.slice(at + 1).map((x) => x.id))
-  return state.timeline.some((i) => i.kind === 'user' && !i.note && !i.answer && later.has(i.taskId) && i.text === text)
+  if (newest !== null && at < 0) return []
+  const asked = new Set(state.timeline.flatMap((i) => (i.kind === 'user' && !i.note && !i.answer && i.text === text ? [i.taskId] : [])))
+  return state.tasks.slice(at + 1).map((x) => x.id).filter((id) => asked.has(id))
 }
 
 export interface ReplyDeps extends PressDeps {
@@ -251,9 +273,23 @@ export interface ReplyDeps extends PressDeps {
 /** What became of a request that went out: done, surely refused, or not known (yet). */
 type Sent<T> = { value: T } | { refused: string } | { lost: true }
 
+/** A request that went out and may have become a task or a queue entry that isn't known to be its own. */
+interface Open {
+  computerId: string
+  path: string
+  text: string
+  /** An entry in the queue; else a task. */
+  queue: boolean
+  /** Its entry in the queue is known. The task that starts from it isn't. */
+  settled?: boolean
+}
+
 export class Replier {
   /** Presses taken: each is handled once, whatever is handed over again. */
   private readonly taken = new Set<string>()
+  /** Tasks and queue entries that are known to be some press's own. */
+  private readonly claimed = new Set<string>()
+  private readonly open = new Set<Open>()
 
   constructor(private readonly deps: ReplyDeps) {}
 
@@ -297,13 +333,20 @@ export class Replier {
 
       if (!busy(t) && !refusedBusy) {
         const newest = t.newestTask
+        const o: Open = { computerId: p.computerId, path, text, queue: false }
         const r = await this.send(
-          link.invoke('task:start', path, text),
+          () => link.invoke('task:start', path, text),
           p,
-          () => started(t, text),
-          async (l) => (startedIn(await l.invoke('projects:current'), path, newest, text) ? started(t, text) : null)
+          o,
+          () => started(t),
+          async (l) => (this.mine(o, startedIn(await l.invoke('projects:current'), path, newest, text)) ? started(t) : null)
         )
-        if ('value' in r) return started(t, text)
+        if ('value' in r) {
+          // The computer tells of the new task before it answers, so the newest one is this press's now.
+          const n = this.deps.target(p.computerId)
+          if (n?.newestTask && n.newestTask !== newest && samePath(n.projectPath, path)) this.claim(o, n.newestTask)
+          return started(t)
+        }
         if ('lost' in r) return unsure()
         // A sure no. Something else started meanwhile: then it goes into the queue, like when that had been known before.
         const now = this.deps.target(p.computerId)
@@ -323,30 +366,63 @@ export class Replier {
         continue
       }
       const had = new Set(before.items.map((i) => i.id))
+      const o: Open = { computerId: p.computerId, path, text, queue: true }
+      const added = (q: QueueState): string[] => q.items.filter((i) => !had.has(i.id) && i.text === text).map((i) => i.id)
+      const done = (q: QueueState): ReplyResult => {
+        this.mine(o, added(q))
+        return queued(this.deps.target(p.computerId) ?? t, q)
+      }
       const r = await this.send(
-        link.invoke('queue:add', path, text),
+        () => link.invoke('queue:add', path, text),
         p,
-        (q) => queued(this.deps.target(p.computerId) ?? t, q),
+        o,
+        done,
         async (l) => {
           const q = await l.invoke('queue:state', path)
-          return q.items.some((i) => !had.has(i.id) && i.text === text) ? queued(this.deps.target(p.computerId) ?? t, q) : null
+          return this.mine(o, added(q)) ? queued(this.deps.target(p.computerId) ?? t, q) : null
         }
       )
-      if ('value' in r) return queued(this.deps.target(p.computerId) ?? t, r.value)
+      if ('value' in r) return done(r.value)
       if ('lost' in r) return unsure()
       return failed(r.refused)
     }
     return failed('Your computer was busy, so nothing was sent.')
   }
 
+  private claim(o: Open, id: string): void {
+    this.claimed.add(`${o.computerId} ${id}`)
+    // An entry in the queue starts a task with the same words later, which this never hears of: that one still counts
+    // when tasks are looked at.
+    if (o.queue) o.settled = true
+    else this.open.delete(o)
+  }
+
   /**
-   * Waits for the answer to a request that just went out; never throws, and never sends it again. When it isn't known in
-   * time, it is followed up: a late answer, or the computer's next state (`found`), still settles the notification.
+   * Whether one of the tasks or queue entries found with this request's words must be its own; that one is then taken.
+   * Each can stand for one press only. The others that went out with the same words may all have become one of them, so
+   * there has to be one more than those: in doubt it stays unsure.
    */
-  private async send<T>(request: Promise<T>, p: ReplyPress, done: (value: T) => ReplyResult, found: (link: PressLink) => Promise<ReplyResult | null>): Promise<Sent<T>> {
-    const answer = request.then(
+  private mine(o: Open, found: string[]): boolean {
+    const free = found.filter((id) => !this.claimed.has(`${o.computerId} ${id}`))
+    const others = [...this.open].filter((x) => x !== o && x.computerId === o.computerId && samePath(x.path, o.path) && x.text === o.text && !(o.queue && (!x.queue || x.settled)))
+    if (free.length <= others.length) return false
+    this.claim(o, free[0])
+    return true
+  }
+
+  /**
+   * Sends a request and waits for its answer; never throws, and never sends it again. When it isn't known in time, it is
+   * followed up: a late answer, or the computer's next state (`found`), still settles the notification.
+   */
+  private async send<T>(request: () => Promise<T>, p: ReplyPress, o: Open, done: (value: T) => ReplyResult, found: (link: PressLink) => Promise<ReplyResult | null>): Promise<Sent<T>> {
+    this.open.add(o)
+    const answer = request().then(
       (value): Sent<T> => ({ value }),
-      (e): Sent<T> => (e instanceof UnconfirmedError ? { lost: true } : { refused: message(e) })
+      (e): Sent<T> => {
+        if (e instanceof UnconfirmedError) return { lost: true }
+        this.open.delete(o)
+        return { refused: message(e) }
+      }
     )
     const r = await Promise.race([answer, sleep(REPLY_CONFIRM_MS)])
     if (r !== 'late' && !('lost' in r)) return r
