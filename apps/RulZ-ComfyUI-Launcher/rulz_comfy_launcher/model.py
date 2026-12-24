@@ -252,6 +252,8 @@ class Settings:
     notify_stopped: bool = False   # tray message when a server stops
     ram_warn_percent: int = 10     # warn when free RAM is below this share of the total (1..50)
     ram_notify: bool = False       # also send a tray message for the low-RAM warning
+    notify_queue_done: bool = True   # a tray message when a queue has finished
+    notify_job_failed: bool = True   # a tray message when a job fails
     log_file_max_mb: int = 20      # size of one log file before a new one is started (1..500)
     log_files_keep: int = 10       # how many log files are kept per configuration (1..100)
     control_http_enabled: bool = False   # the HTTP control service on 127.0.0.1 (off by default)
@@ -271,6 +273,8 @@ class Settings:
             "notify_stopped": self.notify_stopped,
             "ram_warn_percent": self.ram_warn_percent,
             "ram_notify": self.ram_notify,
+            "notify_queue_done": self.notify_queue_done,
+            "notify_job_failed": self.notify_job_failed,
             "log_file_max_mb": self.log_file_max_mb,
             "log_files_keep": self.log_files_keep,
             "control_http_enabled": self.control_http_enabled,
@@ -308,6 +312,8 @@ class Settings:
         s.notify_stopped = _flag(data, "notify_stopped", False)
         s.ram_warn_percent = _clamped_int(data, "ram_warn_percent", 10, 1, 50)
         s.ram_notify = _flag(data, "ram_notify", False)
+        s.notify_queue_done = _flag(data, "notify_queue_done", True)
+        s.notify_job_failed = _flag(data, "notify_job_failed", True)
         s.log_file_max_mb = _clamped_int(data, "log_file_max_mb", 20, 1, 500)
         s.log_files_keep = _clamped_int(data, "log_files_keep", 10, 1, 100)
         s.control_http_enabled = _flag(data, "control_http_enabled", False)

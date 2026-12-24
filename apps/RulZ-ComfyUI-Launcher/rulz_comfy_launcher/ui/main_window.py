@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..afterqueue import STOP as STOP_LATER
 from ..comfyapi import ServerStatus, StatusPoller
-from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, READY_PATTERN, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, merge_env, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
@@ -32,6 +32,8 @@ from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
 from ..instance import InstanceManager, PortWatcher, State
+from ..jobs import FAILED as JOB_FAILED
+from ..jobs import FailureLimiter, JobTracker, failed_message, job_lines, more_failed_message
 from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile,
                      default_config_dir)
@@ -343,7 +345,12 @@ class PreferencesDialog(QDialog):
         self.notify_stopped.setChecked(settings.notify_stopped)
         self.ram_notify = QCheckBox("Notify when WSL RAM runs low")
         self.ram_notify.setChecked(settings.ram_notify)
-        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.ram_notify):
+        self.notify_queue_done = QCheckBox("Notify when a queue has finished")
+        self.notify_queue_done.setChecked(settings.notify_queue_done)
+        self.notify_job_failed = QCheckBox("Notify when a job fails")
+        self.notify_job_failed.setChecked(settings.notify_job_failed)
+        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.notify_queue_done,
+                    self.notify_job_failed, self.ram_notify):
             if no_tray:
                 box.setEnabled(False)
                 box.setToolTip("No notification area is available on this system.")
@@ -354,6 +361,13 @@ class PreferencesDialog(QDialog):
                                      "error, and when the launcher restarts it or gives up.")
         self.notify_stopped.setToolTip(self.notify_stopped.toolTip() or "A message when a server ends "
                                        "after you pressed Stop.")
+        self.notify_queue_done.setToolTip(self.notify_queue_done.toolTip() or "A message with the number "
+                                          "of jobs when a server's queue is empty again. A queue that ran "
+                                          "for less than a minute gives no message, unless a job in it "
+                                          "failed.")
+        self.notify_job_failed.setToolTip(self.notify_job_failed.toolTip() or "A message with the node and "
+                                          "the reason when a job ends with an error. At most one a minute "
+                                          "for each server.")
         self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
                                    "below the limit set here.")
 
@@ -569,6 +583,10 @@ class MainWindow(QMainWindow):
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
         self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
+        self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
+        self._job_failures = FailureLimiter()
+        # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
+        self._ready_lines: dict[str, tuple[int, str]] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
@@ -670,6 +688,7 @@ class MainWindow(QMainWindow):
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
         self.status_poller.round_failed.connect(self._on_round_failed)
+        self.status_poller.jobs.connect(self._on_jobs)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
         QGuiApplication.instance().commitDataRequest.connect(
@@ -2022,7 +2041,19 @@ class MainWindow(QMainWindow):
                 self.log_stack.setCurrentWidget(log)   # e.g. a re-attached server selected at start
         return log
 
+    def _watch_ready_line(self, profile_id: str, text: str):
+        """ComfyUI prints its ready line once for each start. Again in the same run, it has restarted itself
+        (ComfyUI-Manager does that), and the jobs that waited are gone."""
+        needle = READY_PATTERN.pattern
+        count, tail = self._ready_lines.get(profile_id, (0, ""))
+        text = tail + text
+        found = len(READY_PATTERN.findall(text))
+        self._ready_lines[profile_id] = (count + found, text[1 - len(needle):])
+        if found and count + found > 1 and profile_id in self._jobs:
+            self._jobs[profile_id].restarted()
+
     def _on_output(self, profile_id: str, text: str):
+        self._watch_ready_line(profile_id, text)
         log = self._ensure_log(profile_id)
         log.feed(text)
         writer = self._writers.get(profile_id)
@@ -2141,12 +2172,18 @@ class MainWindow(QMainWindow):
         with the idle time it was started with (a later edit applies from the next start)."""
         if inst is not None and inst.active and inst.state == State.RUNNING:
             self.status_poller.watch(profile_id, inst.url)
+            if profile_id not in self._jobs:
+                self._jobs[profile_id] = JobTracker()
             minutes = inst.profile.idle_stop_minutes if inst.profile is not None else 0
             if minutes > 0 and not self.idle.tracked(profile_id):
                 self.idle.start(profile_id, minutes)
             return
         self.status_poller.unwatch(profile_id)
         self.idle.stop(profile_id)
+        self._jobs.pop(profile_id, None)   # its open queue ends without a "Queue finished"
+        self._job_failures.forget(profile_id)
+        if inst is None or not inst.active:
+            self._ready_lines.pop(profile_id, None)
         self._statuses.pop(profile_id, None)
         self._responding.pop(profile_id, None)
 
@@ -2167,6 +2204,7 @@ class MainWindow(QMainWindow):
             return   # a late reading of a server that has stopped meanwhile
         self._statuses[profile_id] = status
         self._responding[profile_id] = True
+        self._follow_jobs(profile_id, status)   # before anything here can stop the server
         self._apply_idle(profile_id, status, True)
         self.guard.on_reading(profile_id, status.busy)   # may stop or restart it, when that waits for the queue
         self._refresh_status_views(profile_id)
@@ -2176,6 +2214,8 @@ class MainWindow(QMainWindow):
         if self._is_running(profile_id):
             self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
             self.guard.on_no_answer(profile_id)
+            if profile_id in self._jobs:
+                self._jobs[profile_id].no_answer()
 
     def _on_responding(self, profile_id: str, responding: bool):
         if not self._is_running(profile_id):
@@ -2192,6 +2232,46 @@ class MainWindow(QMainWindow):
         # No reading counts as no idle time: the clock starts again, and a fresh reading follows.
         self._apply_idle(profile_id, None, responding)
         self._refresh_status_views(profile_id)
+
+    # -- finished jobs -------------------------------------------------------
+    def _follow_jobs(self, profile_id: str, status):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None:
+            return
+        read = tracker.reading(status.running, status.pending)
+        self._tell_queue_done(profile_id, tracker.finished())
+        held = self._job_failures.due(profile_id)
+        if held and self.notifier is not None:
+            self.notifier.job_failed(self._profile_name(profile_id), more_failed_message(held))
+        if read and self.status_poller.read_jobs(profile_id):
+            tracker.sent()
+
+    def _on_jobs(self, profile_id: str, jobs, server_ms: int | None = None):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None or not self._is_running(profile_id):
+            return
+        new = tracker.answer(jobs, server_ms)
+        for line in job_lines(new):
+            self._log_launcher(profile_id, line)
+        failed = [job for job in new if job.outcome == JOB_FAILED]
+        if failed and self.notifier is not None and self.notifier.wants_job_failed():
+            more = self._job_failures.take(profile_id, len(failed))
+            if more is not None and self.notifier.job_failed(self._profile_name(profile_id),
+                                                             failed_message(failed[-1], more)):
+                tracker.failure_told(failed[-1].id)
+        self._tell_queue_done(profile_id, tracker.finished())
+
+    def _tell_queue_done(self, profile_id: str, summary):
+        if summary is None or not summary.worth_telling() or self.notifier is None:
+            return
+        if self.notifier.queue_finished(self._profile_name(profile_id), summary.text()):
+            self._job_failures.forget(profile_id)
+
+    def _flush_queue_done(self, profile_id: str):
+        """The launcher is about to stop a server because its queue is done: its message goes first."""
+        tracker = self._jobs.get(profile_id)
+        if tracker is not None:
+            self._tell_queue_done(profile_id, tracker.flush())
 
     def _apply_idle(self, profile_id: str, status, responding: bool):
         if not self.idle.tracked(profile_id):
@@ -2216,6 +2296,7 @@ class MainWindow(QMainWindow):
             plural = "s" if minutes != 1 else ""
             self._log_launcher(profile_id, f"Idle for {minutes} minute{plural}: stopping the server "
                                            "(Ctrl+C).")
+            self._flush_queue_done(profile_id)
             self.manager.stop(profile_id)
 
     def _sync_watched_ports(self):
@@ -2638,6 +2719,8 @@ class MainWindow(QMainWindow):
         settings.notify_crash = dialog.notify_crash.isChecked()
         settings.notify_stopped = dialog.notify_stopped.isChecked()
         settings.ram_notify = dialog.ram_notify.isChecked()
+        settings.notify_queue_done = dialog.notify_queue_done.isChecked()
+        settings.notify_job_failed = dialog.notify_job_failed.isChecked()
         settings.keep_awake = dialog.keep_awake.isChecked()
         self.guard.sync_awake()
         settings.ram_warn_percent = dialog.ram_warn.value()
