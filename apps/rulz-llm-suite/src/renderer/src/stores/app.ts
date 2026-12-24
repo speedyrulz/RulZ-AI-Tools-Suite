@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { AppInfo } from '@shared/ipc'
+import type { NotifyTarget } from '@shared/notify'
 import type { AppSettings, EngineInfo } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
@@ -9,6 +10,8 @@ export type Page = 'chat' | 'writing' | 'adventure' | 're' | 'models' | 'mcp' | 
 
 interface AppState {
   page: Page
+  /** What a clicked notification opens on its page, until the page has taken it (hooks/usePageTarget.ts). */
+  pageTarget: NotifyTarget | null
   settings: AppSettings | null
   engine: EngineInfo | null
   engineChecking: boolean
@@ -33,6 +36,7 @@ let settingsSeq = 0
 
 export const useApp = create<AppState>((set, get) => ({
   page: 'chat',
+  pageTarget: null,
   settings: null,
   engine: null,
   engineChecking: false,
@@ -40,7 +44,7 @@ export const useApp = create<AppState>((set, get) => ({
   pickerOpen: false,
   pickerModelId: null,
   logInstanceId: null,
-  setPage: (page) => set({ page }),
+  setPage: (page) => set({ page, pageTarget: null }),
   openPicker: (modelId = null) => set({ pickerOpen: true, pickerModelId: modelId }),
   closePicker: () => set({ pickerOpen: false, pickerModelId: null }),
   showLog: (logInstanceId) => set({ logInstanceId }),

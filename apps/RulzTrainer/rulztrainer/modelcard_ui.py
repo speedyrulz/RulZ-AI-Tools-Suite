@@ -136,7 +136,7 @@ async def open_for_job(job_dir, name: str, image_url) -> None:
             """No card rebuilding while a confirm is open or an upload runs: what is confirmed is what is sent."""
             st["busy"] = on
             for el in (write_btn, lora, title, repo_file, trigger, description, lic, lic_name, lic_link, widget,
-                       scores_on, allow_box, thumbs):
+                       scores_on, allow_box, *(el for el in thumbs.descendants() if isinstance(el, ui.checkbox))):
                 el.set_enabled(not on)
             up_btn.set_enabled(not on and st["card"] is not None)
 
@@ -188,8 +188,8 @@ async def open_for_job(job_dir, name: str, image_url) -> None:
             repo_id = (repo.value or "").strip()
             tok = (token.value or "").strip() or None if token_needed else modelcard.hub_token()
             allow = bool(allow_box.value)
-            lock(True)
             try:
+                lock(True)
                 try:
                     modelcard._valid_repo_id(repo_id)
                     problems = modelcard.privacy_scan(card, job_dir, allow_job_name=allow)

@@ -31,7 +31,7 @@ describe('RulZ Workflow to Bucket Helper', () => {
     expect(workflow).toMatch(
       /'workflow-to-bucket' = @\{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' \}/
     )
-    expect(workflow).toContain("contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')")
+    expect(workflow).toContain("contains(fromJSON(needs.plan.outputs.picked), 'workflow-to-bucket')")
     expect(workflow).toMatch(/workflow-to-bucket-tests:[\s\S]*?os: \[windows-latest, ubuntu-latest\]/)
     const branches = read('.github/workflows/app-branches.yml')
     expect(branches).toContain("'apps/RulZ-Workflow-to-Bucket-Helper/**'")

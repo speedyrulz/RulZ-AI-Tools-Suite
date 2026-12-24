@@ -29,7 +29,7 @@ export function TokenProbsView({ message }: { message: ChatMessage }) {
         {start === null && ' The reply was changed after it was written, so the tokens show the model’s own text.'}
         {start !== null && start > 0 && ' The start of the reply has no probabilities (it was written without them).'}
       </div>
-      <div className="rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12.5px] leading-6 whitespace-pre-wrap">
+      <div data-find="content" className="rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12.5px] leading-6 whitespace-pre-wrap">
         {before && <span className="text-faint">{before}</span>}
         {tokens.map((t, i) => (
           <span
