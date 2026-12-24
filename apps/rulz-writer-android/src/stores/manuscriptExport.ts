@@ -53,7 +53,7 @@ export interface Collected {
   current: () => boolean
 }
 
-interface Picked {
+export interface Picked {
   /** Null: the scene is not in the file. */
   text: string | null
   unsent?: boolean
@@ -70,12 +70,17 @@ interface Picked {
 /** The export can't go on; its message is shown in the sheet. */
 class Stop extends Error {}
 
-async function collectManuscript(scope: string | null): Promise<Collected> {
+/**
+ * Picks one scene's text at a time, by the order above, for the project and the connection that are there now. Null
+ * without an open project. `pick` only reads; it rejects once the project or the computer changed (see `current`) and
+ * while the unsent texts can't be read. Also used to listen to a chapter (stores/chapterListen.ts).
+ */
+export function scenePicker() {
   const { state, copyRefused } = useProject.getState()
-  if (!state) throw new Stop(CHANGED)
+  if (!state) return null
   const computer = currentComputer()?.id
   const connection = link.state
-  const { folder, outline, words } = state
+  const { folder, words } = state
   const projectId = state.project.id
   const current = (): boolean => {
     const now = useProject.getState()
@@ -137,6 +142,15 @@ async function collectManuscript(scope: string | null): Promise<Collected> {
     if (plannedOnly(scene.status, words?.[path]) && !journal) return { text: null, unwritten: true, leftOut }
     return { text: null, missing: true, journal, leftOut }
   }
+
+  return { state, current, check, pick }
+}
+
+async function collectManuscript(scope: string | null): Promise<Collected> {
+  const picker = scenePicker()
+  if (!picker) throw new Stop(CHANGED)
+  const { state, current, check, pick } = picker
+  const { outline } = state
 
   const all = outline.chapters.map((chapter, i) => ({ chapter, heading: chapterHeading(i + 1, chapter.title), n: i + 1 }))
   const chosen = scope === null ? all : all.filter((c) => c.chapter.id === scope)
