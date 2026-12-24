@@ -212,7 +212,8 @@ def test_a_common_folder_name_never_matches_another_persons_folder(tmp_path, nam
 
 @pytest.mark.parametrize('name', ['woman', 'man', '10_woman', '1_person woman', 'dataset1', 'images (2)', 'dataset_2',
                                   'girl', 'boy', 'person', 'people', '[img]-03', 'New folder (3)', '10_ohwx woman',
-                                  'dataset_v2', '2024-05-01', '10_portraits', 'closeups', 'woman_portraits'])
+                                  'dataset_v2', '2024-05-01', '10_portraits', 'closeups', 'woman_portraits', 'selfies', 'close-ups',
+                                  'half body', 'bodyshots', 'outfits'])
 def test_class_style_and_numbered_names_are_common(name):
     assert photos.common_name(name)
 

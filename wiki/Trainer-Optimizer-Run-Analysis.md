@@ -198,6 +198,11 @@ except under isolation: there Automagic and Keel runs train with AdamW, so the l
 recommended rate for the model, a converted rate more than 3 times from it becomes the warning `alpha_lr_off` above, and
 one within 3 times is noted on the line; without a recommendation the line makes no comparison.
 
+**Photos behind this** (0.44.0) sits under `memorized`. It names the training photos the copying probes came closest to, with
+the steps, and shows them when it can find them. It only looks in folders you scanned, saved or gave, and never matches a
+folder by a name that says nothing, such as `images`. If a picture is missing it says why, and you can give the folder.
+Folders on a network share are not read. Nothing is changed or sent.
+
 For a race (several racers in one run), the app analyses the winner, or each racer when there is no winner.
 
 </details>
