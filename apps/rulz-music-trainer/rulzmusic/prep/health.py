@@ -17,6 +17,11 @@ Runs on the CPU and never changes a song. Each song is decoded once (PyAV, at it
 | bad_sidecar | error | The song's JSON sidecar does not parse (training refuses it) |
 | shared_caption | warn | (dataset) Half or more of the songs have the same caption |
 | shared_lyrics | warn | (dataset) Two or more songs have the same lyrics (not counting instrumentals) |
+| long_caption | warn | The caption is longer than the family's text encoder reads (ACE-Step 1.5, Stable Audio 3) |
+| long_lyrics | warn | The lyrics are longer than ACE-Step 1.5 reads (with Section crops: the lines of one crop) |
+
+The two length checks count with the model's tokenizer when it is already on this computer, else they estimate and say
+so. The text checks are made anew at every check, from the sidecars and the family asked for: they are not stored.
 
 The result of each song is kept in `<dataset>/.rulz_health.json`, keyed by the file's size and modification time, so a
 second check only decodes songs that changed. `python -m rulzmusic.prep.health <folder>` prints the report.
@@ -32,6 +37,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import numpy as np
+
+from .textlength import FAMILIES as TEXT_FAMILIES
+from .textlength import TextCheck
 
 HEALTH_FILE = ".rulz_health.json"
 VERSION = 2  # bump when a check changes: stored results of an older version are not reused
@@ -222,9 +230,12 @@ def _norm_text(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
-def text_issues(rels: list[str], sidecars: dict[str, dict]) -> tuple[dict[str, list[dict]], list[dict]]:
-    """Caption and lyrics checks: per song (missing text) and for the whole dataset (the same caption or lyrics in
-    several songs). Returns ({rel: issues}, dataset_issues)."""
+def text_issues(rels: list[str], sidecars: dict[str, dict],
+                length: Callable[[str, dict], list[tuple[str, str]]] | None = None
+                ) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Caption and lyrics checks: per song (missing or too long text) and for the whole dataset (the same caption or
+    lyrics in several songs). `length(rel, sidecar)` gives the too long ones. Returns ({rel: issues},
+    dataset_issues)."""
     per: dict[str, list[dict]] = {rel: [] for rel in rels}
     for rel in rels:
         side = sidecars.get(rel) or {}
@@ -234,6 +245,8 @@ def text_issues(rels: list[str], sidecars: dict[str, dict]) -> tuple[dict[str, l
             per[rel].append(_issue("bad_sidecar", "error", side["_error"]))
         elif not str(side.get("lyrics") or "").strip():
             per[rel].append(_issue("no_lyrics", "info", "No lyrics: it trains as an instrumental."))
+        if length is not None and not side.get("_error"):
+            per[rel].extend(_issue(code, "warn", text) for code, text in length(rel, side))
     out: list[dict] = []
     captions = Counter(_norm_text(str((sidecars.get(r) or {}).get("caption") or "")) for r in rels)
     captions.pop("", None)
@@ -258,9 +271,11 @@ def text_issues(rels: list[str], sidecars: dict[str, dict]) -> tuple[dict[str, l
 
 def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
                  progress: Callable[[int, int, str], None] | None = None,
-                 stop: Callable[[], bool] | None = None, songs: Iterable[Path] | None = None) -> dict[str, Any]:
+                 stop: Callable[[], bool] | None = None, songs: Iterable[Path] | None = None,
+                 text: TextCheck | None = None) -> dict[str, Any]:
     """Check every song of a dataset folder. Returns {"songs": {rel: {"issues", "facts"}}, "dataset": [issues],
-    "counts": {severity: n}, "checked": n, "decoded": n, "stopped": bool}. Stored results of unchanged songs are reused."""
+    "counts": {severity: n}, "checked": n, "decoded": n, "stopped": bool}. Stored results of unchanged songs are reused.
+    `text` adds the check for captions and lyrics too long for a family."""
     from ..runsettings import read_sidecars, scan_dataset
 
     root = Path(folder)
@@ -304,7 +319,11 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
     if not stopped or decoded:  # stopped: what was decoded is kept, with the older results of the songs not reached
         songs_kept = {**stored, **results} if stopped else results
         _save_store(root, {"version": VERSION, "long_seconds": long_seconds, "songs": songs_kept})
-    per_text, dataset_issues = text_issues(list(results), sidecars)
+    length = None
+    if text is not None:
+        def length(rel: str, side: dict) -> list[tuple[str, str]]:
+            return text.issues(root, root / rel, side, results[rel]["facts"].get("seconds") or 0)
+    per_text, dataset_issues = text_issues(list(results), sidecars, length)
     report: dict[str, dict] = {}
     for rel, res in results.items():
         issues = sorted(res["issues"] + per_text.get(rel, []), key=lambda x: SEVERITY_ORDER.get(x["severity"], 9))
@@ -316,9 +335,9 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
             "flagged": sum(1 for r in report.values() if any(x["severity"] != "info" for x in r["issues"]))}
 
 
-def last_report_counts(folder: str | Path) -> dict[str, int] | None:
+def last_report_counts(folder: str | Path, skip: Iterable[str] = ()) -> dict[str, int] | None:
     """{severity: n} of the stored audio results that are still current (no decoding, no text checks), or None when the
-    folder was never checked or a song changed since. For the wizard's quick look."""
+    folder was never checked or a song changed since. For the wizard's quick look. `skip`: songs not counted."""
     from ..runsettings import scan_dataset
 
     root = Path(folder)
@@ -332,7 +351,10 @@ def last_report_counts(folder: str | Path) -> dict[str, int] | None:
     except OSError:
         return None
     for path in paths:
-        res = songs.get(path.relative_to(root).as_posix())
+        rel = path.relative_to(root).as_posix()
+        if rel in skip:
+            continue
+        res = songs.get(rel)
         try:
             if not isinstance(res, dict) or res.get("stamp") != _stamp(path):
                 return None
@@ -359,9 +381,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("folder")
     ap.add_argument("--long-seconds", type=float, default=DEFAULT_LONG_S,
                     help="songs longer than this are noted (the trainer's encode limit; 0 turns it off)")
+    ap.add_argument("--family", default="acestep15", choices=("acestep15", "stableaudio3", "yue2", "heartmula"),
+                    help="check captions and lyrics against this family's text limits (ACE-Step 1.5, Stable Audio 3)")
+    ap.add_argument("--hf-cache-dir", default="", help="the Hugging Face cache that may hold the family's tokenizer")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     args = ap.parse_args(argv)
-    report = check_folder(args.folder, args.long_seconds)
+    text = TextCheck(args.family, hf_cache_dir=args.hf_cache_dir) if args.family in TEXT_FAMILIES else None
+    report = check_folder(args.folder, args.long_seconds, text=text)
     text = json.dumps(report, indent=1) if args.json else format_report(report)
     print(text.encode("utf-8", "replace").decode("utf-8"))  # a file name may hold what UTF-8 cannot
     return 1 if report["counts"]["error"] else 0

@@ -268,7 +268,38 @@ menu names the step and how many captions it holds.
 - The last 30 steps are kept (at most 200,000 captions in all).
 - A caption file another program changed since is left alone; the status bar says how many were.
 - Undo and redo are off while captioning runs.
-- Undo forgets everything when the app closes or the list is cleared.
+- Undo forgets everything when the app closes or the list is cleared. Restore points (below) don't.
+
+## Restore points and run review (2.9.0)
+
+Before a captioning run or a bulk change writes a caption file, its old text is saved to disk. This covers local and
+vast.ai runs, captions recovered from vast.ai, find and replace, adding text, renaming or deleting a tag, **Clear
+captions**, **Remove banned words** and saving in **Compare prompts**. Typing in a single caption box makes no restore
+point.
+
+**Review what a run changed:** when a run ends, a **Review changes** button appears with the number of captions it
+changed. Later, also after a restart, use **Captions ▸ Review last run…** (new look: the **Edit** menu). It shows only the changed
+captions: the image, the caption before and the caption now. Removed words are struck out, added words underlined.
+
+| Key | Action |
+| --- | --- |
+| `K` | Keep, go to the next |
+| `R` | Revert to the caption before; again undoes that |
+| `E` | Edit the caption |
+| `Left` / `Right`, `Page Up` / `Page Down` | Previous / next |
+| `Ctrl+Enter` in the box | Save and go to the next |
+| `Esc` | Leave the box, or close |
+
+**Bring captions back:** **Captions ▸ Restore points…** (new look: the **Edit** menu) lists the points by date, action
+and number of captions. Pick one, compare before and now, tick what to bring back, then **Restore**. **Step through…** opens
+the same window as the review.
+
+- A caption that was changed after the run, by you or by another program, is marked "Changed since" and not ticked.
+- A caption file that did not exist before is removed again when you restore it. Images are never touched.
+- Restoring makes its own restore point, and `Ctrl+Z` takes it back.
+- Points are kept for 30 days, and always the last 10. **Delete all…** removes them; your captions stay as they are.
+- If a restore point can't be saved (a full disk, for example), the app asks before it goes on.
+- Both are off while captioning runs.
 
 ## Shortcuts
 
@@ -306,7 +337,7 @@ servers stay.
 | --- | --- |
 | **File** menu | **Add** (images, folder, folder with subfolders) and **Export** (Export dataset, Send folder to RulZ AI Trainer) in the header; Remove in the selection bar, Clear list in the **Edit** menu |
 | **Edit** menu | The **Edit** menu at the end of the command bar; Undo and Redo are buttons in the header |
-| **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs |
+| **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs. Review last run and Restore points are in the **Edit** menu |
 | **Server** menu | **vast.ai** in the header; Start and Stop servers in **Activity** (click the ring at the top of the rail); Settings on the rail |
 | **View** menu | Tags and words, Log and light or dark on the rail; Preview with Space |
 | Show: (filter) | Chips with counts under the title: All, Missing, Captioned, Review, Failed |

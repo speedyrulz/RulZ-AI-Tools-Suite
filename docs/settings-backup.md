@@ -13,6 +13,11 @@ fields in `src/shared/settingsSpec.ts`, the work in `src/main/settingsBackup.ts`
 3. **Never a command**: no commands, extra arguments or environment values, and no list of programs an app runs.
 4. **Never state**: no models, outputs, chats, libraries, histories, drafts, queues, jobs or rentals.
 5. Two values never travel though their field does or could: the Image Tournament's "Delete permanently", and the Model Library's holding time.
+6. **The list of installed apps** (`installs`): for each app with an install record its id, version and version label, whether
+   the launcher installed it, whether it is held, its optional parts and whether it has a Desktop and a Start menu shortcut.
+   Never its folder, program, arguments, dates or shortcut files. Only apps, parts, versions and labels of a known form are
+   written, and the same check runs when reading. Nothing is installed from the list yet. A backup can hold only this list.
+   An older launcher ignores it; for a file with only the list it says that nothing can be restored.
 
 ## Restoring
 

@@ -8,6 +8,18 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.22.0**: **Use a column** takes the winner of a test to the Create page, saves it as a look or sweeps its strength.
+  **Set up again** puts an old test back on the Test page and names files that are gone. Fixed: checkpoint files that
+  were missing vanished from a test without a word, and two training runs could both have a column called "step 1000"
+  (`RulZ-Render-Setup-0.22.0.exe`).
+- **0.21.0**: two new buttons for the pictures selected in the Gallery. **Upscale** enlarges up to 64 at once, each with
+  its own prompt, LoRAs and model. **Export for training** copies them to a folder with a caption file each, ready for RulZ
+  AI Trainer (`RulZ-Render-Setup-0.21.0.exe`).
+- **0.20.0**: several takes of a video clip at once (**Clips**, 1 to 8), side by side, with **Keep only this one**. A
+  **Rescan** button finds model files you just copied, and the LoRA list shows the newest first. Windows notifications
+  about a rental: ready, setup failed, about to be stopped or destroyed, stopped, gone. Fixed: the Video page hid the
+  progress once the first clip of a batch was done, and **Edit** in the gallery did not pick the card that made the
+  picture (`RulZ-Render-Setup-0.20.0.exe`).
 - **0.19.0**: sort through the gallery faster. In a picture's detail view the keyboard moves, rates, marks and deletes; Next
   goes on past the loaded pictures; stars and tags can be set for a whole selection; **Show batch** lists what was queued
   together. **Compare** shows an edit before and after with a divider to drag, also on the Edit page. RulZ Image Tournament
@@ -150,6 +162,11 @@ your servers, shows live previews and files every result in a gallery that remem
    - **Keys in the detail view:** Left and Right move, 1 to 5 rate, 0 clears the rating, M marks (adds to the selection),
      Delete moves to the Recycle Bin and opens the next picture. It asks first, unless you switch that off for as long as
      the window is open.
+   - **Upscale** many pictures: Ctrl+click the pictures, press **Upscale**, choose the size and whether each picture's model
+     adds detail. The list shows what each one becomes, or why it is skipped.
+   - **Export for training:** select the pictures, press the button and choose a folder. You get `001.png` with `001.txt` and
+     so on; the caption is your prompt without the trigger words. Nothing in the folder is replaced. Look over the captions
+     marked **Inpaint** or **Source gone** before you train.
    - **Selected pictures** (Ctrl- or Shift-click, or M): rate them all, add or remove a tag, send them on, or delete them.
    - **Show batch** lists the pictures queued together with this one.
    - **Show original** and **Compare**, on pictures made on the Edit page: before and after in one frame with a divider to
@@ -163,6 +180,9 @@ your servers, shows live previews and files every result in a gallery that remem
    - **X/Y grid:** columns and optional rows over LoRA file, LoRA strength, variant, steps, guidance, sampler, seed or
      a find-and-replace in the prompt.
    - **Prompt sets:** saved lists of prompts that add rows, each prompt with each seed.
+   - **Use a column** (on a finished test): pick the best column, then **Use on Create**, **Save as look** or **Sweep its
+     strength**.
+   - **Set up again** puts an old test back on the page, so you can change something and run it once more.
 
    RulZ Render shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX 50
    card by default). When it ends, the app draws one grid picture labelled with the columns, rows, test name, recipe,
@@ -185,6 +205,9 @@ your servers, shows live previews and files every result in a gallery that remem
    then **Generate**. The page shows a live preview frame and the time left; the finished clip plays on the page and
    goes to the gallery tagged `video`, where **Use these settings** brings it back to the Video page. Clips cannot be
    sent to Image Tournament or Image Grid, or used as an edit input.
+
+   **Takes:** set **Clips** (1 to 8) to get several clips of the same settings with different seeds. They stand side by
+   side while the rest still renders; when all have ended, **Keep only this one** moves the others to the Recycle Bin.
 
    **Extend a clip:** open a clip in the Gallery and choose **Extend**. Describe what happens next, sounds included
    (without them the new part tends to get quieter), and choose how much to add: 0.7 to 13.5 seconds. The model sees the
@@ -315,6 +338,8 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 | It reaches your limit | It stops itself, also when RulZ Render or this PC is off. A job still running then is lost. |
 | The connection drops or RulZ Render closes | It goes on working. The app fetches the results when it is back. If the app stays away for 30 minutes and nothing runs, it stops itself. |
 
+- **Windows notifications** say when the rental is ready, its setup failed, the 30 minutes start, it stopped, or it is gone.
+  Clicking one opens the Rental page. The switch and a **Test** button are under **Settings > Notifications**.
 - **Stopped is not free.** vast.ai charges for the disk until you destroy the rental, and your prompts and LoRAs stay on it.
   **Start** brings it back if its card is still free.
 - **Destroy** deletes everything on the rental. The results already on this PC stay.

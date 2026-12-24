@@ -904,6 +904,23 @@ def demo_test_cells(spec: dict, upto: int | None = None) -> list[dict]:
     return cells if upto is None else cells[:upto]
 
 
+def demo_measures(d: Path, spec: dict, cells: list[dict], columns: list[dict]) -> dict:
+    """The extra measures and the suggestion of a demo test, by testmeasures' own rules: the framing is made up (the
+    last LoRA's strength 1.0 loses the full body), clarity is read from the demo pictures, and copies are not checked
+    (a demo run has no dataset folder)."""
+    from rulztrainer import promptcheck, testmeasures
+
+    order = [c["id"] for c in spec["contestants"]]
+    expects = [promptcheck.guess_expect(p) for p in spec["prompts"]]
+    frames = {c["image"]: {"frame": "upper" if c["contestant"] == order[-1] and c["strength"] == 1.0
+                           else expects[c["prompt"]], "people": 1} for c in cells if expects[c["prompt"]]}
+    measures, suggested = testmeasures.measure(
+        d, cells, columns, order=order, expects=expects, full=len(spec["prompts"]) * len(spec["seeds"]),
+        frames=frames, why_no_frames=None, configs={c: [{"dataset_dir": "datasets/demo"}] for c in order}, base=d,
+        make_checker=None)
+    return {"measures": measures, "suggested": suggested}
+
+
 def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, results: bool, complete: bool = True) -> None:
     """A test folder as the tester writes it: spec.json, status.json, the pictures, and results.json (best strength
     and winner by loratest's own rules)."""
@@ -918,7 +935,9 @@ def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, result
         order = [c["id"] for c in spec["contestants"]]
         columns = loratest.build_columns(cells, order)
         best, winner = loratest.pick_best(columns, order)
+        extra = demo_measures(d, spec, cells, columns)
         write_json(d / "results.json", {
+            **extra,
             "version": 1, "test_id": spec["test_id"], "complete": complete, "scale": "run", "scale_note": None,
             "contestants": [{"id": c["id"], "label": c["label"], "lora": c["lora"], "sha256": "0" * 64, "kind": "file"}
                             for c in spec["contestants"]],
