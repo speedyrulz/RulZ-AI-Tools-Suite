@@ -30,13 +30,16 @@ CHECK_AT_ONCE = 500  # ...and one of this size or less right away
 VAST_POLLS = 12  # Activity reads the vast.ai runs again every so many polls (3 seconds)
 SIDES = ("activity", "tags", "log", "settings", "help")
 SIDE_TITLES = {"activity": "Activity", "tags": "Tags and words", "log": "Log", "settings": "Settings", "help": "Help"}
-CHIPS = (("all", "All"), ("missing", "Missing"), ("captioned", "Captioned"), ("review", "Review"), ("failed", "Failed"))
+CHIPS = (("all", "All"), ("missing", "Missing"), ("captioned", "Captioned"), ("review", "Review"), ("failed", "Failed"),
+         ("unchecked", "Not checked"))
 WIKI = "https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner"
 HELP = (
     ("Captioning", "Add images or folders, write a prompt on the left, then press Caption all. Each caption is saved "
                    "as a .txt file next to its image. A caption you type in a card is saved when you leave the box."),
     ("Filters", "The chips under the title show all images, those missing a caption, the captioned ones, the ones the "
-                "caption check flags for review and the ones that failed. Search finds names and caption text."),
+                "caption check flags for review, the ones that failed and the ones not marked as checked. Under Review "
+                "you can pick one problem. Search finds names and caption text; Sort changes the order, which Caption "
+                "all and Preview follow."),
     ("Review and restore", "After a run, Review changes steps through the captions it wrote: keep, revert or edit "
                            "each. Edit, Restore points brings back the captions of earlier runs and bulk changes, also after "
                            "the app was closed."),
@@ -47,7 +50,8 @@ HELP = (
 KEYS = (("Ctrl+O", "Add images"), ("Ctrl+Shift+O", "Add a folder"), ("Ctrl+Enter", "Caption all"),
         ("Ctrl+Shift+Enter", "Caption selected"), ("Esc", "Stop the run, or close a side panel"),
         ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Ctrl+H", "Find and replace"), ("Del", "Remove the selected images"),
-        ("Space", "Preview the image"), ("F6", "Move between the prompt, the command bar and the grid"),
+        ("Space", "Preview the image"), ("Ctrl+M", "Mark as checked"), ("Ctrl+Shift+M", "Remove the checked mark"),
+        ("Ctrl+Shift+Enter in Preview", "Checked, go to the next"), ("F6", "Move between the prompt, the command bar and the grid"),
         ("Ctrl+,", "Settings"))
 
 
@@ -361,9 +365,12 @@ class NewFrame(QObject):
     def _command_bar(self):
         w, px = self.w, style.px
         bar = self.command_bar = QWidget()
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(0, 0, 0, 0)
+        rows = QVBoxLayout(bar)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(px(8))
+        h = QHBoxLayout()  # which images; the second row below: how they are found and shown
         h.setSpacing(px(8))
+        rows.addLayout(h)
         self.chips = QButtonGroup(bar)
         self.chips.setExclusive(True)
         self.chip = {}
@@ -378,19 +385,31 @@ class NewFrame(QObject):
         self.chips.idClicked.connect(w.filter_box.setCurrentIndex)
         w.filter_box.currentIndexChanged.connect(self._chip_from_filter)
         h.addSpacing(px(8))
+        h.addWidget(w.reason_box)
+        h.addStretch(1)
+        h = QHBoxLayout()
+        h.setSpacing(px(8))
+        rows.addLayout(h)
         w.search.setPlaceholderText("Search captions and names")
         w.search.setMinimumWidth(px(180))
         h.addWidget(w.search, 1)
         self._taken.append(w.search)
         h.addSpacing(px(8))
+        h.addWidget(_label("Sort", "hint"))
+        h.addWidget(w.sort_box)
+        h.addWidget(w.sort_again_btn)
+        self._taken += [w.reason_box, w.sort_box, w.sort_again_btn]
+        h.addSpacing(px(8))
         h.addWidget(_label("Thumbnails", "hint"))
         h.addWidget(w.thumb_slider)
         self._taken.append(w.thumb_slider)
-        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_review,
+        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked,
+                                              w.a_unchecked, None, w.a_review,
                                               w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
         h.addWidget(self.edit_btn)
         w.search.show()
         w.thumb_slider.show()
+        w.sort_box.show()
         return bar
 
     def _selection_bar(self):
@@ -409,6 +428,7 @@ class NewFrame(QObject):
                 ("compare", "Compare prompts", w.compare_prompts, None),
                 ("export", "Export selected", lambda: w.export_dataset(True), None),
                 ("checked", "Mark as checked", w.mark_checked, None),
+                ("unchecked", "Remove checked mark", w.unmark_checked, None),
                 ("clear", "Clear captions", w._clear_selected_captions, None),
                 ("remove", "Remove", w.remove_selected, "danger")):
             b = _button(text, slot, kind)
@@ -767,6 +787,9 @@ class NewFrame(QObject):
 
     def _fit(self):
         self._fit_review()
+        narrow = self.w.width() < NARROW_BELOW
+        self.sub.setWordWrap(narrow)  # the totals go on two lines rather than push the window wider
+        self.sub.setMinimumWidth(style.px(270) if narrow else 0)
         if self.folded:
             self.left.setFixedWidth(style.px(FOLDED_W))
         else:
@@ -778,7 +801,8 @@ class NewFrame(QObject):
         w = self.w
         n, c = len(w.model.items), w.model.captioned_count()
         failed = sum(1 for it in w.model.items if it["status"] == ERROR) if n else 0
-        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review, "failed": failed}
+        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review, "failed": failed,
+                  "unchecked": c - w.model.checked_count()}
         for mode, (b, label) in self.chip.items():
             b.setText(f"{label}  {counts[mode]:,}")
             b.setAccessibleName(f"{label}, {counts[mode]}")
@@ -804,8 +828,10 @@ class NewFrame(QObject):
 
     def _show_checked(self):
         w = self.w
-        self.sel_buttons["checked"].setVisible(w.model.review > 0 and any(w.model.items[r].get("issues")
-                                                                          for r in w._selected_rows()))
+        can_mark, can_unmark = w._mark_choices()
+        # one of the two: both would push a narrow window wider (Edit, the right-click menu and the keys have both)
+        self.sel_buttons["checked"].setVisible(can_mark)
+        self.sel_buttons["unchecked"].setVisible(can_unmark and not can_mark)
 
     def _chip_from_filter(self, i):
         b = self.chips.button(i)

@@ -69,11 +69,14 @@ class ExportDialog(QDialog):
     folder in RulZ AI Trainer and returns what to tell the user (or None when it could not), and `live()`, which says
     (captioning is running now, images that failed to caption). Without `send_to` there is no button.
     `fresh()`, also set by the window, returns the items as they are now: asked when Export is pressed.
-    `trigger_of(path)` says the trigger word of an image (its folder may have its own)."""
+    `trigger_of(path)` says the trigger word of an image (its folder may have its own). The window sets `checked_of()`,
+    which gives the paths of the images whose caption is marked as checked; it is asked whenever the items are taken.
+    Without it there is no "Leave out images not checked" box."""
 
     send_to = None
     live = None
     fresh = None
+    _checked_of = None
 
     def __init__(self, items, selected, trainer_dir="", state=None, save_state=None, save_trainer=None,
                  selected_only=False, busy=False, app_dir=None, parent=None, trigger_of=None):
@@ -86,6 +89,7 @@ class ExportDialog(QDialog):
         self.save_state, self.save_trainer = save_state, save_trainer
         self.app_dir = app_dir
         self.trigger_of = trigger_of
+        self.checked = set()
         # what was ticked, kept apart from the box: the box shows off while it cannot be used
         self._want_trigger = bool(self.state.get("leave_out_trigger"))
         self.repeats = {k: int(v) for k, v in (self.state.get("repeats") or {}).items()
@@ -131,6 +135,9 @@ class ExportDialog(QDialog):
         (self.r_selected if selected_only and self.selected else self.r_all).setChecked(True)
         self.flagged_box = QCheckBox()
         self.flagged_box.setChecked(bool(self.state.get("leave_out_flagged")))
+        self.unchecked_box = QCheckBox()
+        self.unchecked_box.setChecked(bool(self.state.get("leave_out_unchecked")))
+        self.unchecked_box.setVisible(False)  # until the window says which are checked (checked_of)
         self.trigger_box = QCheckBox(TRIGGER_TEXT)
         self.trigger_box.setToolTip("Only the exported copies change. The trigger word is left out where a caption "
                                     "starts with it and a comma.")
@@ -200,7 +207,8 @@ class ExportDialog(QDialog):
         lay.addWidget(intro)
         lay.addLayout(trainer_row)
         lay.addLayout(form)
-        for w in (self.r_all, self.r_selected, self.flagged_box, self.trigger_box, self.trigger_note, self.meta_box):
+        for w in (self.r_all, self.r_selected, self.flagged_box, self.unchecked_box, self.trigger_box,
+                  self.trigger_note, self.meta_box):
             lay.addWidget(w)
         lay.addWidget(self.table, 1)
         for w in (self.summary, self.notes, self.error, self.bar, self.result_label, self.send_label):
@@ -209,11 +217,12 @@ class ExportDialog(QDialog):
 
         self.name_box.textChanged.connect(lambda _: self._check())  # the plan does not depend on these two
         self.parent_box.textChanged.connect(lambda _: self._check())
-        for w in (self.r_all, self.r_selected, self.flagged_box):
+        for w in (self.r_all, self.r_selected, self.flagged_box, self.unchecked_box):
             w.toggled.connect(lambda _: self.refresh())
         self.trigger_box.toggled.connect(self._trigger_toggled)
         self._controls = (self.name_box, self.parent_box, self.browse_btn, self.use_trainer_btn, self.find_btn,
-                          self.r_all, self.r_selected, self.flagged_box, self.trigger_box, self.meta_box,
+                          self.r_all, self.r_selected, self.flagged_box, self.unchecked_box, self.trigger_box,
+                          self.meta_box,
                           self.table)
         self.refresh()
 
@@ -224,6 +233,17 @@ class ExportDialog(QDialog):
         need = min(self.layout().totalHeightForWidth(self.width()), self.screen().availableGeometry().height() - 40)
         if need > self.height():
             self.resize(self.width(), need)
+
+    @property
+    def checked_of(self):
+        return self._checked_of
+
+    @checked_of.setter
+    def checked_of(self, ask):
+        self._checked_of = ask
+        self.checked = set(ask())
+        self.unchecked_box.setVisible(True)
+        self.refresh()
 
     # ------------------------------------------------------------------ defaults
     def _default_name(self):
@@ -250,6 +270,8 @@ class ExportDialog(QDialog):
     def set_items(self, items, selected=None, selected_only=False):
         """Take over the list as it is now (and the selection, when given). What was filled in stays."""
         self.items = list(items)
+        if self.checked_of:
+            self.checked = set(self.checked_of())
         if selected is not None:
             self.selected = set(selected)
         self._scope_texts()
@@ -276,7 +298,11 @@ class ExportDialog(QDialog):
         flagged = export.count_flagged(scope)
         self.flagged_box.setText(f"Leave out flagged images ({flagged:,})")
         self.flagged_box.setEnabled(not self._running() and flagged > 0)
-        plan = export.build_plan(scope, self.repeats, self.flagged_box.isChecked() and flagged > 0)
+        unchecked = export.count_unchecked(scope, self.checked) if self.checked_of else 0
+        self.unchecked_box.setText(f"Leave out images not checked ({unchecked:,})")
+        self.unchecked_box.setEnabled(not self._running() and unchecked > 0)
+        plan = export.build_plan(scope, self.repeats, self.flagged_box.isChecked() and flagged > 0,
+                                 self.checked if self.unchecked_box.isChecked() and unchecked > 0 else None)
         self.plan = plan = self._apply_trigger(plan)
         self._fill_table(plan)
         left = []
@@ -284,6 +310,8 @@ class ExportDialog(QDialog):
             left.append(f"{plan.left_nocaption:,} without a caption")
         if plan.left_flagged:
             left.append(f"{plan.left_flagged:,} flagged by the caption check")
+        if plan.left_unchecked:
+            left.append(f"{plan.left_unchecked:,} not checked")
         self.summary.setText(f"{plan.count:,} image(s) with captions will be exported"
                              + (f". Left out: {', '.join(left)}." if left else "."))
         notes = []
@@ -429,6 +457,7 @@ class ExportDialog(QDialog):
         if self.save_state:
             self.save_state({"parent": parent, "metadata": self.meta_box.isChecked(),
                              "leave_out_flagged": self.flagged_box.isChecked(),
+                             "leave_out_unchecked": self.unchecked_box.isChecked(),
                              "leave_out_trigger": self._want_trigger,
                              "repeats": dict(self.repeats)})
         self.worker = w = ExportWorker(self.plan, parent, name, self.meta_box.isChecked(), self)
@@ -472,6 +501,8 @@ class ExportDialog(QDialog):
             left.append(f"{p.left_nocaption:,} without a caption")
         if p.left_flagged:
             left.append(f"{p.left_flagged:,} flagged")
+        if p.left_unchecked:
+            left.append(f"{p.left_unchecked:,} not checked")
         if left:
             lines.append("Left out: " + ", ".join(left) + ".")
         if p.repeats_used:
