@@ -21,6 +21,8 @@ import {
   type WorkflowValue
 } from '@shared/workflows'
 import type { GalleryQuery } from '@shared/gallery'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { NotificationPage, NotificationSettings } from '@shared/notifications'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -541,7 +543,7 @@ export interface FakeState {
   servers: ServerConfig[]
   statuses: ServerStatus[]
   recipes: RecipeSummary[]
-  loras: LoraInfo[]
+  loras: LoraEntry[]
   files: Record<string, string[]>
   jobs: Job[]
   items: LibraryItem[]
@@ -620,6 +622,8 @@ export interface FakeControls {
   state: FakeState
   /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
   rental: FakeRentalControls
+  /** A notification was clicked. */
+  openPage(page: NotificationPage): void
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
@@ -994,6 +998,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     opts.rental ?? 'none'
   )
   const rentalCbs = new Set<Listener<RentalState>>()
+  const openPageCbs = new Set<(page: NotificationPage) => void>()
+  const notifications: NotificationSettings = { rental: true }
   rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
@@ -1221,6 +1227,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       },
       async loras() {
         return structuredClone(state.loras)
+      },
+      async rescan() {
+        call('models.rescan')
       },
       async setTriggers(file, words) {
         const l = state.loras.find((x) => x.file === file)
@@ -1827,7 +1836,25 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         call(`likeness.redrawGrid:${testId}`)
       }
     },
+    notifications: {
+      async get() {
+        return { ...notifications }
+      },
+      async set(settings) {
+        call(`notifications.set:${settings.rental}`)
+        notifications.rental = settings.rental
+        return { ...notifications }
+      },
+      async test() {
+        call('notifications.test')
+        return { error: null }
+      }
+    },
     on: {
+      openPage(cb) {
+        openPageCbs.add(cb)
+        return () => openPageCbs.delete(cb)
+      },
       likeness(cb) {
         likenessCbs.add(cb)
         return () => likenessCbs.delete(cb)
@@ -1870,6 +1897,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const fake: FakeControls = {
     state,
     rental: rentalFake.controls,
+    openPage(page) {
+      openPageCbs.forEach((cb) => cb(page))
+    },
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online

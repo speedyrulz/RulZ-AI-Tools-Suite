@@ -27,6 +27,7 @@ import type {
   TestSpec,
   TestStatus
 } from '@shared/types'
+import type { LoraEntry } from '@shared/loraFiles'
 import type { GalleryQuery, TournamentFolder } from '@shared/gallery'
 
 // ---------------------------------------------------------------------------------------------
@@ -325,9 +326,9 @@ export type ReadLauncherServers = (appData: string) => ServerConfig[]
  *  for a Windows folder). Trigger words: Studio's
  *  own list (<appDataDir>/triggers.json, by header hash then file name), Model Library (read-only), training notes. */
 export interface LoraCatalog {
-  list(server: ServerHandle): Promise<LoraInfo[]>
-  get(file: string): LoraInfo | undefined // from the last list()
-  setTriggers(file: string, words: string[]): Promise<LoraInfo>
+  list(server: ServerHandle): Promise<LoraEntry[]>
+  get(file: string): LoraEntry | undefined // from the last list()
+  setTriggers(file: string, words: string[]): Promise<LoraEntry>
 }
 
 /** handoff.ts: export function createHandoff(deps: { library: Library; openPath; openExternal; showItemInFolder;
