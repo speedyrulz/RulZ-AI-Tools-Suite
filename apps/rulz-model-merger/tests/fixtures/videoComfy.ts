@@ -67,6 +67,8 @@ export class VideoComfy {
   dead = false
   /** So many of the next prompts are refused because of the image. */
   refuse = 0
+  /** The image of the next prompt with a silent clip fails while it is made. */
+  crash = false
   /** A clip that fails leaves a part of its file. */
   partial = false
   /** Sent and not in the history yet, as in ComfyUI: a prompt is always in one of the two. */
@@ -100,6 +102,12 @@ export class VideoComfy {
     const names = Array.from({ length: this.frames }, (_, i) => `${id}-${i}.png`)
     // The image says which prompt made it, without the clip's nodes.
     for (const n of names) this.stills.set(n, png(JSON.stringify(Object.entries(p).filter(([k]) => !k.startsWith('clip')))))
+    if (this.crash && clipNode(p) && !withSound(p)) {
+      this.crash = false
+      this.histories.set(id, { promptId: id, completed: false, statusStr: 'error', images: [], error: 'KSampler: out of memory' })
+      this.running.delete(id)
+      return this.handlers?.onError?.({ promptId: id, message: 'KSampler: out of memory', nodeId: '3' })
+    }
     const does = this.does(p)
     const fails = node !== undefined && (does === 'fail' || does === 'late')
     if (node && (does === 'ok' || (does === 'fail' && this.partial))) await this.save(p)

@@ -80,6 +80,8 @@ import {
   CLIPS_NO_NODES,
   CLIPS_NO_SOUND,
   CLIPS_NONE,
+  CLIPS_NONE_NEW,
+  carriedClipNote,
   CLIPS_NOT_OWN,
   CLIPS_RATE_ASSUMED,
   CLIPS_RATE_UNREAD,
@@ -1407,8 +1409,12 @@ export class GridService extends EventEmitter {
     if (stars.length) job.favourites = stars
     const workflowLoras = Object.values(ctx.template).some((n) => /lora/i.test(String(recOf(n).class_type)))
     const unchecked = job.notes?.some((n) => n.startsWith(LORAS_UNCHECKED)) ? lorasOfSweep(job.request).map((l) => l.name) : []
-    // The new sweep keeps clips, whatever kept the old one from it.
-    for (const n of carriedNotes(source, used, workflowLoras, unchecked)) if (!ctx.clips || !n.startsWith(CLIPS_NONE)) addNote(job, n)
+    // Its own note, about the images still to be made.
+    if (job.cells.some((c) => c.clip)) job.notes = job.notes?.map((n) => (n.startsWith(CLIPS_NONE) ? CLIPS_NONE_NEW + n.slice(CLIPS_NONE.length) : n))
+    for (const n of carriedNotes(source, used, workflowLoras, unchecked)) {
+      const note = carriedClipNote(n, !!ctx.clips, used.some((c) => !c.clip))
+      if (note) addNote(job, note)
+    }
     await this.persist(ctx).catch((e: Error) => {
       throw new Error(`The grid could not be saved: ${e.message}`)
     })
@@ -2171,7 +2177,7 @@ export class GridService extends EventEmitter {
           const plain = await this.render(ctx, lane, prompt)
           if (plain.status === 'ok') {
             lane.noClips = refused
-            if (quiet) ctx.clips.silentFailed = true
+            if (quiet?.rendered.status === 'error' && quiet.rendered.extra) ctx.clips.silentFailed = true
             this.noteClip(ctx, new Error(why))
           }
           made = { ...made, rendered: plain }

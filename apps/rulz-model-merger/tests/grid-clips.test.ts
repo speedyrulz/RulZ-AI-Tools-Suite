@@ -396,6 +396,15 @@ describe('sound that fails while the sweep runs', () => {
     expect(job.notes?.[0].startsWith(clipsMutedNote(''))).toBe(true)
   })
 
+  it('the same when only the silent try hits a problem of the image', async () => {
+    comfy.sound = 'late'
+    comfy.crash = true
+    const job = await run()
+    await imagesFine(job)
+    expect(asked()).toEqual(['sound', 'silent', 'image', 'sound', 'silent', 'silent', 'silent'])
+    expect(await clips(job.id)).toHaveLength(3)
+  })
+
   it('leaves no part of a silent clip that failed as well', async () => {
     comfy.clip = 'fail'
     comfy.partial = true
@@ -650,6 +659,31 @@ describe('the sweeps made from others', () => {
     expect(at(added, 2, 0).clip).toBeUndefined()
     expect(await readFile(join(dir(added.id), 'c2-r1.mp4'))).toEqual(mp4('clip of two'))
     expect(await restart().getJob(added.id)).toEqual(added)
+  })
+
+  it('add to a sweep: the notes about clips are true in the new sweep', async () => {
+    const job = await run()
+    const why = `${CLIP_FAILED} disk full`
+    await change(job.id, (rec) => (rec.job.notes = [why]))
+    restart()
+    // Every copied image has its clip, so an old failure is not told.
+    const aboutClips = (j: GridJob): string[] => (j.notes ?? []).filter((n) => /clip/.test(n))
+    expect(aboutClips(await add(job.id, [0, 0.5, 1]))).toEqual([])
+    await change(job.id, (rec) => delete rec.job.cells[0].clip)
+    restart()
+    comfy.clip = 'fail'
+    const more = await add(job.id, [0, 0.5, 1])
+    expect(aboutClips(more).map((n) => n.replace(/reason: .*/, 'reason'))).toEqual(['Some of the copied images have no clip, because it could not be made or saved. The first reason', CLIP_FAILED.slice(0, -1)])
+    expect(aboutClips(more)[0]).toContain('disk full')
+    r.live.mode = 'url'
+    await change(job.id, (rec) => delete rec.job.notes)
+    restart()
+    const byUrl = await add(job.id, [0, 0.5, 1])
+    expect(aboutClips(byUrl)).toEqual([CLIPS_NOT_OWN.replace('were kept:', 'were kept for the new images:')])
+    // Added to once more on the own server, which keeps clips.
+    r.live.mode = 'own'
+    comfy.clip = 'ok'
+    expect(aboutClips(await add(byUrl.id, [0, 0.25, 0.5, 1]))).toEqual([])
   })
 
   it('add: a clip that cannot be copied is left out, and a start that fails leaves no folder', async () => {

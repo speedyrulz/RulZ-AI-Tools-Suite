@@ -22,6 +22,8 @@ const SERVER_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}_00001_\.mp4$/
 
 const firstLine = (why: string): string => why.split('\n')[0].slice(0, 300)
 export const CLIPS_NONE = 'No video clips were kept: '
+/** The start of the three below, and what it is in a sweep that copied clips. */
+export const CLIPS_NONE_NEW = 'No video clips were kept for the new images: '
 export const CLIPS_NOT_OWN = 'No video clips were kept: the app did not start this server, so it cannot reach the files it saves. Each image shows the first frame.'
 export const CLIPS_NO_FOLDERS = 'No video clips were kept: the folders of the own server are not known.'
 export const CLIPS_NO_NODES = 'No video clips were kept: this ComfyUI cannot save an H.264 mp4 with its own nodes (CreateVideo and SaveVideo). A newer version can.'
@@ -35,6 +37,14 @@ export const CLIP_GONE = 'The clip of this image is missing or damaged, so only 
 export const clipFailedNote = (why: string): string => `Some clips could not be made or saved. Their images are not affected. The first reason: ${firstLine(why)}`
 /** How clipFailedNote starts: one such note is enough for a sweep. */
 export const CLIP_FAILED = clipFailedNote('').trimEnd()
+
+/** What the notes about clips of a sweep are in one that copied images from it, or null when they no longer hold. `keeps`: the
+ *  new sweep keeps clips. `lacks`: a copied image has no clip. Anything else stays as it is. */
+export function carriedClipNote(note: string, keeps: boolean, lacks: boolean): string | null {
+  if (keeps && (note.startsWith(CLIPS_NONE) || note.startsWith(CLIPS_NONE_NEW))) return null
+  if (!note.startsWith(CLIP_FAILED)) return note
+  return lacks ? `Some of the copied images have no clip, because it could not be made or saved.${note.slice(CLIP_FAILED.length - 'The first reason:'.length - 1)}` : null
+}
 
 // ---------------------------------------------------------------- what the server can do
 
