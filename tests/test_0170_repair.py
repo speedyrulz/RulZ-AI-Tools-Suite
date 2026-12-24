@@ -1001,7 +1001,6 @@ def test_accept_is_refused_while_a_repair_runs(lab):
 def test_accept_after_a_crash_is_refused_until_it_is_finished(lab):
     lab.flagged()
     half_way(lab)
-    lab.mp.setattr(repairs, 'volume', lambda folder: 1)
     lab.lib.close()
     with lab.mp.context() as m:
         m.setattr(repairs, '_unreachable', lambda lib, rec: 'the drive is away')
@@ -2282,8 +2281,7 @@ def test_a_good_file_is_repaired_whatever_holding_says(lab, quick, known):
 def test_a_broken_journal_of_someone_else_stops_nothing(lab, quick):
     """It was there before the repair (and the record says so), or it says itself whose it is."""
     lib = lab.flagged()
-    lab.hold['win'].mkdir(parents=True, exist_ok=True)
-    os.chmod(lab.hold['win'], 0o700)
+    assert not fsops.ensure_holding(str(lab.hold['win']))  # private, as the app makes it (Windows: its rights too)
     other = lab.hold['win'] / '20200101T000000Z-0123abcd.json'
     other.write_bytes(b'{')
     half_way(lab)
