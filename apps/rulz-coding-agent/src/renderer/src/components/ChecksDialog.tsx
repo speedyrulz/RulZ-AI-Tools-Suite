@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { SavedCheckInfo } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { formatWhen } from '../lib/format'
-import { useWorkspace } from '../stores/workspace'
+import { useBusy, useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog } from './ui'
 
 const pageText = (c: SavedCheckInfo): string => (c.pageKind === 'server' ? `${c.page} on your app's server` : c.page)
@@ -28,7 +28,7 @@ function LastResult({ check }: { check: SavedCheckInfo }) {
  */
 export function ChecksDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const project = useWorkspace((s) => s.project)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   // Changes when a task or one of its steps ends or is undone, not with every piece of command output (which replaces the tasks too).
   const changes = useWorkspace((s) =>
     open ? s.tasks.map((t) => `${t.id}:${t.outcome}:${t.undone ? 1 : 0}:${t.steps.filter((x) => x.status !== 'running' && x.status !== 'waiting').length}`).join('|') : ''
@@ -104,7 +104,7 @@ export function ChecksDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       className="w-[min(680px,calc(100vw-48px))]"
       footer={
         <>
-          {running && <span className="mr-auto text-[12px] text-faint">Wait for the task to finish to run or delete checks.</span>}
+          {running && <span className="mr-auto text-[12px] text-faint">Wait for the task or second look to finish to run or delete checks.</span>}
           <Button onClick={() => onOpenChange(false)}>Close</Button>
           <Button variant="primary" disabled={running || !list.length} onClick={() => void run()}>
             <Play size={14} /> Run all now

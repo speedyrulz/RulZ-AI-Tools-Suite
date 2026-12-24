@@ -24,6 +24,7 @@ import type {
   ProjectInfo,
   ProjectState,
   PromptAnswer,
+  ReadOnlyMode,
   QueueState,
   ReOverview,
   ReStartRequest,
@@ -100,7 +101,9 @@ export interface IpcInvoke {
    * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
    * starts a task. A message with pictures is refused unless the model in use can see them.
    */
-  'task:start': (projectPath: string, text: string, attachments?: string[]) => void
+  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode) => void
+  /** "Build this": starts a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the owner approved it (this computer only). */
+  'task:buildPlan': (projectPath: string, taskId: string, plan: string) => void
   /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
   'pdf:attachPath': (projectPath: string, path: string) => PdfAttachment
   /** Starts an upload of a PDF (the phone, or a dropped file without a path): 512 KB chunks in order, base64, at most one per connection. Only this computer's window may upload a picture. */
@@ -125,6 +128,15 @@ export interface IpcInvoke {
   'task:deleteItem': (projectPath: string, itemId: string) => ProjectState
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
   'task:redo': (projectPath: string, taskId: string, text?: string) => ProjectState
+  /**
+   * "Second look": the model reads the latest task's changes again, without the conversation and without tools, and the
+   * report is kept with that task (this computer only). Answers when it has ended, with or without a report.
+   */
+  'review:start': (projectPath: string, taskId: string) => void
+  /** Stops the second look going on; no report is kept (this computer only). */
+  'review:stop': (projectPath: string) => void
+  /** "Fix these" under a report: a normal task built from its problem lines (this computer only). */
+  'review:fix': (projectPath: string, taskId: string) => void
   'files:diff': (projectPath: string, taskId: string, path: string) => FileDiff
   /** The open project's files, read-only (phone Files tab). `dir` is relative to the project ("" = its folder). */
   'files:list': (projectPath: string, dir: string) => ProjectFileListing

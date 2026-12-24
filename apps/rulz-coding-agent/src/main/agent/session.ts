@@ -1,6 +1,7 @@
 // One open project: its conversation with the model, the agent loop, approvals, undo and diffs.
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import type {
   AgentEvent,
   AgentStatus,
@@ -17,19 +18,22 @@ import type {
   PendingPrompt,
   ProjectState,
   PromptAnswer,
+  ReadOnlyMode,
   RunState,
   SavedCheckInfo,
   Step,
   StuckHelperModel,
   ReTaskInfo,
+  ReviewProgress,
+  ReviewReport,
   TaskRecord,
   TimelineItem,
   WireMessage,
   WireToolCall
 } from '@shared/types'
-import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS } from '@shared/defaults'
+import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS, MAX_PLAN_CHARS } from '@shared/defaults'
 import { appendText, contentText, imageIds } from '@shared/content'
-import { dropExchange, dropReply, exchangeRange, forModel, requestItem, whyNotDelete, whyNotRedo } from '@shared/history'
+import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, requestItem, REVIEW_BUSY, whyNotDelete, whyNotFixReview, whyNotRedo, whyNotReview } from '@shared/history'
 import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
 import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
@@ -44,6 +48,7 @@ import {
   estimateTokens,
   fallbackSummary,
   fitMessages,
+  headChars,
   MAX_TOKEN_SCALE,
   SMALL_CONTEXT,
   SUMMARY_PROMPT,
@@ -59,16 +64,19 @@ import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
 import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, practicePageRefusal, type PageAction, type PageReport, type PageTarget } from './pageCheck'
-import { resolveInProject } from './pathGuard'
+import { PathError, realExisting, resolveInProject, toRel } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, CHECK_TASK, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, savedChecksNote, systemPrompt } from './prompt'
+import { askTask, backgroundNote, buildPlanTask, CHECK_TASK, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, MAX_PLAN_QUESTIONS, NO_BACKGROUND_NOTE, parsePlanReply, parseProblemsLine, parseRunLine, parseShareLine, planTask, savedChecksNote, systemPrompt } from './prompt'
 import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
 import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
 import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
+import { changesBudget, collectChanges, FIX_REVIEW_SHOWN, fixReviewTask, nothingToReview, parseReview, reviewMessages, reviewNotice, reviewRequest } from './secondLook'
+import { textEncoding } from '../github/secrets'
+import { isPrivateByNameOnly, isSensitivePath, maskText, PACKAGE_FOLDER, privateText } from './privateText'
 import {
   APP_START_WAIT_MS,
   CHECK_LIMIT_MS,
@@ -113,6 +121,8 @@ const MIN_REPLY_TOKENS = 1024
 const LAST_RESORT_REPLY_TOKENS = 256
 /** How long finding out whether the model sees pictures may take before a message with pictures starts. */
 const VISION_WAIT_MS = 5 * 60_000
+/** How the note starts that asks the model to carry on after a reply that was too long (see finalReply). */
+const CUT_OFF_NOTE = '[Note: Your last reply was cut off because it was too long.'
 /** Saves are spaced further apart while a task runs: the whole project state is written each time. */
 const SAVE_DELAY_MS = 1500
 const SAVE_DELAY_RUNNING_MS = 5000
@@ -150,6 +160,11 @@ export interface SessionDeps {
 }
 
 const CLOSED_MESSAGE = 'That project was closed.'
+/** The status line while "Second look" waits for the model's answer. */
+const REVIEW_STATUS = 'Taking a second look…'
+
+/** What can change files that a copying restore point doesn't hear of. */
+const COMMAND_TOOLS = new Set(['run_command', 'start_background_command'])
 
 /** What start() takes besides the text. */
 type StartOptions = {
@@ -173,6 +188,43 @@ type StartOptions = {
    * servers are refused whatever the approval level, tool servers are not loaded, and any other approval is denied.
    */
   practice?: boolean
+  /** "Just ask" or "Plan first": the task may only read the project. The text is then what the owner typed. */
+  readOnly?: ReadOnlyMode
+  /** "Build this": the plan the owner approved. The text is then what the owner typed when asking for the plan. */
+  approvedPlan?: string
+}
+
+/** The mode "task:start" was given: none (build), "ask" or "plan". The phone sends a missing one as null. */
+export function readOnlyArgument(value: unknown): ReadOnlyMode | undefined {
+  if (value === undefined || value === null) return undefined
+  if (value === 'ask' || value === 'plan') return value
+  throw new Error('I can only start a normal task, "Just ask" or "Plan first".')
+}
+
+/** The only tools a "Just ask" or "Plan first" task gets (read_pdf when it is offered). A list of what is allowed, so a new tool is never in it by accident. */
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(['list_files', 'find_files', 'search_text', 'read_file', PDF_TOOL, 'ask_user'])
+const MODE_NAMES: Record<ReadOnlyMode, string> = { ask: 'Just ask', plan: 'Plan first' }
+
+const ASK_NOTICE = "This answer comes from reading your project's files. I didn't run or change anything."
+const PLAN_NOTICE = 'Here is my plan. Press **Review plan** to read or change it, then let me build it.'
+const LONG_PLAN_NOTICE = 'My plan was too long to keep, so its end is missing. Press **Review plan** to read or change what is there, or ask me for a shorter plan.'
+const NO_PLAN_NOTICE = "I didn't get as far as a plan, so there is nothing to review. Ask me again, or try another model."
+
+/**
+ * Takes the read-only rules out of earlier requests before a new one is added. Left in, they could be read as still holding:
+ * a request that got no reply is sent joined to the next one, and a summary could keep the rules without their "for this request only".
+ */
+function liftReadOnlyRules(messages: WireMessage[]): void {
+  const rules: [string, string][] = [
+    [askTask('x').slice(0, -1), '[An earlier question, which is over now:] '],
+    [planTask('x').slice(0, -1), '[An earlier request for a plan, which is over now:] ']
+  ]
+  const lift = (text: string): string => rules.reduce((out, [rule, short]) => out.replace(rule, short), text)
+  for (const m of messages) {
+    if (m.role !== 'user' || !m.task) continue
+    if (typeof m.content === 'string') m.content = lift(m.content)
+    else m.content = m.content.map((part) => (part.type === 'text' ? { ...part, text: lift(part.text) } : part))
+  }
 }
 
 /** The app's own notes to the model, in front of the text of a request. */
@@ -367,6 +419,10 @@ export class ProjectSession {
   private notes = new NoteQueue()
   /** Set while Undo, Redo or Delete change the project or its history, so nothing else starts meanwhile. */
   private busy: string | null = null
+  /** Ends the second look going on (its own Stop; task:stop is for tasks). */
+  private reviewAbort: AbortController | null = null
+  /** The second look going on, as the window shows it; null between them. */
+  private reviewProgress: ReviewProgress | null = null
   /** Set by close(): a closed session refuses every operation (its project may already be another one's). */
   private closed = false
   /** The background-commands note last put into the history (it goes in only when it changes). */
@@ -404,6 +460,10 @@ export class ProjectSession {
   private shotsThisStep = 0
   /** True while a "Check my app" task runs: the tools that change files are not offered and are refused. */
   private checking = false
+  /** Set while a "Just ask" or "Plan first" task runs: it gets the reading tools only. */
+  private readOnly: ReadOnlyMode | null = null
+  /** Questions the running "Plan first" task has asked (at most MAX_PLAN_QUESTIONS). */
+  private planQuestions = 0
   /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
   private taskSkills: ReSkillSummary[] = []
   /** Background commands started during a "Check my app" task: stopped when it ends, since a check must leave nothing behind. */
@@ -476,7 +536,8 @@ export class ProjectSession {
       runCommand: this.data.runCommand,
       memory: this.data.memory,
       context: this.data.context,
-      notes: this.notes.pending
+      notes: this.notes.pending,
+      reviewing: this.reviewProgress
     }
   }
 
@@ -574,7 +635,8 @@ export class ProjectSession {
     const trimmed = text.trim()
     // PDFs are only ever attached to the message that starts a task (a note sent while a task runs has none).
     const pdfs = opts.attachments?.length ? opts.attachments : []
-    if (!trimmed && !pdfs.length) return
+    const { readOnly, approvedPlan } = opts
+    if (!trimmed && !pdfs.length && !approvedPlan) return
     if (this.closed) throw new Error(CLOSED_MESSAGE)
     if (this.running) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     if (this.busy && !inExclusive) throw new Error(`Wait for ${this.busy} to finish first.`)
@@ -585,21 +647,27 @@ export class ProjectSession {
     const visible = opts.shown?.trim() || trimmed || attachedLabelOf(pdfs)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [], unsent: true }
-    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || visible !== trimmed || pdfs.length) {
+    // It can't change anything: Undo never has anything to put back for it, even if the app is closed while it runs.
+    if (readOnly) task.unchanged = true
+    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || readOnly || approvedPlan || visible !== trimmed || pdfs.length) {
       task.request = {
         text: trimmed,
         howToRun: opts.howToRun,
         share: opts.share,
         check: opts.check,
         ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}),
-        ...(opts.savedChecks ? { savedChecks: [...opts.savedChecks] } : {})
+        ...(opts.savedChecks ? { savedChecks: [...opts.savedChecks] } : {}),
+        ...(readOnly ? { readOnly } : {}),
+        ...(approvedPlan ? { approvedPlan } : {})
       }
     }
+    if (opts.batch) task.unattended = true
     if (opts.re) task.re = { ...opts.re, practice: opts.re.practice && { taskId: opts.re.practice.taskId, family: opts.re.practice.family, tier: opts.re.practice.tier } }
     const item: TimelineItem = {
       id: randomUUID(),
       kind: 'user',
       text: opts.howToRun ? 'How do I run this app?' : visible,
+      ...(readOnly ? { mode: readOnly } : approvedPlan ? { mode: 'build' as const } : {}),
       taskId: task.id,
       ...(pdfs.length ? { attachments: pdfs.map((p) => ({ ...p })) } : {})
     }
@@ -622,6 +690,36 @@ export class ProjectSession {
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
     void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false, opts.savedChecks)
+  }
+
+  /**
+   * "Build this": a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the
+   * owner approved it (perhaps changed). `ready` is called right before the start, after every wait, and may refuse it.
+   */
+  async buildPlan(taskId: unknown, plan: unknown, ready?: () => void): Promise<void> {
+    // Checked again after the wait below: the project may have moved on meanwhile.
+    const find = (): { task: TaskRecord; approved: string } => {
+      if (this.closed) throw new Error(CLOSED_MESSAGE)
+      const task = this.data.tasks.find((t) => t.id === taskId)
+      if (task?.request?.readOnly !== 'plan') throw new Error('That was not a "Plan first" request, so there is no plan to build.')
+      if (!task.proposal) throw new Error('That request ended without a plan, so there is nothing to build.')
+      // Deleting or redoing a request takes all of it out of the conversation: its plan no longer counts.
+      if (!this.data.timeline.some((i) => i.taskId === task.id)) {
+        throw new Error('That request was deleted or replaced, so its plan no longer counts. Ask for a new plan.')
+      }
+      if (typeof plan !== 'string') throw new Error('The plan must be text.')
+      const approved = plan.trim()
+      if (!approved) throw new Error('The plan is empty. Write what I should build, or close the box.')
+      if (approved.length > MAX_PLAN_CHARS) throw new Error(`The plan is too long: it can be ${MAX_PLAN_CHARS.toLocaleString('en-US')} characters at most. Make it shorter.`)
+      if (this.running) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+      if (this.busy) throw new Error(`Wait for ${this.busy} to finish first.`)
+      return { task, approved }
+    }
+    const { task } = find()
+    if (this.pdfsOfTask(task.id).some(isImageAttachment)) await this.requireVision()
+    const { approved } = find()
+    ready?.()
+    this.start(task.request!.text, { approvedPlan: approved, shown: requestItem(this.data.timeline, task.id)?.text, attachments: this.pdfsOfTask(task.id) })
   }
 
   // ---------- attached PDFs ----------
@@ -720,9 +818,9 @@ export class ProjectSession {
     await this.deps.pdf?.attachments.sweep(this.root, this.usedPdfIds(), PDF_SWEEP_AGE_MS).catch(() => undefined)
   }
 
-  /** True while check_page can bring back a screenshot: the model sees pictures, the pictures can be stored, and this is not a "Check my app" or practice task. */
+  /** True while check_page can bring back a screenshot: the model sees pictures, the pictures can be stored, and this is not a "Check my app", read-only or practice task. */
   private screenshotsOffered(): boolean {
-    return this.taskVision && !!this.deps.pdf && !this.checking && !this.current?.re?.practice
+    return this.taskVision && !!this.deps.pdf && !this.checking && !this.readOnly && !this.current?.re?.practice
   }
 
   /** True while the PDF tool is offered: PDF reading is set up and this is not a practice task. */
@@ -780,6 +878,8 @@ export class ProjectSession {
   async close(): Promise<void> {
     this.closed = true
     this.stop()
+    // Not waited for: its answer is of no use any more, and the model may take minutes.
+    this.reviewAbort?.abort()
     await this.background.stopAll()
     await this.saveNow()
   }
@@ -789,7 +889,8 @@ export class ProjectSession {
     // copy of this rule and calls undo without an id, so both must keep picking the same task.
     // The newest task that can still be undone; if it has no restore point there is nothing for this button
     // (going back past it would also wipe its work). History can still go back to an older task.
-    const last = [...this.data.tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+    // "Just ask" and "Plan first" are passed over: they cannot have changed anything.
+    const last = [...this.data.tasks].reverse().find((t) => !t.undone && t.outcome !== 'running' && !isReadOnlyTask(t))
     return last?.snapshot ? last : undefined
   }
 
@@ -807,11 +908,13 @@ export class ProjectSession {
     const target = taskId ? this.data.tasks.find((t) => t.id === taskId) : this.canUndo()
     if (!target) throw new Error('There is nothing to undo.')
     if (target.undone) throw new Error(`"${target.title}" is already undone.`)
+    if (isReadOnlyTask(target)) throw new Error(`"${target.title}" only read your project, so there is nothing to undo.`)
     if (!target.snapshot) throw new Error(`There is no restore point from before "${target.title}", so the project can't go back to it.`)
     const tasks = this.data.tasks.slice(this.data.tasks.indexOf(target)).filter((t) => !t.undone && t.outcome !== 'running')
     // A git restore point holds the whole project, so going back to it is enough. Copied files only
     // hold what each task changed, so each later task is put back in turn, newest first.
-    const restores = target.snapshot.kind === 'git' ? [target] : tasks.slice().reverse()
+    // Read-only tasks have no restore point and nothing to put back.
+    const restores = target.snapshot.kind === 'git' ? [target] : tasks.filter((t) => !isReadOnlyTask(t)).reverse()
     const missing = restores.find((t) => !t.snapshot)
     if (missing) throw new Error(`There is no restore point from before "${missing.title}", so the project can't go back past it.`)
     // Running programs can hold files open.
@@ -822,7 +925,11 @@ export class ProjectSession {
       await snap.restore(t.snapshot!, t.title)
     }
     for (const t of tasks) t.undone = true
-    this.undoChecks(new Set(tasks.map((t) => t.id)))
+    const gone = new Set(tasks.map((t) => t.id))
+    this.undoChecks(gone)
+    // A second look was at work that is not there any more.
+    for (const t of tasks) delete t.review
+    this.data.timeline = this.data.timeline.filter((i) => !(i.kind === 'notice' && i.review && i.taskId && gone.has(i.taskId)))
     // Tasks that changed nothing are marked undone with the rest, but there is nothing to say about them.
     const later = tasks.slice(1).filter((t) => !t.unchanged).map((t) => `"${t.title}"`)
     this.data.notes.push(
@@ -875,8 +982,15 @@ export class ProjectSession {
       if (why || !item) throw new Error(why ?? 'Only a request can be run again.')
       const task = this.data.tasks.find((t) => t.id === taskId)!
       const edited = text?.trim()
-      const request: { text: string; opts: StartOptions } =
-        edited && edited !== item.text
+      // "Just ask", "Plan first" and "Build this" keep what made them so. Their stored text is the owner's words, which
+      // an edit replaces; unedited, the words are taken from there, since the shown text may only name the attached files.
+      const { readOnly, approvedPlan } = task.request ?? {}
+      const kept: StartOptions | null = readOnly ? { readOnly } : approvedPlan ? { approvedPlan } : null
+      const request: { text: string; opts: StartOptions } = kept
+        ? edited && edited !== item.text
+          ? { text: edited, opts: kept }
+          : { text: task.request!.text, opts: { ...kept, shown: item.text } }
+        : edited && edited !== item.text
           ? task.request?.check
             ? // Still a check: a fresh CHECK_TASK with the owner's words, never the earlier edited text.
               { text: `${CHECK_TASK}\n\n${CHECK_EDITED}\n${edited}`, opts: { check: true, shown: edited } }
@@ -910,7 +1024,7 @@ export class ProjectSession {
         this.begin(request.text, { ...request.opts, attachments }, true)
       } catch (e) {
         // Not expected after the checks above; if it happens anyway the request stays in the conversation as a notice.
-        this.notice(`I couldn't run your request again (${(e as Error).message}). Your request was: ${request.text.slice(0, 2000)}`, 'warn')
+        this.notice(`I couldn't run your request again (${(e as Error).message}). Your request was: ${(request.text || item.text).slice(0, 2000)}`, 'warn')
         throw e
       }
       await this.releasePdfs(shots)
@@ -921,6 +1035,8 @@ export class ProjectSession {
   private forgetExchange(taskId: string, text: string, again = false): void {
     const task = this.data.tasks.find((t) => t.id === taskId)
     const modelFree = !!task && neverSent(task)
+    // Its notice goes with the exchange.
+    if (task) delete task.review
     const range = exchangeRange(this.data.messages, taskId)
     const opening = range && this.data.messages[range.from]
     const next = range ? this.data.messages[range.to] : undefined
@@ -981,6 +1097,9 @@ export class ProjectSession {
   ): Promise<void> {
     const signal = this.abort!.signal
     this.checking = check
+    const readOnly = task.request?.readOnly ?? null
+    this.readOnly = readOnly
+    this.planQuestions = 0
     this.allowed = new Set()
     this.current = task
     this.checkBackgroundIds = new Set()
@@ -991,12 +1110,15 @@ export class ProjectSession {
     this.endCutOff = false
     this.endChecks = null
     try {
-      this.setStatus({ phase: 'working', text: 'Saving a restore point…' })
-      try {
-        snap = await this.deps.snapshotter('auto', this.root)
-        task.snapshot = await snap.begin(task.id, task.title)
-      } catch (e) {
-        this.notice(`I couldn't save a restore point, so "Undo last task" won't work for this task. (${(e as Error).message})`, 'warn', task.id)
+      // A read-only task changes nothing, so there is nothing to go back to.
+      if (!readOnly) {
+        this.setStatus({ phase: 'working', text: 'Saving a restore point…' })
+        try {
+          snap = await this.deps.snapshotter('auto', this.root)
+          task.snapshot = await snap.begin(task.id, task.title)
+        } catch (e) {
+          this.notice(`I couldn't save a restore point, so "Undo last task" won't work for this task. (${(e as Error).message})`, 'warn', task.id)
+        }
       }
       if (signal.aborted) throw new StopTask()
 
@@ -1024,17 +1146,17 @@ export class ProjectSession {
       // When pictures may go to the model (this message has some, or check_page could bring back screenshots), whether it sees them
       // is asked now, never taken from the cache: a model reloaded without its vision projector (same context) must not get pictures.
       // prepareModel counts a properties request that fails as "no vision".
-      const picturesPossible = images.length > 0 || (!!this.deps.pdf && !check && !task.re?.practice)
+      const picturesPossible = images.length > 0 || (!!this.deps.pdf && !check && !readOnly && !task.re?.practice)
       if (picturesPossible) this.deps.client.forgetProps(model)
       const nCtx = await this.prepareModel(model, signal)
       this.nCtx = nCtx
       // Pictures go only to a model that can see them.
       if (images.length && !this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
       // A coding practice task never loads tool servers: its result must not depend on what else is set up.
-      // Nor does "Check my app": an outside tool could change things, and a check only looks.
-      this.extraServers = this.practiceOnly || check ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
-      // A check leaves the loaded tools as they are (none are offered), so the next task still has them.
-      if (!check) {
+      // Nor does "Check my app" or a read-only task: an outside tool could change things, and these only look.
+      this.extraServers = this.practiceOnly || check || readOnly ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
+      // Such a task leaves the loaded tools as they are (none are offered), so the next task still has them.
+      if (!check && !readOnly) {
         // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
         for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
         // Nor more than fit: this task's context may be smaller than the one they were loaded for (see switchModel).
@@ -1046,11 +1168,13 @@ export class ProjectSession {
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
 
       const notes = this.data.notes.splice(0)
-      const typed = howToRun ? HOW_TO_RUN_TASK : text
+      const plan = task.request?.approvedPlan
+      const typed = howToRun ? HOW_TO_RUN_TASK : readOnly === 'ask' ? askTask(text) : readOnly === 'plan' ? planTask(text) : plan ? buildPlanTask(text, plan) : text
       // The model's copy of a message with PDFs starts with a note naming them; the conversation shows only what was typed.
       const block = [attachmentBlock(pdfs), imageBlock(images)].filter(Boolean).join('\n')
       const body = block ? `${block}\n\n${typed || (images.length && pdfs.length > images.length ? 'The owner sent these files without a message.' : images.length ? 'The owner sent these pictures without a message.' : 'The owner sent these PDFs without a message.')}` : typed
       const content = withNotes(notes, body)
+      liftReadOnlyRules(this.data.messages)
       this.taskStart = this.data.messages.length
       // The history holds a marker for each picture (never its bytes); the request carries the picture itself.
       this.data.messages.push({
@@ -1067,6 +1191,7 @@ export class ProjectSession {
       // Inside the task, before the final look at the files: Stop ends the checks, and Undo covers what the app writes meanwhile.
       if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
+      if (readOnly) this.reportReadOnly(task, readOnly, ended)
       if (howToRun) {
         const cmd = parseRunLine(this.lastReply())
         // "Run my app" runs this line later without asking, so it gets the same check as any command.
@@ -1087,7 +1212,9 @@ export class ProjectSession {
       if (e instanceof StopTask || signal.aborted) {
         task.outcome = 'stopped'
         this.notice(
-          `Stopped. What was done so far is kept${task.snapshot ? '. If this task changed files, **Undo last task** puts them back' : ''}.`,
+          readOnly
+            ? 'Stopped. Nothing in your project was changed.'
+            : `Stopped. What was done so far is kept${task.snapshot ? '. If this task changed files, **Undo last task** puts them back' : ''}.`,
           'info',
           task.id
         )
@@ -1113,6 +1240,7 @@ export class ProjectSession {
       this.taskSkills = []
       this.rentalOk = false
       this.checking = false
+      this.readOnly = null
       const checksRan = this.checksStarted
       try {
         this.closeOpenCalls()
@@ -1222,7 +1350,7 @@ export class ProjectSession {
    * everything as before, silently. Any other failure: as before too, with a notice in the conversation.
    * Also decides the headers every request of the task carries.
    */
-  private async readModes(task: TaskRecord, model: string, rentalChosen: boolean, cloud: boolean, signal: AbortSignal): Promise<TaskMode> {
+  private async readModes(task: TaskRecord, model: string, rentalChosen: boolean, cloud: boolean, signal: AbortSignal, quiet = false): Promise<TaskMode> {
     const mode = modeOfTask(task)
     // A rental's model is used only when the owner chose it (or, in a batch run, said yes to it). An OpenRouter model is no rental: no rental header.
     const headers = modeHeaders(mode, this.unattended ? this.rentalOk : rentalChosen, cloud)
@@ -1232,10 +1360,10 @@ export class ProjectSession {
     } catch (e) {
       if (signal.aborted) throw e
       if (isModelTrouble(e)) throw e
-      this.notice(`I couldn't read RulZ LLM Suite's settings for this model, so I'm using this app's own. (${friendlyServerError(e)})`, 'warn', task.id)
+      if (!quiet) this.notice(`I couldn't read RulZ LLM Suite's settings for this model, so I'm using this app's own. (${friendlyServerError(e)})`, 'warn', task.id)
     }
     const line = describeModeUse(mode, modes, this.deps.settings().modelSampling[model])
-    if (line) this.notice(line, 'info', task.id)
+    if (line && !quiet) this.notice(line, 'info', task.id)
     return { mode, modes, headers }
   }
 
@@ -1270,6 +1398,50 @@ export class ProjectSession {
       if (it.kind === 'assistant' && it.taskId === taskId && it.text.trim()) return it.text
     }
     return ''
+  }
+
+  /**
+   * The model's closing reply in the running task, as the owner sees it ('' for none): the last one without a tool call,
+   * with the parts before it when it was cut off and carried on.
+   */
+  private finalReply(): string {
+    const mine = this.data.messages.slice(this.taskStart)
+    let i = mine.length - 1
+    while (i >= 0 && mine[i].role !== 'assistant') i--
+    if (i < 0 || mine[i].tool_calls?.length) return ''
+    const parts = [contentText(mine[i].content)]
+    while (i >= 2 && mine[i - 1].role === 'user' && contentText(mine[i - 1].content).startsWith(CUT_OFF_NOTE) && mine[i - 2].role === 'assistant') {
+      i -= 2
+      parts.unshift(contentText(mine[i].content))
+    }
+    return parts.join('\n').trim()
+  }
+
+  /** The end of a "Just ask" or "Plan first" task that got through: where the answer comes from, or the plan to approve. */
+  private reportReadOnly(task: TaskRecord, mode: ReadOnlyMode, ended: 'done' | 'cut-off'): void {
+    const reply = ended === 'done' ? this.finalReply() : ''
+    if (mode === 'ask') {
+      if (reply) this.notice(ASK_NOTICE, 'info', task.id)
+      return
+    }
+    // The last reply isn't always the plan: a model may write it along with a tool call and then end with nothing, or a note
+    // the owner sent meanwhile gets one more short reply. A reply marked as a plan then still counts, unless the last one is a new list.
+    const isMarked = (t: string): boolean => parsePlanReply(t) !== t
+    const marked = (): string =>
+      this.data.messages
+        .slice(this.taskStart)
+        .filter((m) => m.role === 'assistant')
+        .map((m) => contentText(m.content).trim())
+        .reverse()
+        .find(isMarked) ?? ''
+    const isPlan = isMarked(reply) || (reply.match(/^[ \t]*\d+[.)][ \t]/gm)?.length ?? 0) > 1
+    const text = ended !== 'done' ? '' : isPlan ? reply : marked() || reply
+    const whole = parsePlanReply(text)
+    const proposal = headChars(whole, MAX_PLAN_CHARS).trim()
+    if (!proposal) return this.notice(NO_PLAN_NOTICE, 'warn', task.id)
+    task.proposal = proposal
+    const cut = whole.length > MAX_PLAN_CHARS
+    this.addItem({ id: randomUUID(), kind: 'notice', text: cut ? LONG_PLAN_NOTICE : PLAN_NOTICE, tone: cut ? 'warn' : 'ok', taskId: task.id, reviewPlan: true })
   }
 
   /** After "Check my app": says how many problems the report names, with a "Fix these" button when there are some. */
@@ -1313,6 +1485,201 @@ export class ProjectSession {
     this.start(fixCheckTask(report), { shown: FIX_CHECK_SHOWN })
   }
 
+  // ---------- "Second look" ----------
+
+  /**
+   * The model selected now reads the latest task's changes again, in a request of its own: no conversation and no tools. The report
+   * is kept with that task, so nothing about the task, the history or the next one changes. Resolves once it has ended,
+   * with a notice (never an error) when there is no report. Nothing else starts meanwhile.
+   */
+  secondLook(taskId: string): Promise<void> {
+    return this.exclusive(REVIEW_BUSY, async () => {
+      const why = whyNotReview(this.data.tasks, taskId, this.running)
+      if (why) throw new Error(why)
+      const task = this.data.tasks.at(-1)!
+      const abort = new AbortController()
+      this.reviewAbort = abort
+      this.showReview({ taskId: task.id, text: REVIEW_STATUS })
+      try {
+        // Stop and closing end the wait at once, whatever the server is doing.
+        const report = await abortable(this.review(task, abort.signal), abort.signal)
+        if (abort.signal.aborted) throw new StopTask()
+        this.keepReview(task, report)
+        await this.saveNow().catch(() => undefined)
+      } catch (e) {
+        if (this.closed) return
+        if (abort.signal.aborted) this.notice('Second look stopped. Nothing was changed.', 'info', task.id)
+        else {
+          const problem = e instanceof FriendlyError ? e.message : friendlyServerError(e)
+          this.notice(`The second look didn't finish, so there is no ${task.review ? 'new ' : ''}report. ${problem} Nothing was changed, and you can try again.`, 'warn', task.id)
+        }
+      } finally {
+        this.reviewAbort = null
+        this.showReview(null)
+        this.deps.activity('idle')
+        this.deps.refreshModels()
+      }
+    })
+  }
+
+  /** The second look's own Stop. */
+  stopReview(): void {
+    this.reviewAbort?.abort()
+  }
+
+  /** "Fix these" under a report: a normal task, with its normal approvals, built here from the stored problem lines. */
+  fixReview(taskId: string): void {
+    const why = whyNotFixReview(this.data.tasks, taskId, this.running)
+    if (why) throw new Error(why)
+    this.start(fixReviewTask(this.data.tasks.find((t) => t.id === taskId)!.review!), { shown: FIX_REVIEW_SHOWN })
+  }
+
+  private showReview(review: ReviewProgress | null): void {
+    this.reviewProgress = review
+    this.emit({ type: 'review', review })
+  }
+
+  /** Keeps the report with its task; its notice (one per task) stands for it in the conversation. */
+  private keepReview(task: TaskRecord, report: ReviewReport): void {
+    task.review = report
+    this.emit({ type: 'tasks', tasks: this.data.tasks })
+    const text = reviewNotice(report)
+    const tone = report.status === 'done' && !report.findings && !report.leftOut.length && !report.unlisted ? ('ok' as const) : ('warn' as const)
+    const old = this.data.timeline.find((i): i is Extract<TimelineItem, { kind: 'notice' }> => i.kind === 'notice' && !!i.review && i.taskId === task.id)
+    if (old) {
+      Object.assign(old, { text, tone })
+      this.emit({ type: 'item', item: { ...old } })
+    } else this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId: task.id, review: true })
+  }
+
+  /** Asks the model. Changes nothing but the task's cost: after Stop its late steps do nothing. */
+  private async review(task: TaskRecord, signal: AbortSignal): Promise<ReviewReport> {
+    const say = (text: string): void => {
+      if (!signal.aborted) this.showReview({ taskId: task.id, text })
+    }
+    // The model, its permission (rental, OpenRouter) and its settings are found as a task finds them.
+    const choice = this.resolveModel()
+    const model = choice.model
+    const { modes, headers } = await this.readModes(task, model, choice.rental, !!choice.cloud, signal, true)
+    signal.throwIfAborted()
+    const loading = (): void => say('Loading the model for a second look… (this can take a minute)')
+    const nCtx = await this.prepareModel(model, signal, { beside: { headers, loading } })
+    signal.throwIfAborted()
+    say(REVIEW_STATUS)
+    const secret = privateText(await this.privateContents(task, signal))
+    const input = this.reviewInput(task, (text) => maskText(text, secret))
+    // The copying restore point knows only the files the agent's own tools changed, not those of commands and tool servers.
+    const unlisted = task.snapshot?.kind === 'copy' && task.steps.some((s) => COMMAND_TOOLS.has(s.tool) || !(TOOL_NAMES.has(s.tool) || EXTRA_TOOL_NAMES.has(s.tool)))
+    const known = (r: ReviewReport): ReviewReport => (unlisted ? { ...r, unlisted } : r)
+    const sampling = taskSamplingFields(model, this.deps.settings().modelSampling[model], 'coding', modes)
+    // The token-count correction learnt on this model is used, never changed.
+    let budget = Math.floor(changesBudget(nCtx, input) / (this.scaleModel === model ? Math.max(1, this.scale) : 1))
+    for (let retried = false; ; retried = true) {
+      const changes = await collectChanges(task.files, (path) => this.reviewDiff(task.id, path), budget, signal, secret)
+      if (!changes.shown.length) return known(nothingToReview(changes.leftOut, Date.now()))
+      const messages = reviewMessages({ ...input, changes: changes.text, leftOut: changes.leftOut, unlisted })
+      signal.throwIfAborted()
+      try {
+        const result = await this.deps.client.streamTurn(
+          reviewRequest(model, sampling, messages, nCtx),
+          signal,
+          { onProgress: (done, total) => void (total > 4000 && say(`Taking a second look… reading ${Math.round((done / total) * 100)}%`)) },
+          headers
+        )
+        if (result.cost && !this.closed) this.addCost(task, result.cost)
+        return known(parseReview(result.content, result.finishReason, changes.leftOut, Date.now()))
+      } catch (e) {
+        // More tokens than estimated: once more with less of the changes.
+        if (signal.aborted || retried || !isContextOverflow(e)) throw e
+        budget = Math.floor(budget / 2)
+      }
+    }
+  }
+
+  /** What the reviewer is told besides the changes: the owner's words, what they added, and the builder's last reply. */
+  private reviewInput(task: TaskRecord, mask: (text: string) => string): Omit<Parameters<typeof reviewMessages>[0], 'changes' | 'leftOut'> {
+    const timeline = this.data.timeline
+    const asked = requestItem(timeline, task.id)
+    const plan = task.request?.approvedPlan
+    const own = timeline.filter((i) => i.taskId === task.id)
+    const said = own.flatMap((item, k) => {
+      if (item.kind !== 'user' || item.id === asked?.id) return []
+      const before = own[k - 1]
+      // An answer means little without its question.
+      return !item.note && before?.kind === 'assistant' ? [`(asked: ${headChars(before.text, 200)}) ${item.text}`] : [item.text]
+    })
+    const before = this.data.tasks
+      .slice(0, -1)
+      .filter((t) => !t.undone)
+      .flatMap((t) => requestItem(timeline, t.id)?.text ?? [])
+      .slice(-3)
+    return {
+      // The conversation shows only a button's words for "Fix this" and the like; what was asked is kept on the task.
+      request: mask(task.request?.text || asked?.text || task.title),
+      ...(plan ? { approvedPlan: mask(plan) } : {}),
+      said: said.map(mask),
+      before: before.map(mask),
+      memory: mask(this.data.memory),
+      finalReply: mask(this.lastReport(task.id))
+    }
+  }
+
+  /**
+   * What stands in the files that hold keys, before and after the task, in the whole project. Never sent: a command may
+   * have renamed or copied one, so its values are hidden everywhere (privateText).
+   */
+  private async privateContents(task: TaskRecord, signal: AbortSignal): Promise<string[]> {
+    const MAX_BYTES = 1024 * 1024
+    const touched = task.files.map((f) => f.path).filter((p) => isSensitivePath(p) && !isPrivateByNameOnly(p))
+    const names = new Set(touched)
+    const folders = ['']
+    for (let seen = 0; folders.length && seen < 50_000; ) {
+      signal.throwIfAborted()
+      const dir = folders.shift()!
+      for (const e of await fs.readdir(join(this.root, dir), { withFileTypes: true }).catch(() => [])) {
+        seen++
+        const rel = dir ? `${dir}/${e.name}` : e.name
+        if (e.isDirectory()) {
+          if (e.name !== '.git' && !PACKAGE_FOLDER.test(e.name)) folders.push(rel)
+        } else if (isSensitivePath(rel) && !isPrivateByNameOnly(rel)) names.add(rel)
+      }
+    }
+    const snap = touched.length && task.snapshot ? await this.deps.snapshotter(task.snapshot.kind, this.root) : null
+    const out: string[] = []
+    for (const rel of [...names].slice(0, 200)) {
+      signal.throwIfAborted()
+      const before = snap && touched.includes(rel) ? await snap.fileBefore(task.snapshot!, rel, MAX_BYTES).catch(() => null) : null
+      // Only read to know what to hide, but still nothing outside the project.
+      const abs = await resolveInProject(this.root, rel).then((t) => t.abs, () => null)
+      const now = abs && (await fs.stat(abs).then((s) => s.isFile() && s.size <= MAX_BYTES, () => false)) ? await fs.readFile(abs).catch(() => null) : null
+      for (const buf of [before, now]) {
+        // PowerShell writes UTF-16. What is not text (a database, a key store) could not be shown under another name either.
+        const text = buf && textEncoding(buf)
+        if (text) out.push(new TextDecoder(text.enc === 'utf8' ? 'utf-8' : text.enc === 'utf16le' ? 'utf-16le' : 'utf-16be').decode(buf.subarray(text.skip)))
+      }
+    }
+    return out
+  }
+
+  /**
+   * diff() for the reviewer. The file is found on disk first: a link that leads to a sensitive name, out of the project,
+   * or nowhere that can be checked is never opened.
+   */
+  private async reviewDiff(taskId: string, rel: string): Promise<FileDiff | 'sensitive'> {
+    let abs: string
+    try {
+      abs = (await resolveInProject(this.root, rel)).abs
+    } catch (e) {
+      if (e instanceof PathError) return 'sensitive'
+      throw e
+    }
+    const link = await fs.lstat(abs).then((s) => s.isSymbolicLink(), () => false)
+    // A deleted file has no real path of its own: its folder's counts.
+    const real = link ? await fs.realpath(abs).catch(() => null) : await realExisting(abs)
+    if (real === null || isSensitivePath(toRel(await fs.realpath(this.root), real))) return 'sensitive'
+    return this.diff(taskId, rel)
+  }
+
   // ---------- saved checks ("Keep what works working") ----------
 
   private activeChecks(): SavedCheck[] {
@@ -1325,7 +1692,7 @@ export class ProjectSession {
    */
   private savingOffered(): boolean {
     const t = this.current
-    if (!t || this.checking || this.unattended || t.re) return false
+    if (!t || this.checking || this.readOnly || this.unattended || t.re) return false
     const r = t.request
     return !r?.howToRun && !r?.share && !r?.check && !r?.savedChecks
   }
@@ -1349,7 +1716,7 @@ export class ProjectSession {
 
   /** True when the conversation has a saved-checks results notice of this task (one with its buttons). */
   private savedChecksNotice(taskId: string): boolean {
-    return this.data.timeline.some((i) => i.kind === 'notice' && i.taskId === taskId && /saved checks? still works?\./.test(i.text))
+    return this.data.timeline.some((i) => i.kind === 'notice' && !i.review && i.taskId === taskId && /saved checks? still works?\./.test(i.text))
   }
 
   /** The active saved checks, for the Checks dialog. */
@@ -1725,17 +2092,21 @@ export class ProjectSession {
   /**
    * `named`: the loading status names the model. `strict` (a switch to another model mid-task): ANY failure to read the model's
    * properties counts as a failed load, since announcing a switch to a model that can't answer would end the task at its first turn.
+   * `beside` (a second look, which is no task): its own headers and loading line; no status, notice or task state is touched.
    */
-  private async prepareModel(model: string, signal: AbortSignal, opts: { named?: boolean; strict?: boolean } = {}): Promise<number> {
+  private async prepareModel(model: string, signal: AbortSignal, opts: { named?: boolean; strict?: boolean; beside?: { headers: Record<string, string>; loading: () => void } } = {}): Promise<number> {
+    const { beside } = opts
+    const headers = (): Record<string, string> => beside?.headers ?? this.requestHeaders()
     const info = this.deps.models().find((m) => m.id === model)
     if (!info?.loaded) {
-      this.setStatus({ phase: 'loading', text: `Loading ${opts.named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
+      if (beside) beside.loading()
+      else this.setStatus({ phase: 'loading', text: `Loading ${opts.named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
       this.deps.activity('loading')
     }
     let nCtx: number | undefined
     let vision = false
     try {
-      const props = await this.deps.client.modelProps(model, signal, this.requestHeaders())
+      const props = await this.deps.client.modelProps(model, signal, headers())
       nCtx = props.nCtx
       vision = props.vision
     } catch (e) {
@@ -1755,11 +2126,12 @@ export class ProjectSession {
     if (fresh?.loadedContext && nCtx !== undefined && fresh.loadedContext !== nCtx) {
       this.deps.client.forgetProps(model)
       // Fetched again: the chat template in them decides the tool-argument fix for this task.
-      const again = this.deps.client.modelProps(model, signal, this.requestHeaders())
+      const again = this.deps.client.modelProps(model, signal, headers())
       vision = (await (opts.strict ? again : again.catch(() => undefined)))?.vision ?? vision
     }
-    this.taskVision = vision
     const size = [fresh?.loadedContext, nCtx, info?.loadedContext].find((n): n is number => typeof n === 'number' && n > 0) ?? DEFAULT_CTX
+    if (beside) return size
+    this.taskVision = vision
     if (size <= SMALL_CONTEXT && !this.warnedSmallContext) {
       this.warnedSmallContext = true
       this.notice(
@@ -1833,7 +2205,7 @@ export class ProjectSession {
           if (++cutOffs <= MAX_TEXT_CALLS) {
             this.data.messages.push({
               role: 'user',
-              content: '[Note: Your last reply was cut off because it was too long. Continue from where you stopped; write big files in smaller parts.]'
+              content: `${CUT_OFF_NOTE} Continue from where you stopped; write big files in smaller parts.]`
             })
             continue
           }
@@ -1995,12 +2367,12 @@ export class ProjectSession {
 
   /**
    * The models "Get help from another model" offers: every model the model picker shows except the one in use (a rental that is
-   * reconnecting can't take over now). None at the step limit (that pause isn't about being stuck), in batch, practice and
-   * "Check my app" tasks, and in a task that only runs saved checks.
+   * reconnecting can't take over now). None at the step limit (that pause isn't about being stuck), in batch, practice,
+   * "Check my app" and read-only tasks, and in a task that only runs saved checks.
    */
   private helperModels(task: TaskRecord, reason: GuardTrip | 'limit'): StuckHelperModel[] {
     const current = this.taskModel
-    if (!current || reason === 'limit' || this.unattended || this.checking || task.re?.practice || task.request?.savedChecks) return []
+    if (!current || reason === 'limit' || this.unattended || this.checking || this.readOnly || task.re?.practice || task.request?.savedChecks) return []
     return this.deps
       .models()
       .filter((m) => m.id !== current.model && !m.rental?.reconnecting)
@@ -2136,7 +2508,8 @@ export class ProjectSession {
       this.reDescribed.add(task.id)
       const re = task.re
       const asked = this.data.timeline.find((i) => i.kind === 'user' && i.taskId === task.id)
-      const goal = re?.goal ?? task.request?.text ?? (asked?.kind === 'user' ? asked.text : task.title)
+      // (The stored text is empty when the request was only attached files.)
+      const goal = re?.goal ?? (task.request?.text || (asked?.kind === 'user' ? asked.text : task.title))
       void this.deps.client.describeReSession(id, {
         client: 'RulZ Coding Agent',
         title: task.title,
@@ -2431,6 +2804,7 @@ export class ProjectSession {
     // read_pdf is read-only like read_file, so it needs no approval; practice tasks never get it.
     // load_skill likewise (it only returns text), and only in an RE task that has skills.
     const all = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    if (this.readOnly) return all.filter((t) => READ_ONLY_TOOLS.has(t.function.name))
     const files = this.checking ? all.filter((t) => !CHECK_REFUSED.has(t.function.name)) : all
     const withSkills = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
     const saving = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
@@ -2537,6 +2911,15 @@ export class ProjectSession {
     let title = describeStep(name, args)
     // An attached PDF is named by its file name in the steps.
     if (name === PDF_TOOL && this.pdfOffered()) title = (await this.pdfTitle(args)) ?? title
+    // A read-only task: anything that is not a reading tool is refused here, before it can do (or start) anything.
+    if (this.readOnly && !READ_ONLY_TOOLS.has(name)) {
+      const why = `"${MODE_NAMES[this.readOnly]}" only reads your project.`
+      const can = [...READ_ONLY_TOOLS].filter((n) => n !== 'ask_user' && (n !== PDF_TOOL || this.pdfOffered())).join(', ')
+      const later = this.readOnly === 'plan' ? ' Put that work in your plan instead: it can be done after the owner approves it.' : ''
+      const text = `Refused: ${name} is not available for this request. ${why} You can use ${can} and ask_user.${later}`
+      this.addStep(task, { title, tool: name, status: 'refused', detail: stepDetail(name, args), output: text, note: why })
+      return { result: { text, isError: true }, title }
+    }
     // The checklist has its own place in the side panel, so updating it isn't listed as a step.
     if (name === PLAN_TOOL) {
       return { result: 'error' in parsed ? { text: parsed.error, isError: true } : this.setPlan(task, args), title, quiet: true }
@@ -2932,6 +3315,13 @@ export class ProjectSession {
       case 'ask_user': {
         const question = typeof args.question === 'string' ? args.question.trim() : ''
         if (!question) return { text: 'Give the question to ask.', isError: true }
+        if (this.readOnly === 'plan' && ++this.planQuestions > MAX_PLAN_QUESTIONS) {
+          const why = `"Plan first" asks at most ${MAX_PLAN_QUESTIONS} questions.`
+          return {
+            refused: why,
+            outcome: { text: `Not asked: you have already asked ${MAX_PLAN_QUESTIONS} questions, the most for a plan. Write the plan now with your best assumption, and name the assumption in the plan.`, isError: true }
+          }
+        }
         this.addItem({ id: randomUUID(), kind: 'assistant', text: question, taskId: task.id })
         const answer = await this.ask({ kind: 'question', question }, signal)
         if (!answer || answer.kind !== 'question') throw new StopTask()

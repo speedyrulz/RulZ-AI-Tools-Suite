@@ -27,6 +27,12 @@ const COMPUTER_ONLY = new Set([
   'shell:showItem',
   'shell:openUrl',
   'pdf:attachPath',
+  // "Build this": the box the plan is read and changed in is this computer's window.
+  'task:buildPlan',
+  // "Second look": the report and its buttons are this computer's window.
+  'review:start',
+  'review:stop',
+  'review:fix',
   'checks:list',
   'checks:run',
   'checks:delete',

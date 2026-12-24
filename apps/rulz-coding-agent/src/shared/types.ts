@@ -291,6 +291,8 @@ export type TimelineItem =
       id: string
       kind: 'user'
       text: string
+      /** How the request was started, when not as a normal build: "Just ask", "Plan first", or "Build this" on an approved plan. */
+      mode?: ReadOnlyMode | 'build'
       taskId: string
       /** Sent while the task ran; `cut` when it cut the model's reply short. */
       note?: 'queued' | 'cut'
@@ -313,6 +315,13 @@ export type TimelineItem =
       fixCheck?: boolean
       /** Set on a saved-checks results notice with broken checks: it gets a "This changed on purpose" button (channel `checks:changedOnPurpose`, with `taskId`). */
       changedOnPurpose?: boolean
+      /** Set on the notice of a "Plan first" task that ended with a plan (TaskRecord.proposal): it gets a "Review plan" button. */
+      reviewPlan?: boolean
+      /**
+       * A "Second look" report: the window shows TaskRecord.review of `taskId` in its place. `text` says the same in short,
+       * for the phone app, which doesn't know the field.
+       */
+      review?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -349,6 +358,9 @@ export interface PlanItem {
   status: 'todo' | 'doing' | 'done'
 }
 
+/** A task that only reads the project: "Just ask" answers a question, "Plan first" ends with a plan to approve. */
+export type ReadOnlyMode = 'ask' | 'plan'
+
 export interface TaskRecord {
   id: string
   title: string
@@ -365,8 +377,8 @@ export interface TaskRecord {
   unchanged?: true
   /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
   unsent?: boolean
-  /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
-  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[] }
+  /** What the model was asked when it differs from the shown request (a button's task), for running it again. For `readOnly` and `approvedPlan`: the owner's own words ('' when only files were attached). */
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -374,8 +386,37 @@ export interface TaskRecord {
   draft?: DraftStats
   /** What the task's requests cost at OpenRouter, in dollars, summed from the servers' `usage.cost`; missing for models that report none. */
   cost?: number
+  /** "Plan first": the plan the agent proposed, for the "Review plan" box; missing when the task ended without one. */
+  proposal?: string
   /** The agent's checklist for this task, as it last wrote it; missing when it kept none. */
   plan?: PlanItem[]
+  /** Ran with nobody watching (a batch or coding practice run); missing in tasks saved before 0.38.0. */
+  unattended?: true
+  /** "Second look": the report on this task's work. Removed when the task is undone, run again or deleted. */
+  review?: ReviewReport
+}
+
+// ---------- "Second look" ----------
+
+/** A file the second look did not show to the model, or only in part. */
+export type LeftOut = { path: string; why: 'binary' | 'sensitive' | 'lines hidden' | 'too big' | 'no room' | 'unreadable' }
+
+export type ReviewReport = {
+  at: number
+  status: 'done' | 'incomplete'
+  text: string
+  findings: number
+  leftOut: LeftOut[]
+  /** A plain sentence saying why the review is incomplete. */
+  why?: string
+  /** Commands ran and the restore point knows only the agent's own file changes (no Git): files are missing here. */
+  unlisted?: true
+}
+
+/** The second look going on now: which task, and the status line's words. */
+export interface ReviewProgress {
+  taskId: string
+  text: string
 }
 
 /** Everything the workspace needs when a project opens. */
@@ -397,6 +438,8 @@ export interface ProjectState {
   context: ContextUsage | null
   /** Notes waiting for the agent's next step. */
   notes: PendingNote[]
+  /** The second look going on now (since 0.38.0; older phone apps ignore it). */
+  reviewing?: ReviewProgress | null
 }
 
 // ---------- Questions the agent asks the owner ----------
@@ -490,6 +533,8 @@ export type AgentEvent =
   /** What the task has cost at OpenRouter so far, in dollars (sent only for OpenRouter models; older apps ignore it). */
   | { type: 'cost'; projectPath: string; taskId: string; cost: number }
   | { type: 'notes'; projectPath: string; notes: PendingNote[] }
+  /** "Second look" started, moved on or ended (null). Sent since 0.38.0; older apps ignore it. */
+  | { type: 'review'; projectPath: string; review: ReviewProgress | null }
   /** The agent wrote or updated its checklist (sent since 0.20.0). */
   | { type: 'plan'; projectPath: string; taskId: string; plan: PlanItem[] }
 
