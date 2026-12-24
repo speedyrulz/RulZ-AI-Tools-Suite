@@ -1,0 +1,149 @@
+# SaladCloud as a second cloud for RulZ AI Trainer (plan)
+
+Status: plan, not built. 2026-12-24. Nothing here was tried on a real SaladCloud account. Facts about SaladCloud come
+from its docs and API spec (docs.salad.com) read that day; what they do not answer is listed under Phase 0.
+
+## Goal
+
+From the PC's WebUI: pick a SaladCloud GPU, see its price, send a run there, watch it in the Fleet, get the results
+back, and have the billing end by itself. A run whose machine disappears continues on the next one.
+
+Out of scope for the first release: Test LoRAs on SaladCloud, remote render, the instance's own WebUI in the browser,
+Salad's job queues and Kelpie, more than one replica per group, RulZ Music Trainer.
+
+## Why it is not "vast.ai with another URL"
+
+| | vast.ai (today) | SaladCloud | What it means here |
+| --- | --- | --- | --- |
+| What you rent | One machine, from an offer | A container group: image + GPU class + priority; Salad picks the node | No offers, machine lists or bids. The Rent page needs its own form |
+| Losing the machine | Rare on demand | Normal, without warning, at every priority; a replacement starts by itself | Recovery is part of version 1, not an extra |
+| Disk | Stays through a stop | Up to 250 GB; survives a restart, empty on a replacement node | "Stop keeps the files" is false. Money rule 6 must change |
+| RAM | Depends on the offer | At most 60 GB (API field text) | Check the memory plan for block swap and offload |
+| Start | Stock image + `provision.sh` | Image download is not billed, everything after it is | Use a prebuilt image (limit 35 GB compressed) |
+| ssh | Normal | One-off commands always exit 1, and stderr is mixed into stdout | Breaks nearly all our remote code. See "Connection" |
+| ssh key | Added through the API | One key per user, saved in the Portal; no endpoint in the API spec; Ed25519 or RSA only | The app can only show the key and explain |
+| Stop from inside | `CONTAINER_API_KEY`, for that instance | Nothing equivalent found | The boot timer and watchdog need another way to end billing |
+| Credit | In the API | Not in the API spec | Show own cost estimate and a Portal link |
+| Ids | Whole numbers | Group name and UUIDs | `rulz_fleet.py` does `int(iid)` in about 25 places |
+
+## Design
+
+### 1. Provider seam
+Keep `rulz_market.py` as the vast.ai provider and add `scripts/vast/rulz_salad.py` (standard library only, fake opener
+in tests). Do not force both into one market class: searching and renting really differ. What Fleet and SendManager
+share is small:
+
+    list_instances()  connection(id)  stop(id)  stop_state(id)  destroy(id)  rental(id)  capabilities(id)
+
+`capabilities` says `disk_survives_stop`, `can_move`, `has_offers`, `has_portal`, so callers ask for a property and
+never test for a provider name. Instance ids become strings; Salad's are `salad:<group name>`. Old state files with
+whole numbers must still load, and vast.ai ids stay as they are on disk.
+
+### 2. One group = one Fleet instance, with allocations
+A group always has one replica. The Fleet's instance is the group; the node under it is an *allocation* (Salad's
+instance id + machine id). When the allocation changes, the disk is gone: drop the saved ssh route, mark its runs lost
+and start recovery. A restart on the same allocation is an ordinary reboot.
+
+### 3. Connection
+Preferred: run a real sshd over Salad's ssh, using it only as a pipe:
+
+    ssh -o ProxyCommand="ssh -p PORT root@HOST -- /usr/sbin/sshd -i" root@<group>
+
+Exit codes, separate stderr, tar streams and resumable uploads then work as on vast.ai, and only `ssh_command()` in
+`rulz_remote.py` changes. The PC's public key goes into the container as an environment variable. The outer host key is
+checked against `ssh_host_key_fingerprint` from the API. This only works if Salad's channel passes bytes unchanged,
+which Phase 0 tests. Fallback, in order: a wrapper that frames stdout, stderr and the exit code (touches every direct
+`Popen`: tar pull, tar push, file pieces); Tailscale (needs an account and a key on the node).
+
+### 4. Image
+`Dockerfile.salad`: CUDA 12.8 PyTorch base, `/venv/main`, `/workspace/RulzTrainer`, supervisor and sshd, so the agent
+finds what it expects. The WebUI has to run, because its queue thread starts the runs; it listens on localhost only and
+no Container Gateway is opened. No models, keys or datasets in the image. CI builds it on each trainer release and
+tags it with the version; groups use that exact tag. At boot it checks driver, CUDA and free disk, and asks for another
+node (metadata service `reallocate`) when they do not fit, with a limit on tries.
+
+### 5. Creating a group and money
+- Create with `autostart_policy: false` and a unique name `rulz-trainer-<8 hex>`, read it back, then start. Creating
+  does not bill, and Salad refuses a name used before, so a lost answer is settled by reading that name. This is safer
+  than a vast.ai rent. The intent is still written and fsynced first.
+- Create, start, raising the priority and delete happen only from a click that shows the price. Recovery never creates
+  a group; it uses the replacement Salad starts in the group the user already paid for, and the dialog says so.
+- The price is read again from `gpu-classes` right before the start; any rise is refused. With several GPU classes the
+  dialog shows the highest price.
+- **New rule 6 for a disk that does not survive a stop:** never stop until the final files are on the PC and verified
+  (size and checksum). If downloads keep failing: alert, keep retrying, and stop only at the limit the user set.
+- Each send has a spending limit (hours or dollars). The app counts running time x price. The dialog also advises
+  turning off Salad's auto-recharge, which makes the prepaid credit the hard limit.
+- The Salad API key stays on the PC. It never goes into a container: it controls the whole organization.
+
+### 6. Recovery
+Most parts exist: the Fleet downloads resume states during a run (`pull_states`), and `continue_run(local_state=...)`
+starts from one on an instance that does not have the job. Missing: `auto_continue` only handles the same disk coming
+back, and nothing sends the datasets and models again. New flow after an allocation change:
+
+    wait for the new node -> reach -> setup -> files -> datasets -> check -> upload newest state -> continue
+
+- `states_mode` is "during" for Salad. The save interval is suggested from state size and measured upload speed.
+- Count moves per run. After the limit (default 5), or with no progress between two moves, stop and tell the user.
+- Races and full fine-tunes cannot be continued today: warn that they start over, and default them to High priority.
+- Files from this PC would go up again on every move, so model files prefer the Hugging Face bucket route.
+- Version 1 needs the PC on for recovery. Phase 5 removes that.
+
+### 7. UI
+Follow the RulZ AI Tools design guide. GPUs page: a vast.ai | SaladCloud switch. Salad's form has GPU classes (VRAM,
+availability), priority with price, country, RAM, disk and spending limit. Settings: API key, organization, project, and
+the ssh key with a copy button and Portal steps. The send dialog says plainly: the machine may change, the disk is not
+kept, and data goes to a computer owned by someone else. Fleet rows show the provider, state (allocating, downloading
+with percent, running) and number of moves.
+
+## Phases
+
+| Phase | Work | Done when |
+| --- | --- | --- |
+| **0. Trial** | Small script and a cheap GPU, on the owner's account, after an explicit yes | Every question below has an answer; go or no-go |
+| **1. Seam** | String ids, provider interface, `capabilities`; vast.ai behaviour unchanged | All existing tests pass; old state files load; no visible change |
+| **2. Image and connection** | `Dockerfile.salad`, CI build, ssh route, agent on Salad | Snapshot, upload, start, log and pull work on a group started by hand |
+| **3. Groups and sends** | `rulz_salad.py`, routes, UI, new money rules, spending limit, boot timer | A short run goes from click to files on the PC to stopped |
+| **4. Recovery** | Allocation tracking, resend, continue | A forced `reallocate` mid-run ends in a finished run, from the last state |
+| **5. Later** | States to a Hugging Face bucket from the instance, so recovery works with the PC off; Test LoRAs | - |
+
+Phase 1 ships alone. Phases 2 to 4 ship as **one** user-facing release: without recovery, runs would simply be lost.
+
+### Phase 0 questions
+1. Does ssh pass 8-bit data both ways and end stdin properly? Does the nested sshd work, also from Windows' OpenSSH?
+2. When the container exits with `restart_policy: never`, does billing end, or does Salad start it again? **This decides
+   whether the boot timer can work.** If nothing inside can end billing, a PC that is off means billing continues until
+   the credit runs out; then the owner decides if that is acceptable.
+3. Does one CUDA 12.8 image run on RTX 30, 40 and 50 cards? Salad's FAQ says no (dated April 2025); ours does on
+   vast.ai with driver 570 or newer.
+4. Real download and upload speed on a few nodes, and time from start to running with our image.
+5. Real `/dev/shm`, RAM and disk; whether pinned memory, torch.compile and block swap behave normally.
+6. Does a stopped group's disk come back? (Assumed: no.)
+
+## Tests
+Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
+every send step, state cut off mid-download, failed final download before a stop, move limit, spending limit, key never
+in logs or state files, old whole-number ids. Phase 0 and the end of phases 2, 3 and 4 need a real run by the owner.
+
+Review level: 3 (money, data loss, ids in saved state). Opus for sections 1, 5 and 6, two separate reviews, and a Codex
+review on the PC.
+
+## Main risks
+- **Slow home connections.** Models download on billed time after every move: 40 GB at 300 Mbit/s is about 18 minutes.
+  Large models may cost more here than on vast.ai despite the lower hourly price. Show the estimate before the start.
+- **Large states.** If a state takes longer to download than the save interval, a move loses more work.
+- **Private photos** go to consumer PCs. Salad describes encryption and isolation; no option to pick only data centre
+  hosts was found.
+
+## Owner decisions
+1. Image registry: public on GHCR (recommended: no registry login in each group) or private?
+2. Final download keeps failing: stop after 2 hours (recommended), or keep billing until the user acts?
+3. Default priority: High (recommended: not displaced by other customers, though the node can still go offline), or a
+   cheaper one?
+4. Is it acceptable that version 1 needs the PC on for recovery (recommended), or should phase 5 come first?
+
+## Sources
+docs.salad.com: container-groups/ssh-and-terminal, container-groups/disk-space, container-groups/deployment-lifecycle,
+core-concepts/overview, core-concepts/faqs, billing-pricing/billing, billing-pricing/priority-pricing,
+job-processing/long-running-tasks, how-to-guides/troubleshooting, infrastructure-platform/imds, and
+api-specs/salad-cloud.yaml.
