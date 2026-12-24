@@ -256,6 +256,15 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   </details>
 
+  <details><summary>Several models in one queue (0.101.0)</summary>
+
+  - Tick up to eight local models and one Start benchmarks them one after another, each from its own saved settings.
+  - One table then shows them together: speed per kind of text, prompt speed, time to first token, peak VRAM, context and
+    load time. It compares speed and memory, not answer quality.
+  - A failed model does not stop the rest, and Stop ends the whole queue.
+
+  </details>
+
   <details><summary>How measurements correct the memory estimate</summary>
 
   - Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the

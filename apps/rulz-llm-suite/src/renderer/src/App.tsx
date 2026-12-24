@@ -22,6 +22,7 @@ import { useRemote } from './stores/remote'
 import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
+import { useBench } from './stores/bench'
 import { useJudge } from './stores/judge'
 import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
@@ -84,6 +85,8 @@ export function App() {
         void useRemote.getState().init()
         void useCloud.getState().init()
         void useJudge.getState().init()
+        // A benchmark can be running already (the window was reloaded): chats and jobs here wait for it.
+        void useBench.getState().init()
         void useRag.getState().init().catch(() => undefined)
       } finally {
         if (!cancelled) setReady(true)

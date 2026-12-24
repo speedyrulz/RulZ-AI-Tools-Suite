@@ -38,15 +38,16 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.101.0** | **Several models in one [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings)** run. |
 | **0.100.0** | **[Model rules](LLM-Suite-Local-API-Server#model-rules)** for the API server: choose which model answers which name. |
 | **0.99.0** | **[Search inside chats](LLM-Suite-Chat#search)**, and **Ctrl+F** in the open one. |
 | **0.98.0** | **[Versions of a reply](LLM-Suite-Chat#versions-of-a-reply)**: read the replies you regenerated away and bring one back. |
 | **0.97.0** | **Cleaner training data** from [Datasets](LLM-Suite-Datasets): bad outputs are flagged. |
-| **0.96.0** | **Word, Excel and PowerPoint files** in [chats](LLM-Suite-Chat#attachments) and [document folders](LLM-Suite-Chat#document-folders-0800). |
 
 <details>
-<summary>Versions 0.90 to 0.100 in full</summary>
+<summary>Versions 0.90 to 0.101 in full</summary>
 
+- **0.101.0** — **Benchmark several models at once.** Tick up to eight models on the [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) page, press Start once and compare their speed and memory in one table.
 - **0.100.0** — **Model rules for the [API server](LLM-Suite-Local-API-Server#model-rules).** Send the model names other programs ask for, such as `claude-haiku*`, to a local model you choose.
 - **0.99.0** — **Search inside chats.** The search box in [Chat](LLM-Suite-Chat#search) also finds text in messages, thinking, tool results and attached files, and opens the chat at the match.
   - **Ctrl+F** searches the open chat.
