@@ -22,6 +22,8 @@ keyframes) or **re-encoded with NVIDIA NVENC** to MP4.
 
 - **Start**: [Download](#download) · [Requirements](#requirements) ·
   [Run](#run) · [Controls](#controls)
+- **Watch**: [Loop](#loop) ·
+  [Next and previous video](#next-and-previous-video)
 - **Save pictures**: [Saving a frame](#saving-a-frame) ·
   [Saving every frame of a clip](#saving-every-frame-of-a-clip)
 - **Change the picture**: [Rotation and flip](#rotation-and-flip) ·
@@ -113,6 +115,7 @@ the menu item.
 | Previous keyframe | ◀K | Shift+Left |
 | Previous frame | ◀ | Left |
 | Play / pause | ▶ | Space |
+| [Loop](#loop) on / off | Loop | P |
 | Next frame | ▶ | Right |
 | Next keyframe | K▶ | Shift+Right |
 | Go to end | ⏭ | End |
@@ -168,6 +171,8 @@ the menu item.
 | Action | Menu | Key |
 | --- | --- | --- |
 | Open a video (or drop it on the window) | File → Open… | Ctrl+O |
+| [Next video](#next-and-previous-video) | File → Next video | Ctrl+Page Down |
+| [Previous video](#next-and-previous-video) | File → Previous video | Ctrl+Page Up |
 | Close video | File → Close video | Ctrl+W |
 | Preferences | Settings → Preferences… | Ctrl+, |
 | Quit | File → Quit | Ctrl+Q |
@@ -203,6 +208,40 @@ lossless export become available when the scan is done.
 
 A DASH manifest (a small text file that lists where the video is) renamed to a
 video file is refused. Open the video itself.
+
+## Loop
+
+The **Loop** button beside the speaker button (P) plays a range over and over,
+and is remembered between runs. With Fixed length on it loops the clip box;
+otherwise from In to Out (In alone runs to the end, Out alone from the start);
+with nothing marked, the whole video. The last frame shown is the last frame of
+the clip, as Out is exclusive. Play starts at the start of the range if the
+playhead is outside it or on its last frame. Moving the box or the marks while
+it plays counts at once. A range of one frame does not loop.
+
+## Next and previous video
+
+**File → Next video** (Ctrl+Page Down) and **File → Previous video**
+(Ctrl+Page Up) step through videos without the Open dialog.
+
+- The list is the videos in the folder of the open one (not subfolders), in
+  the order Explorer shows them (`clip2` before `clip10`). It is read again at
+  every step.
+- Drop two or more files, or a folder, on the window to step through just
+  those. Files that are not videos are left out; nothing else is, also not the
+  app's own exports.
+- The list of an opened file's folder leaves out the app's unfinished files
+  and its own exports (such as `holiday_clip_full.mp4` next to `holiday.mp4`).
+  If you open an export yourself, exports are in the list too.
+- A fixed copy of joined recordings takes the place of its original.
+- The title shows the place in the list, such as `(12 of 40)`. The list does
+  not wrap around; at either end the status bar says so.
+- A file that can't be opened is passed over, and the status bar says which.
+- A video reached this way does not bring up the question about joined
+  recordings. The status bar says that it looks like joined recordings and
+  where the menu command is (File → Make a fixed copy…).
+- **Keep crop and length for the next video** works here too, and a running
+  export goes on.
 
 ## Saving a frame
 
@@ -1015,6 +1054,7 @@ nothing is selected, straight to the output folder.
 | `simplecut/app.py` | Main window and Export dialog |
 | `simplecut/probe.py` | ffprobe wrapper, keyframe list |
 | `simplecut/decoder.py` | PyAV frame-accurate decode/seek/step |
+| `simplecut/playlist.py` | The videos that Next video and Previous video step through |
 | `simplecut/timeline.py` | Timeline widget (marks, fixed-length box) |
 | `simplecut/cropview.py` | Video preview with interactive crop box |
 | `simplecut/export.py` | ffmpeg command builder and async job |

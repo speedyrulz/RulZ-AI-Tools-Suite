@@ -9,8 +9,8 @@ Files, per key in the cache folder (`<job>/data_cache/` for the trainer):
 
     <key>.safetensors   the token arrays: input_ids and labels of every sample concatenated (int32), offsets (int64)
     <key>.json          everything else, written last: per sample its id, source, kind, task id, n_trained, cut and
-                        split; the data report; the fingerprint; the arrays file's sha256 and size; and the sha256 of
-                        all of that (a flipped bit in the JSON is caught too)
+                        split; the data report; the rows (rows.py); the fingerprint; the arrays file's sha256 and
+                        size; and the sha256 of all of that (a flipped bit in the JSON is caught too)
 
 Nothing in a cache file runs code when it is read: JSON and safetensors only (no pickle). A load checks the key, the
 JSON's own sha256, the arrays' sha256, size and shapes, every sample's n_trained against its labels, and recomputes the
@@ -28,7 +28,9 @@ The key is a sha256 over
   tokenizer_config.json, special_tokens_map.json, added_tokens.json, vocab.*, merges.txt, *.model, *.tiktoken,
   chat_template.*, config.json) by name and sha256, and its own serialisation (backend_tokenizer.to_str()) when it
   has one (a vocab file the list does not name changes it too); one with neither is not cached ("off");
-* the chat template text, the data config without the source paths and max_tokens.
+* the chat template text, the data config without the source paths and max_tokens;
+* only for a run that continues from an earlier one: what the earlier runs trained and held out (history.py) and
+  whether it takes only new samples.
 
 The newest KEEP entries are kept; older ones are deleted when a new one is written. A cache that cannot be written
 (a full disk, a locked file) is logged and skipped: the build is still returned.
@@ -148,7 +150,7 @@ def tokenizer_identity(tokenizer) -> dict | None:
     return out
 
 
-def cache_key(cfg_data, tokenizer, *, max_tokens: int) -> str | None:
+def cache_key(cfg_data, tokenizer, *, max_tokens: int, history=None, only_new: bool = False) -> str | None:
     """The cache key of a build (module docstring), or None when the tokenizer cannot be identified. Raises
     DataError / OSError for a source that cannot be read (the build then raises the same)."""
     from . import _config_without_paths, _data_config
@@ -165,6 +167,8 @@ def cache_key(cfg_data, tokenizer, *, max_tokens: int) -> str | None:
         "data": _config_without_paths(cfg),
         "max_tokens": int(max_tokens),
     }
+    if history is not None:
+        material["start"] = [history.digest, bool(only_new)]
     return _sha256_json(material)
 
 
@@ -227,7 +231,7 @@ def save(cache_dir, key: str, build) -> Path | None:
                    "arrays": arrays, "fingerprint": build.fingerprint,
                    "samples": [[s.sample_id, s.source, s.kind, s.task_id, int(s.n_trained), s.cut, split]
                                for split, s in samples],
-                   "report": report}
+                   "report": report, "rows": build.rows}
         tmp_meta = _tmp(meta_path)
         with open(tmp_meta, "w", encoding="utf-8") as f:
             json.dump({"format": CACHE_FORMAT, "sha256": _sha256_json(payload), "payload": payload}, f,
@@ -339,11 +343,51 @@ def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
         report = payload["report"]
         if not isinstance(report, dict):
             raise CacheInvalid("no report")
+        if not isinstance(payload.get("rows"), dict):
+            raise CacheInvalid("no list of rows")
     except CacheInvalid:
         raise
     except Exception as e:  # noqa: BLE001  (unreadable, truncated, wrong types: rebuilt, never trusted)
         raise CacheInvalid(f"{type(e).__name__}: {e}") from None
-    return DatasetBuild(train=train, held_out=held_out, report=report, fingerprint=fp)
+    return DatasetBuild(train=train, held_out=held_out, report=report, fingerprint=fp, rows=payload["rows"])
+
+
+def entries(cache_dir, fingerprint: str):
+    """(path of the JSON, its payload) of the entries in `cache_dir` with this data fingerprint: the JSON is whole and
+    the arrays file is there. Never raises; a damaged entry, or one being replaced, is passed over."""
+    try:
+        paths = sorted(Path(cache_dir).glob("*.json"))
+    except OSError:
+        return
+    for meta_path in paths:
+        try:
+            doc = json.loads(meta_path.read_text(encoding="utf-8"))
+            payload = doc["payload"]
+            if (doc["format"] != CACHE_FORMAT or payload["fingerprint"] != fingerprint
+                    or doc["sha256"] != _sha256_json(payload)
+                    or meta_path.with_suffix(".safetensors").stat().st_size != int(payload["arrays"]["size"])):
+                continue
+        except Exception as e:  # noqa: BLE001
+            log.debug("Data cache %s is not readable: %s", meta_path, e)
+            continue
+        yield meta_path, payload
+
+
+def map_tokens(meta_path: Path, payload: dict, fn) -> list | None:
+    """fn(input_ids as an int32 array) of every sample of an entry (entries), in the order of its `samples`; None when
+    the arrays are damaged."""
+    try:
+        from safetensors import safe_open
+
+        arr_path = meta_path.with_suffix(".safetensors")
+        if _sha256_file(arr_path) != payload["arrays"]["sha256"]:
+            raise CacheInvalid(f"{arr_path.name} fails its sha256")
+        with safe_open(str(arr_path), framework="np") as f:
+            offsets, ids = f.get_tensor("offsets").tolist(), f.get_slice("input_ids")
+            return [fn(ids[a:b]) for a, b in zip(offsets, offsets[1:])]
+    except Exception as e:  # noqa: BLE001
+        log.warning("The tokens of the data cache %s cannot be read: %s", meta_path, e)
+        return None
 
 
 def held_out_key(cache_dir, fingerprint: str) -> str | None:
@@ -352,47 +396,37 @@ def held_out_key(cache_dir, fingerprint: str) -> str | None:
     nor the tokenizer. Only the held-out samples' tokens are read, so a large cache takes no longer."""
     from . import _held_out_hash
 
-    try:
-        from safetensors import safe_open
+    for meta_path, payload in entries(cache_dir, fingerprint):
+        try:
+            from safetensors import safe_open
 
-        for meta_path in sorted(Path(cache_dir).glob("*.json")):
-            try:
-                doc = json.loads(meta_path.read_text(encoding="utf-8"))
-                payload = doc["payload"]
-                if (doc["format"] != CACHE_FORMAT or payload["fingerprint"] != fingerprint
-                        or doc["sha256"] != _sha256_json(payload)):
-                    continue
-                arr_path = meta_path.with_suffix(".safetensors")
-                if arr_path.stat().st_size != int(payload["arrays"]["size"]):
-                    continue
-                rows = payload["samples"]
-                held = [i for i, row in enumerate(rows) if row[6] == "held_out"]
-                if not held:
-                    return None
-                with safe_open(str(arr_path), framework="np") as f:
-                    offsets = f.get_tensor("offsets")
-                    ids, labels = f.get_slice("input_ids"), f.get_slice("labels")
-                    return _held_out_hash((str(rows[i][0]),
-                                           ids[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes(),
-                                           labels[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes())
-                                          for i in held)
-            except Exception as e:  # noqa: BLE001  (a damaged entry, or one being replaced: another may do)
-                log.debug("Data cache %s is not readable: %s", meta_path, e)
-    except (OSError, ImportError):
-        pass
+            rows = payload["samples"]
+            held = [i for i, row in enumerate(rows) if row[6] == "held_out"]
+            if not held:
+                return None
+            with safe_open(str(meta_path.with_suffix(".safetensors")), framework="np") as f:
+                offsets = f.get_tensor("offsets")
+                ids, labels = f.get_slice("input_ids"), f.get_slice("labels")
+                return _held_out_hash((str(rows[i][0]),
+                                       ids[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes(),
+                                       labels[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes())
+                                      for i in held)
+        except Exception as e:  # noqa: BLE001  (a damaged entry, or one being replaced: another may do)
+            log.debug("Data cache %s is not readable: %s", meta_path, e)
     return None
 
 
 # ------------------------------------------------------------------------------------------------ the hook
-def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, write: bool = True):
-    """build_fn(cfg_data, tokenizer, max_tokens=...) through the cache in `cache_dir`: a valid entry is loaded
+def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, write: bool = True, **start):
+    """build_fn(cfg_data, tokenizer, max_tokens=..., **start) through the cache in `cache_dir`: a valid entry is loaded
     ("hit"), else the data is built ("miss") and, with `write`, stored. Without `write` nothing is created (the
-    trainer's --check, --fit-check and a resume before its checks pass). The report gets `cache` and `cache_key`."""
+    trainer's --check, --fit-check and a resume before its checks pass). The report gets `cache` and `cache_key`.
+    `start`: `history` and `only_new` of a continued run (also part of the key)."""
     from . import DataError, _data_config
 
     cfg = _data_config(cfg_data)
     try:
-        key = cache_key(cfg, tokenizer, max_tokens=max_tokens)
+        key = cache_key(cfg, tokenizer, max_tokens=max_tokens, **start)
     except (DataError, OSError, UnicodeEncodeError):  # (a file name that is not UTF-8)
         key = None  # a source the build refuses: the build says why
         state = None
@@ -412,7 +446,7 @@ def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, w
             log.info("Data cache hit %s (%d train / %d held out samples, %.1f s)", key[:12], len(hit.train),
                      len(hit.held_out), time.perf_counter() - t0)
             return hit
-    build = build_fn(cfg, tokenizer, max_tokens=max_tokens)
+    build = build_fn(cfg, tokenizer, max_tokens=max_tokens, **start)
     if key is None:
         if state == "off":
             build.report["cache"] = "off"

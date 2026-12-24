@@ -221,8 +221,8 @@ static partial class WindowTests
             var button = Get<Button>(w.CurrentLayout, "arrangeButton");
             Check(button.IsVisible && button.ActualWidth > 0, "the Arrange button is there");
             var items = w.ArrangeMenu().Items.OfType<MenuItem>().ToList();
-            Check(items.Select(i => (string)i.Header).SequenceEqual(new[] { "From folders…", "Swap rows and columns", "Sort A–Z" })
-                && items[0].IsEnabled && !items[1].IsEnabled && !items[2].IsEnabled, "with an empty grid only From folders is on");
+            Check(items.Select(i => (string)i.Header).SequenceEqual(new[] { "From folders…", "Swap rows and columns", "By numbers in the names…", "Sort A–Z" })
+                && items[0].IsEnabled && !items[1].IsEnabled && !items[2].IsEnabled && !items[3].IsEnabled, "with an empty grid only From folders is on");
             var menu = w.ShowArrangeMenu(button);
             Check(menu.IsOpen && menu.PlacementTarget == button, "the menu opens under its button");
             menu.IsOpen = false;

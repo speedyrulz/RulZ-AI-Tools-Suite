@@ -29,8 +29,8 @@ from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
-from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, WriteFailed, caption_clashes,
-                    _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
+from .model import (ADDED, BUSY, ERROR, IDLE, LENGTH, NAME, PROBLEM, QUEUED, FilterProxy, ImageModel, PathRole,
+                    WriteFailed, caption_clashes, _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
                     write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
@@ -50,7 +50,9 @@ PROGRESS_FROM = 500   # more captions than this written at once get a progress d
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
-           ("review", "Needs review"), ("failed", "Failed")]
+           ("review", "Needs review"), ("failed", "Failed"), ("unchecked", "Not checked")]
+SORTS = [("As added", ADDED, False), ("Folder and name", NAME, False), ("Caption length", LENGTH, False),
+         ("Caption length, longest first", LENGTH, True), ("Problem", PROBLEM, False)]
 REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
               "image is changed, what is right stays in the same words, names and style words included. Good for "
               "captions that name things the model can't tell apart by itself. An image with no caption yet is "
@@ -90,6 +92,7 @@ class MainWindow(QMainWindow):
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
         self.model = ImageModel()
+        self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
         self.proxy = FilterProxy()
         self.proxy.setSourceModel(self.model)
         self.servers = ServerManager()
@@ -234,7 +237,8 @@ class MainWindow(QMainWindow):
         self.a_replace = self._act("Find and Replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
         self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
-        self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
+        self.a_checked = self._act("Mark as checked", self.mark_checked, "Ctrl+M")
+        self.a_unchecked = self._act("Remove checked mark", self.unmark_checked, "Ctrl+Shift+M")
         self.a_send = self._act("Send folder to RulZ AI Trainer…", self.send_folder_to_trainer)
         self.a_exit = self._act("Exit", self.close)
         self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
@@ -255,6 +259,23 @@ class MainWindow(QMainWindow):
         self.filter_box = QComboBox()
         self.filter_box.addItems([label for _, label in FILTERS])
         self.filter_box.currentIndexChanged.connect(self._filter_changed)
+        # under Needs review: one problem only (filled by _update_reasons, hidden otherwise)
+        self.reason_box = QComboBox()
+        self.reason_box.setAccessibleName("Problem to show")
+        self.reason_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.reason_box)
+        self.reason_box.currentIndexChanged.connect(self._reason_changed)
+        self._reasons = None  # the entries the box holds
+        self.sort_box = QComboBox()
+        self.sort_box.addItems([label for label, _, _ in SORTS])
+        self.sort_box.setAccessibleName("Sort by")
+        self.sort_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.sort_box)
+        self.sort_box.currentIndexChanged.connect(self._sort_changed)
+        self.sort_again_btn = QPushButton("Sort again")
+        self.sort_again_btn.setToolTip("Cards stay where they are when captions change. This sorts them as they are now.")
+        self.sort_again_btn.setAutoDefault(False)
+        self.sort_again_btn.clicked.connect(lambda _=False: self._sort_changed(self.sort_box.currentIndex()))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search captions / names")
         self.search.setClearButtonEnabled(True)
@@ -397,6 +418,7 @@ class MainWindow(QMainWindow):
         self.frame.build()
         self.prompt_look(new)
         self.grid.card.set_look(new)
+        self._show_view_controls()
         self._update_stats()
         self._update_review()
         if self._eta_timer.isActive():  # the new status bar starts empty
@@ -902,6 +924,10 @@ class MainWindow(QMainWindow):
         return sorted({px.mapToSource(px.index(r, 0)).row() for g in self.grid.selectionModel().selection()
                        for r in range(g.top(), g.bottom() + 1)})
 
+    def _selected_as_shown(self):
+        """The selected rows in the order the grid shows them, which Caption Selected and Compare follow."""
+        return self.proxy.in_shown_order(self._selected_rows())
+
     def remove_selected(self):
         # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
         gone = {self.model.items[r]["path"] for r in self._selected_rows()}
@@ -1007,7 +1033,7 @@ class MainWindow(QMainWindow):
         change()
         shown = [i.row() for i in (self.proxy.mapFromSource(self.model.index(r)) for r in rows) if i.isValid()]
         again = QItemSelection()
-        for lo, hi in _runs(shown):
+        for lo, hi in _runs(shown):  # (sorted there: a sorted grid gives them in any order)
             again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
         sm.select(again, QItemSelectionModel.Select)
         # Qt holds the newest select() as one still being made, and the next Shift+click would take its place
@@ -1018,7 +1044,54 @@ class MainWindow(QMainWindow):
         if mode == "review":
             self.model.recheck()  # the check trails captions by a moment: list what is true now
         self._refilter(lambda: self.proxy.set_filter(mode=mode))
+        self._show_view_controls()
         self._update_stats()
+
+    def _reason_changed(self, i):
+        code = self.reason_box.itemData(i) or ""
+        # before the check: it can fill the box anew, which then shows the problem the grid is filtered by
+        self._refilter(lambda: self.proxy.set_filter(reason=code))
+        self.model.recheck()  # as when Needs review is picked: list what is true now
+        self._update_stats()
+
+    def _sort_changed(self, i):
+        """Sort the grid as the Sort box says, once: cards don't move when captions change afterwards."""
+        _, order, reverse = SORTS[i]
+        self._commit_open_editors()  # sorted by the captions as they are on screen
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # about a second for 20,000
+        try:
+            self._refilter(lambda: self.proxy.apply_order(order, reverse))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._show_view_controls()
+        self.grid.scrollToTop()
+
+    def _update_reasons(self):
+        """The problem box: "All problems" and each problem that occurs, with counts. A problem that is gone is no
+        longer picked."""
+        problems = self.model.problems
+        if self.proxy.reason and self.proxy.reason not in problems:
+            self._refilter(lambda: self.proxy.set_filter(reason=""))
+        entries = [("", f"All problems ({self.model.review:,})")]
+        entries += [(c, f"{check.TAGS[c].capitalize()} ({n:,})") for c, n in problems.items()]
+        box = self.reason_box
+        if entries != self._reasons and not box.view().isVisible():  # not under the user's mouse
+            self._reasons = entries
+            box.blockSignals(True)
+            box.clear()
+            for code, text in entries:
+                box.addItem(text, code)
+            box.setCurrentIndex(max(0, box.findData(self.proxy.reason)))
+            box.blockSignals(False)
+        self._show_view_controls()
+
+    def _show_view_controls(self):
+        """The problem box shows under Needs review only, Sort again only when the grid is sorted."""
+        # without a parent (while a frame is taken down) "visible" would open a window of its own
+        if self.reason_box.parent() is not None:
+            self.reason_box.setVisible(self.proxy.mode == "review" and bool(self.model.problems))
+        if self.sort_again_btn.parent() is not None:
+            self.sort_again_btn.setVisible(self.proxy.order != ADDED)
 
     def _apply_search(self):
         self.search_timer.stop()
@@ -1031,13 +1104,15 @@ class MainWindow(QMainWindow):
         self.grid.set_thumb_size(v)
 
     def _update_stats(self):
+        self._update_reasons()  # first: it may change what is shown
         n, c = len(self.model.items), self.model.captioned_count()
         shown = self.proxy.rowCount()
+        checked = f" · {self.model.checked_count():,} of {c:,} checked" if c else ""
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
         clips = self.model.clips
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
-        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
+        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}{checked}"
                            + (f" · showing {shown}" if shown != n else ""))
         if self.frame is not None:
             self.frame.stats_changed()
@@ -1055,8 +1130,11 @@ class MainWindow(QMainWindow):
         m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
-        if any(self.model.items[r].get("issues") for r in self._selected_rows()):
-            m.addAction("Mark as checked", self.mark_checked)
+        can_mark, can_unmark = self._mark_choices()
+        if can_mark:
+            m.addAction(self.a_checked)
+        if can_unmark:
+            m.addAction(self.a_unchecked)
         # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
         m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
@@ -1186,12 +1264,43 @@ class MainWindow(QMainWindow):
         dlg.exec()
         dlg.deleteLater()  # its parent, the window, would keep it until the app closes (here and below)
 
+    def _mark_choices(self):
+        """(Mark as checked, Remove checked mark): which of the two has something to do for the selection. A checked
+        caption with a new problem can be marked again."""
+        items = [self.model.items[r] for r in self._selected_rows()]
+        return (any(it["caption"].strip() and ("ok" not in it or it.get("issues")) for it in items),
+                any("ok" in it for it in items))
+
     def mark_checked(self):
-        rows = [r for r in self._selected_rows() if self.model.items[r].get("issues")]
-        if rows:
-            self.model.mark_checked(rows)
-            self.statusBar().showMessage(f"{len(rows)} caption(s) marked as checked (until they change or "
-                                         "the app closes)", 4000)
+        """The selected captions are fine as they are, until they change. What is being typed is saved first, and when
+        that fails nothing is marked."""
+        paths = [self.model.items[r]["path"] for r in self._selected_rows()]  # a saved card may leave the filter
+        if not paths:
+            self.statusBar().showMessage("Select the images to mark as checked", 4000)
+            return
+        if not self._save_open_editors():
+            self.statusBar().showMessage("Nothing was marked: a caption could not be saved", 8000)
+            return
+        rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
+        marked = []
+        self._refilter(lambda: marked.append(self.model.mark_checked(rows)))
+        n, left = marked[0], len(rows) - marked[0]
+        msg = f"{n:,} caption(s) marked as checked" if n else "Nothing was marked"
+        if left:
+            msg += f"; {left:,} left out (no caption, or typed text that isn't saved)"
+        self.statusBar().showMessage(msg, 4000)
+
+    def unmark_checked(self):
+        rows = self._selected_rows()
+        removed = []
+        self._refilter(lambda: removed.append(self.model.unmark_checked(rows)))
+        self.statusBar().showMessage(f"Checked mark removed from {removed[0]:,} caption(s)", 4000)
+
+    def _marks_problem(self, msg):
+        self._log(msg)
+        self._show_log()
+        # a moment later: this can come while images are being added, whose own message would replace it
+        QTimer.singleShot(0, lambda: self.statusBar().showMessage(msg, 15000))
 
     def undo(self):
         if not self.a_stop.isEnabled():  # see _update_undo
@@ -1730,10 +1839,10 @@ class MainWindow(QMainWindow):
     def _job_rows(self, which, s):
         """The rows Caption All (which="all") or Caption Selected would caption."""
         if which == "selected":
-            rows = self._selected_rows()
+            rows = self._selected_as_shown()
         else:  # everything currently visible in the grid
             self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
-            rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
+            rows = self.proxy.shown_rows()
         if which == "all" and s.get("revise_existing"):
             # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
             # unknown, so there is nothing to correct and a caption of its own may be lost
@@ -1938,7 +2047,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
             return
         self._commit_open_editors()
-        rows, clips = video.split_clips(self._selected_rows(), lambda r: self.model.items[r]["path"])
+        rows, clips = video.split_clips(self._selected_as_shown(), lambda r: self.model.items[r]["path"])
         if clips and not rows:
             self.statusBar().showMessage(f"Compare prompts works on images only: {clips} clip(s) left out, "
                                          "nothing to compare", 6000)
@@ -2010,6 +2119,7 @@ class MainWindow(QMainWindow):
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
         dlg.fresh = self._export_items
+        dlg.checked_of = self._checked_paths  # Leave out images not checked
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
@@ -2019,6 +2129,9 @@ class MainWindow(QMainWindow):
         self._commit_open_editors()
         self.model.recheck()  # the check trails captions by a moment: flag what is true now
         return [(it["path"], it["caption"], export.flagged(it.get("issues"))) for it in self.model.items]
+
+    def _checked_paths(self):
+        return {it["path"] for it in self.model.items if "ok" in it}
 
     def _trigger_of(self):
         """trigger_of(path): the trigger word of that image as it is set when asked (its folder may have its own)."""
@@ -2329,6 +2442,7 @@ class MainWindow(QMainWindow):
                 self.servers.stop()
                 self._end_job_point()  # captions still on their way are not saved any more (_closing)
                 self.put_done()
+                self.model.close_marks()  # last: the typed captions are saved and the window does close
         e.accept()
 
     def _typed_done(self):

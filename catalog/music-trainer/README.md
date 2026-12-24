@@ -112,7 +112,8 @@ The WebUI listens on this computer only and has no password.
    checkpoint and exports the LoRA first). **Continue** goes on later, see [Continue a run](#continue-a-run).
 
 To train several runs one after another, use the [run queue](#run-queue). To start from the settings of an earlier
-run, see [Reuse settings](#reuse-settings).
+run, see [Reuse settings](#reuse-settings). The Train page also says
+[how long a run will take](#time-and-cost-estimate) once an earlier run has measured it.
 
 The run folder then holds:
 
@@ -538,6 +539,45 @@ Some things are never loaded, and are not there after a restart either:
 
 The remembered page is `.webui_form.json` and the presets `.webui_presets.json`, in the app folder. A damaged one is kept
 under another name and the app says so.
+
+</details>
+
+## Time and cost estimate
+
+The Train page says by **Start training** about how long the run will take on this PC's GPU, for example "About 25 min on RTX
+5060 Ti: training 18 min, samples 6 min, encoding up to 1 min. Based on 3 earlier runs." The **Race** group shows the total
+of the race's runs. The dialog that sends a run to vast.ai shows the time on the GPU you choose there and what the run will
+cost, for a new instance and for one that is already running.
+
+It only uses times that your own earlier runs measured on the same GPU with the same settings. Without such a run it says that
+the time is unknown and why. It never guesses from another GPU, and it is only information: it never stops a run or a send.
+
+<details>
+<summary>What it is based on, and what is not in it</summary>
+
+- **Earlier runs:** the runs in the output folder and the vast.ai runs downloaded into it. Runs from before 0.25.0 did not
+  measure these times, runs from before 0.33.0 give no encoding time (theirs had the loading of the models in it), and runs of
+  fewer than 20 steps give no training time. It takes the middle value (the median) of the newest five that match.
+- **The same GPU:** the names torch and vast.ai use for one card are treated as the same. Laptop cards count as cards of their
+  own, and so do cards of one name with a different amount of memory. Runs from before 0.33.0 did not write the memory down, so
+  one of those can still be from the other size. vast.ai calls every Tesla V100 the same, whichever connector it has, so those
+  count as one card there.
+- **The same settings:** the model, crop length, precision, adapter kind and the other settings that change the speed of a step. The
+  LoRA's rank may differ, which changes the time a little. A full fine-tune also needs the same optimizer, memory
+  settings and gradient accumulation. The samples need the same length, sampler steps and scores.
+- **Partly known:** when only some parts were measured, it names those that were not and gives no total. The cost then says
+  "more than".
+- **Encoding** is "up to": songs that are already in the cache take no time. A run measures it when it encodes at least two
+  songs, because loading the models is part of the first.
+- **Held-out checks:** the [held-out loss](#held-out-loss) is counted with its limit of 10% of the run.
+- **Not included:** downloading and loading the models, saving and exporting, and on a rented GPU also the setup, the installs
+  and the upload. The instance bills for those too. A full fine-tune's saves and LoRA extractions can take long.
+- **Several GPUs:** a run, and a race sent from the Train page, uses one GPU, but the price is for the whole instance. The Fleet
+  tab's **Add a run** shows no estimate.
+- **Render on this PC:** the samples are counted as if the instance renders them all, so such a run can be faster.
+- **Continue:** the Continue dialog on the Monitor shows no estimate.
+
+It has been tested on the CPU only and not been compared with a real run's time yet.
 
 </details>
 
@@ -1456,11 +1496,13 @@ Most of the app was run on rented RTX 5090s. **Not yet checked:**
 | Render on this PC | Real rounds rendered on a Windows PC, and several GPUs at once |
 | 0.11 | A message sent to a real ntfy topic or webhook, a watch firing on a real run, the sleep or shutdown actually happening, a real sleep and wake during a countdown, a bucket synced on a real instance |
 | 0.19.0 | Weight average, Try it, strength sweep, section crops and Publish with real models on a GPU, the Try it page in a browser, a real upload to Hugging Face, and whether the weight average or section crops train better LoRAs |
-| 0.25 to 0.32 | Everything these versions add: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
+| 0.25 to 0.33 | Everything these versions add: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
 
 <details>
-<summary>What 0.25 to 0.32 were checked with</summary>
+<summary>What 0.25 to 0.33 were checked with</summary>
 
+- 0.33.0 adds the [Time and cost estimate](#time-and-cost-estimate), checked with tests on the CPU only, on made-up times. It has
+  not been compared with how long a real run takes, and not been tried on a GPU, on vast.ai or on Windows yet.
 - 0.32.0 adds the [Held-out loss](#held-out-loss) chart, checked with tests on the CPU only: with small stand-in models of all
   four families the training is bit-identical with and without it. How well the curve shows overfitting, and what it costs,
   has not been checked with real models, on a GPU or on Windows yet.

@@ -72,6 +72,7 @@ See [Models and Backends](Training-Captioner-Models-and-Backends). In short: dow
 | `%APPDATA%\RulzCaptioner\settings.json` | all settings, theme choice, last folder, and any API keys or tokens you saved: **do not share this file** |
 | `%APPDATA%\RulzCaptioner\prompts.json` | your saved prompts |
 | `%APPDATA%\RulzCaptioner\restore\` | restore points: the captions from before runs and bulk changes (2.9.0) |
+| `%APPDATA%\RulzCaptioner\marks.sqlite3` | which captions you marked as checked (2.11.0); the captions themselves are not in it |
 | `%APPDATA%\RulzCaptioner\vast_runs.json` and `vast_runs\` | records and downloaded captions of your vast.ai runs |
 
 Set the environment variable **`RULZ_CAPTIONER_DIR`** to use a different folder (portable installs, or testing with a clean profile). Delete the folder to reset everything, but first end any run listed under **Server ▸ vast.ai runs…**, or the app forgets an instance that may still be billing.

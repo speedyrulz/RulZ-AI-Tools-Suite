@@ -304,8 +304,10 @@ def best_note(status: dict | None, rows: list[dict]) -> str:
     if best is None or not rows:
         return ""
     if keepio.beats_base(held, best[0]) is False:
-        return (f"No checkpoint beat the starting point: the base model's held-out loss of "
-                f"{keepio.base_loss(held):.4f} is still the lowest.")
+        zero, loss = keepio.zero_name(status), keepio.base_loss(held)
+        whose = (f"the base model's held-out loss of {loss:.4f}" if zero == "the base model" else
+                 f"the held-out loss of {zero}, {loss:.4f},")
+        return f"No checkpoint beat the starting point: {whose} is still the lowest."
     if not any(r["on_disk"] and r["step"] == best[0] for r in rows):
         return (f"The lowest held-out loss was at step {best[0]} ({best[1]:.4f}), but there is no checkpoint of that "
                 "step here.")

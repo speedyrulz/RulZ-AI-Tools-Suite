@@ -14,6 +14,7 @@ Every action also has an on-screen button or a menu item. The key is on the butt
 | Go to start | Home |
 | Go to end | End |
 | Mute | M |
+| [Loop](Clip-Extractor-Playback-and-Marks#loop) on / off | P |
 
 ## Marks and export
 
@@ -79,6 +80,8 @@ In this mode the normal playback keys stay **inside** the selection. **Home** an
 | Action | Key |
 | --- | --- |
 | Open a video | Ctrl+O |
+| [Next video](Clip-Extractor-Playback-and-Marks#next-and-previous-video) | Ctrl+Page Down |
+| [Previous video](Clip-Extractor-Playback-and-Marks#next-and-previous-video) | Ctrl+Page Up |
 | Close video | Ctrl+W |
 | Preferences | Ctrl+, |
 | Quit | Ctrl+Q |

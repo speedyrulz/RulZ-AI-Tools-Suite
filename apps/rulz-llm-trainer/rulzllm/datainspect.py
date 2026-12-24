@@ -55,6 +55,8 @@ class Kept:
     window: int | None = None   # 1-based, of a text document
     full_length: int | None = None   # a conversation's tokens before any cut
     part: int | None = None     # 2, 3, ... of a later part (long_sessions: parts)
+    left_out: bool = False      # not used itself, only its later parts can be: a first part that repeats another
+    #                             row's (duplicates: drop), or a sample an earlier run settled (leave_out)
     turns: int = 0              # trained assistant turns
     shortened_turns: int = 0    # those whose tool results just before were shortened (shortened_turns())
     shortened_tokens: int = 0   # the trained tokens of these
@@ -92,10 +94,10 @@ class Collector:
         self.sources.append({"path": str(src.path), "file": str(src.file), "kind": src.kind, "detected": src.detected,
                              "unit": unit, "first_task_row": src.first_task_row})
 
-    def keep_conversation(self, sample, line: int, enc) -> None:
+    def keep_conversation(self, sample, line: int, enc, *, left_out: bool = False) -> None:
         turns, shortened, tokens = self.note(enc)
         self.kept[sample.sample_id] = Kept(len(self.sources) - 1, line, full_length=enc.full_length, turns=turns,
-                                           shortened_turns=shortened, shortened_tokens=tokens)
+                                           left_out=left_out, shortened_turns=shortened, shortened_tokens=tokens)
 
     def note(self, enc) -> tuple[int, int, int]:
         """What keep_part needs of a later part, taken while its messages are still there."""
@@ -113,15 +115,22 @@ class Collector:
         """(sample id, Kept) in build order, the later parts of a conversation right after its first."""
         for sid, k in self.kept.items():
             if k.part is None:
-                yield sid, k
+                if not k.left_out:
+                    yield sid, k
                 yield from ((x, self.kept[x]) for x in self.parts.get(sid, ()))
 
     def keep_window(self, sample, document: str, window: int) -> None:
         self.kept[sample.sample_id] = Kept(len(self.sources) - 1, None, document, window)
 
-    def refuse(self, where: int | str, reason: str, length: int | None = None) -> None:
+    def leave_out(self, sample) -> None:
+        """A sample told before that a continued run does not use, because of what an earlier run did with it. When
+        nothing of its row is used, refuse follows."""
+        self.kept[sample.sample_id].left_out = True
+
+    def refuse(self, where: int | str, reason: str, length: int | None = None, source: int | None = None) -> None:
         line, document = (None, where) if isinstance(where, str) else (int(where), None)
-        self.refused.append({"source": len(self.sources) - 1, "line": line, "document": document, "reason": reason,
+        source = len(self.sources) - 1 if source is None else source
+        self.refused.append({"source": source, "line": line, "document": document, "reason": reason,
                              "length": length})
 
 
@@ -131,12 +140,15 @@ def _is_array(file) -> bool:
         return next((s for s in map(str.lstrip, f) if s), "").startswith("[")
 
 
-def collect(cfg, tokenizer):
-    """(DatasetBuild, Collector) of a RunConfig: the build training makes, never from a cache."""
+def collect(cfg, tokenizer, *, start=None):
+    """(DatasetBuild, Collector) of a RunConfig: the build training makes, never from a cache. `start` as in
+    prepare.build_data."""
+    from . import starting
     from .data import _build
 
     seen = Collector()
-    return _build(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), collector=seen), seen
+    return _build(cfg.data, tokenizer, max_tokens=int(cfg.data.max_tokens), collector=seen,
+                  **starting.data_args(cfg, start or starting.of(cfg, cfg.output_dir))), seen
 
 
 # ------------------------------------------------------------------------------------------------ writing

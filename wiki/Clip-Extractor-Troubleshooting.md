@@ -73,6 +73,8 @@ When the keyframe scan finds such jumps, the app offers a fixed copy:
 - **Make fixed copy** saves a copy with continuous time next to the original, for example `holiday (fixed).mkv`, checks it and opens it. Nothing is re-encoded, so no quality is lost. It needs about as much disk space as the original. If the folder can't be written to, the app asks for another place.
 - **Keep original** goes on with the file as it is. Clips from it can still lose frames, and before the scan is done a clip from a later part can come out empty.
 
+The app does not ask this for a video you reach with [Next video or Previous video](Clip-Extractor-Playback-and-Marks#next-and-previous-video). The status bar says that it looks like joined recordings and where the menu command is.
+
 The original is never changed. To be asked again, choose **File > Make a fixed copy…**. When you open the original later, the app offers the copy you already have.
 
 Good to know:

@@ -26,6 +26,7 @@ CHECKS = [
     ("toolong", "Too long for the model you train: an estimate, see Training for"),
 ]
 CODES = [c for c, _ in CHECKS]
+SET_CODES = frozenset(("length", "duplicate"))  # found by comparing captions (review()), not by inspect()
 # a word or two per check, for the card itself (the tooltip has the whole sentence)
 TAGS = {"cut": "cut off", "refusal": "refusal", "preamble": "chat text", "image": "about the image",
         "markup": "markup", "repeat": "repeats", "length": "length", "duplicate": "duplicate",

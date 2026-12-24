@@ -97,7 +97,7 @@ These live in the left panel and toolbar rather than the dialog:
 | Light mode | **View ▸ Light mode** | Dark is the default |
 | Log | **View ▸ Log** | llama-server output and any captioning errors |
 | Thumbnail size | Toolbar slider | Remembered |
-| Show / Search | Toolbar | Filters; not remembered |
+| Show / Search / Sort | Toolbar | Not remembered |
 | Look (2.4.0) | Toolbar ▸ **Try the new UI**; in the new look **Settings ▸ Look** | The new look is a preview. **Page size** 75 to 110 % (90 % at first). See [The new look](Training-Captioner-Using-the-Grid#the-new-look-240-preview) |
 
 ## Menus
@@ -105,7 +105,7 @@ These live in the left panel and toolbar rather than the dialog:
 | Menu | Items |
 | --- | --- |
 | **File** | Add Images, Add Folder, Add Folder (with subfolders), Export dataset, Send folder to RulZ AI Trainer (only with the launcher installed), Remove Selected, Clear List, Exit |
-| **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark Selected as Checked |
+| **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark as checked and Remove checked mark (2.11.0) |
 | **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop, Review last run and Restore points (2.9.0), Compare prompts (1.13.0), Folder settings (1.13.0) |
 | **Server** | Start Servers, Stop Servers, Settings, then (since 1.8.0) Caption on vast.ai and vast.ai runs, and (since 1.9.0) Favorite this vast.ai machine and Ignore this vast.ai machine. See [Caption on vast.ai](Training-Captioner-vast.ai) |
 | **View** | Preview, Tags and words, Log, Light mode |

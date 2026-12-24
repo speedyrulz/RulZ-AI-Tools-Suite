@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from nicegui import run, ui
@@ -15,6 +16,7 @@ from nicegui import run, ui
 from . import state
 from .frame import STATUS, notify_error, notify_ok, open_folder
 from .jobs import suggest_free_name
+from .runconfig import plain_start
 from .theme import button
 from .train_queue import runs_text, waiting_count
 from .widgets import card
@@ -40,8 +42,13 @@ def queue_line(data: dict, view: dict) -> str:
 
 
 def _model(entry: dict) -> str:
+    """The run's model, and for a continued run where it starts."""
     model = entry["config"].get("model")
-    return str(model.get("path") or "") if isinstance(model, dict) else ""
+    text = str(model.get("path") or "") if isinstance(model, dict) else ""
+    start = entry["config"].get("start")
+    if isinstance(start, dict) and start.get("run"):
+        text += f", continues from {Path(str(start['run'])).name}, step {start.get('step')}"
+    return text
 
 
 def _status(word: str, icon: str, tone: str, classes: str) -> None:
@@ -180,7 +187,8 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
             elif entry["state"] == "waiting" and looks_changed:
                 with ui.row().classes("items-center gap-2 no-wrap"):
                     ui.icon("info").classes("text-base rulz-muted")
-                    ui.label("A data file looks changed. It is read again before the run starts.").classes("rz-hint")
+                    what = "A data file or its starting checkpoint" if entry["config"].get("start") else "A data file"
+                    ui.label(f"{what} looks changed. It is read again before the run starts.").classes("rz-hint")
             if entry["state"] == "waiting" and entry.get("anyway"):
                 ui.label("Starts without waiting for free memory.").classes("rz-hint")
 
@@ -193,7 +201,7 @@ def queue_card(st: state.AppState, open_run: Callable[[str], None], when: Callab
                 button("Open", icon="open_in_new", on_click=partial(open_run, str(row.get("job_dir") or ""))) \
                     .props("dense no-wrap").classes("shrink-0").mark(f"q-open-{row.get('id')}")
             if row.get("text"):
-                ui.label(str(row["text"])).classes("rz-hint w-full").style("overflow-wrap: anywhere")
+                ui.label(plain_start(row["text"])).classes("rz-hint w-full").style("overflow-wrap: anywhere")
 
     def fill_head(data: dict, view: dict) -> None:
         paused, error = data["paused"], data["error"]

@@ -41,7 +41,7 @@ SAMPLES = {
     "name": "other-run", "model.path": "Qwen/Qwen3-14B", "model.base_format": "4bit", "model.revision": "abc123",
     "data.sources.path": "other.jsonl", "data.sources.kind": "chat", "data.max_tokens": 8192,
     "data.long_sessions": "drop", "data.held_out.every": 5, "data.held_out.ids": ["a", "b"],
-    "data.text_window": 2048, "data.text_overlap": 128,
+    "data.text_window": 2048, "data.text_overlap": 128, "data.duplicates": "drop", "data.held_out.stable": True,
     "lora.rank": 32, "lora.alpha": 64.0, "lora.rslora": True, "lora.targets": ["q_proj", "v_proj"],
     "lora.exclude": ["lm_head"],
     "train.epochs": 3.0, "train.max_steps": 50, "train.tokens_per_step": 8192, "train.lr": 2e-4,
@@ -55,10 +55,12 @@ SAMPLES = {
     "gpus.split_plan": "cuda:0=0-1;cuda:1=2-3",
     "eval.probes": "probes.jsonl", "eval.probe_every": 2, "eval.max_new_tokens": 99, "eval.pairs": ["pairs.jsonl"],
     "eval.pairs_every": 40,
+    "start.run": "/out/run-a", "start.step": 150, "start.data": "new", "start.unchecked": True,
 }
 
 # what else a key needs for the config check to accept its sample
 NEEDS = {
+    **{f"start.{k}": {"start.run": "/out/run-a"} for k in ("step", "data", "unchecked")},
     "gpus.mode": {"gpus.devices": [0, 1]},
     "gpus.devices": {"gpus.mode": "two_copies"},
     "gpus.split_plan": {"gpus.mode": "split", "gpus.devices": [0, 1]},
