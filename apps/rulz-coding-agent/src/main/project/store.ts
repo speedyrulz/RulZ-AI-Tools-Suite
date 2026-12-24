@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import type { ContextUsage, GithubRepoInfo, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
 import type { CheckRun, SavedCheck } from '../agent/savedChecks'
+import type { UndoEntry } from '../agent/undos'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 
 export interface ProjectData {
@@ -27,6 +28,8 @@ export interface ProjectData {
   checks?: SavedCheck[]
   /** The results of the last runs of the saved checks, per task (for "Fix these" and "This changed on purpose"). */
   checkRuns?: CheckRun[]
+  /** What "Bring it back" can still return, newest last (since 0.40.0; older versions keep it as it is, see usableUndos). */
+  undos?: UndoEntry[]
   /** The task queue: requests that run one after another (see agent/queue.ts). */
   queue?: QueueItem[]
   queueState?: QueueRunState

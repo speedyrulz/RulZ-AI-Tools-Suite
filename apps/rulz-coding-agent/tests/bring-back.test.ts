@@ -820,6 +820,66 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
       expect(Object.fromEntries(Object.entries(tree(p.root)).filter(([f]) => f !== 'old/'))).toEqual(made)
     })
 
+    // The app is ended after the last file, but before the project was saved: only that is left to do.
+    it('all is back already: it can be finished, writes nothing, and a file changed since still counts', async () => {
+      const p = project({ ...files, x: 'a file', 'y/in.txt': 'i', 'run.sh': 'r' })
+      const { point, made } = await undone(p, () => {
+        task(p)()
+        drop(p.root, 'x')
+        put(p.root, 'x/in.txt', 'i')
+        drop(p.root, 'y')
+        put(p.root, 'y', 'a file')
+        chmodSync(join(p.root, 'run.sh'), 0o755)
+      })
+      await p.snaps.bringBack(point)
+      const again = new GitSnapshots(p.gitDir, p.root)
+      expect(await again.whyNotBringBack(point)).toBeNull()
+      put(p.root, 'z.txt', 'mine')
+      put(p.root, 'new.txt', 'mine')
+      await refuses(p, point, 'changed', ['new.txt', 'z.txt'], /z\.txt/)
+      put(p.root, 'z.txt', 'z')
+      drop(p.root, 'new.txt')
+      // One of the files itself was edited since: that is no finished bringing back.
+      put(p.root, 'a.txt', 'typed since')
+      expect((await again.whyNotBringBack(point))?.files).toContain('a.txt')
+      await expect(again.bringBack(point)).rejects.toThrow(/a\.txt/)
+      expect(tree(p.root)).toEqual({ ...made, 'a.txt': 'typed since' })
+      put(p.root, 'a.txt', 'A')
+      const copy = vi.spyOn(promises, 'copyFile')
+      const rename = vi.spyOn(promises, 'rename')
+      await again.bringBack(point)
+      expect(copy.mock.calls.filter(([, to]) => String(to).startsWith(p.root + '/'))).toEqual([])
+      expect(rename.mock.calls.filter(([from]) => String(from).startsWith(p.root + '/'))).toEqual([])
+      expect(tree(p.root)).toEqual(made)
+    })
+
+    it('a name that differs only in capital letters is not back yet, where that is one file (made up here)', async () => {
+      const root = join(base, `case${++n}`)
+      put(root, 'readme.md', 'a')
+      const system = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { ...system, value: 'darwin' })
+      try {
+        vi.resetModules()
+        const { allBack } = await import('../src/main/project/bringBack')
+        let there = 'readme.md'
+        const real = (path: unknown): string => String(path).replace(/readme\.md$/i, there)
+        const { lstat } = promises
+        vi.spyOn(promises, 'lstat').mockImplementation(((path: string) => lstat(real(path))) as typeof promises.lstat)
+        const held = { mode: '100644', id: '2e65efe2a145dda7ee51d1741299f848e5bf752e' }
+        const changes = [
+          { path: 'README.md', from: null, to: held },
+          { path: 'readme.md', from: held, to: null }
+        ]
+        expect(await allBack(root, changes)).toBe(false)
+        renameSync(join(root, 'readme.md'), join(root, 'README.md'))
+        there = 'README.md'
+        expect(await allBack(root, changes)).toBe(true)
+      } finally {
+        Object.defineProperty(process, 'platform', system)
+        vi.restoreAllMocks()
+      }
+    })
+
     it('a link this computer does not let the app make: nothing is touched', async () => {
       const p = project(files)
       const { point, after } = await undone(p, task(p))

@@ -426,6 +426,14 @@ export interface PendingNote {
   text: string
 }
 
+/** An Undo that "Bring it back" can take back: its notice, and the tasks whose request can't be deleted without losing that. */
+export interface UndoInfo {
+  notice: string
+  tasks: string[]
+  /** Git isn't found now, so there is no button; it is there again once git is. */
+  noGit?: true
+}
+
 export interface ProjectState {
   project: ProjectInfo
   timeline: TimelineItem[]
@@ -440,6 +448,8 @@ export interface ProjectState {
   notes: PendingNote[]
   /** The second look going on now (since 0.38.0; older phone apps ignore it). */
   reviewing?: ReviewProgress | null
+  /** The undos that can be brought back, newest (the only one with a button) last. Since 0.40.0; phone apps ignore it. */
+  undos?: UndoInfo[]
 }
 
 // ---------- Questions the agent asks the owner ----------
@@ -535,6 +545,8 @@ export type AgentEvent =
   | { type: 'notes'; projectPath: string; notes: PendingNote[] }
   /** "Second look" started, moved on or ended (null). Sent since 0.38.0; older apps ignore it. */
   | { type: 'review'; projectPath: string; review: ReviewProgress | null }
+  /** What "Bring it back" can return changed (see ProjectState.undos). Sent since 0.40.0; phone apps ignore it. */
+  | { type: 'undos'; projectPath: string; undos: UndoInfo[] }
   /** The agent wrote or updated its checklist (sent since 0.20.0). */
   | { type: 'plan'; projectPath: string; taskId: string; plan: PlanItem[] }
 

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import type { ChangedFile, TaskRecord } from '@shared/types'
 import { SKIP_DIRS } from '../agent/fileTools'
 import { toRel } from '../agent/pathGuard'
-import { ASIDE_DIR, dropWaiting, holds, inTheWay, noBringBackText, notAsAfterUndo, notStarted, putBack, stillToDo, tryLinks, type Change, type NoBringBack } from './bringBack'
+import { allBack, ASIDE_DIR, dropWaiting, holds, inTheWay, noBringBackText, notAsAfterUndo, notStarted, putBack, stillToDo, tryLinks, type Change, type NoBringBack } from './bringBack'
 
 export type { NoBringBack }
 export type Snapshot = NonNullable<TaskRecord['snapshot']>
@@ -86,6 +86,7 @@ export interface Snapshotter {
   /** Only with git: see GitSnapshots. */
   whyNotBringBack?(point: UndonePoint): Promise<NoBringBack | null>
   bringBack?(point: UndonePoint): Promise<void>
+  hasUndone?(point: UndonePoint): Promise<boolean>
   forgetUndone?(point: UndonePoint): Promise<void>
 }
 
@@ -203,7 +204,7 @@ function clearStaleLocks(gitDir: string): Promise<void> {
 const dropTmp = (dir: string): Promise<void> => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined)
 
 /** Whether a point read from a saved project is one: its parts go into git commands and paths. */
-function isPoint(p: UndonePoint): boolean {
+export function isPoint(p: UndonePoint): boolean {
   const commit = /^([0-9a-f]{40}|[0-9a-f]{64})$/
   return /^\d{1,20}$/.test(String(p?.id)) && commit.test(String(p?.before)) && commit.test(String(p?.after))
 }
@@ -559,13 +560,20 @@ export class GitSnapshots implements Snapshotter {
     for (const commit of [point.before, point.after]) await fs.rm(this.coveragePath(commit), { force: true }).catch(() => undefined)
   }
 
+  /** Whether both states of an undo are still kept. Quick: the files are not looked at. */
+  async hasUndone(point: UndonePoint): Promise<boolean> {
+    if (!isPoint(point)) return false
+    await this.ensure()
+    const refs = String(await this.git(['for-each-ref', '--format=%(refname) %(objectname)', undoneRef(point.id), afterUndoRef(point.id)])).split('\n')
+    return refs.includes(`${undoneRef(point.id)} ${point.before}`) && refs.includes(`${afterUndoRef(point.id)} ${point.after}`)
+  }
+
   /** What has to be written to bring an undo back (`all`: with what a try that was cut off did), or why that can't be done. */
   private async checkUndone(point: UndonePoint): Promise<{ changes: Change[]; all: Change[] } | NoBringBack> {
     const missing = (files: string[] = []): NoBringBack => ({ reason: 'missing', files })
     if (!isPoint(point)) return missing()
     await this.ensure()
-    const refs = String(await this.git(['for-each-ref', '--format=%(refname) %(objectname)', undoneRef(point.id), afterUndoRef(point.id)])).split('\n')
-    if (!refs.includes(`${undoneRef(point.id)} ${point.before}`) || !refs.includes(`${afterUndoRef(point.id)} ${point.after}`)) return missing()
+    if (!(await this.hasUndone(point))) return missing()
     const coverage = await this.coverageOf(point.before)
     // ":100644 100644 <old id> <new id> M", then the path; an all-zero id is a file that isn't there.
     const raw = await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', point.after, point.before]).then(splitZ, () => null)
@@ -600,7 +608,9 @@ export class GitSnapshots implements Snapshotter {
     )
     if (lost.length) return missing(lost.map((c) => c.path))
 
-    const { changes, begun } = await stillToDo(this.workTree, all, point.id)
+    const { changes, begun } = (await allBack(this.workTree, all))
+      ? { changes: [], begun: new Set(all.map((c) => c.path)) }
+      : await stillToDo(this.workTree, all, point.id)
     const way = await inTheWay(this.workTree, changes, sizes)
     if (way.files.length) return { reason: 'in-the-way', files: way.files }
     // Git goes by size and date where it can; what would be replaced or deleted is read in full.
@@ -618,7 +628,8 @@ export class GitSnapshots implements Snapshotter {
       await fs.writeFile(look.large.exclude, big.map(excludeLine).join('\n') + '\n', 'utf8')
       // With what the index knows of the files, git needs to read only those with another size or date.
       const copied = await this.copyIndex(look.index).then(() => true, () => false)
-      await this.git(['read-tree', ...(copied ? ['-m'] : []), commit], { index: look.index })
+      // -i: the index can be of another state (the app ended after bringing back), and git must not mind changed files.
+      await this.git(['read-tree', ...(copied ? ['-m', '-i'] : []), commit], { index: look.index })
       return await this.changesFrom(commit, look)
     } finally {
       await dropTmp(dir)

@@ -203,6 +203,29 @@ export async function stillToDo(root: string, changes: Change[], name: string): 
   return { changes: out, begun }
 }
 
+/** Whether a path is written like this on the disk: Windows finds README.md at readme.md too. */
+async function spelledSo(root: string, rel: string): Promise<boolean> {
+  for (const part of [...foldersOf(rel), rel]) if (!(await fs.readdir(join(root, parentOf(part)))).includes(basename(part))) return false
+  return true
+}
+
+/**
+ * Whether everything is as before the undo already. The app can end after the last file came back, but before the
+ * project was saved with it; then only that is left to do.
+ */
+export async function allBack(root: string, changes: Change[]): Promise<boolean> {
+  const seen = new Set<string>()
+  const twice = new Set(changes.map((c) => nameKey(c.path)).filter((k) => seen.size === seen.add(k).size))
+  for (const c of changes) {
+    const abs = join(root, c.path)
+    let st = (await notAFolder(root, c.path)) ? null : await look(abs)
+    // Only the capital letters of a name differ: what is found there may be the other one of the two.
+    if (st && twice.has(nameKey(c.path)) && !(await spelledSo(root, c.path))) st = null
+    if (c.to ? !st || !runsLike(st, c.to) || !(await holds(abs, c.to)) : st && !st.isDirectory()) return false
+  }
+  return true
+}
+
 /** Once all is back: deletes what earlier tries left waiting, but only files that are saved as from after the undo. */
 export async function dropWaiting(root: string, changes: Change[], name: string): Promise<void> {
   const known = new Set(changes.flatMap((c) => (c.from ? [c.from.id] : [])))
@@ -277,6 +300,9 @@ export async function tryLinks(changes: Change[], saved: Map<string, string>, di
     await fs.unlink(test)
   }
 }
+
+/** The writing ended, and not all of it could be taken back: the message says which files that is about. */
+export class HalfWay extends Error {}
 
 /** Nothing was written, or all of it was taken back. */
 const untouched = (why: string): Error => new Error(`Nothing was brought back: ${why} Your files are as they were before you tried.`)
@@ -387,7 +413,7 @@ export async function putBack(root: string, changes: Change[], saved: Map<string
     // What another program did to the file that stopped it is not our doing, and is left as it is.
     const theirs = e instanceof Stopped ? e.theirs : undefined
     if (!strays && wrong.every((f) => theirs !== undefined && (f === theirs || f.startsWith(`${theirs}/`)))) throw untouched(whyStopped(e))
-    throw new Error(
+    throw new HalfWay(
       `Bringing it back stopped half way: ${whyStopped(e)} ` +
         (wrong.length ? `These files are not as they were before you tried: ${named(wrong)}. ` : '') +
         (strays ? `Files that could not be put back in their place are in the folder "${aside}" of the project. ` : '') +

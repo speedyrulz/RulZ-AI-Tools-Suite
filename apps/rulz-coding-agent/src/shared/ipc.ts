@@ -124,6 +124,11 @@ export interface IpcInvoke {
    * task id, to before that task (undoing it and every later task).
    */
   'task:undo': (projectPath: string, taskId?: string) => ProjectState
+  /**
+   * "Bring it back": returns what the newest Undo took away; `noticeId` is that Undo's notice (this computer only).
+   * Refused with the reason, and nothing changed, whenever something newer could be lost.
+   */
+  'task:bringBack': (projectPath: string, noticeId: string) => ProjectState
   /** Deletes a message from the conversation (a request takes its replies with it; see shared/history). */
   'task:deleteItem': (projectPath: string, itemId: string) => ProjectState
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
