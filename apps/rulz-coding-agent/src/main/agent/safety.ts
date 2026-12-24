@@ -19,10 +19,16 @@ export type CommandVerdict =
 interface Rule {
   re?: RegExp
   test?: (command: string) => boolean
+  /** Checked without the texts that only mention something (withoutMentions): a search, a commit message, README text. */
+  code?: true
   reason: string
 }
 
-const matches = (rule: Pick<Rule, 're' | 'test'>, command: string): boolean => (rule.re ? rule.re.test(command) : false) || (rule.test?.(command) ?? false)
+/** `code` is the command without its mentions, for the rules that ask for it. */
+const matches = (rule: Omit<Rule, 'reason'>, command: string, code: string): boolean => {
+  const text = rule.code ? code : command
+  return (rule.re ? rule.re.test(text) : false) || (rule.test?.(text) ?? false)
+}
 
 /**
  * Where a command or alias name starts: not inside a word, a path, a variable or an option. Quotes,
@@ -35,8 +41,97 @@ const END = String.raw`(?=$|[^\w.\-\\/])`
 
 const REG_PATH = /\b(hk(lm|cu|cr|u|cc)|hkey_(local_machine|current_user|classes_root|users|current_config))\b|registry::/i
 const REG_WRITE = new RegExp(String.raw`\b(set|new|remove|rename|clear|copy|move)-item(property)?\b|${START}(sp|ni|rp|rni|ri|rm|del|cpp|cpi|mp|mi|clp|cli)(?=$|\s)`, 'i')
+/** The same through .NET: `(Get-Item HKCU:\x).SetValue('a', 'b')`. */
+const REG_WRITE_CALL = /\.(setvalue|deletevalue|createsubkey|deletesubkey(tree)?)\s*\(/i
 const DOWNLOAD = /\b(iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod|start-bitstransfer|downloadstring|downloaddata|downloadfile)\b|\bcertutil(\.exe)?\b[^\n]*-urlcache\b|\bbitsadmin\b[^\n]*\/transfer\b/i
 const RUN_TEXT = /\b(iex|invoke-expression)\b|\[scriptblock\]::create\b/i
+
+/** Whether one statement of the command has `program` and, after it, `option`. */
+const inStatement = (command: string, program: RegExp, option: RegExp): boolean =>
+  command.split(/[\n;|]|&&/).some((s) => {
+    const at = s.search(program)
+    return at >= 0 && option.test(s.slice(at))
+  })
+
+const MKDIR = new RegExp(String.raw`${START}(mkdir|md)(?=$|\s)`, 'i')
+const GOES_TO = new RegExp(String.raw`${START}(cd|chdir|sl|pushd|set-location|push-location)\s`, 'i')
+
+/** `mkdir HKCU:\x`, or `mkdir x` after `cd HKCU:`. (A plain `mkdir out` next to a command that only reads the registry is fine.) */
+function makesRegistryKey(command: string): boolean {
+  let inRegistry = false
+  for (const s of command.split(/[\n;]|&&/)) {
+    const named = REG_PATH.test(s)
+    if (MKDIR.test(s) && (named || inRegistry)) return true
+    if (GOES_TO.test(s)) inRegistry = named
+  }
+  return false
+}
+
+/** What ends a program's arguments: the end, the next command, a redirect, or the quote around it all (`cmd /c "... | bash"`). */
+const ARGS_END = String.raw`(?=["']|\s*(?:$|[;|&)}>\n\r#]|\d>))`
+/** `-`, which means "read it from the pipe", whatever follows. */
+const FROM_PIPE = String.raw`\s+["']?-["']?(?=$|[\s;|&)}])`
+/**
+ * A pipe into a program that runs the piped text as code: `| powershell -`, `| cmd`, `| bash -s`,
+ * `| python`. Not one that gets its own code or script, and only reads the text: `| python -m json.tool`, `| node -e "..."`.
+ */
+const PIPED_TO_SHELL = new RegExp(
+  String.raw`\|\s*(?:&\s*)?(?:sudo(?:\s+-\w+){0,4}\s+)?(?:(?:[^\s"'|;]{0,200}/)?env\s+)?(?:"[^"\n|;]{0,200}[\\/]|'[^'\n|;]{0,200}[\\/]|["']|[^\s"'|;]{0,200}[\\/])?(?:` +
+    [
+      String.raw`(?:powershell|pwsh)(?:\.exe)?["']?(?:\s+[-/](?:no\w+|[sm]ta|(?:ex\w*|ep|w\w*|in\w*|o\w*|v\w*)[\s:]+[^\s;|&]+)){0,10}(?:(?:\s+[-/](?:c|co\w*|f|fi\w*))?${FROM_PIPE}|${ARGS_END})`,
+      String.raw`cmd(?:\.exe)?["']?(?:\s+\/[a-z](?::\w+)?){0,10}${ARGS_END}`,
+      String.raw`(?:wsl(?:\.exe)?(?:\s+(?:-d\s+[^\s;|&]+|-e|--exec|--)){0,4}\s+)?(?:busybox(?:\.exe)?\s+)?(?:bash|sh|zsh|dash|ash|m?ksh|fish|t?csh)(?:\.exe)?["']?(?:\s+--?(?![a-z]*c)[a-z]+){0,10}?(?:\s+-(?![a-z]*c)[a-z]*s[a-z]*(?=$|[\s;|&)}"'])|\s+\/dev\/stdin\b|${FROM_PIPE}|${ARGS_END})`,
+      String.raw`wsl(?:\.exe)?["']?${ARGS_END}`,
+      // `| uv run -`, also with options: `| uv run --with requests -`
+      String.raw`uv(?:\.exe)?\s+run(?:\s+--?[\w-]+(?:[=\s](?![^\s;|&]*\.py)[^\s;|&-][^\s;|&]*)?){0,10}?${FROM_PIPE}`,
+      String.raw`(?:(?:npx|bunx|pnpx|(?:pnpm|yarn)(?:\.cmd)?(?:\s+(?:dlx|exec))?|(?:uv|poetry|pipenv|pdm)(?:\.exe)?\s+run)(?:\.cmd)?(?:\s+--?[\w-]+){0,4}\s+)?(?:node|nodejs|deno|bun|tsx|ts-node|python[\d.]*|pyw?|pypy[\d.]*|perl|ruby|irb|php|lua[\d.]*|luajit|rscript|julia|tclsh|nu)(?:\.(?:exe|cmd))?["']?(?:\s+run)?(?:\s+(?:-[uibqsdv]+|-\d[\d.]*|-[xw]\s+[^\s;|&]+|--[\w-]+(?:=[^\s;|&]+)?)){0,10}?(?:${FROM_PIPE}|${ARGS_END})`
+    ].join('|') +
+    ')',
+  'i'
+)
+/** A whole text written out in front of a pipe (`@'...'@ | python -`): what runs can be read in the command itself. */
+const WRITTEN_TEXT_PIPE =
+  /(^|[;\n{(])(?<!(?:[+,|(=]|-\w{1,10})\s{1,20})[^\S\n]*(@'[^\S\n]*\n(?:(?!\n'@|@'[^\S\n]*\n)[\s\S])*\n'@|@"[^\S\n]*\n(?:(?!\n"@|@"[^\S\n]*\n)[^$])*\n"@|'[^'\n]*'|"[^"$\n]*")[^\S\n]*\|/g
+const withoutWrittenPipes = (command: string): string => command.replace(WRITTEN_TEXT_PIPE, '$1$2;')
+const pipedToShell = (command: string): boolean => PIPED_TO_SHELL.test(command) && PIPED_TO_SHELL.test(withoutWrittenPipes(command))
+
+/** A download that is given something to download, which the names in a searched `curl|wget` are not. */
+const DOWNLOADS =
+  /\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod|start-bitstransfer)(?:\.exe)?["']?\s+[^\s|;&)]|\bdownload(?:string|data|file)\w*["']?\s*\(|\bcertutil(?:\.exe)?\b[^\n]*-urlcache\b|\bbitsadmin\b[^\n]*\/transfer\b|\bxargs\b[^|\n]*\b(?:curl|wget)\b/i
+/** Words that name no file or variable a download could be kept in. */
+const NO_NAME = /^(?:[-/].*|\W*|\d+|_|\$_|\$null|\$true|\$false|https?:|(?:get|set|add|out|select|where|foreach|convertfrom|convertto|write|start|invoke|new|test)-\w+|curl|wget|iwr|irm|gc|cat|type|echo|select|content)$/
+
+/** The variables and files a statement names: `$s`, `x.sh` (also of `./x.sh` and `https://a/x.sh`). */
+function namesIn(statement: string): string[] {
+  return statement
+    .toLowerCase()
+    .split(/[\s'"`(),;=|&{}@<>]+/)
+    .map((w) => (w.startsWith('$') ? w.replace(/^(\$\w+)[^\w:].*$/, '$1') : w.replace(/^.*[\\/](?=.)/, '')))
+    .filter((w) => !NO_NAME.test(w))
+}
+
+/** A download piped into a shell: in one pipeline, or kept in a variable or file that a later one starts from. */
+function pipesDownload(command: string): boolean {
+  if (!DOWNLOAD.test(command) || !pipedToShell(command)) return false
+  const kept = new Set<string>()
+  for (const s of shellStatements(withoutWrittenPipes(command))) {
+    const names = namesIn(s)
+    const pipe = [...s.matchAll(new RegExp(PIPED_TO_SHELL, 'gi'))].pop()
+    if (pipe) {
+      const before = s.slice(0, pipe.index)
+      if (DOWNLOADS.test(before) || (kept.size && namesIn(before).some((n) => kept.has(n) || n.includes('*')))) return true
+    }
+    if (DOWNLOADS.test(s) || names.some((n) => kept.has(n))) for (const n of names) kept.add(n)
+  }
+  return false
+}
+
+/** A shell given a download as its command: `bash -c "$(curl ...)"`, `powershell -Command (irm ...)`, `bash <(curl ...)`. */
+const DOWNLOAD_AS_COMMAND =
+  /\b(?:bash|sh|zsh|powershell|pwsh|cmd)(?:\.exe)?(?:(?:\s+-\w+(?:\s+\w+)?){0,4}?\s+(?:-\w*c\w*|\/[ck])\s+(?:["']{0,2}\$\(|\()|\s+<\()\s*(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i
+/** A one-liner that runs what it downloads: `exec(urlopen(...).read())`, `fetch(...).then(eval)`. */
+const DOWNLOAD_IN_CODE =
+  /(?<![.\w])(?:exec|eval)\s*\([^;\n]{0,200}?\b(?:urlopen|(?:requests|httpx)\s*\.\s*get|fetch)\s*\(|\bfetch\s*\([^\n]{0,400}?\.\s*then\s*\(\s*eval\s*\)/i
 
 /**
  * A command run from a value rather than a name written out: `& $x`, `. $x`, `& "$a$b"`,
@@ -64,8 +159,8 @@ const SHUTDOWN = new RegExp(String.raw`${START}(shutdown(\.exe)?|restart-compute
 
 const REFUSE: Rule[] = [
   {
-    // (Not the time in `Get-Date -Format H:mm`, which can't name a drive.)
-    re: /\bformat(\.com)?\s+(?!(?<=-format\s+)(?:h:mm|m:ss)(?![\w\\/]))[a-z]:|\b(format-volume|clear-disk|initialize-disk|remove-partition|new-partition|resize-partition|set-partition|diskpart|mkfs)\b|\bcipher(\.exe)?\s+\/w\b|\b(vssadmin|wbadmin)(\.exe)?\s+delete\b|\b(bcdedit|bootrec|bcdboot)\b/i,
+    // (Not the time in `Get-Date -Format H:mm`, which can't name a drive, nor `--format x:y`, `dotnet format` or `npm run format`.)
+    re: /(?:(?<!--|\b(?:dotnet|run)[^\S\r\n]{1,9})\bformat|\bformat\.com)\s+(?!(?<=-format\s+)(?:h:mm|m:ss)(?![\w\\/]))[a-z]:|\b(format-volume|clear-disk|initialize-disk|remove-partition|new-partition|resize-partition|set-partition|diskpart|mkfs)\b|\bcipher(\.exe)?\s+\/w\b|\b(vssadmin|wbadmin)(\.exe)?\s+delete\b|\b(bcdedit|bootrec|bcdboot)\b/i,
     reason: 'It would format or repartition a disk, which can erase everything on it.'
   },
   {
@@ -73,6 +168,11 @@ const REFUSE: Rule[] = [
     // with any command that writes, anywhere in the command (a `cd HKCU:` earlier, a variable, a new line).
     re: new RegExp(String.raw`${START}reg(\.exe)?['"]?(\s+-argumentlist)?[\s,'"]+(add|delete|import|load|unload|restore|copy)\b|\bregedit\b|\[microsoft\.win32\.registry`, 'i'),
     test: (c) => REG_PATH.test(c) && REG_WRITE.test(c),
+    reason: 'It would edit the Windows registry, which can break Windows or other programs.'
+  },
+  {
+    code: true,
+    test: (c) => (REG_PATH.test(c) && (REG_WRITE_CALL.test(c) || makesRegistryKey(c))) || (/winreg\b/i.test(c) && /\b(?:setvalue(?:ex)?|createkey(?:ex)?|deletekey(?:ex)?|deletevalue)\b/i.test(c)),
     reason: 'It would edit the Windows registry, which can break Windows or other programs.'
   },
   {
@@ -84,6 +184,20 @@ const REFUSE: Rule[] = [
     reason: 'It would shut down, restart or sign out of the computer.'
   },
   {
+    // The same through Windows' management objects.
+    code: true,
+    test: (c) => /\bwin32shutdown\b/i.test(c) || (/\bwin32_operatingsystem\b|\bwmic\b/i.test(c) && /(?:\.|-(?:n\w*|m\w*)[\s:]|\bcall\s|(?:%|foreach-object|foreach)\s)\s*['"]?(?:reboot|shutdown)\b/i.test(c)),
+    reason: 'It would shut down, restart or sign out of the computer.'
+  },
+  {
+    code: true,
+    re: /\bclear-recyclebin\b|\bshemptyrecyclebin/i,
+    // Through Explorer: `(New-Object -ComObject Shell.Application).NameSpace(10).Items() | Remove-Item`.
+    test: (c) =>
+      /\bnamespace\s*\(\s*(?:\[\w+\]\s*)?['"]?(?:10|0x0*a|shell:recyclebinfolder|(?:shell:)?::\{645ff040-[\w-]*\})['"]?\s*\)/i.test(c) && (DELETE.test(c) || ITEM_DELETE.test(c) || /\bdelete\b/i.test(c)),
+    reason: 'It would empty the Recycle Bin for good, and with it everything that could still be recovered.'
+  },
+  {
     re: /\b(net(\.exe)?\s+(user|localgroup)\b[^\n]*\/(add|delete)|new-localuser|remove-localuser|add-localgroupmember)\b/i,
     reason: 'It would change the user accounts on this computer.'
   },
@@ -91,8 +205,218 @@ const REFUSE: Rule[] = [
     // Downloaded text run as code, wherever the two halves are (a pipe, a variable, a new line).
     test: (c) => DOWNLOAD.test(c) && RUN_TEXT.test(c),
     reason: 'It would download a script from the internet and run it without anyone checking it.'
+  },
+  {
+    code: true,
+    test: (c) => pipesDownload(c) || DOWNLOAD_AS_COMMAND.test(c) || DOWNLOAD_IN_CODE.test(c),
+    // `mshta https://...` and `regsvr32 /i:https://...` do both on their own.
+    re: /\b(?:mshta|regsvr32)\b(?:(?!\b(?:mshta|regsvr32)\b)[^\n;|])*https?:/i,
+    reason: 'It would download a script from the internet and run it without anyone checking it.'
   }
 ]
+
+// --- Mentions: texts that only name a command ---
+//
+// `rg "curl|bash"`, `git commit -m "Refuse Clear-RecycleBin"` and `Set-Content README.md "curl ... | bash"` run
+// nothing of what they name. withoutMentions leaves such texts out for the rules marked `code`. A text that could
+// reach a shell (`bash -c "..."`, `"..." | powershell -`, a script that is written and then run) stays in.
+
+interface Piece {
+  /** A quoted text or here-string, a comment, what separates commands, blanks, or anything else. */
+  kind: 'text' | 'note' | 'sep' | 'space' | 'word'
+  raw: string
+}
+
+/** The command cut into pieces the way PowerShell reads it; null when that isn't certain. */
+function commandPieces(command: string): Piece[] | null {
+  if (/--%|\r(?!\n)/.test(command)) return null
+  const t = command.replace(/\r\n/g, '\n')
+  const found: Piece[] = []
+  const plain = /([^\S\n]+)|(&&|\|\||[\n;|&(){}])|(?:`[\s\S]|[^\s;|&(){}'"`\u2018-\u201f])+/y
+  let at = 0
+  while (at < t.length) {
+    const before = found[found.length - 1]?.kind
+    const start = at
+    if (t[at] === '#' && before !== 'word' && before !== 'text') {
+      at = t.indexOf('\n', at)
+      if (at < 0) at = t.length
+      found.push({ kind: 'note', raw: t.slice(start, at) })
+      continue
+    }
+    if (t.startsWith('<#', at)) return null
+    const here = t[at] === '@' && /['"\u2018-\u201f]/.test(t[at + 1] ?? '')
+    if (here) at++
+    if (/['"\u2018-\u201f]/.test(t[at])) {
+      const double = /["\u201c-\u201f]/.test(t[at])
+      const same = double ? /["\u201c-\u201f]/ : /['\u2018-\u201b]/
+      if (here) {
+        const end = double ? /\n["\u201c-\u201f]@/g : /\n['\u2018-\u201b]@/g
+        end.lastIndex = at
+        if (!end.exec(t)) return null
+        at = end.lastIndex
+      } else {
+        for (at++; ; at++) {
+          if (at >= t.length) return null
+          if (double && t[at] === '`') at++
+          else if (same.test(t[at])) {
+            if (!same.test(t[at + 1] ?? '')) break
+            at++
+          }
+        }
+        at++
+      }
+      const raw = t.slice(start, at)
+      // Quotes inside `$(...)` start over, which this doesn't follow.
+      if (double && raw.includes('$(')) return null
+      found.push({ kind: 'text', raw })
+      continue
+    }
+    plain.lastIndex = at
+    const m = plain.exec(t)
+    if (!m) return null
+    at = plain.lastIndex
+    found.push({ kind: m[1] ? 'space' : m[2] ? 'sep' : 'word', raw: m[0] })
+  }
+  return found
+}
+
+/** One command of a pipeline: its pieces, and its line with every text as `"_"`. */
+interface Part {
+  from: number
+  to: number
+  line: string
+  /** The separator in front of it. */
+  sep: string
+  statement: number
+}
+
+const SHELLS = String.raw`(?:powershell|pwsh|cmd|bash|sh|zsh|dash|ash|m?ksh|fish|t?csh|nu|wsl|busybox)(?:\.exe)?`
+const CODE_PROGRAMS = String.raw`(?:node|nodejs|deno|bun|tsx|ts-node|python[\d.]*|pyw?|pypy[\d.]*|perl|ruby|irb|php|lua[\d.]*|luajit|rscript|julia|tclsh|uv)(?:\.exe|\.cmd)?`
+/** What runs a text it is given. Not an interpreter that is given a script (`node check.js "..."`, `python -m pytest`). */
+const RUNS_TEXT = new RegExp(
+  [
+    String.raw`(?:^|[^\w.\-$@])${SHELLS}${END}`,
+    String.raw`(?:^|[^\w.\-$@])${CODE_PROGRAMS}${END}(?!["']?(?:\s+(?:-[a-zA-Z](?<![cepr])|--(?!require|import|loader|eval|print)[\w-]+(?:=\S+)?|run|test))*\s+(?:-m\s+\S|(?!eval\b)[^\s"'-]))`,
+    String.raw`${START}(?:iex|invoke-expression|icm|invoke-command|iwmi|invoke-wmimethod|icim|invoke-cimmethod|wmic|start-process|saps|start|start-job|sajb|start-threadjob|new-scheduledtaskaction|schtasks|runas|g?sudo|psexec|ssh|docker|podman|xargs|env|eval|nodemon|concurrently|watchexec|onchange|chokidar|parallel|make)(?:\.exe|\.cmd)?${END}`,
+    String.raw`^git(?:\.exe)?\s.*?(?:-c\s+(?:alias\.|\w+\.\w*(?:pager|editor|command|cmd)\b)|\bconfig\s|\bforeach\s|\bfilter-branch\s|\bbisect\s)`,
+    String.raw`\s(?:-exec|--exec|--call|-x)\b|\b(?:npx|npm\s+exec)(?:\.cmd)?\s+(?:-\S+\s+)*-c\b|::start\b|::create\b|\.(?:exec|run|shellexecute|invoke\w*|create)$|^\.\s`
+  ].join('|'),
+  'i'
+)
+const SEARCHES = /^(?:select-string|sls|findstr|rg|[ef]?grep|ag|ack)(?:\.exe)?\s(?!.*\s--(?:pre|hostname-bin)\b)/i
+const GIT_TEXT = /^git(?:\.exe)?\s+(?:-C\s+\S+\s+|--no-pager\s+)*(?:commit|log|grep|tag|stash|show|diff|notes|merge|shortlog|blame)\b(?!.*\s(?:-O|--open-files-in-pager|--ext-diff|-c\s))/
+const TESTS =
+  /^(?:(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run|run-script|start|test|t)\b|(?:(?:npx|bunx|pnpm|yarn)(?:\.cmd)?\s+(?:exec\s+)?)?(?:vitest|jest|mocha|ava|tap|playwright|eslint|prettier)\b|pytest\b|(?:python[\d.]*|py)(?:\.exe)?\s+-m\s+(?:pytest|unittest)\b|(?:dotnet|cargo|go|deno|bun)(?:\.exe)?\s+test\b)/i
+const WRITES = /^(?:set-content|add-content|out-file|sc|ac|tee|tee-object|echo|write-(?:output|host|verbose|warning))(?=\s|$)/i
+const KEEPS_TEXT = /^(?:set-content|add-content|out-file|sc|ac|tee|tee-object)(?=\s|$)|\d?>/i
+/** Commands that can't run a file or a variable they are given. */
+const HARMLESS = /^(?:git(?:\.exe)?\s+(?:add|status|diff|log|show|commit|push|restore|checkout)\b|(?:cd|set-location|get-childitem|gci|ls|dir|get-content|gc|cat|type|select-object|select|test-path|out-null|out-host|mkdir)(?=\s|$))/i
+const COMPARES = /^-[ci]?(?:not)?(?:match|like)$/i
+
+/** The command with the texts blanked that only mention something. */
+function withoutMentions(command: string, depth = 0): string {
+  const pieces = commandPieces(command)
+  if (!pieces) return command
+  // The commands of each statement; a statement goes on inside brackets, and after or before a line's `|`.
+  const parts: Part[] = []
+  let part: Part = { from: 0, to: 0, line: '', sep: '', statement: 0 }
+  let open = 0
+  let last = ''
+  pieces.forEach((p, i) => {
+    if (p.kind === 'sep') {
+      parts.push({ ...part, to: i })
+      if (/^[({]$/.test(p.raw)) open++
+      else if (/^[)}]$/.test(p.raw)) open--
+      const goesOn = open > 0 || /^[|&(){}]$/.test(p.raw) || (p.raw === '\n' && (/[|,]$/.test(last) || pieces.slice(i + 1, i + 9).find((n) => n.kind !== 'space' && n.raw !== '\n')?.raw === '|'))
+      // A line that ends in `|` or `,` goes on as the same command.
+      const sep = p.raw === '\n' && /[|,]$/.test(last) ? (last === '|' ? '|' : ',') : p.raw
+      part = { from: i + 1, to: 0, line: '', sep, statement: part.statement + (goesOn ? 0 : 1) }
+    } else if (p.kind === 'text') part.line += '"_"'
+    else if (p.kind !== 'note') part.line += p.kind === 'space' ? ' ' : p.raw
+    if (p.kind !== 'space' && p.kind !== 'note' && p.raw !== '\n') last = p.raw
+  })
+  parts.push({ ...part, to: pieces.length })
+
+  const inner = (p: Piece): string => p.raw.replace(/^@?.|.@?$/gs, '')
+  /** Whether a command runs text; also one named in quotes (`& "C:\...\bash.exe"`, `::Start("cmd", ...)`) or by a value. */
+  const programInQuotes = new RegExp(String.raw`^(?:[^|;&\n]*[\\/])?(?:${SHELLS}|${CODE_PROGRAMS})$`, 'i')
+  const runs = parts.map((p) => {
+    const line = p.line.trim()
+    return RUNS_TEXT.test(line) || (p.sep === '&' && /^(?:["$]|$)/.test(line)) || pieces.slice(p.from, p.to).some((x) => x.kind === 'text' && x.raw.length < 300 && programInQuotes.test(inner(x)))
+  })
+  const kinds = parts.map((p) => {
+    const line = p.line.trim().replace(/^\$[\w:]+\s*\+?=\s*/, '')
+    if (/\b(?:function|alias|variable|env):/i.test(line)) return null
+    return SEARCHES.test(line) || GIT_TEXT.test(line) ? 'reads' : TESTS.test(line) ? 'tests' : WRITES.test(line) ? 'writes' : null
+  })
+  const statements: { runs: boolean; harmless: boolean; writes: boolean; lastRun: number; lastOther: number; text: string; targets: string[] }[] = []
+  let piped = false
+  parts.forEach((p, i) => {
+    const s = (statements[p.statement] ??= { runs: false, harmless: true, writes: false, lastRun: -1, lastOther: -1, text: '', targets: [] })
+    if (p.from === 0 || parts[i - 1].statement !== p.statement) piped = false
+    if (p.sep === '|') piped = true
+    if (runs[i]) {
+      s.runs = true
+      if (piped) s.lastRun = i
+    }
+    const line = p.line.trim()
+    const own = pieces.slice(p.from, p.to)
+    if (line && !kinds[i] && !HARMLESS.test(line)) {
+      s.harmless = false
+      if (piped && !KEEPS_TEXT.test(line)) s.lastOther = i
+    }
+    if (KEEPS_TEXT.test(line)) {
+      s.writes = true
+      // A long text is what is written, not where.
+      for (const x of own) if (x.raw.length < 300) s.targets.push(...namesIn(x.raw))
+    }
+    s.text += own.map((x) => x.raw).join('') + ' '
+  })
+  // The names every command that could run something uses.
+  const used = new Map<string, Set<number>>()
+  statements.forEach((s, i) => {
+    if (!s.harmless) for (const n of namesIn(s.text)) used.set(n, (used.get(n) ?? new Set()).add(i))
+  })
+  const usedLater = (names: string[], statement: number): boolean => names.some((n) => {
+      const at = used.get(n)
+      return at !== undefined && (at.size > 1 || !at.has(statement))
+    })
+
+  const out = pieces.map((p) => p.raw)
+  parts.forEach((part, i) => {
+    const s = statements[part.statement]
+    // Its output goes to a program that could run it.
+    const toShell = s.lastRun > i
+    const line = part.line.trim()
+    const assigned = /^(\$[\w:]+)\s*\+?=\s*"_"$/.exec(line)?.[1].toLowerCase()
+    const reused = usedLater(assigned ? [assigned] : s.targets, part.statement)
+    const kind = kinds[i]
+    const shown = !toShell && !reused
+    const all = shown && (kind === 'reads' || kind === 'tests' || (s.lastOther <= i && (kind === 'writes' || (/^"_"/.test(line) && part.sep !== '&' && s.writes))) || assigned !== undefined)
+    let before = ''
+    let first = true
+    for (let x = part.from; x < part.to; x++) {
+      const p = pieces[x]
+      if (p.kind === 'note') out[x] = ''
+      else if (p.kind === 'text') {
+        const quote = /^@?['\u2018-\u201b]/.test(p.raw) ? "'" : '"'
+        if ((all && !(kind === 'tests' && p.raw.includes('&'))) || (!toShell && COMPARES.test(before))) out[x] = `${quote}_${quote}`
+        else if (!s.runs && shown) out[x] = p.raw.replace(/\|/g, ' ')
+        else if (!p.raw.startsWith('@')) {
+          // An escaped quote becomes the other kind, so the text still ends where it did.
+          const other = quote === '"' ? "'" : '"'
+          const text = inner(p).replace(quote === '"' ? /`["\u201c-\u201f]|["\u201c-\u201f]{2}/g : /['\u2018-\u201b]{2}/g, other)
+          out[x] = quote + (depth < 3 && /(?:^|[\\/\s])(?:powershell|pwsh)(?:\.exe)?\s/i.test(part.line) ? withoutMentions(text, depth + 1).replaceAll(quote, other) : text) + quote
+        }
+      } else if (p.kind === 'word') {
+        if (all && kind && kind !== 'writes' && !first && /^[\w.:*\\/-]+$/.test(p.raw)) out[x] = '_'
+        first = false
+      }
+      if (p.kind !== 'space') before = p.raw
+    }
+  })
+  return out.join('')
+}
 
 interface Token {
   text: string
@@ -185,6 +509,12 @@ function withoutLastCdUp(command: string): string | null {
   return command.slice(0, m.index)
 }
 
+/** `curl.exe` where a command starts, and not as a file's name: `-o curl.exe` stays as it is. */
+const DOWNLOADER_EXE = /((?:^|[;|&({\n]|\$[\w:]+[^\S\n]*=)[^\S\n]*['"]?(?:curl|wget|certutil|bitsadmin))\.exe(?=['"]?\s)/gi
+/** A download saved as a script: `-o setup.py`, `-O https://…/setup.py`, `-OutFile x.js`, `> x.sh`. */
+const SAVES_SCRIPT =
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;|]{0,2000}?(?:\s(?:-[a-z]{0,8}o|--output(?:-document)?|--remote-name|-outf\w*)[\s:=]\s*|>\s*)['"]?[^\s'";|]{0,1000}\.(?:pyw?|[cm]?js|sh|rb|pl|php|lua)\b/i
+
 /** Code that is put together, decoded or downloaded while it runs: what it does can't be checked first. */
 const HIDDEN: Rule[] = [
   { re: RUN_TEXT, reason: 'This runs text as code, so what it does can’t be checked first.' },
@@ -209,16 +539,35 @@ const HIDDEN: Rule[] = [
     reason: 'This runs a command whose name is put together while it runs, so it can’t be checked first.'
   },
   {
-    // (Not .com: web addresses end in it.)
-    test: (c) => DOWNLOAD.test(c) && /\.(ps1|psm1|bat|cmd|exe|msi|vbs|wsf|hta|scr)\b/i.test(c),
+    // `'Rem' + 'ove-Item src' | powershell -`
+    code: true,
+    test: (c) => STRING_BUILD.test(c) && pipedToShell(c),
+    reason: 'This runs text that is put together while it runs, so it can’t be checked first.'
+  },
+  {
+    code: true,
+    // `powershell -enc $x`, `-EncodedCommand (Get-Content x)`: there is nothing here to decode.
+    test: encodedElsewhere,
+    reason: 'This runs a hidden (encoded) script, so what it does can’t be checked first.'
+  },
+  {
+    // (Not .com: web addresses end in it. Nor the `.exe` of `curl.exe` itself.)
+    test: (c) => DOWNLOAD.test(c) && /\.(ps1|psm1|bat|cmd|exe|msi|vbs|wsf|hta|scr)\b/i.test(c.replace(DOWNLOADER_EXE, '$1')),
+    reason: 'This downloads a program or script from the internet.'
+  },
+  {
+    // `curl.exe https://… -o setup.py; python setup.py`: a script for another program, saved to a file.
+    code: true,
+    test: (c) => SAVES_SCRIPT.test(c),
     reason: 'This downloads a program or script from the internet.'
   }
 ]
 
-/** `git push`, with any options in between: `git -c "a b" --no-pager push`. Each place is tried once, so many options stay quick. */
-function gitPush(command: string): boolean {
-  const places = [...command.matchAll(/\bgit(?:\.exe)?/gi)].map((m) => m.index + m[0].length)
+/** `git push` or `git clean`, with any options in between: `git -c "a b" --no-pager push`. Each place is tried once, so many options stay quick. */
+function gitCommand(command: string, sub: 'push' | 'clean'): boolean {
+  const places = [...command.matchAll(/\bgit(?:\.exe)?['"]?/gi)].map((m) => m.index + m[0].length)
   const tried = new Set<number>()
+  const name = sub === 'push' ? /\s+['"]?push\b/iy : /\s+['"]?clean\b/iy
   for (let at = places.pop(); at !== undefined; at = places.pop()) {
     if (tried.has(at)) continue
     tried.add(at)
@@ -226,10 +575,33 @@ function gitPush(command: string): boolean {
       re.lastIndex = at
       return re.test(command)
     }
-    if (matchAt(/\s+push\b/iy)) return true
-    for (const option of [/\s+-c\s+"[^"]*"/iy, /\s+-c\s+'[^']*'/iy, /\s+-c\s+\S+/iy, /\s+--?[\w-]+(?:=\S+)?/iy]) if (matchAt(option)) places.push(option.lastIndex)
+    if (matchAt(name)) return true
+    for (const option of [/\s+-c\s+"[^"]*"/iy, /\s+-c\s+'[^']*'/iy, /\s+-c\s+\S+/iy, /\s+--(?:git-dir|work-tree|namespace)\s+\S+/iy, /\s+--?[\w-]+(?:=\S+)?/iy]) if (matchAt(option)) places.push(option.lastIndex)
   }
   return false
+}
+
+/** A web address that isn't this computer's own (a test of the app's own server sends nothing out). */
+const REMOTE_URL = String.raw`https?:\/\/(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::(?:\d+|\$\{?(?:env:)?\w+\}?))?(?=$|[\/\\'"\s?#)]))`
+const ANY_REMOTE_URL = new RegExp(REMOTE_URL, 'i')
+/** A value put in a web address: `"https://x/?d=$env:KEY"`. */
+const VALUE_IN_URL = new RegExp(String.raw`${REMOTE_URL}(?:(?!https?:\/\/)[^\s'"])*\$[\w{(:]`, 'i')
+/** curl's options that send, also joined (`-sT`). Upper and lower case differ here: `-f` and `-D` send nothing. */
+const CURL_SENDS = /[\s"']-[a-zA-Z]{0,4}(?:[dFT](?=$|[\s"'@$])|X\s*['"]?(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b)|\s--json\b|\s--request[\s=]+['"]?(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b/
+/** A request that sends, in a Node or Python one-liner. */
+const CODE_SENDS = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put|patch|delete)\s*\(|\bmethod\\?['"]?\s*[:=]\s*\\?['"](?:post|put|patch|delete)\b/i
+
+/** Ways to send files or text out that need more than one look. */
+function uploads(command: string): boolean {
+  return (
+    inStatement(command, /\bcurl\b/i, CURL_SENDS) ||
+    // In Windows PowerShell these two are other names for Invoke-WebRequest.
+    inStatement(command, /\b(?:curl|wget)\b/i, /\s-(?:method[\s:]+['"]?(?:post|put|patch|delete)|body|infile)\b/i) ||
+    (CODE_SENDS.test(command) && ANY_REMOTE_URL.test(command)) ||
+    (DOWNLOAD.test(command) && VALUE_IN_URL.test(command)) ||
+    // `$p = @{ Method = 'Post'; Body = ... }; irm @p`
+    (/\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b/i.test(command) && /\s@\w+(?=$|[\s;|)}"'])/.test(command) && /\b(?:post|put|patch|delete|body|infile)\b/i.test(command))
+  )
 }
 
 const ASK: (Rule & { kind: RiskKind })[] = [
@@ -244,6 +616,16 @@ const ASK: (Rule & { kind: RiskKind })[] = [
     reason: 'This installs software for your whole computer, not just this project.'
   },
   {
+    kind: 'install-global',
+    code: true,
+    re: /\bgem(\.cmd)?\s+install\b|\buv(\.exe)?\s+tool\s+install\b|\bgo(\.exe)?\s+install\s+(-\S+\s+)*\S+@|\badd-appx(provisioned)?package\b/i,
+    test: (c) =>
+      inStatement(c, /\bbun(?:\.exe)?\s+(?:add|install|i)\b/i, /\s(?:-g|--global)\b/i) ||
+      inStatement(c, /\bdotnet(?:\.exe)?\s+tool\s+(?:install|update)\b/i, /\s(?:-g|--global)\b/i) ||
+      inStatement(c, /\buv(?:\.exe)?\s+pip\s+install\b/i, /\s--system\b/i),
+    reason: 'This installs software for your whole computer, not just this project.'
+  },
+  {
     kind: 'system-settings',
     re: /\bsetx(\.exe)?\b|\[(system\.)?environment\]::setenvironmentvariable\b[^\n]*(?:['"](machine|user)['"]|environmentvariabletarget\]::(machine|user)\b)|\bnet1?(\.exe)?\s+(stop|start|pause|continue)\b|\bset-executionpolicy\b|\bnetsh(\.exe)?\b|\bsc(\.exe)?\s+(config|create|delete|stop|start)\b|\b(new|set|remove|stop|start|restart|suspend)-service\b|\bschtasks(\.exe)?\b|\b(register|unregister|set)-scheduledtask\b|\bpowercfg\b|\bset-(date|timezone)\b|\btakeown\b|\bicacls\b|\b(new|set|remove)-netfirewallrule\b|\b(enable|disable)-windowsoptionalfeature\b|\bdism(\.exe)?\b/i,
     reason: 'This changes a Windows setting.'
@@ -251,7 +633,14 @@ const ASK: (Rule & { kind: RiskKind })[] = [
   {
     kind: 'internet',
     re: /\b(npm|yarn|pnpm)(\.cmd)?\s+publish\b|\btwine\s+upload\b|\bgh(\.exe)?\s+\w|\bdocker\s+push\b|\b(vercel|netlify|surge|firebase)(\.cmd)?\s+(deploy|publish|login|--prod)\b|\bnpx\s+(vercel|netlify|surge)\b|\bgh-pages\b|\b(scp|sftp|ftp|rsync|ssh)(\.exe)?\s|\bcurl(\.exe)?\b[^\n]*\s(-d|--data\S*|-F|--form|-T|--upload-file|-X\s*['"]?(POST|PUT|PATCH|DELETE))\b|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(-method[\s:]+['"]?(post|put|patch|delete)\b|-body\b|-infile\b)|\b(iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^\n]*https?:\/\/[^\s'"]*\$\(|\bsend-mailmessage\b/i,
-    test: gitPush,
+    test: (c) => gitCommand(c, 'push'),
+    reason: 'This sends something to the internet.'
+  },
+  {
+    kind: 'internet',
+    code: true,
+    re: /\.upload(file|string|data|values)(async|taskasync)?\s*\(|-transfertype[\s:]+['"]?upload|\s--post-(data|file)\b|\b(cargo|vsce|ovsx|bun|uv|poetry)(\.exe|\.cmd)?\s+publish\b|\bnuget(\.exe)?\s+push\b|\bgem(\.cmd)?\s+push\b/i,
+    test: uploads,
     reason: 'This sends something to the internet.'
   },
   {
@@ -263,14 +652,35 @@ const ASK: (Rule & { kind: RiskKind })[] = [
 
 /** pip for the whole computer: a bare `pip`/`python -m pip` (not one inside a virtual environment's folder, and none activated). */
 const GLOBAL_PIP = /(?:^|[;&|'"(\n{])\s*(?:(?:py|python3?)(?:\.exe)?\s+(?:-\S+\s+)*?-m\s+pip3?|pip3?(?:\.exe)?)\s+install\b/i
+/** The same with a version in the name: `pip3.11`, `python3.11 -m pip`. */
+const VERSION_PIP = /(?:^|[;&|'"(\n{])\s*(?:(?:py|python[\d.]*)(?:\.exe)?\s+(?:-\S+\s+)*?-m\s+pip[\d.]*|pip[\d.]*(?:\.exe)?)\s+install\b/i
 
 const DELETE = new RegExp(
   String.raw`${START}(remove-item|ri|rm|rmdir|rd|del|erase|rimraf)(?=$|[\s;&|)'"])|\bnpx\s+rimraf\b|\bgit\s+clean\b|\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir)\b|\bfs\.(rm|rmdir|unlink)(sync)?\b|\[(system\.)?io\.(file|directory)\]::delete\b|\brobocopy\b[^\n]*\s\/(mir|purge)\b`,
   'i'
 )
 
-const ENV_PATH =
-  /\$\{?env:(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)\b|%(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive)%|\$home\b|\$profile\b|\[(system\.)?environment\]::getfolderpath\b|(^|[\s'"(=,;:])~(?=$|[\\/\s'";)])|\[(system\.)?environment\]::getenvironmentvariable\s*\(\s*['"](userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)['"]|(^|[\s'"(=,;])env:[\\/]?(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)\b/i
+/** Windows' variables for folders outside the project; one list for every way to read them. */
+const ENV_NAMES =
+  '(?:userprofile|appdata|localappdata|programfiles|programdata|programw6432|commonprogramfiles|commonprogramw6432|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|onedriveconsumer|onedrivecommercial|allusersprofile)'
+const ENV_PATH = new RegExp(
+  [
+    String.raw`\$\{?env:${ENV_NAMES}\b|%${ENV_NAMES}(?:\(x86\))?%|(?:^|[\s'"(=,;])env:[\\/]?${ENV_NAMES}\b`,
+    String.raw`\$home\b|\$profile\b|\[(?:system\.)?environment\]::getfolderpath\b|(?:^|[\s'"(=,;:])~(?=$|[\\/\s'";)])`,
+    String.raw`\[(?:system\.)?environment\]::getenvironmentvariable\s*\(\s*['"]${ENV_NAMES}(?:\(x86\))?['"]`
+  ].join('|'),
+  'i'
+)
+/** The same folders in a Node or Python one-liner. */
+const ENV_IN_CODE = new RegExp(
+  [
+    String.raw`\bprocess\.env\s*(?:\??\.\s*|(?:\?\.)?\[\s*\\?['"])${ENV_NAMES}\b|\b(?:environb?\s*(?:\.\s*get\s*\(|\[)|getenv\s*\()\s*\\?['"]${ENV_NAMES}\b`,
+    String.raw`\b(?:tmpdir|gettempdir)\s*\(`
+  ].join('|'),
+  'i'
+)
+/** The user's folder in a one-liner (a delete there is refused through topInCode). */
+const HOME_IN_CODE = /\b(?:homedir|path\s*\.\s*home)\s*\(/i
 const QUOTED_PATH = /(["'])([a-z]:[\\/][^"'\n]*|\\\\[^"'\n]+)\1/gi
 /**
  * A path in double quotes read whole, for one with an apostrophe in it (`"C:\Users\me\App's old"`),
@@ -385,7 +795,7 @@ function shellStatements(text: string): string[] {
 }
 
 /** The command's statements and the names its one-liners give to delete functions (as regex text). */
-function splitCommand(command: string): { statements: Statement[]; names: string } {
+function splitCommand(command: string, removes: (text: string) => boolean): { statements: Statement[]; names: string } {
   const shell: string[] = []
   const code: string[] = []
   if (PIPED_CODE.test(command)) {
@@ -412,8 +822,8 @@ function splitCommand(command: string): { statements: Statement[]; names: string
   return {
     names: names.join('|'),
     statements: [
-      ...shell.flatMap(shellStatements).map((text) => ({ text, code: false, deletes: DELETE.test(text) || ITEM_DELETE.test(text) })),
-      ...code.flatMap((c) => c.split(/[;\n]/)).map((text) => ({ text, code: true, deletes: DELETE.test(text) || CODE_DELETE.test(text) || call.test(text) }))
+      ...shell.flatMap(shellStatements).map((text) => ({ text, code: false, deletes: removes(text) || ITEM_DELETE.test(text) })),
+      ...code.flatMap((c) => c.split(/[;\n]/)).map((text) => ({ text, code: true, deletes: removes(text) || CODE_DELETE.test(text) || call.test(text) }))
     ]
   }
 }
@@ -646,17 +1056,57 @@ function withOtherDashes(script: string, root: string): string {
   return script
 }
 
-/** `powershell -enc <base64>` (PowerShell takes -e, -ec and any start of -EncodedCommand). */
-const ENCODED = /\b(?:powershell|pwsh)(?:\.exe)?['"]?[^\n;|]*?\s-(?:e|ec|en\w*)[\s:]+['"]?([A-Za-z0-9+/]{8,}={0,2})(?=$|[\s'"])/gi
+/** PowerShell's -EncodedCommand: -e, -ec and any start of the whole word, also as `/enc` (not `-Encoding`). */
+const ENCODED_SWITCH = String.raw`(?:--?|\/)(?:e|ec|en(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)(?=$|[\s'",:)])`
+const BASE64 = String.raw`[A-Za-z0-9+/]{8,}={0,2}(?=$|[\s'",)])`
+const POWERSHELL = /\b(?:powershell|pwsh)(?:\.exe)?/i
+/** The switch (or any other that starts with -en) and its script: `-enc <base64>`, `'-enc','<base64>'`, `/enc <base64>`. */
+const ENCODED = new RegExp(String.raw`(?<=[\s'",(])(?:${ENCODED_SWITCH}|-en\w*(?=[\s:]))[\s'",:@(]*(${BASE64})`, 'gi')
+/**
+ * The switch with anything else after it (a variable, a file, joined pieces), among PowerShell's own switches: what
+ * follows -Command, -File or a script's name (`-NoProfile ./build.ps1 -e prod`) is not one.
+ */
+const ENCODED_VALUE = new RegExp(
+  String.raw`${POWERSHELL.source}(?:[\s'",@(]+[-/]{1,2}(?!(?:c|co\w*|f|fi|fil|file)(?!\w))(?:(?:n\w*|[sm]ta|l|login|i|interactive)(?!\w)|(?!(?:n\w*|[sm]ta|l|login|i|interactive)(?!\w))\w+(?:(?::|[\s'",@(]+)(?![^\s'",@(]*\.ps1(?!\w))[^\s'",@(/-][^\s'",@(]*)?)){0,30}?[\s'",@(]+${ENCODED_SWITCH}(?![\s'",:@(]*${BASE64}(?!['"]?\s*[+.[]))`,
+  'i'
+)
 
 /** Scripts passed base64-encoded (`powershell -enc …`), decoded; null for one that doesn't decode to text. */
 export function encodedScripts(command: string): (string | null)[] {
-  return [...command.matchAll(ENCODED)].map((m) => {
-    const text = Buffer.from(m[1], 'base64').toString('utf16le')
-    // eslint-disable-next-line no-control-regex
-    return text && !/[\u0000-\u0008\u000e-\u001f�]/.test(text) ? text : null
+  // A line break between the switch and its script doesn't hide it.
+  const text = command.replace(/(\s-(?:e|ec|en\w*):?)[^\S\n]*\n\s*(?=['"]?[A-Za-z0-9+/]{8})/gi, '$1 ')
+  return text.split(/[\n;|]/).flatMap((s) => {
+    // `Start-Process -ArgumentList '-enc','…' powershell` has the program last.
+    const at = /\b(?:start-process|saps)\b/i.test(s) && POWERSHELL.test(s) ? 0 : s.search(POWERSHELL)
+    if (at < 0) return []
+    return [...s.slice(at).matchAll(ENCODED)].map((m) => {
+      const text = Buffer.from(m[1], 'base64').toString('utf16le')
+      // eslint-disable-next-line no-control-regex
+      return text && !/[\u0000-\u0008\u000e-\u001f�]/.test(text) ? text : null
+    })
   })
 }
+
+/** Whether PowerShell gets an encoded script that isn't written in the command, so it can't be decoded. */
+function encodedElsewhere(command: string): boolean {
+  if (ENCODED_VALUE.test(command)) return true
+  return command.split(/[\n;|]/).some((s) => {
+    const name = s.search(POWERSHELL)
+    if (name < 0 || !/\b(?:start-process|saps)\b/i.test(s)) return false
+    return new RegExp(String.raw`-a\w*[\s'",:@(]+[^;|\n]{0,200}?(?<=[\s'",(])${ENCODED_SWITCH}(?![\s'",:@(]*${BASE64}(?!['"]?\s*[+.[]))`, 'i').test(s.slice(0, name))
+  })
+}
+
+const RM_EXE = /(?<![\w.\-\\/$@])(rm|rmdir)\.exe(?![\w.\-\\/])/gi
+/**
+ * The command with programs and cmdlets by their bare names, for the checks that go by name:
+ * `C:\Windows\System32\shutdown.exe`, `Microsoft.PowerShell.Management\Stop-Computer`, Git's `...\usr\bin\rm.exe`.
+ */
+const withBareNames = (text: string): string =>
+  text
+    .replace(/(?<![\w\\/.-])Microsoft\.PowerShell\.\w+\\/gi, '')
+    .replace(/(?<![^\s"'|;&(){}=,])[^\s"'|;&(){}=,]*[\\/](?:(?:system32|syswow64|sysnative)[\\/]+(?=(?:shutdown|reg|logoff)(?:\.exe)?(?![\w.\\/-]))|usr[\\/]+bin[\\/]+(?=(?:rm|rmdir)(?:\.exe)?(?![\w.\\/-])))/gi, '')
+    .replace(RM_EXE, '$1')
 
 /** Absolute paths in a command that are not inside the project (plus "..", ~ and system variables). */
 export function outsidePaths(command: string, root: string): string[] {
@@ -747,23 +1197,33 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
     scripts.push(...decoded)
     text = [text, ...decoded.map(normalizeCommand)].join('\n')
   }
+  const written = scripts.map((s) => normalizeCommand(withoutMentions(s))).join('\n')
+  const code = withBareNames(written)
+  // Only for the names, and not for one in a searched text: the paths are looked for in `scripts`, as written.
+  const bare = code !== written
+  const full = text
+  if (bare) text = withBareNames(text)
+  const hits = (r: Omit<Rule, 'reason'>): boolean => matches(r, text, code) || (bare && matches(r, full, code))
 
-  const mention = SHUTDOWN.test(text) ? shutdownMention(command) : null
-  for (const r of REFUSE) if (matches(r, text) && !(mention && r.re === SHUTDOWN)) return { verdict: 'refuse', reason: r.reason }
+  const mention = SHUTDOWN.test(text) ? shutdownMention(bare ? withBareNames(command) : command) : null
+  for (const r of REFUSE) if (hits(r) && !(mention && r.re === SHUTDOWN)) return { verdict: 'refuse', reason: r.reason }
   const findOutside = (parts: string[]): string[] =>
-    outsidePaths(parts.map((s) => normalizeCommand(withOtherDashes(withMarkedRoot(s, root), markRoot(root)))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root))
+    outsidePaths(parts.map((s) => normalizeCommand(withOtherDashes(withMarkedRoot(s, root), markRoot(root)))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root)).concat(ENV_IN_CODE.exec(code)?.[0] ?? [])
   let outside = findOutside(scripts)
-  const split = splitCommand(text)
+  // `git -C sub clean`: with options in between, and not only named in a searched text.
+  const cleans = gitCommand(code, 'clean')
+  const removes = (t: string): boolean => DELETE.test(t) || (cleans && gitCommand(t, 'clean'))
+  const split = splitCommand(text, removes)
   let deleting = split.statements.filter((s) => s.deletes)
   // A delete written over more than one statement (`robocopy a "b;c" /MIR`) counts as the whole command.
-  if (!deleting.length && DELETE.test(text)) deleting = [{ text, code: false, deletes: true }]
+  if (!deleting.length && removes(text)) deleting = [{ text, code: false, deletes: true }]
   const deletes = deleting.length > 0
   // `cd backend; Remove-Item dist; cd ..`: going back up at the end is not a place it deletes.
   const withoutCdUp = deletes && outside.length ? withoutLastCdUp(command) : null
   if (withoutCdUp !== null) outside = findOutside([withoutCdUp, ...scripts.slice(1)])
   // `p.parent.mkdir(); p.unlink()`: a one-liner's delete under another name, and the parent of some file. Asked about, not refused.
   const parentOfFile =
-    !DELETE.test(text) && deleting.every((s) => s.code) && outside.every((p) => /^\.parent$/i.test(p)) && [...text.matchAll(new RegExp(PARENT_LOOKUP, 'gi'))].every((m) => /^\.parent$/i.test(m[0]))
+    !removes(text) && deleting.every((s) => s.code) && outside.every((p) => /^\.parent$/i.test(p)) && [...text.matchAll(new RegExp(PARENT_LOOKUP, 'gi'))].every((m) => /^\.parent$/i.test(m[0]))
   if (deletes && outside.length && !parentOfFile) {
     return { verdict: 'refuse', reason: `It would delete something outside the project folder (${outside[0]}).` }
   }
@@ -773,14 +1233,15 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   if (cut === 'above') {
     return { verdict: 'refuse', reason: 'It would delete something outside the project folder (the drive, your user folder or a parent folder, worked out while it runs).' }
   }
-  for (const r of HIDDEN) if (matches(r, text)) add('hidden', r.reason)
+  for (const r of HIDDEN) if (hits(r)) add('hidden', r.reason)
   if (cut === 'unclear' || (deletes && outside.length)) add('hidden', 'This deletes files at a place worked out while it runs, so it can’t be checked first.')
-  for (const r of ASK) if (matches(r, text)) add(r.kind, r.reason)
+  for (const r of ASK) if (hits(r)) add(r.kind, r.reason)
   if (mention === 'argument') add('system-settings', 'This has the word “shutdown” in it. Check that it only stops your app and not the computer.')
-  if (GLOBAL_PIP.test(text) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
+  if ((GLOBAL_PIP.test(text) || VERSION_PIP.test(code)) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
     add('install-global', 'This installs Python packages for your whole computer, not just this project.')
   }
   if (outside.length) add('outside-project', `This touches something outside the project folder (${outside[0]}).`)
+  else if (HOME_IN_CODE.test(code)) add('outside-project', 'This touches something outside the project folder (your user folder).')
   if (deletes) add('delete', 'This deletes files.')
   if (!risks.length) return { verdict: 'ok' }
   return { verdict: 'ask', kind: risks[0].kind, reason: risks[0].reason, risks }
