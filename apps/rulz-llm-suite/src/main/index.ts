@@ -582,6 +582,7 @@ async function main(): Promise<void> {
     sampleGpus: async () => (await hardware.refresh()).gpus,
     engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
+    onActive: (active) => broadcast('bench:activeChanged', active),
     store: benchStore,
     gate: modelGate
   })
@@ -1032,6 +1033,7 @@ async function main(): Promise<void> {
   handle('conversations:list', () => conversations.list())
   handle('conversations:get', (id) => conversations.get(id))
   handle('conversations:save', (c) => conversations.save(c))
+  handle('conversations:search', (query) => conversations.search(query))
   // Fast resume: the saved text goes before the chat itself, so the app stopping in between cannot leave text of a chat that is
   // gone. When the delete itself then fails, the chat only has to be processed again.
   const deleteWithSavedText = async (owner: string, remove: () => Promise<void>): Promise<void> => {
@@ -1420,15 +1422,23 @@ async function main(): Promise<void> {
   handle('compare:list', () => compareStore.list())
   handle('compare:save', (session) => compareStore.save(session))
   handle('compare:delete', (id) => deleteWithSavedText(`compare:${id}`, () => compareStore.delete(id)))
-  handle('bench:start', (req) => {
+  const benchBlocked = (): void => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.
     // Another app's mode reload holds the gate while it loads or swaps a model.
     const held = modelGate.busyReason()
     if (held) throw new Error(held)
     if (localModelInUse(instances)) throw new Error('A model on this PC is in use (a chat reply, an API request or a Writing job). Wait for it to finish first.')
+  }
+  handle('bench:start', (req) => {
+    benchBlocked()
     return bench.start(req)
   })
+  handle('bench:startSeries', (req) => {
+    benchBlocked()
+    return bench.startSeries(req)
+  })
+  handle('bench:active', () => bench.activeNow())
   handle('bench:stop', () => bench.stop())
   handle('bench:delete', (id) => benchStore.delete(id))
 
@@ -1857,6 +1867,8 @@ async function main(): Promise<void> {
     // Windows logoff, which gives too little time.
     if (!modelsClosed && !sessionEnding) {
       e.preventDefault()
+      // A benchmark ends here: with loads refused from now on, the rest of its queue would be saved as failed runs.
+      void bench.stop()
       void instances
         .closeForQuit()
         .catch(() => undefined)

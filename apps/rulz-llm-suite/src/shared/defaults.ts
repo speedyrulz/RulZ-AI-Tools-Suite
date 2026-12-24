@@ -142,7 +142,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultModelId: '',
     unknownModelFallback: true,
     autoUnloadIdle: false,
-    answerRoom: true
+    answerRoom: true,
+    modelMap: []
   },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,

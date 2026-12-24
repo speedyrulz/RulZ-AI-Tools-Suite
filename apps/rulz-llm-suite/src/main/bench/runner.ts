@@ -1,6 +1,6 @@
 // Load-settings benchmark runner: loads a model once per combination of settings, measures speed and VRAM
-// with the same prompts each time (one per kind of text the model writes), and records the numbers. Everything it
-// touches is injected so tests can stub it.
+// with the same prompts each time (one per kind of text the model writes), and records the numbers. Several models
+// run as a queue of ordinary runs under one hold of the model gate. Everything it touches is injected so tests can stub it.
 import { randomUUID } from 'node:crypto'
 import {
   BENCH_KIND_NAMES,
@@ -9,6 +9,7 @@ import {
   ESTIMATE_VERSION,
   benchBuildLabels,
   benchRequestProblem,
+  benchSeriesProblem,
   buildNameFor,
   comboConfig,
   expandCombos,
@@ -17,12 +18,15 @@ import {
   median,
   NO_KINDS_ERROR,
   SKIP_ESTIMATE_ERROR,
+  type BenchActive,
   type BenchCombo,
   type BenchGpuPeak,
   type BenchKindResult,
   type BenchmarkRequest,
   type BenchmarkRun,
   type BenchResult,
+  type BenchSeries,
+  type BenchSeriesRequest,
   type BenchTextKind
 } from '@shared/benchmark'
 import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
@@ -66,8 +70,10 @@ export interface BenchDeps {
    */
   engineBuilds?: () => Promise<EngineBuildChoice[]>
   onChange: (run: BenchmarkRun) => void
+  /** The benchmark in progress changed: started, on to the next model, or over (null). */
+  onActive?: (active: BenchActive | null) => void
   store: BenchRunStore
-  /** The one model gate (src/main/modelGate.ts): held as `bench:` from the start to the end of a run. */
+  /** The one model gate (src/main/modelGate.ts): held as `bench:` from the start to the end of a run, or of a whole queue. */
   gate?: ModelGateLike
   fetch?: typeof fetch
   sleep?: (ms: number) => Promise<void>
@@ -96,6 +102,13 @@ interface Measurement {
 interface TokenFrame {
   before: number[]
   after: number[]
+}
+
+/** One model's turn: what was asked, and the model as it was when the request was checked. */
+interface Planned {
+  req: BenchmarkRequest
+  model: ModelEntry
+  series?: BenchSeries
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -185,12 +198,13 @@ class VramMeter {
 }
 
 export class BenchmarkRunner {
-  private current: BenchmarkRun | null = null
+  /** Set from Start until the last model is unloaded, also between two models of a queue. */
+  private active: BenchActive | null = null
   private stopping = false
   private ctrl: AbortController | null = null
   private loopDone: Promise<void> = Promise.resolve()
   /**
-   * The parts of the prompts, tokenized once per run: every combination loads the same model, so they are the same for
+   * The parts of the prompts, tokenized once per run (one model): every combination loads the same model, so they are the same for
    * all of them, and every combination is measured with exactly the same prompts.
    */
   private padding: number[] | null = null
@@ -202,8 +216,22 @@ export class BenchmarkRunner {
 
   constructor(private readonly deps: BenchDeps) {}
 
+  /** Whether a benchmark is active: the one check for "is a benchmark running" in main. True between two models of a queue. */
   isRunning(): boolean {
-    return this.current !== null
+    return this.active !== null
+  }
+
+  activeNow(): BenchActive | null {
+    return this.active && { ...this.active, modelIds: [...this.active.modelIds] }
+  }
+
+  private setActive(active: BenchActive | null): void {
+    this.active = active
+    try {
+      this.deps.onActive?.(this.activeNow())
+    } catch {
+      // a broadcast problem must not stop the benchmark
+    }
   }
 
   private now(): number {
@@ -214,8 +242,33 @@ export class BenchmarkRunner {
     return (this.deps.sleep ?? ((n) => new Promise<void>((r) => setTimeout(r, n))))(ms)
   }
 
+  /** Benchmarks one model. */
   async start(req: BenchmarkRequest): Promise<BenchmarkRun> {
-    if (this.current) throw new Error('A benchmark is already running.')
+    if (this.active) throw new Error('A benchmark is already running.')
+    return this.begin([{ req, model: this.validate(req) }])
+  }
+
+  /** Benchmarks several models one after another; returns the first run. Every request is checked before anything is unloaded. */
+  async startSeries(req: BenchSeriesRequest): Promise<BenchmarkRun> {
+    if (this.active) throw new Error('A benchmark is already running.')
+    const problem = benchSeriesProblem(req)
+    if (problem) throw new Error(problem)
+    const id = req.series?.id ?? randomUUID()
+    const modelIds = req.series?.modelIds ?? req.requests.map((r) => r.modelId)
+    return this.begin(
+      req.requests.map((r) => {
+        const series = { id, index: modelIds.indexOf(r.modelId), modelIds: [...modelIds] }
+        try {
+          return { req: r, model: this.validate(r), series }
+        } catch (err) {
+          throw new Error(`${this.deps.getModel(r.modelId)?.name ?? r.modelId}: ${errText(err)}`)
+        }
+      })
+    )
+  }
+
+  /** The model of a request that can run; throws the reason when it cannot. */
+  private validate(req: BenchmarkRequest): ModelEntry {
     // A run saved before the kinds existed has none; a new run must say what to write.
     const problem = benchRequestProblem(req) ?? (req.prompt.kinds ? null : NO_KINDS_ERROR)
     if (problem) throw new Error(problem)
@@ -234,8 +287,17 @@ export class BenchmarkRunner {
             throw new Error('Draft tokens need a draft for this model, and there is none.')
         }
     }
-    // Reserve the slot before the first await, so two quick starts cannot both run.
-    const run: BenchmarkRun = {
+    return model
+  }
+
+  /** The run of one model, before anything is known about the builds; everything kept from the previous model is dropped. */
+  private newRun({ req, model, series }: Planned): BenchmarkRun {
+    // Token ids belong to one model's tokenizer, and a failed save to one run.
+    this.padding = null
+    this.frames = new Map()
+    this.versions = new Map()
+    this.saveError = null
+    return {
       id: randomUUID(),
       modelId: req.modelId,
       modelName: model.name,
@@ -247,57 +309,106 @@ export class BenchmarkRunner {
       axes: req.axes,
       prompt: req.prompt,
       skipLikelyOom: req.skipLikelyOom,
-      results: expandCombos(req.axes).map((combo): BenchResult => ({ combo, status: 'pending' }))
+      results: expandCombos(req.axes).map((combo): BenchResult => ({ combo, status: 'pending' })),
+      ...(series ? { series } : {})
     }
+  }
+
+  private async begin(plan: Planned[]): Promise<BenchmarkRun> {
+    const run = this.newRun(plan[0])
     // The benchmark unloads every model on this PC: nothing else may use the model until it has ended. Taken once the
-    // run is built, and from here every way out gives it back (finished below).
+    // run is built, and from here every way out gives it back (end below).
     const got = this.deps.gate?.take('bench:run') ?? (() => undefined)
     if (typeof got === 'string') throw new Error(got)
-    this.current = run
     this.stopping = false
-    this.padding = null
-    this.frames = new Map()
     this.ctrl = new AbortController()
-    this.saveError = null
-    // Made before the first await, so a stop() during the awaits below waits for the whole run.
+    // Made before the first await, so a stop() during the awaits below waits for the whole benchmark.
     let finished!: () => void
-    this.loopDone = new Promise<void>((r) => (finished = () => {
-      got()
-      r()
-    }))
-    try {
-      // The version is informational only.
-      const appVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
-      const varied = req.axes.find((a) => a.key === 'engineDir')
-      const pinned = req.base.engineDir?.trim()
-      const builds = varied || pinned ? await this.deps.engineBuilds?.().catch(() => undefined) : undefined
-      if (varied) this.checkBuilds(varied.values as string[], builds)
-      this.versions = new Map([['', appVersion ?? null]])
-      for (const b of builds ?? []) this.versions.set(buildKey(b.dir), b.version ?? this.versions.get(buildKey(b.dir)) ?? null)
-      // The base settings' build: the app's engine unless they pin one (whose version is only known from the list).
-      run.engineVersion = pinned ? (this.versions.get(buildKey(pinned)) ?? undefined) : appVersion
-      if (builds && (varied || pinned)) run.buildLabels = benchBuildLabels(builds)
-      await this.emit(run)
-    } catch (err) {
-      // Nothing started, so nothing is left to clean up.
-      this.current = null
+    this.loopDone = new Promise<void>((r) => (finished = r))
+    const end = (): void => {
+      this.active = null
       this.ctrl = null
+      this.stopping = false
+      got()
+      this.setActive(null)
       finished()
-      throw err
     }
+    // Reserves the slot before the first await, so two quick starts cannot both run.
+    const turn = (index: number): void => this.setActive({ seriesId: plan[0].series?.id ?? null, modelIds: plan.map((p) => p.req.modelId), index })
+    turn(0)
     let snapshot: BenchmarkRun
     try {
+      await this.readBuilds(run, plan)
+      await this.emit(run)
       snapshot = structuredClone(run)
     } catch (err) {
-      this.current = null
-      this.ctrl = null
-      finished()
+      // Nothing started, so nothing is left to clean up.
+      end()
       throw err
     }
-    void this.execute(run, model)
-      .catch(() => undefined)
-      .finally(finished)
+    void this.runAll(plan, run, turn).finally(end)
     return snapshot
+  }
+
+  /** Runs the models one after another, the first with the run already made. Never throws; a stop ends all of it. */
+  private async runAll(plan: Planned[], first: BenchmarkRun, turn: (index: number) => void): Promise<void> {
+    for (const [i, item] of plan.entries()) {
+      if (i > 0 && this.stopping) return
+      try {
+        if (i === 0) await this.execute(first, item.model)
+        else {
+          turn(i)
+          await this.runNext(item)
+        }
+      } catch (err) {
+        // One model's trouble is not the next one's.
+        console.error('The benchmark of a model ended unexpectedly:', err)
+      }
+    }
+  }
+
+  /** A later model of a queue. The queue may have waited for hours, so the model is checked again first. */
+  private async runNext(item: Planned): Promise<void> {
+    const run = this.newRun(item)
+    let model = item.model
+    let problem: string | null = null
+    try {
+      model = this.validate(item.req)
+      if (model.sizeBytes !== item.model.sizeBytes || model.modifiedAt !== item.model.modifiedAt) throw new Error('The model file changed after the benchmark was started.')
+      await this.readBuilds(run, [item])
+    } catch (err) {
+      problem = errText(err)
+    }
+    // Stopped before anything of this model started: it gets no run.
+    if (this.stopping) return
+    if (problem === null) {
+      await this.emit(run)
+      return this.execute(run, model)
+    }
+    for (const r of run.results) r.status = 'stopped'
+    run.status = 'failed'
+    run.error = problem
+    run.finishedAt = this.now()
+    await this.emit(run)
+  }
+
+  /** Reads the llama.cpp versions for a run, and checks the builds that `plan` varies. */
+  private async readBuilds(run: BenchmarkRun, plan: Planned[]): Promise<void> {
+    // The version is informational only.
+    const appVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
+    const variedIn = (axes: BenchmarkRequest['axes']): string[] | undefined => axes.find((a) => a.key === 'engineDir')?.values as string[] | undefined
+    const pinned = run.base.engineDir?.trim()
+    const asked = plan.some((p) => variedIn(p.req.axes)) || pinned
+    const builds = asked ? await this.deps.engineBuilds?.().catch(() => undefined) : undefined
+    for (const p of plan) {
+      const values = variedIn(p.req.axes)
+      if (values) this.checkBuilds(values, builds)
+    }
+    this.versions = new Map([['', appVersion ?? null]])
+    for (const b of builds ?? []) this.versions.set(buildKey(b.dir), b.version ?? this.versions.get(buildKey(b.dir)) ?? null)
+    // The base settings' build: the app's engine unless they pin one (whose version is only known from the list).
+    run.engineVersion = pinned ? (this.versions.get(buildKey(pinned)) ?? undefined) : appVersion
+    if (builds && (variedIn(run.axes) || pinned)) run.buildLabels = benchBuildLabels(builds)
   }
 
   /** A varied build must be one the app offers and that works: the same list the load form's picker shows. */
@@ -311,9 +422,9 @@ export class BenchmarkRunner {
     }
   }
 
-  /** Stops the run: the current request is aborted, everything is unloaded, the rest becomes 'stopped'. */
+  /** Stops the run, and the queue it is part of: the current request is aborted, everything is unloaded, the rest becomes 'stopped'. */
   async stop(): Promise<void> {
-    if (!this.current) return
+    if (!this.active) return
     this.stopping = true
     this.ctrl?.abort()
     let over = false
@@ -382,9 +493,6 @@ export class BenchmarkRunner {
           // a broadcast problem must not matter here
         }
       }
-      this.current = null
-      this.ctrl = null
-      this.stopping = false
     }
   }
 

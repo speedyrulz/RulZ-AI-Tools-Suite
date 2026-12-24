@@ -118,7 +118,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   than 10% of their median is marked noisy. **Save as defaults** stores a row's settings as the model's defaults. A run
   unloads every loaded model first and leaves nothing loaded; runs are kept in
   `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100), and runs saved before the kinds of text still open, marked
-  as measured with the old repeated-sentence prompt.
+  as measured with the old repeated-sentence prompt. **Several models** (0.101.0): tick up to eight local models and one
+  Start benchmarks them one after another, each from its own saved settings, then shows them in one table (speed per
+  kind of text, prompt speed, time to first token, peak VRAM, context, load time). A failed model does not stop the rest,
+  and Stop ends the whole queue. The table compares speed and memory, not answer quality.
 
   Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
   number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
@@ -129,7 +132,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   delete (with undo); per-chat adapter strengths (on/off and 0–2 in the side panel, applied per request without
   reloading; a change makes the model process the chat again from the start); a note typed while the model replies is sent now (stopping the reply, keeping its thinking) or
   after it; tok/s, time-to-first-token and token stats; context usage meter with "truncate middle" or "stop" overflow
-  policy; folders, pinning, search; per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
+  policy; folders, pinning, search by title and inside every chat, and **Ctrl+F** in the open one (0.99.0); per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
   thinking budget); presets; JSON-schema structured output. A message sent while its model is still loading waits for
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as
@@ -169,6 +172,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+  A regenerated reply shows "2 of 3" with arrows to read the earlier versions (0.98.0). On the last reply, **Use this
+  reply** makes the version you are reading the chat's reply: the model sees it next, and the export treats it as kept.
 - **Easier screens** (0.70.0) — an audit of the loading screens, Settings, Developer, Writing and Adventure against the
   RulZ AI Tools design guide. The model picker shows **Fits in VRAM** (or the other verdicts) next to **Load model**, and
   its switch says what it does: **Save as this model's default settings**. Settings has **On this page** links, the
@@ -336,6 +341,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   OpenRouter models ticked **Allow other apps** are listed as `openrouter/…` with `cloud: {provider, free}` (0.36.0); only
   chat completions, token counting and `/props` work with them, and their answers carry `x-rulz-cloud: 1`. Naming one that
   is not ticked answers 403 with code `cloud_not_allowed`; a used-up limit answers 402 with `cloud_limit`.
+  **Model rules** (0.100.0, Developer page) send names other programs ask for to a local model you choose, for example
+  `claude-haiku*` to a small one, with optional Coding or Reverse engineering load settings and **Only if already loaded**.
+  A model's exact name always wins, rules are tried from top to bottom, and no rule can reach OpenRouter or a rental.
+  A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which
+  can pick a model loaded on a rental; send `X-RulZ-Rental: deny` to prevent that. A
+  load a rule asks for never unloads a model that is in use or reserved; the request gets 503 instead.
   Default port 1234 (pick another if LM Studio is running).
 - **Writing mode** (`Ctrl+7`) — write a novel with a local model. A project is a plain folder of Markdown files
   (default `Documents\RulZ Novels`, set in **Settings → Writing**), so Obsidian, VS Code or a sync client can open it
