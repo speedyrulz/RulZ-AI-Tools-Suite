@@ -2313,7 +2313,7 @@ async def vast_page() -> None:
 
     async def test_attached() -> None:
         # Test shows what is attached now, also when another tab changed it since this page was drawn.
-        conn, info, asked = vast.attached(), None, (state['jobs_ticket'], time.monotonic())
+        conn, info, asked = vast.attached(), None, (state['jobs_ticket'], time.monotonic(), time.perf_counter())
         if conn:
             try:
                 info, error = await instance_info(conn), None
@@ -2339,10 +2339,11 @@ async def vast_page() -> None:
             render_attached(None)
         await jobs_from(conn, info, asked)
 
-    async def jobs_from(conn: vast.Conn | None, info: dict | None, asked: tuple[int, float]) -> None:
+    async def jobs_from(conn: vast.Conn | None, info: dict | None, asked: tuple[int, float, float]) -> None:
         """Show the transfer list that came along with the instance's info (a second ssh login only for it takes over a
-        second), or load it when anything about the list or the instance changed since ``asked`` (the list's ticket, the time)."""
-        ticket, started = asked
+        second), or load it when anything about the list or the instance changed since ``asked`` (the list's ticket, and
+        the time on two clocks: see ``Job.clock``)."""
+        ticket, started, clock = asked
         now = vast.attached()
         if not info or 'jobs' not in info or ticket != state['jobs_ticket'] or not vast.same_instance(conn, now) \
                 or attached_elsewhere_shown():
@@ -2350,7 +2351,7 @@ async def vast_page() -> None:
             return
         state['jobs_ticket'] += 1
         vast.keep_jobs(now, started, info['jobs'])
-        follows.heard(conn, info['jobs'], started)
+        follows.heard(conn, info['jobs'], clock)
         state['jobs_conn'], state['jobs'], state['jobs_at'] = now, info['jobs'], time.monotonic()
         render_jobs()
 
@@ -2428,7 +2429,7 @@ async def vast_page() -> None:
         render_instances()
 
     async def attach(inst: vast.Instance) -> None:
-        asked = state['jobs_ticket'], time.monotonic()
+        asked = state['jobs_ticket'], time.monotonic(), time.perf_counter()
         n = ui.notification(f'Connecting to {inst.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_instance, inst)
@@ -2458,7 +2459,7 @@ async def vast_page() -> None:
             except ValueError as e:
                 notify_error(str(e))
                 return
-        asked = state['jobs_ticket'], time.monotonic()
+        asked = state['jobs_ticket'], time.monotonic(), time.perf_counter()
         n = ui.notification(f'Connecting to {conn.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_manual, conn)
@@ -2719,13 +2720,14 @@ async def vast_page() -> None:
         # Every time, not only when the instance changed: the cards act on this Conn, so it must be the newest
         # address of the instance their list comes from.
         state['jobs_conn'] = conn
-        asked = time.monotonic() - (vast.JOBS_SHARE_SECONDS if shared else 0)
         state['jobs_inflight'] = ticket  # the newest request; an older one still hanging does not count
         try:
             r = await run.io_bound(lambda: vast.shared_jobs(conn, fresh=not shared))
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 state['jobs'], state['jobs_at'] = r.get('jobs', []), time.monotonic()
-                follows.heard(conn, state['jobs'], asked)
+                # Another tab may have asked for it, some time ago. Not known when: then it says nothing about a
+                # transfer that was followed already.
+                follows.heard(conn, state['jobs'], r.get('asked', float('-inf')))
                 render_jobs()
         except Exception as e:  # noqa: BLE001
             # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old

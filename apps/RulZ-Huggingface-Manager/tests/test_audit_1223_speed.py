@@ -479,7 +479,8 @@ def test_a_passed_check_is_not_repeated_until_something_changes(monkeypatch, tmp
     assert len(runs) == 9
 
 
-@pytest.mark.parametrize('clock', [time, NS(monotonic=lambda: 100.0)], ids=['clock', 'same tick'])
+@pytest.mark.parametrize('clock', [time, NS(monotonic=lambda: 100.0, perf_counter=time.perf_counter)],
+                         ids=['clock', 'same tick'])
 def test_a_timer_does_not_join_a_call_older_than_a_kept_list(monkeypatch, clock):
     monkeypatch.setattr(vast, 'time', clock)  # the clock of Windows stands still for 16 ms at a time
     conn, gate, asked = vast.Conn(host='9.9.9.9', port=1), threading.Event(), threading.Event()

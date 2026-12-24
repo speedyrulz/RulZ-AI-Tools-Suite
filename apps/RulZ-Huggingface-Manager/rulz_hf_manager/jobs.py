@@ -67,6 +67,9 @@ class Job:
     detail: str = ''
     error: str = ''
     created: float = field(default_factory=time.time)
+    # The same moment, to tell what came first: time.time can be set back, and on Windows it and time.monotonic move in
+    # steps of 16 ms.
+    clock: float = field(default_factory=time.perf_counter, repr=False)
     started: float | None = None
     finished: float | None = None
     result: Any = None
