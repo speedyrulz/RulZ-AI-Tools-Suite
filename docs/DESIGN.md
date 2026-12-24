@@ -53,6 +53,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     diagnose.py                  # run -> flaws -> fixes -> next config
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
+    races.py                     # what each race compared and what its two seeds said (races.json)
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
     flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
     jsonstore.py                 # safe reading and writing of the app's small JSON files
@@ -642,6 +643,10 @@ def race_config(cfg, rows, seed=None) -> tuple[dict, list[str]]
     # bad rows
 def second_seed(seed) -> int                     # 1234 after 42, else 42
 def race_cost(rows, steps) -> int                # rows x steps
+def pair_candidates(run, others, linked=None) -> list   # the other seed's runs, nearest in time first: same rows, model,
+    # settings and dataset folders (full path); a local and a rented-machine run only when races.json links them
+def joint_verdict(a, b) -> JointVerdict          # per row: ahead / behind only when both seeds say so, else too close,
+    # seeds disagree or no verdict. unfinished_reason(run, verdict, error): why a seed cannot count yet (a stopped run too)
 def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.combined from step steps/2 on; reference
     # current (else the first row); ruler max(4, |twin - reference|); ahead / behind / too close to call / not enough
     # probes yet / left the race; None without two named rows; the text always says one seed and names the second.
@@ -649,6 +654,13 @@ def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.comb
     # rows are always compared only up to the last step every row with second-half probes has reached. When the
     # reference row was dropped there is no verdict; a dropped second-seed twin is not used as the ruler.
     # race_config also sets race_drop_drift 0, so no row leaves early.
+
+# races.py   (settings.config_dir()/races.json, one entry per saved or queued race; stays on this PC)
+# {model, subject, folders, key, current, sides: {row: {setting: value}}, rows, steps, seeds: {seed: {job, queued, unclear}},
+#  race_job, queue, config2, config2_sha, dismissed, time, outcome: {ahead, behind, close, disagree, gaps, ...}}
+# latest(...): the newest race by when it was made, with same_person True / False / None (None: only rented-machine folders,
+# it cannot be told). changes / apply_side: the winner's settings as RaceChoice (origin "race_side"), only when the page's
+# value is the one the race compared. pending second seeds are offered only while the saved config's fingerprint fits.
 
 # flawspot.py   (AI flaw spotting; nothing here sends anything by itself)
 # On the user's opt-in for each ask (a confirm dialog, nothing remembered, off by default), up to 6 probe or sample
