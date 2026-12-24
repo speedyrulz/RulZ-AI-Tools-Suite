@@ -5,7 +5,6 @@ own content, so every action behaves the same in both looks; the rail drives the
 
 from __future__ import annotations
 
-import html
 import logging
 import math
 import time
@@ -211,7 +210,8 @@ class NewFrame:
             for path in recent:
                 name = Path(path).name or path
                 with ui.element("button").classes("rz-pin") \
-                        .props(f'type=button aria-label="Open run {html.escape(name, quote=True)}"') as row:
+                        .props('type=button') as row:
+                    row.props["aria-label"] = f"Open run {name}"  # set as it is: a property is not read as HTML
                     ui.html(svg("history", 16), sanitize=False)
                     ui.label(name).classes("rz-pin-name")
                     ui.tooltip(path)

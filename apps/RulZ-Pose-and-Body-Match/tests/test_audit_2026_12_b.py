@@ -96,8 +96,8 @@ def test_a_name_that_cannot_be_saved_is_skipped_and_reported(tmp_path, monkeypat
     data, refs = _library(tmp_path)
     listing = scan_module.list_source
 
-    def with_bad(source):
-        found = listing(source)
+    def with_bad(source, *args):
+        found = listing(source, *args)
         found.found.append(str(refs / BAD_NAME))
         return found
 

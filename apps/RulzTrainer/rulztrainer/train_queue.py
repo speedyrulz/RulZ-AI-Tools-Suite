@@ -101,10 +101,46 @@ class TrainQueue:
 
     # ---- storage
     def _read(self) -> dict:
+        """The queue to look at. A file that cannot be read counts as empty, so never write this back: an edit starts
+        from _read_to_edit."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = self._parsed(self.path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
             data = {}
+        return self._filled(data)
+
+    def _read_to_edit(self) -> dict:
+        """The queue to change and write back (callers hold the lock). A missing file is an empty queue. One that cannot
+        be read raises OSError, and a damaged one is kept as _queue.json.broken-<time> first, so an edit never wipes the
+        runs that are waiting in it."""
+        for attempt in range(REPLACE_TRIES):
+            try:
+                raw = self.path.read_bytes()
+                break
+            except FileNotFoundError:
+                return self._filled({})
+            except PermissionError:  # held by another program for a moment (Windows)
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        try:
+            return self._filled(self._parsed(raw.decode("utf-8-sig")))
+        except (ValueError, RecursionError):
+            aside = self.path.with_name(f"{self.path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}")
+            os.replace(self.path, aside)
+            print(f"The queue file was damaged, so the runs that were waiting in it are not queued any more. It is kept as "
+                  f"{aside}", file=sys.stderr)
+            return self._filled({})
+
+    @staticmethod
+    def _parsed(text: str) -> dict:
+        data = json.loads(text)
+        if not isinstance(data, dict) or not all(isinstance(data.get(k, []), list) for k in ("waiting", "recent")):
+            raise ValueError("not a queue")
+        return data
+
+    @staticmethod
+    def _filled(data: dict) -> dict:
         data.setdefault("waiting", [])
         data.setdefault("paused", False)
         data.setdefault("recent", [])
@@ -143,7 +179,7 @@ class TrainQueue:
         entry = {"id": uuid.uuid4().hex[:10], "job": config.get("job_name", ""), "label": label,
                  "added": time.time(), "config": config}
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             if refuse_duplicate:
                 from . import runplan  # here: runplan is not needed by the rest of this module
 
@@ -162,7 +198,7 @@ class TrainQueue:
         if not entries:
             return []
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             data["waiting"] = entries + data["waiting"] if front else data["waiting"] + entries
             self._write(data)
         return entries
@@ -171,7 +207,7 @@ class TrainQueue:
         """Take these entries out of the waiting runs in one locked write; how many were there."""
         ids = set(entry_ids)
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             keep = [e for e in data["waiting"] if e["id"] not in ids]
             gone = len(data["waiting"]) - len(keep)
             if gone:
@@ -181,7 +217,7 @@ class TrainQueue:
 
     def remove(self, entry_id: str) -> bool:
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             keep = [e for e in data["waiting"] if e["id"] != entry_id]
             if len(keep) == len(data["waiting"]):
                 return False
@@ -192,7 +228,7 @@ class TrainQueue:
     def move(self, entry_id: str, delta: int) -> bool:
         """Move a waiting run up (delta < 0) or down the queue."""
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             ids = [e["id"] for e in data["waiting"]]
             if entry_id not in ids:
                 return False
@@ -207,7 +243,7 @@ class TrainQueue:
     def move_to(self, entry_id: str, position: int) -> bool:
         """Move a waiting run to a position (0 first; past the end means last). False when nothing changed."""
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             ids = [e["id"] for e in data["waiting"]]
             if entry_id not in ids:
                 return False
@@ -221,14 +257,14 @@ class TrainQueue:
 
     def clear(self) -> None:
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             data["waiting"] = []
             self._write(data)
 
     def set_paused(self, paused: bool) -> None:
         """Pause or resume (the next run then starts as soon as nothing runs)."""
         with self.lock:
-            data = self._read()
+            data = self._read_to_edit()
             data["paused"] = bool(paused)
             self._write(data)
 
