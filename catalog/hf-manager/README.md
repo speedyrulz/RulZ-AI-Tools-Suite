@@ -128,6 +128,8 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
 
 **File browser (repos and buckets)**
 - Folder navigation with breadcrumbs, multi-select, filter, sizes, LFS/Xet badges.
+- **Search all folders**: press Enter in the filter box to search the open folder and everything below it (`*` and `?`
+  work). Tick results and download, delete or send them to vast.ai with their folders kept.
 - Dates: **Updated** for every file (in a repo: its last commit, filled in a moment after the list shows, for the
   first 3,000 items of a folder; the Hub keeps no date for when a file was first added), plus **Uploaded** in a bucket. The repo header shows when it was
   created. The file picker on this computer shows **Created** and **Modified**, the vast.ai folder browser the
@@ -298,6 +300,7 @@ rulz_hf_manager/
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
   unfinished.py      the list of unfinished transfers, for Retry after a restart
+  search.py          searches a whole repo or bucket
   safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon

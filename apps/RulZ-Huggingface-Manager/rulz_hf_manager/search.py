@@ -41,6 +41,7 @@ class Search:
         self.ended = ''  # 'all', 'limit', 'stopped' or 'failed'
         self.error: Exception | None = None
         self.outdated = False  # the repo changed since, and new files were not looked for
+        self.unchecked = False  # nor could those in the list be looked at
         self._lock = threading.Lock()
         self._go = threading.Event()  # not set: paused
         self._go.set()

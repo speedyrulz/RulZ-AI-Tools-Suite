@@ -124,31 +124,56 @@ def start_early(fn: Callable[..., Any], *args: Any) -> asyncio.Task:
     return task
 
 
-def in_client(client: Client, fn: Callable[[], Any]) -> None:
-    """Run UI code for a specific browser tab from a background callback (skips closed tabs)."""
+def in_client(client: Client, fn: Callable[[], Any]) -> bool:
+    """Run UI code for a specific browser tab from a background callback. Skips closed tabs, and those that lost their
+    connection, maybe only for a moment: False then."""
     try:
         if client.is_deleted or not client.has_socket_connection:
-            return
+            return False
         with client:
             fn()
     except Exception:
         log.debug('UI callback skipped', exc_info=True)
+    return True
 
 
 _repo_pages: dict[str, tuple[str, str, Callable[[], Any]]] = {}  # client id -> the repo it shows, and its refresh
+_missed_change: set[str] = set()  # ids of clients that were away when their repo changed
+
+
+def esc_was_used(client: Client) -> bool:
+    """Whether something that lies on top (the new look's Activity panel) has just closed at this press of Esc."""
+    return time.monotonic() - getattr(client, 'rz_esc_used', -1.0) < 0.5
 
 
 def shows_repo(kind: str, repo_id: str, refresh: Callable[[], Any]) -> None:
     """The current tab shows this repo: ``refresh`` runs in it after a job that was started elsewhere changed it."""
     client = ui.context.client
     _repo_pages[client.id] = (kind, repo_id, refresh)
-    client.on_delete(lambda: _repo_pages.pop(client.id, None))
+
+    def back() -> None:
+        if client.id in _missed_change:
+            _missed_change.discard(client.id)
+            in_client(client, refresh)
+
+    def gone() -> None:
+        _repo_pages.pop(client.id, None)
+        _missed_change.discard(client.id)
+    client.on_connect(back)
+    client.on_delete(gone)
+
+
+def _in_repo_page(client: Client, fn: Callable[[], Any]) -> None:
+    """``in_client`` for news of a change. A tab that is away for a moment is refreshed when it comes back: it would
+    go on showing files that are gone."""
+    if not in_client(client, fn) and client.id in _repo_pages:
+        _missed_change.add(client.id)
 
 
 def refresh_repo(kind: str, repo_id: str, but: Client | None = None) -> None:
     for client_id, (k, r, refresh) in list(_repo_pages.items()):
         if (k, r) == (kind, repo_id) and (client := Client.instances.get(client_id)) not in (None, but):
-            in_client(client, refresh)
+            _in_repo_page(client, refresh)
 
 
 def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
@@ -171,20 +196,20 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             ui.notify(text, type='positive', multi_line=True)
             if after:
                 after(job)
-        in_client(client, show)
+        (_in_repo_page if after else in_client)(client, show)
         if changes:
             refresh_repo(*changes, but=client if after else None)
 
     def failed(job: Job) -> None:
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
         if after_failed:
-            in_client(client, lambda: after_failed(job))
+            _in_repo_page(client, lambda: after_failed(job))
             if changes:
                 refresh_repo(*changes, but=client)
 
     def cancelled(job: Job) -> None:
         if after_cancel:
-            in_client(client, lambda: after_cancel(job))
+            _in_repo_page(client, lambda: after_cancel(job))
         if changes:
             refresh_repo(*changes, but=client if after_cancel else None)
 

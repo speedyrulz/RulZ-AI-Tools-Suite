@@ -324,6 +324,18 @@ def test_windows_does_not_take_two_files_that_differ_in_case_only(mem, tmp_path,
     assert not [p for p in tmp_path.rglob('*') if p.is_file()]
 
 
+@pytest.mark.parametrize('here', ['skip', 'delete'])
+def test_a_sync_does_not_write_over_a_local_file_that_differs_in_case_only(mem, tmp_path, monkeypatch, here):
+    api = mem({'a': b''})
+    ops = [SimpleNamespace(action=here, path='Lora.bin'), SimpleNamespace(action='download', path='lora.bin')]
+    api.sync_bucket = lambda *a, **kw: SimpleNamespace(operations=ops)
+    fs = fs_of('bucket')
+    fs.sync(str(tmp_path), '', 'down', False, None, None, 'plan')
+    monkeypatch.setattr(hub, '_on_windows', lambda: True)
+    with pytest.raises(ValueError, match='"Lora.bin" and "lora.bin" differ only in'):
+        fs.sync(str(tmp_path), '', 'down', False, None, None, 'plan')
+
+
 def test_one_of_two_such_files_and_other_systems_are_as_before(monkeypatch):
     monkeypatch.setattr(hub, '_on_windows', lambda: True)
     hub.refuse_same_names(['a/x', 'a/y', 'a/x', 'b/x'])
