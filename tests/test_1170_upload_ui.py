@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
+import re
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +17,8 @@ from nicegui import Client, background_tasks, ui
 
 from rulz_hf_manager import config, hub, remote_agent, vast
 from rulz_hf_manager.ui import browser, common, settings_page, vast_page
-from test_audit_1213_ui import Page, double_click, fresh_settings, fresh_warnings, vast_harness  # noqa: F401 (fixtures)
+from test_audit_1213_ui import (Page, double_click, fresh_settings, fresh_warnings,  # noqa: F401 (fixtures)
+                                press_in_slot, vast_harness)
 
 A = vast.Conn(host='1.1.1.1', port=40001, route='direct', instance_id=111, label='A 111')
 B = vast.Conn(host='2.2.2.2', port=40002, route='direct', instance_id=222, label='B 222')
@@ -93,7 +97,8 @@ class World:
             return self.listings[args['path']]
         if cmd == 'scan':
             files = FILES + ([HIDDEN] if args['hidden'] else [])
-            return {'files': files, 'count': len(files), 'bytes': 7, 'left_out': self.left, 'blocked': self.blocked}
+            return {'files': files, 'count': len(files), 'bytes': 7, 'at': 77.5, 'left_out': self.left,
+                    'blocked': self.blocked}
         return None
 
     def sent(self, cmd: str) -> list:
@@ -196,8 +201,6 @@ def test_ticks_stay_when_another_folder_is_opened(world):
             rows = [r for r in table.rows if r['name'] in names]
             await world.send(table, 'selection', {'added': True, 'rows': rows, 'keys': [r['path'] for r in rows]})
         assert not world.page.button('Next').enabled
-        # the theme's hover colour covers the text of a cell: the name of the row being ticked must stay readable
-        assert all('q-td--no-hover' in c['classes'] for c in table.columns)
         await tick('b.txt')
         await world.send(table, 'enter', {'path': '/workspace/out', 'is_dir': True, 'name': 'out'})
         assert [r['name'] for r in table.rows] == ['a.png'] and table.selected == []
@@ -243,6 +246,17 @@ def test_a_folder_inside_a_ticked_one_is_covered():
     assert [f['rel'] for f in vast_page.one_of_each(twice)] == ['out/a', 'f']
 
 
+def test_the_row_under_the_mouse_can_be_read():
+    """Quasar puts the row's hover colour in a layer over the cell. The app's colours are not see-through, so they go
+    under the text, and that layer stays empty (looked at in a browser, in both looks and both themes)."""
+    from rulz_hf_manager.ui import theme
+    from rulz_hf_manager.ui.new import style
+    css = Path(theme.__file__).read_text(encoding='utf-8') + Path(style.__file__).read_text(encoding='utf-8')
+    layers = re.findall(r'(\.q-table[^{}]*tr[^{}]*:hover[^{}]*td[^{}]*:before)\s*\{([^}]*)\}', css)
+    assert layers and all('background: transparent' in rule for _, rule in layers)
+    assert 'tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover) { background: var(--rz-hover); }' in css
+
+
 # ---------------------------------------------------------------- the Save dialog
 
 def test_a_double_click_starts_one_save_with_what_the_dialog_showed(world):
@@ -264,6 +278,8 @@ def test_a_double_click_starts_one_save_with_what_the_dialog_showed(world):
         assert conn == A and args['token'] == NORMAL and args['token_kind'] == 'normal'
         assert job['target'] == {'kind': 'bucket', 'repo': 'me/bucket'} and job['folder'] == 'runs/1'
         assert [i['dest'] for i in job['items']] == ['runs/1/out/a.png', 'runs/1/b.txt']
+        assert job['paths'] == ['/workspace/out', '/workspace/b.txt'] and job['hidden'] is False
+        assert job['listed_at'] == 77.5  # the instance looks for newer files with these at the end
         assert job['left_out'] == world.left and not job['replace'] and not job['public_ok']
         assert started == [1] and len(world.page.follows) == 1
         assert config.get().vast_upload_target == {'kind': 'bucket', 'repo': 'me/bucket', 'folder': 'runs/1'}
@@ -421,6 +437,10 @@ def test_hidden_files_are_read_again_and_take_the_ticks_back(world):
         await world.set(world.one(ui.checkbox, 'Save hidden files too'), True)
         assert world.shown('3 file(s)') and public.value is False and replace.value is False
         assert [a['hidden'] for _, a in world.sent('scan')] == [False, True]
+        await world.set(public, True)
+        await world.set(replace, True)
+        await world.page.press(world.save)
+        assert world.sent('start')[0][1]['job']['hidden'] is True
         await world.finish(task)
     asyncio.run(main())
 
@@ -487,6 +507,75 @@ def test_the_last_target_is_offered_again(world):
     asyncio.run(main())
 
 
+def test_the_folder_of_the_last_save_stays_with_its_place(world, monkeypatch):
+    config.get().vast_upload_target = {'kind': 'bucket', 'repo': 'me/bucket', 'folder': 'runs'}
+
+    async def main():
+        task = await world.dialog(None)
+        folder = world.one(ui.input, 'Folder there')
+        await world.wait(lambda: world.save.enabled)
+        assert folder.value == 'runs'
+        await world.choose('bucket:me/other')
+        assert folder.value == '' and world.save.enabled
+        await world.set(folder, 'mine')  # typed by the user: it is meant for wherever the files go
+        await world.choose('model:me/model')
+        assert folder.value == 'mine'
+        paste = world.one(ui.input, 'or a link or id')
+        with world.page.client:
+            paste.value = 'https://huggingface.co/datasets/me/other/tree/main/deep/er'
+        await world.page.press(world.page.button('Use'))
+        await world.wait(lambda: folder.value == 'deep/er', 'the pasted folder')
+        await world.choose('bucket:me/bucket')
+        assert folder.value == ''
+        await world.set(folder, 'runs')  # the same name as before, but typed for this place
+        await world.choose('bucket:me/bucket')  # looked up again (the refresh button, Check again)
+        assert folder.value == 'runs'
+        await world.finish(task)
+    asyncio.run(main())
+
+
+def test_check_again_after_a_change_in_settings(world, monkeypatch):
+    """A token that could only read, and an instance that did not answer: both are put right without a new pick."""
+    world.role = 'read'
+    real, broken, forced = world.answer, [True], []
+    monkeypatch.setattr(hub, 'whoami', lambda force=False: forced.append(force) or
+                        hub.Identity('me', token_role=world.role))
+
+    def answer(cmd, conn, args):
+        if cmd == 'scan' and broken:
+            raise vast.VastError('The instance did not answer.')
+        return real(cmd, conn, args)
+    world.page.hook = answer
+
+    async def main():
+        task = await world.dialog()
+        assert world.shown('can only read') and world.shown('did not answer') and world.shown('Press Check again.')
+        assert not world.save.enabled
+        world.role = 'write'
+        broken.clear()
+        forced.clear()
+        await double_click(world.page.client, world.page.button('Check again'))
+        await world.wait(lambda: world.save.enabled)
+        assert forced.count(True) == 1 and len(world.sent('scan')) == 2  # one more look, and one that asks the Hub anew
+        assert world.shown('2 file(s)') and world.shown('Your normal Hugging Face token goes')
+        assert world.one(ui.select, 'Your models').value == 'bucket:me/bucket'
+        assert world.page.button('Check again').enabled
+        await world.page.press(world.save)
+        await asyncio.wait_for(task, 5)
+        assert len(world.sent('start')) == 1
+    asyncio.run(main())
+
+
+def test_only_a_bucket_gets_the_warning_about_two_saves_at_once(world):
+    async def main():
+        task = await world.dialog()
+        assert world.shown('do not save the same names into it from two places at once')
+        await world.choose('model:me/model')
+        assert not world.shown('two places at once')
+        await world.finish(task)
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize('text, found', [
     ('https://huggingface.co/me/model/tree/main/a/b', ('model', 'me/model', 'a/b')),
     ('https://huggingface.co/datasets/me/d/blob/main/a/f.png', ('dataset', 'me/d', 'a')),
@@ -519,7 +608,8 @@ def test_one_organization_that_fails_does_not_hide_the_rest(monkeypatch):
 
 BASE = {'id': 'u1', 'title': 'out', 'direction': 'up', 'mode': 'upload', 'dest': 'hf://buckets/me/bucket',
         'target': {'kind': 'bucket', 'repo': 'me/bucket'}, 'token_sent': True, 'token_kind': 'normal',
-        'files_total': 5, 'files_done': 5, 'bytes_total': 100, 'bytes_done': 100, 'spawned': 1.0, 'left_out': {}}
+        'files_total': 5, 'files_done': 5, 'bytes_total': 100, 'bytes_done': 100, 'spawned': 1.0, 'left_out': {},
+        'newer': {'count': 0, 'names': []}}
 LEFT = {'linked': {'count': 1, 'names': ['out/models/']}}
 
 
@@ -548,11 +638,21 @@ def test_only_a_proven_save_is_called_saved():
         assert not any('saved' in t for t in texts), texts
 
 
+def test_a_save_with_something_left_out_has_no_green_tick():
+    def look(**more):
+        with Client(ui.page(f'/t-1170-icon-{time.monotonic_ns()}')):
+            cards = vast_page.TransferCards(ui.column(), *[lambda *a, **k: None] * 4)
+            cards.show([{**BASE, 'state': 'done', 'verified': 5, 'verified_at': time.time(), **more}])
+            return next(e.props['name'] for e in cards.box.descendants() if isinstance(e, ui.icon))
+    assert look(left_out=LEFT) == look(newer={'count': 1, 'names': ['x']}) == 'warning'
+    assert look() == vast_page.STATE_LOOK['done'][0]
+
+
 def test_a_failed_save_names_its_files_and_offers_the_plain_retry():
     failed = [{'file': f'f{i}', 'error': 'It changed'} for i in range(5)]
     texts, buttons, _ = card({**BASE, 'state': 'error', 'error': '5 of 5 file(s) are not saved.', 'failed': failed,
-                              'token_sent': False})
-    assert 'f0: It changed' in texts and '... and 2 more files that are not saved' in texts
+                              'files_done': 0, 'token_sent': False})
+    assert 'f0: It changed' in texts and '... and 2 more files not saved' in texts
     assert buttons == ['Retry']  # no Retry with token: that one is for downloads
 
 
@@ -571,11 +671,12 @@ def test_a_running_save_says_what_it_does_and_is_followed_as_a_save(monkeypatch)
 def test_a_followed_save_reports_the_proof_and_what_was_left_out(monkeypatch):
     done = {**BASE, 'state': 'done', 'verified': 5, 'verified_at': time.time(), 'left_out': LEFT}
     monkeypatch.setattr(vast, 'follow', lambda job_id, job, conn: done)
-    shown, jobs = [], []
+    shown, jobs, warnings = [], [], []
 
     def run_job(title, fn, success=None, after=None, **kw):
         job = SimpleNamespace(result=None, active=False, set=lambda **k: shown.append(k.get('message')))
         job.result = fn(job)
+        warnings.append(job.warning)
         jobs.append(success(job))
         if after:
             after(job)
@@ -586,7 +687,54 @@ def test_a_followed_save_reports_the_proof_and_what_was_left_out(monkeypatch):
     monkeypatch.setattr(vast_page, '_following', {})
     vast_page.follow_job('u1', 'From vast.ai: out', A)
     assert jobs[0].startswith('Saved: All 5 files') and 'NOT saved' not in jobs[0]
-    assert shown[-1].startswith('NOT saved: ') and toasts == [(shown[-1], 'warning')]
+    assert shown[-1].startswith('NOT saved: ') and toasts == [(shown[-1], 'warning')] and warnings == [shown[-1]]
+    toasts.clear()
+    done.update(newer={'count': 1, 'names': ['out/ckpt-2']}, listed_at=77.5)
+    vast_page.follow_job('u1', 'From vast.ai: out', A)  # both: neither hides the other
+    assert [t.split(':')[0] for t, _ in toasts] == ['NOT saved', 'NOT saved'] and 'out/ckpt-2' in toasts[0][0]
+    assert shown[-1] == warnings[-1] == ' '.join(t for t, _ in toasts)
+    done.update(newer={'count': 0, 'names': []}, left_out={})
+    vast_page.follow_job('u1', 'From vast.ai: out', A)
+    assert warnings[-1] == '' and shown[-1].startswith('All 5 files listed at ') and len(toasts) == 2
+
+
+def test_newer_files_are_on_the_card_of_a_finished_save():
+    st = {**BASE, 'state': 'done', 'verified': 5, 'verified_at': 99.5, 'listed_at': 77.5, 'left_out': LEFT}
+    texts, _, _ = card({**st, 'newer': {'count': 2, 'names': ['out/n1', 'out/n2']}})
+    (note,) = [t for t in texts if 'NOT saved' in t]
+    assert note.startswith('NOT saved: 2 newer files, made or finished after the list was made (')
+    assert 'out/n1, out/n2. Start a new save for them.\nNOT saved: 1 links to folders' in note
+    assert any('Files made after the list, or changed after the check, are not included.' in t for t in texts)
+    texts, _, _ = card({**st, 'left_out': {}, 'newer': {'error': 'x'}})
+    assert any(t.startswith('New files could not be checked: any file made after') for t in texts)
+    whole = {**st, 'left_out': {}}
+    assert not any('NOT saved' in t for t in card(whole)[0])
+    assert vast_page.transfer_shape(whole) != vast_page.transfer_shape({**whole, 'newer': {'count': 1, 'names': ['a']}})
+
+
+@pytest.mark.parametrize('total, done, listed, more', [(64, 0, 50, 61), (64, 61, 3, 0), (64, 60, 4, 1), (64, 2, 3, 59),
+                                                      (64, 0, 0, 0)])
+def test_the_files_not_saved_are_counted_and_not_the_list_that_is_cut(total, done, listed, more):
+    failed = [{'file': f'f{i}', 'error': 'x'} for i in range(listed)]
+    texts, _, _ = card({**BASE, 'state': 'error', 'files_total': total, 'files_done': done, 'failed': failed})
+    lines = [t for t in texts if t.startswith('... and')]
+    assert lines == ([f'... and {more} more file{"s" if more > 1 else ""} not saved'] if more else [])
+
+
+def test_a_running_save_counts_only_what_failed_so_far():
+    failed = [{'file': f'f{i}', 'error': 'x'} for i in range(50)]
+    st = {**BASE, 'state': 'running', 'files_total': 900, 'files_done': 10, 'failed': failed, 'failed_count': 80}
+    assert '... and 77 more files not saved' in card(st)[0]
+    assert not any('... and' in t for t in card({**st, 'failed': failed[:3], 'failed_count': 3})[0])
+
+
+def test_a_download_card_is_drawn_anew_only_for_what_it_shows():
+    failed = [{'file': f'f{i}', 'error': 'x'} for i in range(9)]
+    down = {'id': 'd1', 'state': 'running', 'files_total': 20, 'files_done': 3, 'bytes_total': 9, 'title': 't'}
+    assert vast_page.transfer_shape({**down, 'failed': failed[:4]}) == vast_page.transfer_shape({**down,
+                                                                                                'failed': failed})
+    up = {**BASE, 'state': 'running'}
+    assert vast_page.transfer_shape({**up, 'failed': failed[:4]}) != vast_page.transfer_shape({**up, 'failed': failed})
 
 
 # ---------------------------------------------------------------- Retry
@@ -609,6 +757,35 @@ def test_retry_of_a_save_asks_again_and_starts_once(world):
         (conn, args), = world.sent('retry')
         assert conn == A and args['public_ok'] is True and args['token_kind'] == 'normal' and args['token'] == NORMAL
         assert world.page.follows == ['u1'] and len(world.page.asked) == 2
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize('word, ask, sent', [('Retry', 'Retry anyway', 'retry'),
+                                             ('Cancel', 'Cancel transfer', 'cancel')])
+def test_the_question_of_a_card_outlives_the_card(world, word, ask, sent):
+    """The cards are drawn anew when any transfer changes: the question stays, and the answer still counts."""
+    world.monkeypatch.setattr(vast_page, 'confirm', common.confirm)  # the real one
+    world.private['me/bucket'] = False
+    st = {**BASE, 'state': 'error' if word == 'Retry' else 'running'}
+    world.page.jobs = [st]
+
+    async def main():
+        vast.save_attached(A)
+        await world.page.open(f'/t-1170-outlive-{word}')
+        card_button = next(b for b in world.page.find(ui.button) if b.text == word)
+        asked = asyncio.ensure_future(press_in_slot(card_button))  # in the card's slot, as a click is
+        await world.wait(lambda: world.page.button(ask), 'the question')
+        world.page.jobs = [{**BASE, 'id': 'u2', 'state': 'done'}, {**st, 'files_total': 6}]
+        await world.page.press(next(b for b in world.page.find(ui.button) if b.props.get('icon') == 'refresh'
+                                    and b.parent_slot.parent in world.page.find(ui.row)
+                                    and any(getattr(e, 'text', '') == 'Transfers on the instance'
+                                            for e in b.parent_slot.parent.descendants())))
+        gc.collect()
+        assert card_button.is_deleted and world.page.button(ask) and not asked.done()
+        await world.page.press(world.page.button(ask))
+        await asyncio.wait_for(asked, 5)
+        assert [a['id'] for _, a in world.sent(sent)] == ['u1']
+        assert world.page.follows == (['u1'] if word == 'Retry' else []) and world.page.errors == []
     asyncio.run(main())
 
 

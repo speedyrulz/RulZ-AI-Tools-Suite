@@ -162,6 +162,53 @@ class Scrubbed:
         return getattr(self.stream, name)
 
 
+NO_ACCESS = ('RepositoryNotFoundError', 'BucketNotFoundError', 'GatedRepoError', 'DisabledRepoError',
+             'RevisionNotFoundError')
+NO_NETWORK = ('ConnectError', 'ConnectTimeout', 'ReadTimeout', 'WriteTimeout', 'PoolTimeout', 'ReadError', 'WriteError',
+              'CloseError', 'RemoteProtocolError', 'ProxyError', 'ConnectionError', 'Timeout')
+HUB_NOISE = re.compile(r'\(Request ID:[^)]*\)|(?:Cannot access content at|for url):?\s*\S+'
+                       r'|Make sure your token has the correct permissions\.|For more information check:|https?://\S+',
+                       re.I)
+
+
+def http_status(e: BaseException):
+    return getattr(getattr(e, 'response', None), 'status_code', None)
+
+
+def tidy(text) -> str:
+    """An answer of the Hub without its addresses and request ids, on one line."""
+    return ' '.join(HUB_NOISE.sub(' ', str(text or '')).split())[:300]
+
+
+def plain_error(e: BaseException, where: str) -> str:
+    """What went wrong while saving to ``where``, in words for the card. The whole error is in runner.log."""
+    status, name = http_status(e), type(e).__name__
+    said = tidy(getattr(e, 'server_message', None))
+    says = ' Hugging Face says: %s' % said if said else ''
+    # The library calls every 401 of a repo's address "not found"; the Hub's own words tell a bad token from that.
+    bad_token = status == 401 and re.search('credential|password|token', said, re.I)
+    if status == 404 or name in NO_ACCESS and not bad_token:
+        return '%s was not found on Hugging Face, or the token has no access to it.%s' % (
+            where, '' if 'not found' in said.lower() else says)
+    if status == 401:
+        return 'Hugging Face does not accept the token (any more). Check it in Settings.' + says
+    if status == 403:
+        if said:  # not always about the token: a full storage plan is a 403 too
+            return 'Hugging Face does not allow this save to write to %s: %s' % (where, said)
+        return 'The token may not write to %s. Set one in Settings that can.' % where
+    if status == 429:
+        return 'Hugging Face got too many requests and asks to wait (429). Try again in some minutes.'
+    if status in (409, 412):
+        return 'Something else keeps changing %s, so nothing could be added to it. Try again later.' % where
+    if status and status >= 500:
+        return 'Hugging Face has a problem at the moment (%s). Try again later.%s' % (status, says)
+    if status and status >= 400:
+        return 'Hugging Face did not take it (%s): %s' % (status, said or tidy(e) or name)
+    if name in NO_NETWORK or isinstance(e, (ConnectionError, TimeoutError)):
+        return 'The instance could not reach Hugging Face (%s). Try again later.' % name
+    return '%s: %s' % (name, tidy(e))
+
+
 def is_disk_full(e: BaseException) -> bool:
     seen = set()
     while e is not None and id(e) not in seen:
@@ -317,16 +364,25 @@ def cmd_df(p: dict) -> dict:
 
 # ------------------------------------------------------------------------------------------------ what may be saved
 
-# By name, anywhere: files that hold a login or a private key.
-SECRET_NAME = re.compile(r'(?:^|/)(?:\.env(?:\.[^/]*)?|\.netrc|\.git-credentials|id_(?:rsa|ed25519|ecdsa)[^/]*'
-                         r'|stored_tokens|\.?vast_api_key|[^/]*\.(?:pem|key))(?:/|\Z)', re.I)
+# By name, anywhere (also in a copy of a home folder): files and folders that hold a login or a private key.
+SECRET_NAME = re.compile(r'(?:^|/)(?:\.env(?:\.[^/]*)?|[._]netrc|\.git-credentials|id_(?:rsa|dsa|ed25519|ecdsa)[^/]*'
+                         r'|stored_tokens|\.?vast_api_key|rclone\.conf|kaggle\.json|\.pypirc|\.pgpass|\.s3cfg|\.boto'
+                         r'|\.(?:ssh|aws|gnupg|kaggle)|\.docker/config\.json|gh/hosts\.yml'
+                         r'|[^/]*\.(?:pem|key|ppk))(?:/|\Z)', re.I)
 # Still being written by a download. The file next to an "x.aria2" is x, which aria2 makes at its full size at once.
 HALF_WRITTEN = re.compile(r'^\.rulz-(?:hf|part-)|\.(?:incomplete|part|aria2)\Z', re.I)
 ODD_NAME = re.compile('[\x00-\x1f\x7f]')
-# A token (at its real length, so stricter than TOKEN), or a file that is a private key.
-WRITTEN_SECRET = re.compile(r'(?<![A-Za-z0-9_])hf_(?:oauth_[\w.\-]{16,}|[A-Za-z0-9]{30,})'
-                            r'|\A\s*-----BEGIN [A-Z ]*PRIVATE KEY-----')
-TOKEN_FILE_LIMIT = 64 * 1024  # files up to this size are searched for a written-in token (a config, a workflow)
+# A token (at its real length, so stricter than TOKEN), or a private key: anywhere, because a comment, a BOM or JSON
+# (a cloud login) can stand before it. PGP's block ends in "PRIVATE KEY BLOCK".
+# With what is looked for first: finding plain bytes is many times faster than a pattern, and these patterns start with
+# plain bytes for the same reason (the check of what stands before "hf_" comes after it).
+WRITTEN_SECRETS = (
+    (b'hf_', re.compile(rb'hf_(?<![A-Za-z0-9_]hf_)(?:oauth_[\w.\-]{16,}|[A-Za-z0-9]{30,})')),
+    (b'PRIVATE KEY', re.compile(rb'---- ?BEGIN [A-Z0-9 ]*PRIVATE KEY')),
+    (b'PuTTY-User-Key-File-', re.compile(rb'PuTTY-User-Key-File-\d')))
+SMALL_FILE = 64 * 1024  # files up to this size are searched for a written-in token whatever is in them
+TOKEN_SEARCH_LIMIT = 8 << 20  # bigger ones when they look like text (a notebook, a log), this far
+SEARCH_OVERLAP = 512  # a token can lie across two pieces
 LEFT_NAMES = 20
 
 
@@ -367,16 +423,18 @@ def protected_roots() -> dict:
         add(path, login)
     for path in env['XDG_CACHE_HOME']:
         add(os.path.join(path, 'huggingface'), login)
-    for path in env['XDG_CONFIG_HOME']:
+    for path in env['XDG_CONFIG_HOME'] | {os.path.join(home, '.config') for home in homes}:
         add(os.path.join(path, 'vastai'), 'your vast.ai key')
+        for name in ('gcloud', 'git', 'rclone', 'hub', 'gh', 'wandb', 'kaggle'):
+            add(os.path.join(path, name), 'saved logins')
     for home in homes:
         add(os.path.join(home, '.cache', 'huggingface'), login)
         add(os.path.join(home, '.huggingface'), login)
         add(os.path.join(home, '.ssh'), 'ssh keys')
         add(os.path.join(home, '.rulz-hf'), "this app's own folder")
-        add(os.path.join(home, '.config', 'vastai'), 'your vast.ai key')
         add(os.path.join(home, '.vast_api_key'), 'your vast.ai key')
-        for name in ('.netrc', '.git-credentials', '.aws', os.path.join('.config', 'gcloud')):
+        for name in ('.netrc', '_netrc', '.git-credentials', '.aws', '.azure', '.boto', '.s3cfg', '.kaggle', '.gnupg',
+                     '.pgpass', '.pypirc', '.npmrc', '.kube', os.path.join('.docker', 'config.json')):
             add(os.path.join(home, name), 'saved logins')
     add(STATE, "this app's own folder")
     add(JOBS, "this app's own folder")
@@ -401,13 +459,26 @@ def why_protected(path: str, real: str, roots: dict) -> str:
 
 
 def secret_inside(path: str, size: int) -> bool:
-    """Whether a small file has a Hugging Face token written in it (a copy of the login file, a config, a workflow) or
-    is a private key."""
-    if size > TOKEN_FILE_LIMIT:
-        return False
-    with open(path, 'rb') as f:
-        text = f.read(TOKEN_FILE_LIMIT + 1).decode('latin-1')
-    return bool(WRITTEN_SECRET.search(text)) or any(s in text for s in SECRETS)
+    """Whether a file has a Hugging Face token or a private key written in it (a copy of the login file, a config, a
+    workflow, a notebook, a log). A small file is searched whatever it is, a bigger one when it looks like text, and
+    then its first 8 MiB. Read in pieces: a scan opens up to 20,000 files."""
+    secrets = [x.encode('utf-8', 'surrogateescape') for x in SECRETS]
+    with open(path, 'rb', buffering=0) as f:
+        piece = f.read(8192)
+        wide = piece[:2] in (b'\xff\xfe', b'\xfe\xff')  # UTF-16: every other byte of plain English is a zero
+        if size > SMALL_FILE and b'\0' in piece and not wide:
+            return False  # not text: a model, a picture, an archive
+        left, tail = TOKEN_SEARCH_LIMIT, b''
+        while piece:
+            left -= len(piece)
+            text = tail + (piece.replace(b'\0', b'') if wide else piece)
+            if any(hint in text and pattern.search(text) for hint, pattern in WRITTEN_SECRETS):
+                return True
+            if any(x in text for x in secrets):
+                return True
+            tail = text[-SEARCH_OVERLAP:]
+            piece = f.read(min(left, 1 << 20)) if left > 0 else b''
+    return False
 
 
 class TooMany(Exception):
@@ -415,10 +486,13 @@ class TooMany(Exception):
 
 
 class Scan:
-    """The files under what the user ticked, and what is left out and why: nothing is left out silently."""
+    """The files under what the user ticked, and what is left out and why: nothing is left out silently.
 
-    def __init__(self, hidden: bool) -> None:
-        self.hidden = hidden
+    With ``known`` (the files of a save) it is the second look at its end: files that are not in the save, because they
+    were made after the list, or were half-written then and are whole now, are noted as 'newer'."""
+
+    def __init__(self, hidden: bool, known=None) -> None:
+        self.hidden, self.known = hidden, known
         self.roots = protected_roots()
         self.rows: list = []
         self.left: dict = {}
@@ -494,6 +568,8 @@ class Scan:
             todo += reversed(below)
 
     def file(self, path: str, real: str, rel: str, siblings: set) -> None:
+        if self.known is not None and path in self.known:
+            return None  # the uploader itself says how it went with this one
         name = os.path.basename(path)
         if HALF_WRITTEN.search(name) or name + '.aria2' in siblings:
             return self.leave('half', rel)
@@ -506,23 +582,32 @@ class Scan:
             if not os.access(path, os.R_OK):
                 return self.leave('unreadable', rel)
             if secret_inside(path, st.st_size):
-                return self.leave('protected', rel)
+                return self.leave('secret', rel)
         except OSError:  # a link that leads nowhere, or gone meanwhile
             return self.leave('unreadable', rel)
+        if self.known is not None:
+            return self.leave('newer', rel)
         if len(self.rows) >= MAX_SCAN:
             raise TooMany
         self.rows.append({'src': path, 'rel': rel, 'size': st.st_size, 'mtime': st.st_mtime})
 
 
+def scan_ticked(paths: list, hidden: bool, known=None) -> Scan:
+    scan = Scan(hidden, known)
+    for path in dict.fromkeys(os.path.normpath(x) for x in paths if os.path.isabs(x)):
+        scan.pick(path)
+    return scan
+
+
 def cmd_scan(p: dict) -> dict:
-    """The files a save of ``paths`` would send: a ticked folder keeps its own name, a ticked file gives its name."""
-    scan = Scan(bool(p.get('hidden')))
+    """The files a save of ``paths`` would send: a ticked folder keeps its own name, a ticked file gives its name.
+    ``at`` is when the list was begun, by this machine's clock: whatever is made after that is not in it."""
+    at = time.time()
     try:
-        for path in dict.fromkeys(os.path.normpath(x) for x in p.get('paths') or [] if os.path.isabs(x)):
-            scan.pick(path)
+        scan = scan_ticked(p.get('paths') or [], bool(p.get('hidden')))
     except TooMany:
         return {'error': 'More than %s files: pick a smaller folder.' % format(MAX_SCAN, ',')}
-    return {'files': scan.rows, 'count': len(scan.rows), 'bytes': sum(r['size'] for r in scan.rows),
+    return {'files': scan.rows, 'count': len(scan.rows), 'bytes': sum(r['size'] for r in scan.rows), 'at': at,
             'left_out': scan.left, 'blocked': scan.blocked}
 
 
@@ -550,6 +635,11 @@ def job_status(job_id: str) -> dict:
     st.setdefault('dest', upload_address(job) if job.get('direction') == 'up' else job.get('dest'))
     st.setdefault('mode', job.get('mode'))
     st.setdefault('created', job.get('created'))
+    if job.get('direction') == 'up':  # its card and its Retry must know that it is a save, also without a status.json
+        items = job.get('items') or []
+        for key, value in dict(upload_status(job), files_total=len(items),
+                               bytes_total=sum(int(i.get('size') or 0) for i in items)).items():
+            st.setdefault(key, value)
     if 'token_sent' in job:  # absent for jobs from before 1.8.3: the app treats that as "sent"
         st['token_sent'] = job['token_sent']
     if st.get('state') not in FINAL and not runner_alive(runner_pid(folder, st), folder):
@@ -613,7 +703,10 @@ def upload_status(job: dict) -> dict:
     return {'direction': 'up', 'mode': 'upload', 'dest': upload_address(job), 'target': job.get('target'),
             'folder': job.get('folder') or '', 'replace': bool(job.get('replace')),
             'left_out': job.get('left_out') or {}, 'token_kind': job.get('token_kind') or '',
-            'public_ok': bool(job.get('public_ok')), 'verified': 0, 'verified_at': None}
+            'public_ok': bool(job.get('public_ok')), 'verified': 0, 'verified_at': None, 'failed_count': 0,
+            # listed_at: when the list of its files was made; newer: files that came after that ({'count', 'names'}),
+            # known only once the last check has looked for them ({'error'} when it could not)
+            'listed_at': job.get('listed_at'), 'newer': None}
 
 
 def upload_problem(job: dict, token: str) -> str:
@@ -642,7 +735,10 @@ def start_upload(p: dict) -> dict:
     if problem:
         return {'error': problem}
     job.pop('dest', None)  # see upload_address
-    job.update({'mode': 'upload', 'created': time.time(), 'token_sent': True, 'token_kind': p.get('token_kind') or ''})
+    # token_sent False: the Retry of an app from before 1.17 goes by it, and would send the normal token without a word
+    # (also when this save uses the limited one). For a save, token_kind says what was sent.
+    job.update({'mode': 'upload', 'created': time.time(), 'token_sent': False,
+                'token_kind': p.get('token_kind') or ''})
     job['id'] = job.get('id') or time.strftime('%Y%m%d-%H%M%S') + '-%04x' % (os.getpid() & 0xffff)
     folder = job_dir(job['id'])
     os.makedirs(folder, exist_ok=True)
@@ -650,7 +746,7 @@ def start_upload(p: dict) -> dict:
         write_json(os.path.join(folder, 'job.json'), job)
         write_json(os.path.join(folder, 'status.json'), dict(
             upload_status(job), id=job['id'], state='queued', title=job.get('title'), created=job['created'],
-            token_sent=True, spawned=time.time(), files_total=len(job['items']), files_done=0,
+            token_sent=False, spawned=time.time(), files_total=len(job['items']), files_done=0,
             bytes_total=sum(int(i.get('size') or 0) for i in job['items']), bytes_done=0))
         spawn(folder, token, base64.b64decode(p['source']).decode('utf-8'), upload=True)
     return job_status(job['id'])
@@ -722,11 +818,11 @@ def cmd_retry(p: dict) -> dict:
                 problem = 'Use the Retry of this save: nothing was started.'
             if problem:
                 return {'error': problem}
-            job.update({'token_kind': p['token_kind'], 'public_ok': bool(p.get('public_ok'))})
+            job.update({'direction': 'up', 'token_kind': p['token_kind'], 'public_ok': bool(p.get('public_ok'))})
             st.update(upload_status(job))
         st.update({'state': 'queued', 'error': '', 'failed': [], 'spawned': time.time(), 'finished': None,
                    'pid': None})
-        job['token_sent'] = bool(p.get('token'))
+        job['token_sent'] = bool(p.get('token')) and not upload  # see start_upload
         write_json(os.path.join(folder, 'job.json'), job)
         st['token_sent'] = job['token_sent']
         write_json(os.path.join(folder, 'status.json'), st)
@@ -1228,6 +1324,7 @@ SETTLE_SECONDS = 10  # a file changed less than this ago may still be being writ
 ASK_AGAIN = (0, 2, 5, 10)  # seconds before each look at the Hub after sending: its listing can lag behind
 READ_BACK_ROOM = 512 << 20  # stays free on the disk when a copy is read back
 FINAL_ROUNDS = 3
+SAME_REASON = 3  # so many files in a row that the Hub refuses with the same words: the others would fail the same way
 
 
 def fingerprint(info) -> str:
@@ -1302,8 +1399,11 @@ class Uploader(Runner):
         self.sent_now = 0  # bytes of it that are through, from the library
         self.stopped = ''  # why nothing more can be saved
         self.checked_at = None  # when every file was last found unchanged, once the final check has passed
-        # What this job uploaded itself, over all its runs: dest -> {'sent': fingerprint, 'sending': [size, mtime_ms]}.
-        # A Retry may replace that without asking, and nothing else the Hub has got since Start.
+        self.exposed = ''  # what to say about a target that is not private though the user did not agree to that
+        self.reason, self.reason_count = '', 0  # why the Hub refused the last files, and how many in a row
+        # What this job uploaded itself, over all its runs: dest -> {'sent': fingerprint, 'tried': [fingerprints of what
+        # was about to be committed], 'sending': [size, mtime_ms]}, and 'refused': the Hub did not take the file.
+        # A Retry may replace its own without asking, and nothing else the Hub has got since Start.
         ledger = read_json(self.ledger_path, {})
         self.ledger = ledger if isinstance(ledger, dict) else {}
 
@@ -1381,6 +1481,7 @@ class Uploader(Runner):
             self.uncount(dest)
             if dest not in self.trouble:
                 self.failed.append({'file': dest, 'error': why[:600]})
+                self.st['failed_count'] = len(self.failed)  # 'failed' itself is cut off at 50
             self.trouble.add(dest)
 
     def keep(self, dest: str, local: Local, hub_has: str, sha256: str = '') -> None:
@@ -1401,9 +1502,10 @@ class Uploader(Runner):
         entry = self.ledger.get(dest)
         if not isinstance(entry, dict):
             return False
-        if hub_has and entry.get('sent') == hub_has:
+        # 'tried': it was committed, but the answer was lost or the process killed before it could look.
+        if hub_has and (entry.get('sent') == hub_has or hub_has in (entry.get('tried') or [])):
             return True
-        # Sent, and the run ended before it could look: a bucket keeps the time the uploaded file was changed.
+        # The same for a bucket, which keeps the time the uploaded file was changed.
         mtime = getattr(info, 'mtime', None)
         if not self.bucket or mtime is None or not entry.get('sending'):
             return False
@@ -1447,7 +1549,8 @@ class Uploader(Runner):
     # ---- the Hub
     def look(self, api, last: bool = False):
         """The commit the repo's main branch is at (None for a bucket). A target that has become public since the user
-        was asked gets nothing."""
+        was asked gets nothing more: this runs again right before everything that is sent. ``last``: at the end there
+        is nothing to stop, ``exposed`` then makes the job end as an error."""
         if self.bucket:
             info, commit = api.bucket_info(self.repo), None
         else:
@@ -1455,8 +1558,19 @@ class Uploader(Runner):
             commit = getattr(info, 'sha', None)
             if not commit:
                 raise StopSaving('The Hub does not say which version of %s is the current one.' % self.repo)
-        if not last and getattr(info, 'private', None) is not True and not self.job.get('public_ok'):
-            raise StopSaving('%s is not private (any more): nothing more was sent. Retry asks you first.' % self.repo)
+        private = getattr(info, 'private', None)
+        if private is True or self.job.get('public_ok'):
+            self.exposed = ''
+        elif private is False:
+            self.exposed = ('%s is public now, and you did not agree to that. Anyone can see the files saved there. %s'
+                            % (self.repo, 'Make it private, or Retry, which asks you.' if last else
+                               'Nothing more was sent. Retry asks you first.'))
+        else:
+            self.exposed = ('Hugging Face does not say whether %s is private. %s'
+                            % (self.repo, 'Look at it there; Retry checks again.' if last else
+                               'Nothing more was sent. Retry asks you first.'))
+        if self.exposed and not last:
+            raise StopSaving(self.exposed)
         return commit
 
     def ask(self, api, paths: list, commit) -> dict:
@@ -1579,7 +1693,12 @@ class Uploader(Runner):
     def batches(self) -> list:
         most_files, most_bytes = BUCKET_BATCH if self.bucket else REPO_BATCH
         out_, batch, total, inline = [], [], 0, 0
-        for dest in self.by_dest:
+
+        def was_refused(dest: str) -> bool:
+            entry = self.ledger.get(dest)
+            return isinstance(entry, dict) and bool(entry.get('refused'))
+        # Last what the Hub refused in an earlier run: some of these in a row stop the job, and the others go first.
+        for dest in sorted(self.by_dest, key=was_refused):
             # In a repo, README.md goes alone: with a wrong header the Hub refuses the whole commit it is in. And
             # .gitignore goes last: from then on the Hub leaves out what it lists.
             if not self.bucket and dest in ('README.md', '.gitignore'):
@@ -1614,7 +1733,7 @@ class Uploader(Runner):
         left = list(dests)
         tries = moved = 0
         reasons: dict = {}
-        last = ''
+        last, invalid = '', False
         while left and not self.stop.is_set():
             try:
                 self.write(message='Looking at what is on the Hub already')
@@ -1632,14 +1751,11 @@ class Uploader(Runner):
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
                 left = [d for d in left if d not in self.saved and d not in self.trouble]  # decided before it failed
-                status = getattr(getattr(e, 'response', None), 'status_code', None)
-                name = type(e).__name__
-                last = '%s: %s' % (name, str(e)[:400])
+                status, last, invalid = http_status(e), plain_error(e, self.repo), False
                 if is_disk_full(e):
-                    raise StopSaving("The instance's disk is full (%s). Free space, then Retry." % last)
-                if status in (401, 403) or name in ('RepositoryNotFoundError', 'BucketNotFoundError',
-                                                    'GatedRepoError', 'RevisionNotFoundError'):
-                    raise StopSaving('Hugging Face refused: %s' % last)
+                    raise StopSaving("The instance's disk is full. Free space, then Retry.")
+                if status in (401, 403) or type(e).__name__ in NO_ACCESS:
+                    raise StopSaving(last)
                 failures = getattr(e, 'failures', None)  # a bucket says which files of a batch it did not take
                 if failures:
                     reasons = {f.get('path'): str(f.get('error') or last) for f in failures if isinstance(f, dict)}
@@ -1655,7 +1771,7 @@ class Uploader(Runner):
                         self.save_batch(hf, api, left[:half])
                         self.save_batch(hf, api, left[half:])
                         return
-                    tries = max(tries, 3)  # sending it again would not help
+                    tries, invalid = max(tries, 3), True  # sending it again would not help
                 tries += 1
                 if tries > 6:  # not even the last look works
                     break
@@ -1663,6 +1779,24 @@ class Uploader(Runner):
         for dest in left:
             if not self.stop.is_set():
                 self.fail(dest, reasons.get(dest) or last or 'It could not be sent.')
+                if invalid:
+                    self.refused(dest, last)
+
+    def refused(self, dest: str, why: str) -> None:
+        """The Hub did not take this file on its own either. When the next ones get the same answer, it is not about
+        the files: with a thousand of them, asking for each would run into the Hub's limits and take hours."""
+        again = bool((self.ledger.get(dest) or {}).get('refused'))
+        self.note_sent(dest, refused=True)
+        write_json(self.ledger_path, self.ledger)
+        if again:  # known from an earlier run: counted once more, these would stop every Retry before the last files
+            return
+        reason = why.replace(dest, '')
+        self.reason_count = self.reason_count + 1 if reason == self.reason else 1
+        self.reason = reason
+        if self.reason_count >= SAME_REASON and any(d not in self.saved and d not in self.trouble
+                                                    for d in self.by_dest):
+            raise StopSaving('%d files in a row were refused for the same reason, so the others were not tried. '
+                             'Retry begins with those. %s' % (self.reason_count, why))
 
     def sort_out(self, api, dests: list, commit) -> dict:
         """{dest: (Local, info)} of the files to send now (info: what the Hub has under the name, or None). The ones
@@ -1723,14 +1857,18 @@ class Uploader(Runner):
     def arrived(self, dest: str, local: Local, hub_has: str, sha256: str) -> None:
         if self.before.get(dest) and self.before[dest] != hub_has:
             self.replaced += 1
-        self.note_sent(dest, sent=hub_has)
+        self.note_sent(dest, sent=hub_has, refused=False)
+        self.reason_count = 0
         self.keep(dest, local, hub_has, sha256)
 
-    def send(self, hf, api, to_send: dict, commit) -> None:
+    def drop_changed(self, to_send: dict) -> None:
         for dest in [d for d in to_send if not self.unchanged(d, to_send[d][0])]:
-            # Comparing the others of the batch can take minutes. Also a link that leads somewhere else by now.
+            # Also a link that leads somewhere else by now.
             del to_send[dest]
             self.fail(dest, 'It is still being written: Retry when it is finished.')
+
+    def send(self, hf, api, to_send: dict, commit) -> None:
+        self.drop_changed(to_send)  # comparing the others of the batch can take minutes
         if not to_send:
             return
         with self.lock:
@@ -1739,22 +1877,68 @@ class Uploader(Runner):
                 self.resize(dest, local.size)
             self.sending = {d: local.size for d, (local, _i) in to_send.items()}
         self.write(message=self.doing)
-        for dest, (local, _info) in to_send.items():
-            self.note_sent(dest, sending=[local.size, local.mtime_ms])
-        write_json(self.ledger_path, self.ledger)
+        self.look(api)  # comparing took a while: is it still private?
         if self.bucket:
+            self.drop_taken(api, to_send)
+            if not to_send:
+                return
+            for dest, (local, _info) in to_send.items():
+                self.note_sent(dest, sending=[local.size, local.mtime_ms])
+            write_json(self.ledger_path, self.ledger)
             # The real path, so that a link changed since the check cannot lead to another file.
             api.batch_bucket_files(self.repo, add=[(local.real, d) for d, (local, _i) in to_send.items()])
             at = None
         else:
             files = [hf.CommitOperationAdd(path_in_repo=d, path_or_fileobj=local.real)
                      for d, (local, _i) in to_send.items()]
+            # The contents first, which can take hours; nobody sees them before the commit. So the last look at the
+            # repo comes right before that, and what will be committed is written down first.
+            api.preupload_lfs_files(self.repo, files, repo_type=self.kind, revision='main')
+            by_dest = dict(zip(to_send, files))
+            self.drop_changed(to_send)  # half of an old and half of a new version must not replace a good file
+            files = [by_dest[d] for d in to_send]
+            if not files:
+                return
+            for op, (dest, (local, _info)) in zip(files, to_send.items()):
+                tried = (self.ledger.get(dest) or {}).get('tried') or []
+                self.note_sent(dest, tried=(tried + self.will_be(op, local, commit))[-8:])
+            write_json(self.ledger_path, self.ledger)
+            self.look(api)
             done = api.create_commit(self.repo, files, commit_message='Add %d file(s)' % len(files),
                                      repo_type=self.kind, revision='main', parent_commit=commit)
             at = done.oid
             self.st['commit'] = at
         self.write(message='Checking the copies on the Hub')
         self.prove(api, to_send, at)
+
+    def drop_taken(self, api, to_send: dict) -> None:
+        """A bucket has no "only if nothing changed" and keeps no earlier version: ask once more what is under the names
+        just before they are written, and leave out the ones that got something else since they were checked. It cannot
+        close the gap (the dialog says not to save the same names from two places), only make it small."""
+        there = self.ask(api, list(to_send), None)
+        for dest, (local, was) in list(to_send.items()):
+            now = there.get(dest)
+            if now is None or fingerprint(now) == (fingerprint(was) if was is not None else ''):
+                continue
+            if self.is_ours(dest, fingerprint(now), now):
+                to_send[dest] = (local, now)
+                continue
+            del to_send[dest]
+            self.fail(dest, 'Something else was saved under this name on the Hub while this save was running, so it '
+                            'was not replaced. Start a new save to decide about it.')
+
+    @staticmethod
+    def will_be(op, local: Local, commit) -> list:
+        """The fingerprints a file can have once it is committed: its sha256 when the Hub stores it as a big file, its
+        git blob id when as a small text."""
+        found, info = [], getattr(op, 'upload_info', None)
+        if info is None:
+            found.append('sha256:' + file_digest(local.real, 'sha256'))
+        elif getattr(info, 'is_hashed', True):  # else it was not sent as a big file: not read all of it for this
+            found.append('sha256:' + info.sha256.hex())
+        if local.size <= INLINE_FILE:
+            found.append('blob:' + file_digest(local.real, 'blob256' if len(commit) == 64 else 'blob', local.size))
+        return found
 
     def prove(self, api, sent: dict, commit) -> None:
         """Compare what was sent with what the Hub has now, at the commit just made. Files that are not there, or not
@@ -1811,7 +1995,7 @@ class Uploader(Runner):
                 self.stopped = str(e)
             except BaseException as e:  # noqa: BLE001  (a panic in hf_xet is not an Exception)
                 traceback.print_exc()
-                self.stopped = '%s: %s' % (type(e).__name__, str(e)[:400])
+                self.stopped = plain_error(e, self.repo)
         thread = threading.Thread(target=work, daemon=True)
         thread.start()
         thread.join()
@@ -1830,15 +2014,19 @@ class Uploader(Runner):
         """Between a file's own check and the end of the job a training can have written it again, and somebody can have
         changed the target: every file is looked at once more, here and on the Hub."""
         self.write(message='Checking all files once more')
-        self.roots = protected_roots()
         for _ in range(FINAL_ROUNDS):
+            # The time the card shows. Taken before both looks at the disk: a file made or changed after it may be
+            # missing in them, one from before cannot.
             at = time.time()
+            self.look_for_newer()
+            self.roots = protected_roots()
             changed = [d for d in list(self.saved) if not self.unchanged(d, self.saved[d]['local'])]
             if not changed:
                 break
             self.check_changed(changed)
         else:
             at = time.time()
+            self.look_for_newer()
             for dest in list(self.saved):
                 if not self.unchanged(dest, self.saved[dest]['local']):
                     self.fail(dest, 'It keeps changing: Retry when it is finished.')
@@ -1852,7 +2040,7 @@ class Uploader(Runner):
                 traceback.print_exc()
                 if attempt == 3:
                     raise StopSaving('The last check on the Hub did not work, so nothing is certain. Retry checks '
-                                     'again. (%s: %s)' % (type(e).__name__, str(e)[:300]))
+                                     'again. ' + plain_error(e, self.repo))
                 if self.stop.wait(3 * (attempt + 1)):
                     return
         for dest in list(self.saved):
@@ -1861,7 +2049,22 @@ class Uploader(Runner):
                 self.fail(dest, 'It was saved, but it is not on the Hub any more.')
             elif fingerprint(info) != self.saved[dest]['hub']:
                 self.fail(dest, 'It was saved, but the file on the Hub was changed after that.')
+        self.stopped = self.exposed
         self.checked_at = at
+
+    def look_for_newer(self) -> None:
+        """What the user ticked, listed again: a training goes on writing, and its newest checkpoint is not in a list
+        made before it. The job is done all the same, for what was listed; the card says what is NOT saved."""
+        paths = self.job.get('paths')
+        try:
+            if not paths:
+                raise ValueError('the job does not say what was ticked')
+            scan = scan_ticked(paths, bool(self.job.get('hidden')), {i['src'] for i in self.items})
+            self.st['newer'] = scan.left.pop('newer', {'count': 0, 'names': []})
+            self.st['left_out'] = scan.left  # as it is now: a download that has started since is unfinished, say
+        except Exception:  # noqa: BLE001  (whatever it is, the card must say that nobody looked)
+            traceback.print_exc()
+            self.st['newer'] = {'error': 'New files could not be checked.'}
 
     def check_changed(self, dests: list) -> None:
         """Files whose date, size or place changed after they were saved: the same content is fine."""

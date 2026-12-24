@@ -31,6 +31,7 @@ from rulz_hf_manager import config, remote_agent, vast  # noqa: E402
 
 TOKEN = 'hf_' + 'Abcdefgh12' * 3 + 'wxyz'
 REPO = 'me/saves'
+LISTED = 1_700_000_000.0  # when the dialog listed the files, in the tests' jobs
 posix = pytest.mark.skipif(os.name == 'nt', reason='the instance is Linux')
 
 
@@ -40,6 +41,7 @@ class HubError(OSError):
     def __init__(self, status: int, text: str = '', failures: list | None = None) -> None:
         super().__init__(text or f'{status} error')
         self.response = types.SimpleNamespace(status_code=status)
+        self.server_message = text or None
         if failures is not None:
             self.failures = failures
 
@@ -125,6 +127,9 @@ class Api:
         folders = {'/'.join(p.split('/')[:n]) for p in files for n in range(1, p.count('/') + 1)}
         return [RepoFile(p, files[p]) if p in files else RepoFolder(p) for p in paths if p in files or p in folders]
 
+    def preupload_lfs_files(self, repo, additions, repo_type=None, revision=None):
+        self.note('preupload')
+
     def create_commit(self, repo, operations, commit_message=None, repo_type=None, revision=None, parent_commit=None):
         data = {o.path: Path(o.local).read_bytes() for o in operations}
         self.note('commit', sorted(data))
@@ -192,6 +197,7 @@ class Save:
         items = [{'src': str(self.src / n), 'dest': n, 'size': (self.src / n).stat().st_size,
                   'seen': (seen if seen is not None else self.seen()).get(n, '')} for n in names]
         st = remote_agent.cmd_start({'job': {'id': 'j1', 'title': 't', 'direction': 'up', 'items': items,
+                                             'paths': [i['src'] for i in items], 'listed_at': LISTED,
                                              'target': {'kind': self.kind, 'repo': REPO}, **job},
                                      'token': TOKEN, 'token_kind': 'normal', 'source': ''})
         assert 'error' not in st or not st['error'], st
@@ -253,6 +259,13 @@ def bucket(tmp_path, monkeypatch) -> Save:
     return Save(tmp_path, monkeypatch, 'bucket')
 
 
+def looks(save: Save, *steps) -> None:
+    """``steps`` run at the looks at the target of a save with one batch, the last one at the check at the end. Before
+    it: at the start of the batch, before it is sent, and for a repo once more between the contents and the commit."""
+    first = [None] * ((3 if save.kind == 'model' else 2) + 1 - len(steps))
+    save.api.on['bucket_info' if save.kind == 'bucket' else 'repo_info'] = [*first, *steps]
+
+
 def why(st: dict, name: str) -> str:
     return next(f['error'] for f in st['failed'] if f['file'] == name)
 
@@ -271,7 +284,7 @@ def test_everything_is_saved_and_proven(save):
     assert began <= st['verified_at'] <= time.time()
     assert st['direction'] == 'up' and st['mode'] == 'upload' and st['failed'] == [] and st['error'] == ''
     assert st['dest'] == ('hf://buckets/me/saves' if save.kind == 'bucket' else 'hf://me/saves')
-    assert vast.upload_proven(st) and 'All 3 files (8 B)' in vast.verified_note(st)
+    assert vast.upload_proven(st) and '(8 B) are on the Hub' in vast.verified_note(st)
     if save.kind == 'model':
         assert st['commit'] == save.api.versions[-1][0]
 
@@ -414,23 +427,22 @@ def test_a_listing_that_lags_behind_is_asked_again(bucket):
     def there():
         bucket.api.versions[-1][1].update(fresh)
     bucket.api.after['batch'] = [stale]
-    bucket.api.on['ask'] = [None, None, there]
+    bucket.api.on['ask'] = [None, None, None, there]  # before the batch twice, then two looks at what arrived
     assert bucket.start('a', replace=True, seen={'a': 'xet:' + xet(b'\0old')})['state'] == 'done'
 
 
 @pytest.mark.parametrize('what, text', [(None, 'not on the Hub any more'), (b'\0oth', 'changed after that')])
 def test_the_hub_is_asked_once_more_at_the_end(save, what, text):
     save.put('a', b'\0one')
-    name = 'bucket_info' if save.kind == 'bucket' else 'repo_info'
-    save.api.on[name] = [None, lambda: save.api.commit({'a': what})]  # the second look is the last check's
+    looks(save, lambda: save.api.commit({'a': what}))
     st = save.start('a')
     assert st['state'] == 'error' and text in why(st, 'a') and not vast.upload_proven(st)
 
 
 def test_no_last_answer_is_no_done(save):
     save.put('a', b'\0one')
-    name = 'bucket_info' if save.kind == 'bucket' else 'repo_info'
-    save.api.on[name] = [None, *[fails(500)] * 9]
+    looks(save, fails(500))
+    save.api.on['bucket_info' if save.kind == 'bucket' else 'repo_info'] += [fails(500)] * 8
     st = save.start('a')
     assert st['state'] == 'error' and 'last check' in st['error'] and st['verified_at'] is None
 
@@ -470,7 +482,7 @@ def test_the_answer_was_lost_but_the_files_got_there(save):
 
 def test_a_check_that_fails_is_done_again_not_skipped(save):
     save.put('a', b'\0one')
-    save.api.on['ask'] = [None, fails(503)]
+    save.api.on['ask'] = [None, *([None] if save.kind == 'bucket' else []), fails(503)]
     st = save.start('a')
     assert st['state'] == 'done' and len(save.api.sent()) == 1
 
@@ -485,7 +497,7 @@ def test_what_was_decided_before_a_failure_stays_decided(bucket):
         a.write_bytes(b'\0newer')
         bucket.api.versions[-1][1].pop('b')
     bucket.api.after['batch'] = [late]
-    bucket.api.on['ask'] = [None, None, fails(503)]
+    bucket.api.on['ask'] = [None, None, None, fails(503)]
     st = bucket.start('a', 'b', replace=True)
     assert [f['file'] for f in st['failed']] == ['a'] and st['files_done'] == 1 and bucket.api.sent()[1] == ['b']
     assert st['error'].startswith('1 of 2 file(s) are not saved')
@@ -500,7 +512,8 @@ def test_a_refused_token_stops_at_once(save, status, monkeypatch):
     save.api.on['batch' if save.kind == 'bucket' else 'commit'] = [fails(status, f'no write access for {TOKEN}')] * 9
     st = save.start('a', 'b')
     assert st['state'] == 'error' and len(save.api.sent()) == 1
-    assert st['error'].startswith('Hugging Face refused: HubError: no write access for hf_***\n2 of 2 file(s)')
+    assert st['error'].endswith('no write access for hf_***\n2 of 2 file(s) are not saved.')
+    assert st['error'].startswith('Hugging Face does not')
 
 
 def test_one_bad_file_does_not_take_the_others_with_it(repo):
@@ -562,7 +575,7 @@ def test_another_hash_is_not_another_file(bucket, monkeypatch):
     assert not list(bucket.folder.glob('.rulz-hf-partial-*'))
     n = len(bucket.api.sent())
     a = bucket.src / 'a'
-    bucket.api.on['bucket_info'] = [None, lambda: a.write_bytes(b'\0one')]  # touched: compared by its checksum
+    bucket.api.on['ask'] = [None, lambda: a.write_bytes(b'\0one')]  # touched: compared by its checksum
     assert bucket.retry()['state'] == 'done' and len(bucket.api.sent()) == n
 
 
@@ -677,7 +690,7 @@ def test_a_branch_that_never_stands_still_ends(repo):
     n = iter(range(1000))
     repo.api.on['commit'] = [lambda: repo.api.commit({'other': b'%d' % next(n)})] * 99
     st = repo.start('a')
-    assert st['state'] == 'error' and 'HubError' in why(st, 'a') and len(repo.api.sent()) < 30
+    assert st['state'] == 'error' and 'keeps changing me/saves' in why(st, 'a') and len(repo.api.sent()) < 30
 
 
 def test_a_folder_on_the_hub_is_not_overwritten_by_a_file(repo):
@@ -752,7 +765,8 @@ def test_nothing_goes_to_a_target_that_became_public(save, private):
     save.put('a', b'\0a')
     save.api.private = private
     st = save.start('a')
-    assert st['state'] == 'error' and 'is not private' in st['error'] and not save.api.sent()
+    assert st['state'] == 'error' and not save.api.sent() and 'Nothing more was sent' in st['error']
+    assert ('is public now' if private is False else 'does not say whether') in st['error']
     st = save.retry(public_ok=True)
     assert st['state'] == 'done'
 
@@ -827,7 +841,7 @@ def test_the_status_alone_is_enough_for_the_card(save):
     (save.folder / 'job.json').unlink()
     st = remote_agent.job_status('j1')
     assert st['dest'].endswith('/runs') and st['target'] == {'kind': save.kind, 'repo': REPO}
-    assert st['left_out'] == {'hidden': {'count': 1, 'names': ['.x']}} and st['token_sent'] is True
+    assert st['left_out'] == {} and st['token_sent'] is False  # what the last look found
 
 
 def test_a_job_without_a_direction_is_still_a_download(tmp_path, monkeypatch):
@@ -939,7 +953,8 @@ def test_logins_are_never_listed(box, hidden, monkeypatch, tmp_path):
     (out / 'passwd').symlink_to('/etc/passwd')
     _, rels, left = scan(box, hidden=hidden)
     assert rels == ['work/out/sub/s.txt', 'work/out/w.safetensors']
-    assert left['protected'][0] == 19 and 'work/.hf_home/' in left['protected'][1]
+    assert left['protected'][0] == 15 and 'work/.hf_home/' in left['protected'][1]
+    assert left['secret'] == (4, ['work/out/copy.txt', 'work/out/hard', 'work/out/notes', 'work/out/train.yaml'])
 
 
 @posix
@@ -1114,11 +1129,13 @@ def test_names_that_cannot_work_are_refused():
 
 def test_the_outcome_says_what_was_checked_and_what_was_left(save):
     save.put('a', b'\0a')
-    st = save.start('a', left_out={'linked': {'count': 2, 'names': ['out/x/']}})
-    text = vast.describe_outcome(st)
-    assert text.startswith('All 1 files (2 B) are on the Hub and match the instance, checked ')
-    assert 'Files made or changed later are not included.' in text and st['dest'] in text
-    assert text.endswith('NOT saved: 2 links to folders: out/x/, ...')
+    (save.src / 'link').symlink_to(save.src)
+    st = save.start('a', paths=[str(save.src)])
+    lines = vast.describe_outcome(st).splitlines()
+    listed = time.strftime('%Y-%m-%d %H:%M', time.localtime(LISTED))
+    assert lines[0].startswith(f'All 1 files listed at {listed} (2 B) are on the Hub and match the instance, checked ')
+    assert 'Files made after the list, or changed after the check, are not included.' in lines[0]
+    assert st['dest'] in lines[0] and lines[1:] == ['NOT saved: 1 links to folders: out/link/']
     for broken in ({'verified': 0}, {'verified_at': None}, {'files_total': 0}):
         assert vast.verified_note({**st, **broken}) == ''
         with pytest.raises(vast.VastError):
@@ -1204,7 +1221,7 @@ def test_the_detached_process_saves_with_the_real_library(instance, tmp_path):
     (out / 'empty').write_text('')
     (out / 'token.txt').write_text(TOKEN)
     listed = instance.call('scan', paths=[str(out)])
-    assert listed['count'] == 7 and listed['left_out']['protected']['names'] == ['out/token.txt']
+    assert listed['count'] == 7 and listed['left_out']['secret']['names'] == ['out/token.txt']
     st = instance.start(listed['files'], left_out=listed['left_out'])
     assert st['state'] in {'queued', 'starting', 'running', 'done'} and st['direction'] == 'up'
     st = instance.wait(st['id'])

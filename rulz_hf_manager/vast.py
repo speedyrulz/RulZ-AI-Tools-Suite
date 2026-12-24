@@ -1371,6 +1371,7 @@ def offers_token_retry(st: dict) -> bool:
 # Why files are left out (remote_agent.Scan), in the words of the dialog and the card.
 LEFT_OUT = {
     'protected': 'keys, logins or system files, which are never uploaded',
+    'secret': 'files with a Hugging Face token or a private key written in them (take it out, then save again)',
     'linked': 'links to folders',
     'hidden': 'hidden files or folders',
     'half': 'unfinished downloads',
@@ -1388,8 +1389,8 @@ def is_upload(st: dict) -> bool:
 
 def scan_instance(conn: Conn, paths: list[str], hidden: bool = False) -> dict:
     """What a save of the ticked ``paths`` (absolute, on the instance) would send: {'files': [{'src', 'rel', 'size',
-    'mtime'}], 'count', 'bytes', 'left_out': {reason: {'count', 'names'}} (``left_out_notes``), 'blocked': [{'path',
-    'why'}] for ticked items that are left out as a whole}."""
+    'mtime'}], 'count', 'bytes', 'at': when the list was made, 'left_out': {reason: {'count', 'names'}}
+    (``left_out_notes``), 'blocked': [{'path', 'why'}] for ticked items that are left out as a whole}."""
     _refuse_if_switched(conn, 'nothing was read', 'Open it again.')
     return Remote(conn).call('scan', timeout=300, paths=list(paths), hidden=hidden)
 
@@ -1405,10 +1406,31 @@ def left_out_notes(left_out: dict | None) -> list[str]:
     return notes
 
 
+def _clock(at: float) -> str:
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(at))
+
+
+def newer_note(st: dict) -> str:
+    """What a save says about files that came after its list was made ('' when there are none). The instance looks for
+    them at the end; a finished save that does not say that it did gets a warning too."""
+    newer = st.get('newer') if isinstance(st.get('newer'), dict) else {}
+    since = f'after the list was made ({_clock(st["listed_at"])})' if st.get('listed_at') else 'after the list was made'
+    if 'count' not in newer:
+        return (f'New files could not be checked: any file made {since} is NOT saved.'
+                if newer.get('error') or upload_proven(st) else '')
+    if not newer['count']:
+        return ''
+    names = list(newer.get('names') or [])
+    more = ', ...' if newer['count'] > len(names) else ''
+    files = '1 newer file' if newer['count'] == 1 else f'{newer["count"]:,} newer files'
+    return f'NOT saved: {files}, made or finished {since}: {", ".join(names)}{more}. Start a new save for them.'
+
+
 def not_saved(st: dict) -> str:
-    """The warning of a save's card when files were left out ('' when none)."""
+    """The warning of a save's card when files are not in it, a line for the newer ones and one for the ones left out
+    ('' when none)."""
     notes = left_out_notes(st.get('left_out'))
-    return 'NOT saved: ' + '; '.join(notes) if notes else ''
+    return '\n'.join(x for x in (newer_note(st), 'NOT saved: ' + '; '.join(notes) if notes else '') if x)
 
 
 def upload_items(files: list[dict], kind: str, folder: str = '') -> list[dict]:
@@ -1473,14 +1495,15 @@ def token_role(token: str, force: bool = False) -> tuple[str, str]:
     return found
 
 
-def upload_token_problem() -> tuple[str, str]:
+def upload_token_problem(force: bool = False) -> tuple[str, str]:
     """(kind of the token a save sends now, why it cannot save anything, '' when nothing speaks against it). A lookup
-    that fails says nothing: the instance reports what the Hub answers."""
+    that fails says nothing: the instance reports what the Hub answers. ``force`` asks anew: the user may just have
+    changed what the token may do."""
     token, kind = upload_token()
     if not token:
         return '', upload_token_note()
     try:
-        role = token_role(token)[1] if kind == 'limited' else getattr(hub.whoami(), 'token_role', '')
+        role = token_role(token, force)[1] if kind == 'limited' else getattr(hub.whoami(force), 'token_role', '')
     except Exception as e:  # noqa: BLE001
         if getattr(getattr(e, 'response', None), 'status_code', None) != 401:
             return kind, ''
@@ -1517,7 +1540,8 @@ def existing_files(kind: str, repo_id: str, dests: list[str]) -> dict[str, str]:
         return {x.path.rstrip('/'): remote_agent.fingerprint(x)
                 for infos in hub.each(ask, hub.chunks(dests, 500), workers=4) for x in infos}
     except Exception as e:
-        raise VastError(f'Could not look up which files {repo_id} has already: {remote_agent.scrub(e)}') from e
+        raise VastError(f'Could not look up which files {repo_id} has already. '
+                        f'{remote_agent.scrub(remote_agent.tidy(hub.friendly_error(e)))}') from e
 
 
 def _ask_about(repo_id: str, private: bool | None, public_ok: bool, normal_token: bool) -> None:
@@ -1536,11 +1560,13 @@ def _ask_about(repo_id: str, private: bool | None, public_ok: bool, normal_token
 
 def start_upload(items: list[dict], kind: str, repo_id: str, title: str, conn: Conn, *, folder: str = '',
                  left_out: dict | None = None, replace: bool = False, public_ok: bool = False,
-                 existing: dict[str, str] | None = None) -> dict:
+                 existing: dict[str, str] | None = None, paths: list[str] | None = None, hidden: bool = False,
+                 listed_at: float | None = None) -> dict:
     """Have the instance ``conn`` reaches save ``items`` (``upload_items``) to a model, dataset or bucket. ``existing``
     is what ``existing_files`` gave when the dialog showed how many names are taken (looked up now when None);
-    ``left_out`` is the scan's. Raises ``UploadNeedsOk`` when the target is not known to be private and ``public_ok``
-    is not True. Returns the job's first status."""
+    ``left_out`` is the scan's. ``paths`` and ``hidden`` are what was scanned and ``listed_at`` its 'at': at the end the
+    instance lists them again, to say which files came later and are not saved. Raises ``UploadNeedsOk``
+    when the target is not known to be private and ``public_ok`` is not True. Returns the job's first status."""
     if not items:
         raise VastError('Nothing to save: no file is left.')
     if kind not in {'model', 'dataset', 'bucket'}:
@@ -1554,6 +1580,7 @@ def start_upload(items: list[dict], kind: str, repo_id: str, title: str, conn: C
         existing = existing_files(kind, repo_id, [i['dest'] for i in items])
     job = {'title': title, 'direction': 'up', 'target': {'kind': kind, 'repo': repo_id}, 'folder': folder.strip(' /'),
            'replace': replace is True, 'public_ok': public_ok is True, 'left_out': left_out or {},
+           'paths': list(paths or []), 'hidden': hidden is True, 'listed_at': listed_at,
            'items': [{**i, 'seen': existing.get(i['dest'], '')} for i in items]}
     return Remote(conn).call('start', timeout=120, job=job, token=token, token_kind=token_kind, source=runner_source())
 
@@ -1582,13 +1609,14 @@ def upload_proven(st: dict) -> bool:
 
 
 def verified_note(st: dict) -> str:
-    """The line of a finished save's card ('' while it is not proven): what was checked and when, never that the
-    instance can go."""
+    """The line of a finished save's card ('' while it is not proven): which files were checked and when, never that
+    the instance can go. Not included is said here in general, and what it is in ``not_saved``."""
     if not is_upload(st) or not upload_proven(st):
         return ''
-    when = time.strftime('%Y-%m-%d %H:%M', time.localtime(st['verified_at']))
-    return (f'All {st["files_total"]} files ({hub.human_size(st.get("bytes_total") or 0)}) are on the Hub and match '
-            f'the instance, checked {when}. Files made or changed later are not included.')
+    listed = f' listed at {_clock(st["listed_at"])}' if st.get('listed_at') else ''
+    return (f'All {st["files_total"]} files{listed} ({hub.human_size(st.get("bytes_total") or 0)}) are on the Hub and '
+            f'match the instance, checked {_clock(st["verified_at"])}. Files made after the list, or changed after the '
+            'check, are not included.')
 
 
 def remember_upload_target(kind: str, repo_id: str, folder: str = '') -> None:

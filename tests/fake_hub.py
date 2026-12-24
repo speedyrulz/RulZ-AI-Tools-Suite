@@ -18,6 +18,10 @@ def blob_id(data: bytes) -> str:
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
+class Big(bytes):
+    """The content of a file that a repo holds as LFS/Xet: its listing has the sha256."""
+
+
 class FakeHub:
     """``files``: {repo id: {path: content}}. ``requests`` lists (method, path), ``most`` is the most at one time."""
 
@@ -29,6 +33,8 @@ class FakeHub:
         # about, and a commit made on another parent than the newest one is refused (412), as on the real Hub.
         self.live = False
         self.past: dict[str, dict[str, dict[str, bytes]]] = {}  # repo -> commit id -> its files
+        # A subclass that also answers for buckets or big files (test_1170_upload_real.py) takes a request by answering.
+        self.more = lambda handler, path, body: False
         self.ignored: set[str] = set()  # paths the repo's .gitignore leaves out
         self.private = True
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
@@ -72,6 +78,8 @@ class FakeHub:
 
             def route(self, path: str, body: bytes) -> None:
                 parts = path.strip('/').split('/')
+                if fake.more(self, path, body):
+                    return None
                 if parts[:2] == ['api', 'validate-yaml']:
                     return self.answer(b'{"errors": [], "warnings": []}')
                 if parts[0] == 'api':
@@ -156,7 +164,12 @@ class FakeHub:
 
     @staticmethod
     def info(files: dict, path: str) -> dict:
-        return {'type': 'file', 'path': path, 'size': len(files[path]), 'oid': blob_id(files[path])}
+        data = files[path]
+        if isinstance(data, Big):
+            sha = hashlib.sha256(data).hexdigest()
+            return {'type': 'file', 'path': path, 'size': len(data), 'oid': 'f' * 40, 'xetHash': 'a' * 64,
+                    'lfs': {'oid': sha, 'size': len(data), 'pointerSize': 134}}
+        return {'type': 'file', 'path': path, 'size': len(data), 'oid': blob_id(data)}
 
     def close(self) -> None:
         self.server.shutdown()

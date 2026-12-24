@@ -41,6 +41,7 @@ class Job:
     need_bytes: int = 0  # disk space a download still needs when it starts (see space.py); 0: not known, or none
     written_bytes: int = 0  # how much of need_bytes is on disk by now, as far as the download reports it
     volume: str = ''  # the drive it goes to (space.Room.volume)
+    warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
