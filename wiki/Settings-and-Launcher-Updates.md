@@ -125,7 +125,7 @@ button in the top bar. Click the notification or the line to open the app's page
 | RulZ LLM Trainer (0.8.0) | A training run |
 | Rulz Training Captioner (2.1.0) | A captioning job, on this PC or on vast.ai |
 | RulZ Render (0.8.0) | The render queue running empty: one message, not one per picture |
-| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, a quantize, a measuring run or a check |
+| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, an extract, a combine, a quantize, a measuring run or a check |
 
 - Jobs under a minute and jobs you stopped yourself are not reported.
 - The launcher has to be running; its window can be closed while it sits in the tray. What ended while it was not running
@@ -218,6 +218,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.55.0 | **Updates** list: apps installed from source, such as RulZ AI Trainer and Rulz Training Captioner, now show one line from the notes of each release you are about to get, as the other apps already did (newest first, up to five, then *and N more releases*). **New commits** is still there for the full list. No extra requests are made to GitHub. A copy installed in the minutes before its release was published may list that release although you already have it. |
 | 1.54.10 | Fixes from a check of the whole launcher. **Start**: the launcher also starts when Windows can't reach your Documents folder, or when its settings file holds a look or folder it doesn't know, and the first question (dark or light) closes also when the choice can't be saved. **Window**: when the page of the launcher or of the quick-launch box crashes, it is loaded again instead of staying empty. **Install and update**: cancelling one app no longer fails another that waits for the same Python, Git or FFmpeg; RulZ Model Library, LLM Trainer and Pose and Body Match ask for the Python they really need (3.11 or 3.12); a zip that holds a link is refused; the launcher can update itself from a folder with a curly quote in its name; a shortcut that could not be renewed is still removed by **Uninstall**. **Workflows (preview)**: what you untick or type on a review screen is kept when the window closes, a very long caption can no longer lose its end, and a workflow that could not be saved can be tried again under the same name. **Rentals** names RulZ Model Quantization Optimizer for its own machines. Clearer messages when a link, a git folder or a workflow folder can't be opened. |
 | 1.54.9 | Less memory, with everything looking and working the same. **App pages**: after a very long guide, such as the one of RulZ AI Trainer, the part that reads guides is ended after a second instead of half a minute. **Workflows (preview)**: closing the window lets go of its small pictures and results (up to about 64 MB) while the launcher stays open, a step with thousands of captions no longer opens them all at once, and checking the finished pictures of a step takes less memory. |
 | 1.54.8 | The launcher's own setup no longer crashes now and then right after its start, before it installed anything. If a setup of an older version ends without the launcher being there, start it again. The launcher itself works as before. |

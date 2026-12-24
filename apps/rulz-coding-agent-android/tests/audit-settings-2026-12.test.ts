@@ -12,6 +12,7 @@ vi.mock('../src/components/ui', async (orig) => ({
   Sheet: (p: any) => (p.open ? p.children : null),
   Switch: () => null
 }))
+import { CodingSheet } from '../src/components/CodingSheet'
 import { ModelSettings } from '../src/components/ModelSettings'
 import { ReloadBar } from '../src/components/ReloadBar'
 import { ReSheet } from '../src/components/ReSheet'
@@ -139,6 +140,7 @@ function mount(first: any) {
     button: (name: RegExp): Drawn => find('button', (d) => name.test(d.text) || name.test(d.props['aria-label'] ?? '')),
     select: (label: string): Drawn => find('select', (d) => d.props['aria-label'] === label),
     input: labelled,
+    find,
     kit: (): Drawn => find('input', (d) => /re-training-kit/.test(d.props.placeholder ?? '')),
     has: (type: string, match: (d: Drawn) => boolean): boolean => drawn.some((d) => d.type === type && match(d)),
     /** Types into a box, key by key. */
@@ -524,5 +526,88 @@ describe('46 a reload error', () => {
     await page.settle()
     expect(page.button(/^\s*Reload/)).toBeTruthy()
     expect(page.text()).not.toContain('m1 is too big')
+  })
+})
+
+// ---------- 0.24.6 ----------
+
+describe('the thinking budget message', () => {
+  it('a box left without typing never writes an old text over a newer one, and an edit is saved', async () => {
+    saved.modelSampling.m1.thinkingBudgetMessage = 'old'
+    useApp.setState({ settings: copy(saved) })
+    const page = await settingsPage()
+    // Changed on the computer, then read again by the phone.
+    saved.modelSampling.m1.thinkingBudgetMessage = 'new'
+    useApp.setState({ settings: copy(saved) })
+    await page.show(React.createElement(ModelSettings, { model: 'm1' }))
+    const box = page.input('Budget message')
+    expect(box.props.defaultValue).toBe('new')
+    box.props.onBlur(page.el('new'))
+    await page.settle()
+    expect(sent('settings:update')).toEqual([])
+    page.input('Budget message').props.onBlur(page.el(' mine '))
+    await page.settle()
+    expect(saved.modelSampling.m1.thinkingBudgetMessage).toBe('mine')
+  })
+})
+
+describe('load settings that could not be read', () => {
+  it('are asked for again when the connection is back, but never over edits', async () => {
+    const good = answers['models:loadSettings']
+    answers['models:loadSettings'] = () => {
+      throw new Error('Not connected to PC.')
+    }
+    linkTo('connecting')
+    const page = await settingsPage()
+    expect(page.text()).toContain('Not connected to PC.')
+    answers['models:loadSettings'] = good
+    linkTo('connected')
+    await page.show(React.createElement(ModelSettings, { model: 'm1' }))
+    expect(page.text()).not.toContain('Not connected to PC.')
+    await page.type('Context length', '8192')
+    const asked = sent('models:loadSettings').length
+    linkTo('connecting')
+    await page.show(React.createElement(ModelSettings, { model: 'm1' }))
+    linkTo('connected')
+    await page.show(React.createElement(ModelSettings, { model: 'm1' }))
+    expect(sent('models:loadSettings')).toHaveLength(asked)
+    expect(page.input('Context length').props.value).toBe('8192')
+  })
+})
+
+describe('the reverse engineering sheet', () => {
+  it('keeps what was typed on Start while another tab is looked at', async () => {
+    const page = mount(React.createElement(ReSheet, { open: true, onOpenChange: () => undefined } as any))
+    await page.settle()
+    const target = (d: Drawn): boolean => d.props.value === 'D:\\app.exe'
+    const boxes = (): boolean => page.has('input', target)
+    page.find('input', (d) => d.props.value === '' && !!d.props.onChange).props.onChange(page.el('D:\\app.exe'))
+    await page.settle()
+    expect(boxes()).toBe(true)
+    page.button(/^Done/).props.onClick()
+    await page.settle()
+    expect(page.has('div', (d) => d.props.hidden === true)).toBe(true)
+    page.button(/^Start$/).props.onClick()
+    await page.settle()
+    expect(boxes()).toBe(true)
+  })
+})
+
+describe('the coding practice sheet', () => {
+  it('does not put an older state back when the kit answers late', async () => {
+    const run = { id: 'r', createdAt: 1, status: 'running', selection: { kind: 'all' }, attempts: 1, minutesPerTask: 15, identity: { model: 'M', fingerprint: 'f', settings: '', contextSize: 1, kitVersion: '1', appVersion: '1' }, items: [{ taskId: 'x', family: 'build', tier: 1, attempt: 1, status: 'pending' }] }
+    let kit: (v: any) => void = () => undefined
+    answers['coding:state'] = () => ({ runs: [run], activeId: 'r', kitVersion: '1', notice: null })
+    answers['coding:kit'] = () => new Promise((r) => (kit = r))
+    const page = mount(React.createElement(CodingSheet, { open: true, onOpenChange: () => undefined }))
+    await page.settle()
+    // The run ends while the computer still reads the kit.
+    const listeners = (link as any).listeners.get('coding:changed') as Set<(s: any) => void>
+    for (const l of listeners) l({ runs: [{ ...run, status: 'done' }], activeId: null, kitVersion: '1', notice: null })
+    await page.settle()
+    kit({ v: 1, version: '1', tasks: [] })
+    await page.settle()
+    expect(page.text()).toContain('Scoreboard')
+    expect(page.text()).not.toContain('Coding practice is running')
   })
 })

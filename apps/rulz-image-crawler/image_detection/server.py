@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -9,7 +10,8 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import Settings
@@ -25,6 +27,14 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 def _host_name(host_header: str) -> str:
     try:
         return (urlsplit("//" + host_header).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _origin_host(origin: str) -> str:
+    """The host[:port] of an Origin header; "" (which matches no Host) for one that cannot be read."""
+    try:
+        return urlsplit(origin).netloc.lower()
     except ValueError:
         return ""
 
@@ -106,7 +116,7 @@ def create_app(
         # Also with "*" (any host): another site's page must never POST here.
         origin = request.headers.get("origin")
         if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-            if urlsplit(origin).netloc.lower() != host.lower():
+            if _origin_host(origin) != host.lower():
                 return JSONResponse(status_code=403, content={"error": "cross-site request refused"})
         if request.method == "POST":
             # A body without a Content-Length (chunked) would be read in full before any check: refused.
@@ -121,6 +131,13 @@ def create_app(
     async def _down(_: Request, exc: ModelServerDown):
         log.warning("model server down: %s", exc)
         return JSONResponse(status_code=503, content={"error": "model server down"})
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_: Request, exc: RequestValidationError):
+        """FastAPI's own answer repeats the refused value, which cannot be sent when it is NaN or half an emoji: that
+        would be a bare 500. json.dumps writes every other character as an ASCII escape."""
+        detail = [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+        return Response(json.dumps({"detail": detail}), status_code=422, media_type="application/json")
 
     @app.post("/classify")
     async def classify(body: ClassifyIn, request: Request):
