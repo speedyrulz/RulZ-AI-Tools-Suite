@@ -27,6 +27,7 @@ static class ImageGridTests
         Directory.CreateDirectory(dir);
         try
         {
+            PinTests.Run(dir, Check);
             ExportLabelSpace();
             BackgroundSwitch();
             var files = MakeImages(dir, 7, 600, 400);
