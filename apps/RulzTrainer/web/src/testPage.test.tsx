@@ -105,6 +105,40 @@ const click = async (el: Element) => { await act(async () => { el.dispatchEvent(
 const text = () => document.body.textContent ?? ''
 
 describe('the results page', () => {
+  it('lists the Also load files with how much matched, and names strength 0 as without the tested LoRA', async () => {
+    const s = new Server()
+    s.view = () => ({
+      status: 200, body: baseView({
+        results: {
+          complete: true, scale: 'run', scale_note: null, best_strength: {}, winner: null, render: null,
+          companions: [{ name: 'detail.safetensors', strength: 0.6, matched: 12, missed: 2, warning: 'Partial match.' }]
+        },
+        grid: { columns: [col('c1', 'Run A', 0), col('c1', 'Run A', 1)], rows: [{ prompt_index: 0, prompt: 'a face', kind: 'face', seed: 1, cells: [cell('base'), cell('a')] }] }
+      })
+    })
+    await mount(s)
+    expect(text()).toContain('detail.safetensors at strength 0.60: 12 of 14 layers matched.')
+    expect(text()).toContain('Warning: Partial match.')
+    expect(text()).toContain('No tested LoRA')
+    expect(text()).toContain('The base model with the Also load files: nothing to pick')
+  })
+
+  it('names the Also load files from the spec while there are no results (running or failed)', async () => {
+    const s = new Server()
+    s.view = () => ({
+      status: 200, body: baseView({
+        state: 'failed', state_text: 'Failed', results: null,
+        spec: { ...baseView().spec, strengths: [0, 1], companions: [{ name: 'detail.safetensors', strength: 0.6 }] },
+        grid: { columns: [col('c1', 'Run A', 0), col('c1', 'Run A', 1)], rows: [{ prompt_index: 0, prompt: 'a face', kind: 'face', seed: 1, cells: [cell('base'), cell('a')] }] }
+      })
+    })
+    await mount(s)
+    expect(text()).toContain('detail.safetensors at strength 0.60')
+    expect(text()).toContain('No tested LoRA')
+    expect(text()).toContain('The base model with the Also load files: nothing to pick')
+    expect(text()).not.toContain('The base model alone')
+  })
+
   it('puts every picture under its own header when the server order is not grouped by contestant', async () => {
     const s = new Server()
     await mount(s)
@@ -117,6 +151,46 @@ describe('the results page', () => {
     expect(rows[0]).toContain('Run A')
     expect(rows[0]).toContain('0.8')
     expect(rows[2]).toContain('Loose file')
+  })
+
+  it('shows the suggestion as advice beside the winner, with marks on the columns and no Pick on the column without a LoRA', async () => {
+    const s = new Server()
+    const none = col('c1', 'Run A', 0)
+    s.view = () => ({
+      status: 200, body: baseView({
+        results: {
+          complete: true, scale: 'run', scale_note: null, best_strength: { c1: 1 }, render: null, winner: { contestant: 'c1', strength: 1, combined: 66, label: 'Run A' },
+          measures: { clarity: { ok: true, note: null }, framing: { ok: true, note: null }, copy: { ok: true, note: null, limit: 0.5 } },
+          suggested: { contestant: 'c1', strength: 0.8, label: 'Run A', why: 'Framing kept 2 of 2, not soft, no copies.', not_checked: [] }
+        },
+        grid: {
+          columns: [none, col('c1', 'Run A', 0.8, { framing: { kept: 2, counted: 2, base_miss: 0 }, copied: 0 }),
+            col('c1', 'Run A', 1, { winner: true, soft: true, copied: 1, copy_limit: 0.5, framing: { kept: 1, counted: 2, base_miss: 0 } })],
+          rows: [{ prompt_index: 0, prompt: 'a face', kind: 'face', seed: 1, cells: [cell('base'), cell('a'), { ...cell('b'), kept: false, copy: 0.9 }] }]
+        }
+      })
+    })
+    await mount(s)
+    expect(text()).toContain('Winner: Run A at strength 1.0')
+    expect(text()).toContain('Suggested (advice): Run A at strength 0.8. Framing kept 2 of 2, not soft, no copies.')
+    expect(text()).toContain('The winner is still the highest likeness.')
+    const heads = [...document.querySelectorAll('.tr-head')]
+    expect(heads.map((h) => h.querySelector('b')?.textContent)).toEqual(['No LoRA', 'Run A', 'Run A'])
+    expect(heads[0].querySelector('button')).toBeNull()
+    expect(heads[1].textContent).toContain('Suggested')
+    expect(heads[2].textContent).toContain('Framing 1 of 2')
+    expect(heads[2].textContent).toContain('Soft')
+    expect(heads[2].textContent).toContain('1 copy')
+    expect([...document.querySelectorAll('.tr-mark')].map((m) => m.textContent)).toEqual(['framing lost', 'copy'])
+    expect(document.querySelector('.tr-scores thead')?.textContent).toContain('Framing kept')
+  })
+
+  it('shows none of it for a test of an older Trainer', async () => {
+    const s = new Server()
+    await mount(s)
+    expect(text()).not.toContain('Suggest')
+    expect(text()).not.toContain('Framing')
+    expect(text()).not.toContain('No LoRA')
   })
 
   it('does not offer Pick on a file that is from no run', async () => {

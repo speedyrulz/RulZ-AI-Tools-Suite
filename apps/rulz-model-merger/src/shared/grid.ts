@@ -4,6 +4,9 @@
 // A sweep may vary a second setting (axisY): then every prompt or seed is a page of X across and Y down.
 import type { MergeRecipe } from './merge'
 
+/** The error for a grid whose folder is gone (deleted outside the app, say). */
+export const GRID_UNKNOWN = 'That grid is not known.'
+
 export const GRID_MIN_VALUES = 2
 export const GRID_MAX_VALUES = 8
 export const GRID_MAX_PROMPTS = 4
@@ -15,6 +18,8 @@ export const GRID_ASK_CELLS = 64
 export const GRID_VERSION = 2
 /** The layout of a sweep that ran on two cards. Apps before 0.32.0 hide it: they would render its references on one card. */
 export const GRID_TWO_GPU_VERSION = 3
+/** The layout of a sweep over LoRA files, on one card or two. Apps before it hide the sweep: they cannot name its columns. */
+export const GRID_LORA_FILE_VERSION = 4
 
 /**
  * The swept setting.
@@ -27,21 +32,52 @@ export const GRID_TWO_GPU_VERSION = 3
  * - modelFile: one diffusion-model file per column, no merge (e.g. a model and its quantized copies). The template's
  *   UNETLoader is pointed at each file; the recipe's merge, sources and LoRAs are ignored (the request still carries a
  *   recipe for the shape). `values` are the column indexes 0..n-1. Never together with a second setting.
+ * - loraFile: one LoRA file per column in the place of MergeRecipe.loras[loraIndex] (e.g. the epochs of one LoRA); the slot
+ *   keeps its strengths. `values` are the column indexes 0..n-1. Only as the first setting. The slot's own name in the
+ *   recipe is not used, only kept, so that the merge can be put back as it was.
  */
-export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
+export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio' | 'loraFile'
+
+/** A setting whose columns are files, not numbers on a scale: there is nothing in between two of them. */
+export function isFileAxis(kind: GridAxisKind): boolean {
+  return kind === 'modelFile' || kind === 'loraFile'
+}
 
 export interface GridAxis {
   kind: GridAxisKind
-  /** loraStrength only: index into recipe.loras. */
+  /** loraStrength and loraFile only: index into recipe.loras. */
   loraIndex: number | null
-  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). modelFile: 0..n-1. */
+  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). modelFile, loraFile: 0..n-1. */
   values: number[]
   /** modelFile only: GRID_MIN_VALUES..GRID_MAX_VALUES distinct files relative to <models>/diffusion_models, in column
    *  order (values[i] === i). */
   models?: string[]
   /** blockRatio only: 1 or more distinct inputs of the block merge node that take the value. */
   blockKeys?: string[]
+  /** loraFile only: GRID_MIN_VALUES..GRID_MAX_VALUES distinct names from the server's LoRA list, in its own spelling and in
+   *  column order (values[i] === i). */
+  loraFiles?: string[]
+  /** loraFile only: the slot (then the last one) is not on the Merge page. The sweep form added it to this request's recipe,
+   *  with one strength for both the model and the text encoder. */
+  extraSlot?: true
 }
+
+/** The video of a workflow that makes more than one frame: what its clip is made from. */
+export interface GridClipInfo {
+  /** The node output that holds the frames, the ones the still image is the first of. */
+  frames: [string, number]
+  /** Frames per second, from the workflow's own video node; GRID_CLIP_FPS when that does not say it (`fpsAssumed`). */
+  fps: number
+  fpsAssumed: boolean
+  /** The node output the rate comes from, when that is no number the app can read (`fpsAssumed` then). A server that says it
+   *  is one CreateVideo takes gets the link itself. */
+  fpsLink?: [string, number]
+  /** The node output that holds the sound, or null. */
+  audio: [string, number] | null
+}
+
+/** The frame rate of a clip whose workflow names none. */
+export const GRID_CLIP_FPS = 24
 
 /** What the app found in a template workflow (API format, as saved by ComfyUI's "Export (API)"). */
 export interface GridTemplateInfo {
@@ -62,6 +98,8 @@ export interface GridTemplateInfo {
   imageOutputs: string[]
   /** The template's own prompt text (shown as the first prompt by default), or null. */
   defaultPrompt: string | null
+  /** Only for a workflow that makes video (more than one frame). */
+  clip?: GridClipInfo
 }
 
 /**
@@ -112,9 +150,23 @@ export interface GridRequest {
   templatePath: string
   /** Render on two cards. Absent: one card (the connected server), as every sweep before 0.32.0. */
   twoGpus?: GridTwoGpus
+  /** "Keep video clips": a video workflow also keeps the clip next to each image. Absent: without clips, as every older sweep. */
+  clips?: boolean
 }
 
 export type GridStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+/** The clip next to a cell's image. An extra: the image is there without it. */
+export interface GridCellClip {
+  /** File name inside the grid folder, always the cell's own (gridClipName). */
+  file: string
+  bytes: number
+  /** The file has a sound track. */
+  sound?: true
+}
+
+/** The only name a cell's clip can have. */
+export const gridClipName = (cell: { col: number; row: number }): string => `c${cell.col}-r${cell.row}.mp4`
 
 export interface GridCell {
   /** Column (value index) and row. Without axisY the row is the prompt or seed index; with it, row = page * (number of Y
@@ -127,6 +179,13 @@ export interface GridCell {
   error: string | null
   /** Seconds the cell took on the server (queue to done), once done. */
   seconds: number | null
+  /** When the image was made, only for one that "Finish missing images" made after the sweep's own run. Scores that are
+   *  older than this do not count for it. */
+  madeAt?: number
+  /** The image was copied from an earlier sweep ("Add to this sweep"), with its seconds. */
+  reused?: true
+  /** The clip of a video workflow. Absent: there is none. */
+  clip?: GridCellClip
 }
 
 export interface GridProgress {
@@ -149,6 +208,20 @@ export interface GridLane {
   error: string | null
 }
 
+/**
+ * A file a sweep on the app's own server read, as it was when the sweep started. "Finish missing images" compares them
+ * (main/grid/finish.ts), to refuse to mix images made from files that have changed since (same name, other content).
+ */
+export interface GridFileRecord {
+  kind: 'model' | 'lora' | 'input'
+  /** As the sweep names it: below the models kind folder, the loras folder, or the workflow's input file. */
+  name: string
+  size: number
+  mtimeMs: number
+  /** model and lora: SHA-256 of the safetensors header (not of the weights). input: SHA-256 of the content. */
+  hash: string
+}
+
 export interface GridJob {
   id: string
   request: GridRequest
@@ -159,6 +232,8 @@ export interface GridJob {
   own: boolean
   createdAt: number
   finishedAt: number | null
+  /** When the missing images were last started ("Finish missing images"). Absent: never. createdAt stays the first start. */
+  resumedAt?: number
   /** values.length * gridRowCount(request) cells, row-major (row 0 first). */
   cells: GridCell[]
   /** Progress of the running cell from the websocket. On two cards: the first card's (lanes[] has both). */
@@ -170,6 +245,19 @@ export interface GridJob {
   referencesError?: string | null
   /** Cells the user starred on the Results page (absent in grids from 0.5.0 = none). Saved in grid.json. */
   favourites?: GridCellRef[]
+  /** The models, LoRAs and input files of a sweep on the own server (absent in older grids and on other servers). A file
+   *  that could not be read has no record. */
+  files?: GridFileRecord[]
+  /** What the app found before the start that did not stop the sweep, in plain sentences (about its LoRAs). */
+  notes?: string[]
+  /** LoRA weights ComfyUI said it did not load while the sweep ran (own server only). Absent: no such line was seen, which
+   *  does not mean that every weight was applied (ComfyUI keeps a loaded LoRA). */
+  loraNotLoaded?: { count: number; sample: string[] }
+  /** The sweep this one zoomed in from ("Zoom in"); it may have been deleted since. */
+  sourceId?: string
+  /** The sweep this one was made from ("Add to this sweep"), and how many images were copied from it (0: the copy was cut off).
+   *  It may have been deleted since. This sweep then has the versions and the server of that one: those of its oldest images. */
+  continuedFrom?: { id: string; reused: number }
 }
 
 export interface GridCellRef {
@@ -228,7 +316,7 @@ export function gridPageLabel(req: GridRequest, page: number): string {
 export function gridRowLabel(req: GridRequest, row: number): string {
   const { page, yi } = gridRowParts(req, row)
   if (!req.axisY) return gridPageLabel(req, page)
-  const y = axisLabel(req.axisY, req.recipe, req.axisY.values[yi] ?? Number.NaN)
+  const y = gridYLabel(req, yi) ?? ''
   return gridPageCount(req) > 1 ? `${y}, ${gridPageLabel(req, page)}` : y
 }
 
@@ -292,11 +380,12 @@ export interface GridTwoGpuState {
 }
 
 /**
- * The `version` of a grid.json: 3 for a sweep on two cards (apps before 0.32.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
+ * The `version` of a grid.json: 4 for a sweep over LoRA files (on two cards too), 3 for a sweep on two cards (apps before 0.32.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
  * else undefined (the field is left out, as before). It is only a "too new" gate for readers: what a grid holds is read
  * from the request's own fields.
  */
 export function gridRecordVersion(req: GridRequest): number | undefined {
+  if (req.axis.kind === 'loraFile') return GRID_LORA_FILE_VERSION
   if (req.twoGpus) return GRID_TWO_GPU_VERSION
   return req.axisY || req.axis.kind === 'blockRatio' ? GRID_VERSION : undefined
 }
@@ -329,6 +418,8 @@ export function blockKeysLabel(keys: string[]): string {
  */
 export function axisPairProblem(x: GridAxis, y: GridAxis): string | null {
   if (x.kind === 'modelFile' || y.kind === 'modelFile') return 'A Model file sweep cannot vary a second setting.'
+  // The first setting's file and any other setting of the merge go together, also that LoRA's own strength.
+  if (y.kind === 'loraFile') return 'LoRA file can only be the first setting.'
   if (x.kind === 'loraStrength' && y.kind === 'loraStrength') {
     return x.loraIndex === y.loraIndex ? 'Choose two different LoRAs to vary.' : null
   }
@@ -352,6 +443,25 @@ export function ratioHasEffect(recipe: MergeRecipe, axes: GridAxis[], inputs: st
   return inputs.some((k) => !set.has(k))
 }
 
+/** The file name without its folder and LoRA extension. */
+const loraStem = (name: string): string => (name.split(/[\\/]/).pop() ?? name).replace(/\.(safetensors|sft|ckpt|pt2?|pth|bin|pkl)$/i, '')
+
+/**
+ * Names for the columns of a sweep over LoRA files: the file name without extension. The folder comes with it when two are
+ * alike, or when the name is only a number (the epochs "10" and "20"), which would read as a value.
+ */
+export function loraFileLabels(files: string[]): string[] {
+  const stems = files.map(loraStem)
+  const same = (list: string[], s: string): boolean => list.filter((x) => x.toLowerCase() === s.toLowerCase()).length > 1
+  const long = files.map((f, i) => {
+    if (!same(stems, stems[i]) && !/^\d*$/.test(stems[i])) return stems[i]
+    const folder = f.split(/[\\/]/).slice(0, -1).join('/')
+    return folder ? `${folder}/${stems[i]}` : f
+  })
+  // Two files that differ only in their extension.
+  return long.map((l, i) => (same(long, l) ? files[i].replace(/\\/g, '/') : l))
+}
+
 /** Label of an axis for column headers, e.g. "Ratio 0.25", "my_lora strength 0.8", "double_blocks 0-9 ratio 0.5". */
 export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): string {
   const v = String(Math.round(value * 10000) / 10000)
@@ -359,6 +469,8 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
     const m = axis.models?.[Math.round(value)] ?? ''
     return (m.split(/[\\/]/).pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
   }
+  // Without a column (a heading, a file name) it is the setting's name.
+  if (axis.kind === 'loraFile') return loraFileLabels(axis.loraFiles ?? [])[Math.round(value)] || 'LoRA file'
   if (axis.kind === 'ratio') return `Ratio ${v}`
   if (axis.kind === 'multiplier') return `Multiplier ${v}`
   if (axis.kind === 'blockRatio') return `${blockKeysLabel(axis.blockKeys ?? [])} ratio ${v}`
@@ -367,9 +479,57 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
   return `${name} strength ${v}`
 }
 
+/** True when the second setting is the strength of the LoRA whose files are the columns: no single file names it. */
+function sweptLoraDown(req: GridRequest): boolean {
+  return req.axis.kind === 'loraFile' && req.axisY?.kind === 'loraStrength' && req.axisY.loraIndex === req.axis.loraIndex
+}
+
+/** Label of a value of the second setting (yi: its index; -1 gives the setting without a value); null without one. */
+export function gridYLabel(req: GridRequest, yi: number): string | null {
+  const y = req.axisY
+  if (!y) return null
+  const label = axisLabel(sweptLoraDown(req) ? { ...y, loraIndex: null } : y, req.recipe, y.values[yi] ?? Number.NaN)
+  return yi < 0 ? label.replace(/ NaN$/, '') : label
+}
+
+/** The merge as it is on the Merge page: without the LoRA slot a sweep over LoRA files added for itself. */
+export function mergeOfSweep(req: Pick<GridRequest, 'recipe' | 'axis'>): MergeRecipe {
+  const { recipe, axis } = req
+  return axis.kind === 'loraFile' && axis.extraSlot ? { ...recipe, loras: recipe.loras.filter((_, i) => i !== axis.loraIndex) } : recipe
+}
+
+/** Every LoRA the sweep loads: with LoRA files as columns each of them in the place of the slot's own file. */
+export function lorasOfSweep(req: Pick<GridRequest, 'recipe' | 'axis'>): MergeRecipe['loras'] {
+  const loras = req.recipe.loras ?? []
+  const { kind, loraIndex, loraFiles } = req.axis
+  return kind === 'loraFile' ? loras.flatMap((l, i) => (i === loraIndex ? (loraFiles ?? []).map((name) => ({ ...l, name })) : [l])) : loras
+}
+
+/** How that warning starts when it is about an earlier sweep. */
+export const EARLIER_SWEEP_RAN = 'While the earlier sweep ran that images were copied from'
+
+/**
+ * The warning about LoRA weights ComfyUI did not load (GridJob.loraNotLoaded; a saved file may hold anything), or null.
+ * `earlier`: it reported them while the sweep ran that images were copied from ("Add to this sweep").
+ */
+export function loraNotLoadedText(v: unknown, earlier = false): string | null {
+  const { count, sample } = (v ?? {}) as { count?: unknown; sample?: unknown }
+  if (typeof count !== 'number' || !Number.isInteger(count) || count <= 0) return null
+  const names = (Array.isArray(sample) ? sample : []).filter((t) => typeof t === 'string' && t !== '').slice(0, 3)
+  const example = names.length ? ` (for example ${names.join(', ')})` : ''
+  const [when, which] = earlier
+    ? [EARLIER_SWEEP_RAN, 'a LoRA of that sweep (it may be for another model, or no longer in this sweep)']
+    : ['While this sweep ran', 'a LoRA of this sweep (it may be for another model)']
+  return `${when}, ComfyUI reported ${count} LoRA ${count === 1 ? 'weight' : 'weights'} it did not load${example}. Its log does not say which LoRA or job they belong to: it can be ${which}, a LoRA loader in the workflow, or another job on the same server.`
+}
+
 /** The recipe of one column: the base recipe with the axis value applied. */
 export function recipeForValue(recipe: MergeRecipe, axis: GridAxis, value: number): MergeRecipe {
   if (axis.kind === 'modelFile') return recipe // the column's model is axis.models[value]; no merge
+  if (axis.kind === 'loraFile') {
+    const name = axis.loraFiles?.[Math.round(value)]
+    return name ? { ...recipe, loras: recipe.loras.map((l, i) => (i === axis.loraIndex ? { ...l, name } : l)) } : recipe
+  }
   if (axis.kind === 'ratio') return { ...recipe, ratio: value }
   if (axis.kind === 'multiplier') return { ...recipe, multiplier: value }
   if (axis.kind === 'blockRatio') {
@@ -384,5 +544,9 @@ export function recipeForValue(recipe: MergeRecipe, axis: GridAxis, value: numbe
 /** The recipe of one cell: the base recipe with the column's value and, with a second setting, the row's Y value. */
 export function recipeForCell(req: GridRequest, cell: GridCellRef): MergeRecipe {
   const recipe = recipeForValue(req.recipe, req.axis, req.axis.values[cell.col])
-  return req.axisY ? recipeForValue(recipe, req.axisY, req.axisY.values[gridRowParts(req, cell.row).yi]) : recipe
+  if (!req.axisY) return recipe
+  const y = req.axisY.values[gridRowParts(req, cell.row).yi]
+  const out = recipeForValue(recipe, req.axisY, y)
+  // The slot the sweep added has one strength, so 0 really is "without this LoRA" for a checkpoint's text encoder too.
+  return req.axis.extraSlot && sweptLoraDown(req) ? { ...out, loras: out.loras.map((l, i) => (i === req.axis.loraIndex ? { ...l, clipStrength: y } : l)) } : out
 }

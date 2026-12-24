@@ -1,8 +1,8 @@
 # New UI feature map (classic to new)
 
-The Trainer's web UI is being rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served
-at `/`). This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
-Every row must be done before the new UI becomes the default (phase 8), and so must every row under
+The Trainer's web UI was rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served at
+`/classic`). Since 5.0.0 `/` opens the new UI. This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
+Every row had to be done before the new UI became the default (phase 8, 5.0.0), and so did every row under
 "Overhaul (before 5.0.0)" below.
 
 **Keep it current:** every Trainer change that adds or moves a feature of the classic UI adds or edits its row here,
@@ -24,7 +24,7 @@ new UI.
 | Monitor | Per-image loss watch table | Run page Charts | 2 | done |
 | Monitor, Previous Runs | Clarity: chart, Softer marks, per-person and race columns, picture captions, Measure clarity | Run page Charts, Overview card, Pictures; Compare (Clarity charts, Measure clarity per run) | new in both | done (4.106.0) |
 | Monitor | Configuration race table, Continue from, Drop | Run page Overview (race strip) | 2 | done |
-| Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | done |
+| Monitor | Queue, Notifications, when the queue is empty, keep this PC awake, the GPU-in-use warning | Runs > Queued; first Settings page | 2 | done |
 | Monitor | Saved files (`JobFiles` W:5569), Copy to ComfyUI and its folder, Log | Run page Files, Log; Settings > ComfyUI | 2 | done |
 | Page top (Send to) | "Folder sent from <app>" with Use as dataset and Dismiss (`build_sent_folders`) | Shell: every page, `SentFolders` | Send to | done (both UIs) |
 | Monitor, Previous Runs | Send to RulZ Render beside Copy to ComfyUI (`JobFiles.send_to_studio`) | Run page Files: Send to RulZ Render | Send to | done (both UIs) |

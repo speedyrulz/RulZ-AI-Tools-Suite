@@ -509,7 +509,7 @@ function ItemRow({ item }: { item: BatchItem }) {
           {item.ms !== undefined ? formatDuration(item.ms) : ''}
         </span>
       </div>
-      {wrong && (
+      {wrong && !item.error && (
         <div className="text-[11.5px] text-faint">
           answered {item.answer ?? '—'} · expected {item.expected ?? '—'}
         </div>

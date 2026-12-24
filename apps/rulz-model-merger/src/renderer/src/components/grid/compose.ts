@@ -39,6 +39,16 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number, maxLine
   return lines
 }
 
+/** The text with its middle left out until it fits: names of LoRA files start alike and differ at the end (the epoch). */
+export function cutMiddle(text: string, fits: (t: string) => boolean): string {
+  if (fits(text)) return text
+  for (let n = text.length - 1; n > 1; n--) {
+    const cut = `${text.slice(0, Math.floor(n / 2))}…${text.slice(text.length - Math.ceil(n / 2))}`
+    if (fits(cut)) return cut
+  }
+  return text
+}
+
 /**
  * Draws the grid (headers, row labels, cell images) on an offscreen canvas and returns it as a PNG data: URL. With a
  * second setting it draws one page: X across, Y down, and the page's prompt or seed as a title line.
@@ -93,7 +103,8 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
   ctx.font = '600 22px sans-serif'
   ctx.textAlign = 'center'
   job.request.axis.values.forEach((v, c) => {
-    const text = axisLabel(job.request.axis, job.request.recipe, v)
+    const label = axisLabel(job.request.axis, job.request.recipe, v)
+    const text = job.request.axis.kind === 'loraFile' ? cutMiddle(label, (t) => wrap(ctx, t, L.cellW - 8, Infinity).length <= 2) : label
     const lines = wrap(ctx, text, L.cellW - 8, 2)
     const lh = 26
     const top = L.pad + L.titleH + L.headerH / 2 - ((lines.length - 1) * lh) / 2

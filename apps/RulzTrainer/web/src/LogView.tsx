@@ -7,6 +7,26 @@ import type { RemoteBlock } from './runTypes'
 
 export const CONSOLE_MARK = '--- console.log ---'
 
+/** The older way to copy: select the text in a field nobody sees. False when the browser refuses. */
+function copyBySelection(text: string): boolean {
+  const from = document.activeElement
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  field.style.position = 'fixed'
+  field.style.opacity = '0'
+  document.body.appendChild(field)
+  try {
+    field.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    field.remove()
+    if (from instanceof HTMLElement) from.focus({ preventScroll: true })
+  }
+}
+
 export function LogView({ id, live, state, remote }: { id: string; live: boolean; state: string; remote?: RemoteBlock | null }) {
   const log = useRunLog(id, state !== 'queued', live)
   const box = useRef<HTMLPreElement>(null)
@@ -19,7 +39,10 @@ export function LogView({ id, live, state, remote }: { id: string; live: boolean
   }, [lines, tail.length, follow])
   const copy = () => {
     const text = [...lines, ...(tail.length ? [CONSOLE_MARK, ...tail] : [])].join('\n')
-    navigator.clipboard.writeText(text).then(() => toast('The log is copied.'), () => toast('The browser would not copy the log.', 'error'))
+    const done = (ok: boolean) => ok ? toast('The log is copied.') : toast('The browser would not copy the log.', 'error')
+    // plain http from another device has no navigator.clipboard
+    if (!navigator.clipboard) return done(copyBySelection(text))
+    navigator.clipboard.writeText(text).then(() => done(true), () => done(false))
   }
   if (state === 'queued') return <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>The log appears when the run starts.</span></div>
   if (!log.loaded) return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Loading the log.</span></div>

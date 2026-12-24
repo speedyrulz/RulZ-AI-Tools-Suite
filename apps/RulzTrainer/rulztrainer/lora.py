@@ -2485,11 +2485,13 @@ def _set_conv_extras(model: nn.Module, enabled: bool) -> None:
 
 def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                       rename: Callable[[str], str] | None = None,
-                      convert: Callable[[dict], dict] | None = None) -> int:
+                      convert: Callable[[dict], dict] | None = None, report: dict | None = None) -> int:
     """Attach a sampling-only LoRA (e.g. a turbo/step-distill LoRA) to the model, with its diff_b bias offsets and the
     `diff` weight offsets of normalization layers. rename: maps a file's module name that the model does not have to
     the model's own (another trainer's layout, e.g. ComfyUI's Krea 2 names); convert: rewrites the whole file first
-    (ComfyUI's fused FIBO 2.0 layout). Returns the modules matched; the unmatched ones are logged."""
+    (ComfyUI's fused FIBO 2.0 layout). Returns the modules matched; the unmatched ones are logged.
+    report: filled with how much of the file was used: matched (modules), missed (entries no module took), unread
+    (keys of kinds this loader cannot apply) and unread_kinds (their names)."""
     state = load_file(str(path))
     refuse_oftlora_file(state, path, "a sampling-only LoRA")
     if convert is not None:
@@ -2566,6 +2568,9 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
         log.warning("%s: %d entries of kinds this loader cannot apply are ignored (%s); only LoRA (lora_down/up, "
                     "lora_A/B), LoKr (lokr_w1/w2), LoHa (hada_w1/w2) and diff_b are applied while sampling", Path(path).name,
                     sum(1 for k in state if not k.endswith(read)), ", ".join(unread[:5]))
+    if report is not None:
+        report.update(matched=len(matched), missed=len(set(missed) - matched),
+                      unread=sum(1 for k in state if not k.endswith(read)), unread_kinds=unread[:5])
     return len(matched)
 
 
