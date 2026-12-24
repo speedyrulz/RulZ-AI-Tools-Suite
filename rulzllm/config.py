@@ -11,6 +11,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,24 +158,44 @@ class RunConfig:
 
 def _number(kind: str, val: Any, key: str):
     """`val` of a field declared as a number (`kind`: int, float, or one of them | None). Text that is a number becomes
-    one: YAML reads 1e-4 (no dot) as text, and 0.0001 must be the same setting. Numbers and booleans stay as they
-    are."""
-    if isinstance(val, (int, float)):
+    one: YAML reads 1e-4 (no dot) as text, and 0.0001 must be the same setting. Booleans stay as they are. A whole
+    number written 2.0 becomes 2 (training_hash reads both alike); 4.7 for a whole number, NaN and infinity are refused
+    (rank 4.7 would quietly train rank 4). Infinity stays allowed for train.max_grad_norm: it means no clipping."""
+    if isinstance(val, bool):
         return val
+    whole = kind.startswith("int")
     try:
-        if not isinstance(val, str):
+        if not isinstance(val, (int, float, str)):
             raise ValueError
-        if kind.startswith("float"):
-            return float(val)
-        try:
-            return int(val)
-        except ValueError:
-            if not float(val).is_integer():
-                raise
-            return int(float(val))
+        if isinstance(val, str):
+            try:
+                val = int(val) if whole else float(val)
+            except ValueError:
+                val = float(val)
+        if isinstance(val, float):
+            if not math.isfinite(val) and not (val == math.inf and key == "train.max_grad_norm"):
+                raise ValueError
+            if whole:
+                if not val.is_integer():
+                    raise ValueError
+                val = int(val)
+        return val
     except ValueError:
-        what = "a whole number" if kind.startswith("int") else "a number"
+        what = "a whole number" if whole else "a number"
         raise ConfigError(f"{key} must be {what}, got {val!r}") from None
+
+
+_SWITCH_WORDS = {"true": True, "yes": True, "on": True, "false": False, "no": False, "off": False}
+
+
+def _switch(val: Any, key: str):
+    """`val` of an on/off field: quoted text ("false") becomes the boolean it says, where any text would count as on."""
+    if isinstance(val, bool) or val in (0, 1):
+        return val
+    word = _SWITCH_WORDS.get(val.strip().lower()) if isinstance(val, str) else None
+    if word is None:
+        raise ConfigError(f"{key} must be true or false, got {val!r}")
+    return word
 
 
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
@@ -219,10 +241,15 @@ def _build(cls, raw: Any, where: str):
             val = _blank(cls, f, raw)
         elif f.type in ("int", "float", "int | None", "float | None"):
             val = _number(f.type, val, key)
+        elif f.type == "bool":
+            val = _switch(val, key)
+        elif (cls, name) in _NAME_LISTS and isinstance(val, str):
+            val = [val] if val.strip() else []  # one name without the list's brackets (list("q_proj") is letters)
         kwargs[name] = val
     return cls(**kwargs)
 
 
+_NAME_LISTS = {(HeldOutConfig, "ids"), (LoraConfig, "exclude")}
 _NESTED = {
     (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
     (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
@@ -242,30 +269,46 @@ def _check(cfg: RunConfig) -> None:
     # name goes into file names (exports): a plain name only, never a path (no / \ : or ..)
     need(isinstance(cfg.name, str) and bool(NAME_RE.fullmatch(cfg.name)) and ".." not in cfg.name,
          "name must be 1-64 letters, digits, dot, dash or underscore, starting with a letter or digit")
-    need(bool(cfg.output_dir), "output_dir is required")
-    need(bool(cfg.model.path), "model.path is required")
+    def need_text(value, key: str) -> None:
+        # YAML reads 2024 as a number; a Path (a caller in Python) is fine
+        need(isinstance(value, (str, os.PathLike)), f"{key} must be text (put a number in quotes), got {value!r}")
+
+    need(cfg.output_dir not in (None, ""), "output_dir is required")
+    need_text(cfg.output_dir, "output_dir")
+    need(cfg.model.path not in (None, ""), "model.path is required")
+    need_text(cfg.model.path, "model.path")
+    for value, key in ((cfg.model.prepared_dir, "model.prepared_dir"),
+                       (cfg.export.llama_cpp_dir, "export.llama_cpp_dir")):
+        if value is not None:
+            need_text(value, key)
     need(cfg.model.base_format in BASE_FORMATS, f"model.base_format must be one of {', '.join(BASE_FORMATS)}")
     need(cfg.model.revision is None or (isinstance(cfg.model.revision, str) and bool(cfg.model.revision.strip())),
          "model.revision must be empty or a branch, tag or commit hash in quotes (YAML reads 1234567 as a number)")
     need(bool(cfg.data.sources), "data.sources needs at least one source")
     for i, s in enumerate(cfg.data.sources):
-        need(bool(s.path), f"data.sources[{i}].path is required")
+        need(s.path not in (None, ""), f"data.sources[{i}].path is required")
+        need_text(s.path, f"data.sources[{i}].path")
         need(s.kind in SOURCE_KINDS, f"data.sources[{i}].kind must be one of {', '.join(SOURCE_KINDS)}")
     need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
     need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
     need(cfg.data.detect in DETECT_RULES, f"data.detect must be one of {', '.join(DETECT_RULES)}")
     need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
+    need(cfg.data.held_out.ids is None or isinstance(cfg.data.held_out.ids, (list, tuple)),
+         "data.held_out.ids must be a list of sample ids, task ids or document names")
     need(0 <= int(cfg.data.text_overlap) < int(cfg.data.text_window), "data.text_overlap must be below text_window")
     need(int(cfg.lora.rank) >= 1, "lora.rank must be at least 1")
     need(float(cfg.lora.alpha) > 0, "lora.alpha must be positive")
     need(cfg.lora.targets == "all-linear" or (isinstance(cfg.lora.targets, list) and bool(cfg.lora.targets)),
          'lora.targets must be "all-linear" or a non-empty list of module names')
+    need(cfg.lora.exclude is None or isinstance(cfg.lora.exclude, (list, tuple)),
+         "lora.exclude must be a list of module names")
     need(float(cfg.train.epochs) > 0 or bool(cfg.train.max_steps), "train.epochs or train.max_steps must be set")
     need(cfg.train.max_steps is None or int(cfg.train.max_steps) >= 1, "train.max_steps must be at least 1")
     need(int(cfg.train.tokens_per_step) >= 1, "train.tokens_per_step must be at least 1")
     need(float(cfg.train.lr) > 0, "train.lr must be positive")
     need(int(cfg.train.warmup_steps) >= 0, "train.warmup_steps must be 0 (none) or more")
     need(float(cfg.train.weight_decay) >= 0, "train.weight_decay must be 0 (none) or more")
+    need(-2 ** 63 <= int(cfg.train.seed) < 2 ** 64, "train.seed is too large (at most 64 bits)")
     need(cfg.train.schedule in SCHEDULES, f"train.schedule must be one of {', '.join(SCHEDULES)}")
     need(int(cfg.train.eval_every) >= 0 and int(cfg.train.save_every) >= 0, "eval_every / save_every must be >= 0")
     need(int(cfg.train.keep_checkpoints) >= 1, "train.keep_checkpoints must be at least 1")
@@ -346,7 +389,12 @@ def from_dict(raw: dict) -> RunConfig:
 def load(path: str | Path) -> RunConfig:
     import yaml
 
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    try:
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path} is not valid YAML (a Windows path needs single quotes or none): {e}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not UTF-8 text: save it as UTF-8") from None
     return from_dict(raw)
 
 

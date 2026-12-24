@@ -116,6 +116,14 @@ def test_the_search_numbers_and_skips_lines_as_reading_does(tmp_path):
     assert formats.resolve(path, "auto", "all")[0] == "re" and formats.first_task_row(path) == 64
 
 
+def test_the_search_passes_over_a_row_nested_too_deeply(tmp_path):
+    from rulzllm.data import formats
+
+    path = tmp_path / "deep.jsonl"
+    path.write_text('{"task": ' + "[" * 100_000 + "\n" + json.dumps(make_re_sample("t1")) + "\n", encoding="utf-8")
+    assert formats.first_task_row(path) == 2
+
+
 def test_rows_in_other_forms_are_kept(tmp_path, tokenizer):
     """A merged file taken for chat reads each row by its own keys; finding the task ids must not refuse any of them."""
     from rulzllm.data import build_dataset
