@@ -340,7 +340,8 @@ class RZLikenessExport:
 
         out_dir = folder_paths.get_output_directory()
         folder, name, counter, _, _ = folder_paths.get_save_image_path(filename_prefix, out_dir)
-        base = Path(folder) / f"{name}_{counter:05}"
+        # older ComfyUI (v0.3.60) counts only names with "_" after the number: without it every .xlsx is number 1 again
+        base = Path(folder) / (f"{name}_{counter:05}" + ("_" if format == "xlsx" else ""))
         files = core.export(report["rows"], report["summary"], report["scale"], report["refs"], base, format)
         text = "\n".join(str(f) for f in files)
         log.info("RulZ AI Trainer likeness: spreadsheet written to %s", text.replace("\n", ", "))

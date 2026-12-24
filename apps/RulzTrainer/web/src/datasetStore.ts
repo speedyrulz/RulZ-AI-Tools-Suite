@@ -2,9 +2,11 @@
 // jobs live here, one set per dataset for the life of the tab. A page that opens again shows them as they are.
 import { ApiError, getJson, putRaw, sendJson } from './api'
 import {
-  CaptionSaver, JOB_POLL_MS, dsPath, errText, jobDone, newUid, uploadFile, UploadCancelled, plural,
-  type CaptionBody, type CaptionInfo, type Job, type Picture, type PicturesAnswer, type SaverEnv, type UploadSource
+  CaptionSaver, JOB_POLL_MS, dsPath, errText, jobDone, moveErrors, newUid, tick, uploadFile, UploadCancelled, plural,
+  type AsideAnswer, type BackAnswer, type CaptionBody, type CaptionInfo, type Job, type Picture, type PicturesAnswer, type Plan, type SaverEnv,
+  type UploadSource
 } from './datasetModel'
+import { dismiss, toast, toastShown } from './toast'
 
 // ---------------------------------------------------------------- captions
 
@@ -46,6 +48,16 @@ export class SaverRegistry {
     const s = this.map.get(p.name)
     if (s) s.reset(p.caption)
     else this.get(p)
+  }
+
+  /** The saver a picture has, if any. */
+  peek(name: string): CaptionSaver | undefined {
+    return this.map.get(name)
+  }
+
+  /** The picture left the dataset: its box is forgotten (a later picture of this name starts from its own file). */
+  drop(name: string): void {
+    this.map.delete(name)
   }
 
   flushAll(): void {
@@ -313,6 +325,165 @@ export class UploadStore {
   }
 }
 
+// ---------------------------------------------------------------- set aside
+
+/** The card a move is about: a picture of the dataset, or a set aside one (two name spaces). */
+export const asideKey = (name: string, moved: boolean): string => `${moved ? 'back' : 'out'}:${name}`
+
+/** Is `name` the numbered form (a_2.png) of `asked` (a.png)? */
+function numberedFrom(name: string, asked: string): boolean {
+  const dot = asked.lastIndexOf('.')
+  const stem = asked.slice(0, dot)
+  const ext = asked.slice(dot)
+  return name.startsWith(`${stem}_`) && name.endsWith(ext) && /^\d+$/.test(name.slice(stem.length + 1, name.length - ext.length))
+}
+
+export interface AsideState {
+  /** Cards whose move is queued or running: their buttons wait and their caption box is read-only. */
+  busy: ReadonlySet<string>
+  /** Cards that moved, with the tick they did: a list read before that does not show them again. */
+  gone: ReadonlyMap<string, number>
+}
+
+/**
+ * Set aside and Restore of single pictures. The server refuses a second move while one runs, so the clicks wait here and are
+ * sent one after another, whether or not the page is open. A caption being typed is saved before its picture moves. The
+ * pictures set aside while the message is up are undone by its one Undo.
+ */
+export class AsideStore {
+  private state: AsideState = { busy: new Set(), gone: new Map() }
+  private listeners = new Set<() => void>()
+  private chain: Promise<void> = Promise.resolve()
+  private batch: { toast: number; names: string[]; places: string[]; refs: boolean } | null = null
+  private onDone: (refs: boolean) => void = () => undefined
+  private onLeft: (name: string) => void = () => undefined
+
+  constructor(private id: string, private savers: SaverRegistry, private settings: () => Promise<unknown> = () => Promise.resolve()) {}
+
+  subscribe = (l: () => void): (() => void) => {
+    this.listeners.add(l)
+    return () => this.listeners.delete(l)
+  }
+
+  getSnapshot = (): AsideState => this.state
+
+  /** Called after each move (the page that is open reads its lists again; `refs`: Face / Body ticks were taken out).
+   *  `left`: called with the name of each picture that was set aside. */
+  setOnDone(fn: (refs: boolean) => void, left: (name: string) => void = () => undefined): void {
+    this.onDone = fn
+    this.onLeft = left
+  }
+
+  /** Resolves when nothing is queued (tests). */
+  idle(): Promise<void> {
+    return this.chain
+  }
+
+  private emit(busy: Set<string>, gone: Map<string, number>): void {
+    this.state = { busy, gone }
+    this.listeners.forEach((l) => l())
+  }
+
+  private queue(keys: string[], work: () => Promise<boolean>): void {
+    this.emit(new Set([...this.state.busy, ...keys]), new Map(this.state.gone))
+    this.chain = this.chain.then(async () => {
+      let refs = false
+      try {
+        // a reference tick still on its way to the settings must be there before the move takes it out
+        await this.settings()
+        refs = await work()
+      } catch (e) {
+        toast(errText(e), 'error')
+      }
+      const busy = new Set(this.state.busy)
+      keys.forEach((k) => busy.delete(k))
+      this.emit(busy, new Map(this.state.gone))
+      this.onDone(refs)
+    })
+  }
+
+  private moved(keys: string[]): void {
+    const gone = new Map(this.state.gone)
+    const at = tick()
+    keys.forEach((k) => gone.set(k, at))
+    this.emit(new Set(this.state.busy), gone)
+  }
+
+  setAside(name: string, hadRef: boolean): void {
+    const key = asideKey(name, false)
+    if (this.state.busy.has(key)) return
+    this.queue([key], async () => {
+      const saver = this.savers.peek(name)
+      if (saver) {
+        saver.flush()
+        await saver.idle()
+        if (saver.unsaved || saver.blocking) {
+          toast(`${name} was not set aside: its caption is not saved.`, 'error')
+          return false
+        }
+      }
+      const path = dsPath(this.id, '/pictures/move-out')
+      const plan = await sendJson<Plan>('POST', path, { names: [name], apply: false })
+      const r = await sendJson<AsideAnswer>('POST', path, { names: [name], apply: true, token: plan.token })
+      if (!(r.moved ?? []).includes(name)) {
+        toast(`${name} was not set aside. ${moveErrors(r.errors)}`, 'error')
+        return false
+      }
+      this.savers.drop(name)
+      this.moved([key])
+      this.onLeft(name)
+      this.say(name, r.places?.[name] ?? name, hadRef)
+      const bad = moveErrors(r.errors)
+      if (bad) toast(bad, 'error')
+      return hadRef
+    })
+  }
+
+  private say(name: string, place: string, hadRef: boolean): void {
+    const last = this.batch && toastShown(this.batch.toast) ? this.batch : null
+    if (last) dismiss(last.toast)
+    const b = { toast: 0, names: [...(last?.names ?? []), name], places: [...(last?.places ?? []), place], refs: hadRef || !!last?.refs }
+    const what = b.names.length === 1 ? `Set aside ${name}. It no longer trains.` : `Set aside ${plural(b.names.length, 'picture')}. They no longer train.`
+    const ticks = b.refs ? ' The Face ref and Body ref ticks were removed; Undo does not tick them again.' : ''
+    b.toast = toast(`${what}${ticks}`, 'ok', { label: 'Undo', run: () => this.undo(b.places, b.names) })
+    this.batch = b
+  }
+
+  private undo(places: string[], names: string[]): void {
+    this.batch = null
+    this.back(places, names)
+  }
+
+  /** Bring one set aside picture back (`name`: inside excluded_by_look). */
+  restore(name: string): void {
+    if (this.state.busy.has(asideKey(name, true))) return
+    this.back([name], [name])
+  }
+
+  private back(places: string[], names: string[]): void {
+    const keys = places.map((p) => asideKey(p, true))
+    this.queue(keys, async () => {
+      const r = await sendJson<BackAnswer>('POST', dsPath(this.id, '/pictures/move-back'), { names: places })
+      const came = r.moved ?? []
+      const bad = moveErrors(r.errors)
+      if (came.length) {
+        const gone = new Map(this.state.gone)
+        came.forEach((n) => gone.delete(asideKey(n, false)))
+        this.emit(new Set(this.state.busy), gone)
+        this.moved(keys)
+        const numbered = came.some((n) => names.some((asked) => numberedFrom(n, asked))) ? ' A name was taken meanwhile, so it got a numbered one.' : ''
+        const what = came.length === 1 ? came[0] : plural(came.length, 'picture')
+        toast(`Brought back ${what}.${numbered} Tick Face ref and Body ref again if you had them.`, 'info')
+      }
+      // brought back another way since (its card, Move all back): the rest still came
+      const gone = r.gone?.length ?? 0
+      if (gone) toast(`${plural(gone, 'picture')} ${gone === 1 ? 'was' : 'were'} not set aside any more.`, 'info')
+      if (bad || !came.length) toast(`Not brought back. ${bad}`, 'error')
+      return false
+    })
+  }
+}
+
 // ---------------------------------------------------------------- one set per dataset
 
 export interface DatasetStores {
@@ -320,14 +491,16 @@ export interface DatasetStores {
   uploads: UploadStore
   check: JobStore
   look: JobStore
+  aside: AsideStore
 }
 
 const all = new Map<string, DatasetStores>()
 
-export function storesFor(id: string): DatasetStores {
+export function storesFor(id: string, settings?: () => Promise<unknown>): DatasetStores {
   let s = all.get(id)
   if (!s) {
-    s = { savers: new SaverRegistry(id), uploads: new UploadStore(id), check: new JobStore(), look: new JobStore() }
+    const savers = new SaverRegistry(id)
+    s = { savers, uploads: new UploadStore(id), check: new JobStore(), look: new JobStore(), aside: new AsideStore(id, savers, settings) }
     all.set(id, s)
   }
   return s

@@ -6,13 +6,14 @@ import {
   type BatchRequest,
   type Family,
   type GpuChoice,
+  type LibraryItem,
   type LoraPick,
   type ParamKey,
   type RecipeSummary,
   type RecipeTask,
   type SeedMode
 } from '@shared/types'
-import { findVariant, visibleParams } from './create'
+import { defaultValues, findVariant, visibleParams } from './create'
 
 // Pure logic of the Edit page: which recipe a tab uses, the render sizes, and the batch request. No DOM, no store.
 
@@ -333,4 +334,91 @@ export function factorFromSizes(sourceWidth: number, outputWidth: number): numbe
   if (!(sourceWidth > 0) || !(outputWidth > 0)) return DEFAULT_UPSCALE_FACTOR
   const ratio = outputWidth / sourceWidth
   return UPSCALE_FACTORS.reduce((best, f) => (Math.abs(f - ratio) < Math.abs(best - ratio) ? f : best), UPSCALE_FACTORS[0])
+}
+
+// ---------------------------------------------------------------------------------------------
+// A recipe put in place, and what a gallery picture hands to it
+// ---------------------------------------------------------------------------------------------
+/** Values the Edit page sets itself (from the source picture and the mask), never carried over from a recipe or item. */
+const MANAGED: ParamKey[] = ['image', 'mask', 'width', 'height', 'seed']
+
+/** What a recipe's values start as on the Edit page: its defaults without the keys the page fills itself. */
+function startValues(recipe: RecipeSummary, variantId: string, tab: EditTab): Values {
+  const variant = findVariant(recipe, variantId)
+  const out = defaultValues(recipe, variant)
+  for (const k of MANAGED) delete out[k]
+  if (recipe.params.some((p) => p.key === 'denoise')) {
+    const d = out.denoise
+    if (tab === 'upscale' && (d === undefined || d === '')) out.denoise = DEFAULT_UPSCALE_DENOISE
+  }
+  if (tab === 'inpaint') {
+    if (out.maskGrow === undefined || out.maskGrow === '') out.maskGrow = MASK_GROW.default
+    if (out.maskBlend === undefined || out.maskBlend === '') out.maskBlend = MASK_BLEND.default
+  }
+  return out
+}
+
+export interface EditPlacement {
+  recipeId: string
+  variantId: string
+  models: Record<string, string>
+  values: Values
+}
+
+/** A recipe on a tab: its variant (`keep`'s when the recipe has it), the variant's models and the values, kept ones on top. */
+export function placeEdit(recipe: RecipeSummary, tab: EditTab, keep?: { variantId?: string; models?: Record<string, string>; values?: Values }): EditPlacement {
+  const variantId = findVariant(recipe, keep?.variantId ?? '').id
+  const variant = findVariant(recipe, variantId)
+  const values: Values = { ...startValues(recipe, variantId, tab), ...keep?.values }
+  const shown = new Set(visibleParams(recipe, variant).map((p) => p.key))
+  for (const k of Object.keys(values) as ParamKey[]) if (!shown.has(k)) delete values[k]
+  const slots = new Set(recipe.modelSlots.map((s) => s.slot))
+  const kept: Record<string, string> = {}
+  for (const [slot, file] of Object.entries(keep?.models ?? {})) if (slots.has(slot)) kept[slot] = file
+  return { recipeId: recipe.id, variantId, models: { ...variant.models, ...kept }, values }
+}
+
+export interface Carry {
+  variantId?: string
+  models: Record<string, string>
+  values: Values
+  loras: LoraPick[]
+}
+
+/**
+ * What a gallery picture hands to an edit recipe. Same family: prompt, negative prompt and LoRAs. Same model flavour as
+ * well (turbo stays turbo): variant, model files and the other settings. `exact` (reopening an edit) takes everything
+ * but the picture, the mask and the size. A prompt that describes a picture is not an instruction, so the Edit with a
+ * prompt tab starts empty unless the picture was itself such an edit.
+ */
+export function carryFromItem(recipe: RecipeSummary, item: LibraryItem, itemRecipe: RecipeSummary | undefined, tab: EditTab, exact = false): Carry {
+  const s = item.settings
+  const sameFamily = !!itemRecipe && itemRecipe.family === recipe.family
+  const sameFlavour = sameFamily && recipeStem(itemRecipe.id) === recipeStem(recipe.id)
+  const out: Carry = { models: {}, values: {}, loras: [] }
+  if (!sameFamily && !exact) return out
+  const shown = new Set(visibleParams(recipe, findVariant(recipe, s.variantId)).map((p) => p.key))
+  const textOk = exact || tab !== 'edit'
+  if (textOk) {
+    if (typeof s.values.prompt === 'string') out.values.prompt = s.values.prompt
+    if (typeof s.values.negative === 'string') out.values.negative = s.values.negative
+  }
+  out.loras = s.loras.map((l) => ({ ...l, triggers: [...l.triggers] }))
+  if (exact || sameFlavour) {
+    if (recipe.variants.some((v) => v.id === s.variantId)) out.variantId = s.variantId
+    const slots = new Set(recipe.modelSlots.map((m) => m.slot))
+    for (const [slot, file] of Object.entries(s.models)) if (slots.has(slot)) out.models[slot] = file
+    for (const [k, v] of Object.entries(s.values) as [ParamKey, string | number][]) {
+      if (MANAGED.includes(k) || k === 'prompt' || k === 'negative') continue
+      if (!exact && (k === 'denoise' || k === 'maskGrow' || k === 'maskBlend')) continue
+      if (shown.has(k)) out.values[k] = v
+    }
+  }
+  return out
+}
+
+/** A gallery picture put on a recipe of a tab: the recipe in place with what the picture hands over, and its LoRAs. */
+export function itemSetup(recipe: RecipeSummary, item: LibraryItem, itemRecipe: RecipeSummary | undefined, tab: EditTab): EditPlacement & { loras: LoraPick[] } {
+  const carry = carryFromItem(recipe, item, itemRecipe, tab)
+  return { ...placeEdit(recipe, tab, { variantId: carry.variantId, models: carry.models, values: carry.values }), loras: carry.loras }
 }

@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import atomic
+from . import atomic, promptcheck, testmeasures
 
 log = logging.getLogger("rulztrainer")
 
@@ -49,6 +49,7 @@ SPEC_VERSION = 1
 RESULTS_VERSION = 1
 MAX_CELLS = 2000
 STRENGTH_RANGE = (0.0, 2.0)
+MAX_COMPANIONS = 4  # "Also load": other LoRAs at fixed strengths, on in every picture of the test
 STATUS_EVERY = 5.0  # seconds: status.json is rewritten at least this often while the run is going
 FINAL_STATES = ("refused", "done", "stopped", "failed")
 KINDS = ("face", "body", "both")
@@ -347,6 +348,7 @@ class Plan:
     from_id: str
     total: int
     notes: list = field(default_factory=list)  # warnings the test runs with (a file trained on other merged LoRAs)
+    companions: list = field(default_factory=list)  # {name, path (resolved), strength}: the Also load LoRAs
 
     @property
     def contestants(self) -> list[dict]:
@@ -373,9 +375,97 @@ def without_once(spec: dict, strengths) -> bool:
     return spec.get("without_once") is True and any(strength_name(float(s)) == strength_name(0.0) for s in strengths)
 
 
+def picture_count(n_contestants: int, strengths, n_prompts: int, n_seeds: int, once: bool = False) -> int:
+    """How many pictures a test renders; once (without_once): strength 0 for the first contestant only."""
+    total = n_contestants * len(strengths) * n_prompts * n_seeds
+    if once and n_contestants:
+        total -= (n_contestants - 1) * n_prompts * n_seeds
+    return total
+
+
 def image_rel(cid: str, strength: float, pi: int, seed: int) -> str:
     """images/<contestant_id>/s<strength>_p<prompt_index>_seed<seed>.png, strength with two decimals."""
     return f"images/{cid}/s{strength_name(strength)}_p{pi}_seed{seed}.png"
+
+
+def file_kind(path: Path) -> str | None:
+    """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, a combined file or DoRA), "glora", or "" (comfy / PEFT LoRA,
+    LoKr or LoHa): from the key names only. None: the file's header cannot be read."""
+    from safetensors import safe_open
+
+    from . import lycoris_kinds as LY
+    from .combined import is_combined_key
+
+    try:
+        with safe_open(str(path), framework="pt") as f:
+            keys = list(f.keys())
+    except Exception:  # noqa: BLE001 - not readable here: a contestant's run reports it when it loads
+        return None
+    if any(k.endswith((".oft_blocks", ".dora_scale")) or ".lora_magnitude_vector" in k  # (PEFT's DoRA magnitude)
+           or is_combined_key(k) for k in keys):  # (a LoRA + LoKr file has no oft_blocks, but its prefixed keys are no
+        return "oft_dora"  # plain LoRA's either)
+    if "glora" in LY.file_entries(set(keys)).values():
+        return "glora"
+    return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
+
+
+def _companions(spec: dict, base: Path, files: list[dict], devices: list[str]) -> list[dict]:
+    """The spec's `companions` checked ({name, path, strength}); SpecError names what is wrong. No model is needed: how
+    much of each file the model takes is found when it is attached (LocalRunner.load_companions)."""
+    raw = spec.get("companions")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise SpecError("companions: must be a list of {path, strength}")
+    if not raw:
+        return []
+    if len(raw) > MAX_COMPANIONS:
+        raise SpecError(f"Also load takes at most {MAX_COMPANIONS} extra LoRAs; this test has {len(raw)}.")
+    if len(devices) >= 2:  # renderpool's workers only take the tested LoRA's state: they would render without these
+        raise SpecError("Also load works with one GPU for now: tick one GPU, or remove the extra LoRAs.")
+
+    def same(p: Path) -> str:
+        return os.path.normcase(str(p.resolve()))
+
+    tested = {same(f["lora_path"]) for f in files}
+    seen: set[str] = set()
+    out = []
+    for i, c in enumerate(raw):
+        if not isinstance(c, dict):
+            raise SpecError(f"companions[{i}]: not an object")
+        path = resolve_path(base, c.get("path"), f"companions[{i}].path")
+        name = path.name
+        if not path.is_file():
+            raise SpecError(f"Also load: the file {name} does not exist ({c.get('path')}).")
+        if path.suffix.lower() != ".safetensors":
+            raise SpecError(f"Also load: {name} is not a .safetensors file.")
+        s = c.get("strength")
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not STRENGTH_RANGE[0] <= s <= STRENGTH_RANGE[1]:
+            raise SpecError(f"Also load: the strength of {name} must be a number from {STRENGTH_RANGE[0]:g} to "
+                            f"{STRENGTH_RANGE[1]:g}.")
+        key = same(path)
+        if key in seen:
+            raise SpecError(f"Also load: {name} is listed twice.")
+        seen.add(key)
+        if key in tested:
+            raise SpecError(f"Also load: {name} is one of the tested LoRAs. Remove it from one of the two lists.")
+        kind = file_kind(path)
+        if kind is None:
+            raise SpecError(f"Also load: {name} cannot be read as a .safetensors file.")
+        if kind in ("oft_dora", "glora"):  # the loader of extras would leave out their rotation / scale
+            what = "a GLoRA" if kind == "glora" else "an OFT, BOFT, combined or DoRA"
+            raise SpecError(f"Also load: {name} is {what} file, which cannot be added on top of another LoRA.")
+        out.append({"name": name, "path": path, "strength": float(s)})
+    return out
+
+
+def companion_sig(items) -> list[tuple[str, float]]:
+    """What the pictures of a test were made with besides the tested LoRA, order aside: [(sha256, strength)]."""
+    out = []
+    for c in items if isinstance(items, list) else []:
+        s = c.get("strength") if isinstance(c, dict) else None
+        out.append((str(c.get("sha256")), float(s)) if isinstance(s, (int, float)) else ("?", -1.0))
+    return sorted(out)
 
 
 def validate(spec: dict, base: Path | None = None, folder_name: str | None = None,
@@ -530,25 +620,6 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
                                 f"files (GLoRA, OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr, OFT, BOFT and DoRA need "
                                 f"one device); {f['id']} is not one")
 
-    def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, a combined file or DoRA), "glora", or "" (comfy / PEFT LoRA,
-        LoKr or LoHa): from the key names only."""
-        from safetensors import safe_open
-
-        from . import lycoris_kinds as LY
-        from .combined import is_combined_key
-
-        try:
-            with safe_open(str(path), framework="pt") as f:
-                keys = list(f.keys())
-        except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
-            return ""
-        if any(k.endswith((".oft_blocks", ".dora_scale")) or is_combined_key(k) for k in keys):  # (a LoRA + LoKr file has
-            return "oft_dora"  # no oft_blocks, but its prefixed keys are no plain LoRA's either)
-        if "glora" in LY.file_entries(set(keys)).values():
-            return "glora"
-        return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
-
     for sp in soups:
         # A soup is a plain LoRA file, which DoRA slots cannot take: LoKr / LoHa ones load none of it, LoRA ones refuse
         # its rank (an exact soup's is the sum of its files'). (dora is shared by every contestant: BASE_KEYS.)
@@ -567,9 +638,8 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
             if file_kind(f["lora_path"]) == "kohya":
                 raise SpecError(f"devices: {f['lora']} is a kohya file, which two or more GPUs cannot load; use one device")
 
-    total = (len(files) + len(soups)) * len(strengths) * len(prompts) * len(seeds)
-    if without_once(spec, strengths):  # strength 0 is the base model alone: rendered for the first contestant only
-        total -= (len(files) + len(soups) - 1) * len(prompts) * len(seeds)
+    companions = _companions(spec, base, files, devices)
+    total = picture_count(len(files) + len(soups), strengths, len(prompts), len(seeds), without_once(spec, strengths))
     if total > MAX_CELLS:
         raise SpecError(f"{total} pictures is more than the {MAX_CELLS} a test may render")
 
@@ -578,7 +648,7 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         raise SpecError(f"scoring.from_contestant: {from_id!r} is not a file contestant")
     return Plan(spec=spec, base=base, files=files, soups=soups, prompts=list(prompts), kinds=list(kinds),
                 seeds=list(seeds), strengths=strengths, devices=list(devices), from_id=from_id, total=total,
-                notes=notes)
+                notes=notes, companions=companions)
 
 
 def render_settings(plan: Plan) -> dict:
@@ -873,6 +943,45 @@ class LocalRunner:
         self.gpus = [info["gpu"]]
         self.payload = b""
 
+    def load_companions(self, companions: list[dict]) -> list[dict]:
+        """Attach the Also load LoRAs to the rendering model as sampling-only extras, as turbo and sample LoRAs are
+        attached: every picture has them, the tested LoRA's strength (set_multiplier) does not touch them and no
+        contestant's file replaces them. [{matched, missed, unread, warning}] in the given order. A file that does not
+        load or matches nothing raises SpecError: a test never renders without a companion it names."""
+        from . import lora
+
+        model, arch, cfg = self.renderer.slot.model, self.renderer.tr.arch, self.renderer.tr.cfg
+        distill = {Path(str(p)).name.lower(): what for what, p in (("turbo", cfg.turbo_lora), ("sample", cfg.sample_lora))
+                   if p and p != "auto"}
+        out = []
+        for c in companions:
+            report: dict = {}
+            try:
+                arch.check_lora_file(c["path"], model=model)
+                n = lora.attach_extra_lora(model, c["path"], c["strength"],
+                                           rename=getattr(arch, "lora_module_name", None),
+                                           convert=getattr(arch, "extra_lora_converter", None), report=report)
+            except Exception as e:  # noqa: BLE001 - whatever stops one file stops the test, and names it
+                log.warning("Also load: %s did not load", c["name"], exc_info=True)
+                why = str(e).strip().splitlines()
+                raise SpecError(f"Also load: {c['name']} could not be loaded: {why[0] if why else type(e).__name__}") from e
+            if not n:
+                raise SpecError(f"Also load: {c['name']} matches no layer of this {arch.label} model. Pick a LoRA made "
+                                "for it, or remove it.")
+            warn = []
+            if report.get("missed"):
+                warn.append(f"Partial match: {report['missed']} of {n + report['missed']} layers in this file match no "
+                            "layer of this model and were left out.")
+            if report.get("unread"):
+                warn.append(f"{report['unread']} entries of a kind this app cannot apply were ignored "
+                            f"({', '.join(report.get('unread_kinds') or [])}).")
+            if c["name"].lower() in distill:
+                warn.append(f"It is also the run's {distill[c['name'].lower()]} LoRA, so it is applied twice.")
+            out.append({"matched": n, "missed": int(report.get("missed") or 0),
+                        "unread": int(report.get("unread") or 0), "warning": " ".join(warn) or None})
+        lora.set_extras_enabled(model, True)  # (after the last one: the extras are staged and switched on together)
+        return out
+
     def use(self, path: Path, cfg: dict) -> None:
         """Plain LoRA / LoKr / LoHa files and soups (comfy / PEFT layouts) become a state built from the file
         (payload_from_file) that Renderer.render's mirror_lora copies into the slots, resizing a layer whose rank
@@ -1123,12 +1232,32 @@ class LikenessScorer:
         r = self.core.apply_scale(rows, self.scale_info, self.fw, self.bw, self.gold_select)[0]
         return {"face": r["face"], "body": r["body"], "gold": r["gold"], "combined": r["overall"]}
 
+    def frame(self, path: Path, expect: str) -> dict | None:
+        """The picture's framing (promptcheck.read_frame), from the face boxes score() has just found and the body
+        scorer's pose; None without a face reference. Read while the models are loaded: close() drops them."""
+        from . import promptcheck
+
+        if self.refs is None or self.refs.face is None:
+            return None
+        return promptcheck.read_frame(path, expect, self.refs.face, self.refs.body)
+
     def close(self) -> None:
         self.refs = None
 
 
 def make_scorer(plan: Plan, scale: str, note: str | None, face_refs: list[str], body_refs: list[str]):
     return LikenessScorer(plan, scale, note, face_refs, body_refs, plan.devices[0])
+
+
+def make_copy_checker(models_dir: str, provider: str):
+    """The SSCD copy check for testmeasures, on the face scorer's device as in training (the CPU by default)."""
+    import torch
+
+    from . import facesim
+    from .copycheck import CopyChecker
+
+    index = facesim.cuda_index(provider)
+    return CopyChecker(models_dir, f"cuda:{index}" if index is not None and torch.cuda.is_available() else "cpu")
 
 
 @dataclass
@@ -1141,6 +1270,8 @@ class Hooks:
     prepare_prompts: Callable | None = None  # (cfg, prompts, device)
     cook_soup: Callable | None = None  # (paths, out, weights, cfg) -> report
     make_scorer: Callable | None = None  # (plan, scale, note, face_refs, body_refs) -> scorer: .score(path, kind) -> dict, .close()
+    # (a scorer may also have .frame(path, expect) -> promptcheck.frame_of(...) for the framing measure)
+    make_copy_checker: Callable | None = None  # (models_dir, face_provider) -> copycheck.CopyChecker
     release_gpu: Callable | None = None
     status_every: float = STATUS_EVERY
 
@@ -1153,6 +1284,7 @@ class Hooks:
         return Hooks(read_config=self.read_config or read_config, make_runner=self.make_runner or make_runner,
                      make_job=self.make_job or make_job, prepare_prompts=self.prepare_prompts or prepare_prompts,
                      cook_soup=self.cook_soup or cook_soup, make_scorer=self.make_scorer or make_scorer,
+                     make_copy_checker=self.make_copy_checker or make_copy_checker,
                      release_gpu=self.release_gpu or release, status_every=self.status_every)
 
 
@@ -1202,11 +1334,17 @@ def pick_best(columns: list[dict], order: list[str]) -> tuple[dict, dict | None]
 
 def _round_cells(cells: list[dict]) -> list[dict]:
     """The cells as written: scores rounded to two decimals (aggregating and ranking use the full values)."""
-    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined") if k in c}} for c in cells]
+    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined", "clarity") if k in c},
+             **({"copy": _copy_r(c["copy"])} if "copy" in c else {})} for c in cells]
+
+
+def _copy_r(v):
+    return None if v is None else round(float(v), 4)  # (a cosine, as the training probes log it)
 
 
 def _round_columns(columns: list[dict]) -> list[dict]:
-    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined")}} for c in columns]
+    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined", "clarity") if k in c},
+             **({"copy": _copy_r(c["copy"])} if "copy" in c else {})} for c in columns]
 
 
 # ---------------------------------------------------------------- the run
@@ -1225,9 +1363,37 @@ def tail_of(text: str, lines: int = 12) -> str:
 DONE_CELLS = "done_cells.json"  # keep: the pictures rendered so far, written after each one
 
 
-def kept_cells(test_dir: Path, contestants: list[dict]) -> dict[tuple, dict]:
+def kept_companions(test_dir: Path, companions: list[dict]) -> list[dict] | None:
+    """keep with nothing left to render: the companions as an earlier run of this test recorded them (how much of each
+    matched), or None."""
+    for name in ("results.json", DONE_CELLS):
+        try:
+            data = read_json(test_dir / name)
+        except (OSError, ValueError):
+            continue
+        rows = data.get("companions") if isinstance(data, dict) else None
+        if isinstance(rows, list) and companion_sig(rows) == companion_sig(companions):
+            return rows
+    return None
+
+
+def drop_other_records(test_dir: Path, companions: list[dict]) -> None:
+    """Before pictures are rendered: an earlier run's results.json or done_cells.json made with other companions goes.
+    This run overwrites its pictures, so if it ends early a later keep must not take them for that run's."""
+    for name in ("results.json", DONE_CELLS):
+        path = test_dir / name
+        try:
+            data = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and companion_sig(data.get("companions")) != companion_sig(companions):
+            path.unlink(missing_ok=True)
+
+
+def kept_cells(test_dir: Path, contestants: list[dict], companions: list[dict] | None = None) -> dict[tuple, dict]:
     """keep: the pictures of an earlier run of this test that still count, by (contestant, strength, prompt, seed): in
-    its results.json or done_cells.json, the picture still there, made from the same file (its SHA-256)."""
+    its results.json or done_cells.json, the picture still there, made from the same file (its SHA-256) with the same
+    companions ({sha256, strength})."""
     sha = {c["id"]: c["sha256"] for c in contestants}
     found: list[dict] = []
     for name in ("results.json", DONE_CELLS):
@@ -1236,6 +1402,8 @@ def kept_cells(test_dir: Path, contestants: list[dict]) -> dict[tuple, dict]:
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
+            continue
+        if companion_sig(data.get("companions")) != companion_sig(companions or []):
             continue
         made = {c.get("id"): c.get("sha256") for c in data.get("contestants") or [] if isinstance(c, dict)}
         for c in data["cells"]:
@@ -1321,6 +1489,8 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     for f in plan.files:
         out_contestants.append({"id": f["id"], "label": f["label"], "lora": f["lora"], "sha256": sha256_of(f["lora_path"]),
                                 "kind": "file"})
+    companions = [{"name": c["name"], "sha256": sha256_of(c["path"]), "strength": c["strength"]}
+                  for c in plan.companions]
     # soups: cooked on the CPU before any GPU work
     for s in plan.soups:
         status.update(state="loading", current=f"cooking soup {s['id']}")
@@ -1341,7 +1511,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     if (plan.spec.get("render") or {}).get("negative") is not None:
         cfg["sample_negative"] = settings["negative"]
     once = without_once(plan.spec, plan.strengths)
-    kept = kept_cells(test_dir, out_contestants) if keep else {}
+    kept = kept_cells(test_dir, out_contestants, companions) if keep else {}
     shas = {c["id"]: c["sha256"] for c in out_contestants}
     pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
 
@@ -1362,6 +1532,21 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     render_seconds = 0.0
     cells: list[dict] = []
     try:
+        if companions and runner is None:  # every picture kept: what the run that made them recorded
+            companions = kept_companions(test_dir, companions) or companions
+        elif companions:
+            status.update(state="loading", current="loading the extra LoRAs")
+            attach = getattr(runner, "load_companions", None)
+            if attach is None:
+                raise SpecError("Also load works with one GPU for now: tick one GPU, or remove the extra LoRAs.")
+            companions = [{**c, **r} for c, r in zip(companions, attach(plan.companions), strict=True)]
+        warnings = [f"{c['name']}: {c['warning']}" for c in companions if c.get("warning")]
+        for text in warnings:
+            log.warning("Also load: %s", text)
+        if warnings:
+            status.update(notes=list(plan.notes) + warnings)
+        if runner is not None:
+            drop_other_records(test_dir, companions)
         status.update(state="rendering")
         for cid in order:
             if stopped:
@@ -1408,7 +1593,8 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                                             f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}")
                     if keep:
                         write_json(test_dir / DONE_CELLS, {"version": RESULTS_VERSION, "cells": [
-                            {**c, "sha256": shas[c["contestant"]]} for c in cells]})
+                            {**c, "sha256": shas[c["contestant"]]} for c in cells],
+                            **({"companions": companions} if companions else {})})
                     if (test_dir / "STOP").exists():  # one that came while this batch was in hand, the last included
                         stopped = True
                         break
@@ -1423,13 +1609,26 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     scale, note = decide_scale(plan)
     face_refs, body_refs = resolve_refs(plan)
     scorer = h.make_scorer(plan, scale, note, face_refs, body_refs) if (face_refs or body_refs) else None
+    expects = [promptcheck.guess_expect(p) for p in plan.prompts]
+    frames: dict[str, dict | None] = {}  # the framing of each picture, read while the face model is loaded
+    frame_problem = "No face reference, so the framing could not be read."
     try:
         if scorer is not None:
             scale, note = getattr(scorer, "scale", scale), getattr(scorer, "scale_note", note)
+            read_frame = getattr(scorer, "frame", None)
+            if read_frame is not None and face_refs:
+                frame_problem = None
             for n, cell in enumerate(cells):
                 status.update(current=f"scoring {n + 1} of {len(cells)}")
                 s = scorer.score(test_dir / cell["image"], plan.kinds[cell["prompt"]])
                 cell.update({k: s.get(k) for k in ("face", "body", "gold", "combined")})  # full precision
+                if read_frame is not None and expects[cell["prompt"]]:
+                    try:  # its own try: a framing that cannot be read never fails the scoring
+                        frames[cell["image"]] = read_frame(test_dir / cell["image"], expects[cell["prompt"]])
+                    except Exception as e:  # noqa: BLE001
+                        if frame_problem is None:
+                            log.warning("LoRA test: could not read a picture's framing (%s)", e)
+                        frame_problem = f"The framing could not be read: {str(e)[:200]}"
         else:
             for cell in cells:
                 cell.update(face=None, body=None, gold=None, combined=None)
@@ -1441,11 +1640,21 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     columns = build_columns(cells, order)
     best, winner = pick_best(columns, order)
+    # framing, clarity and copies, and the advice they give (testmeasures.py): extra keys; the winner is not theirs
+    status.update(current="measuring framing, clarity and copies of training photos")
+    configs = {f["id"]: [f["cfg"]] for f in plan.files}
+    configs.update({s["id"]: [plan.cfg_of(o) for o in s["of"]] for s in plan.soups})
+    measures, suggested = testmeasures.measure(
+        test_dir, cells, columns, order=order, expects=expects, full=len(pairs), frames=frames,
+        why_no_frames=frame_problem, configs=configs, base=plan.base, make_checker=h.make_copy_checker,
+        complete=not stopped, companions=bool(companions))
+    h.release_gpu()
     results = {
         "version": RESULTS_VERSION, "test_id": plan.spec["test_id"], "complete": not stopped, "scale": scale,
         "scale_note": note, "contestants": out_contestants, "cells": _round_cells(cells),
         "columns": _round_columns(columns),
-        "best_strength": best,
+        "best_strength": best, "measures": measures, "suggested": suggested,
+        **({"companions": companions} if companions else {}),
         "winner": None if winner is None else {"contestant": winner["contestant"], "strength": winner["strength"],
                                                "combined": _r(winner["combined"])},
         "render": {"width": settings["width"], "height": settings["height"], "steps": settings["steps"],

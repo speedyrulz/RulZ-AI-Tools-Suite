@@ -278,3 +278,56 @@ describe('first contact', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('free space', () => {
+  const fail = (code: string): Error => Object.assign(new Error(code), { code })
+  /** A statfs where only these folders exist. */
+  const only = (...there: string[]) => {
+    const asked: string[] = []
+    const statfs = async (p: string): Promise<{ bavail: number; bsize: number }> => {
+      asked.push(p)
+      if (there.includes(p)) return { bavail: 10, bsize: 512 }
+      throw fail('ENOENT')
+    }
+    return { asked, statfs }
+  }
+
+  it('walks up to the nearest folder that exists', async () => {
+    const { asked, statfs } = only('D:\\Apps')
+    expect(await new Reach({ statfs }).free('D:\\Apps\\new\\app')).toBe(5120)
+    expect(asked).toEqual(['D:\\Apps\\new\\app', 'D:\\Apps\\new', 'D:\\Apps'])
+  })
+
+  it('gives null for a drive that is not there, and does not hold the looks off it', async () => {
+    const { statfs } = only()
+    const reach = new Reach({ ...fakes(), statfs })
+    expect(await reach.free('E:\\Apps\\a')).toBeNull()
+    expect(await reach.look('E:\\x')).toBe('there')
+  })
+
+  it('does not hold the looks off a drive that cannot tell its free space', async () => {
+    const reach = new Reach({ ...fakes(), statfs: () => Promise.reject(fail('ENOSYS')) })
+    expect(await reach.free('E:\\a')).toBeNull()
+    expect(await reach.look('E:\\x')).toBe('there')
+  })
+
+  it('does not ask a share or a relative path', async () => {
+    const statfs = vi.fn()
+    const reach = new Reach({ statfs })
+    for (const p of [`${DEAD}\\a`, '\\\\?\\UNC\\server\\share\\a', 'apps\\a', 'D:a', '']) expect(await reach.free(p), p).toBeNull()
+    expect(statfs).not.toHaveBeenCalled()
+  })
+
+  it('gives null within the limit for a hanging drive, and adds no second call', async () => {
+    const statfs = vi.fn(() => new Promise<never>(() => undefined))
+    const reach = new Reach({ statfs, now: () => clock })
+    const first = reach.free('D:\\a')
+    await pass(REACH_LIMIT_MS)
+    expect(await first).toBeNull()
+    expect(await reach.free('D:\\b')).toBeNull()
+    const user = reach.free('D:\\b', true)
+    await pass(REACH_USER_LIMIT_MS)
+    expect(await user).toBeNull()
+    expect(statfs).toHaveBeenCalledTimes(1)
+  })
+})

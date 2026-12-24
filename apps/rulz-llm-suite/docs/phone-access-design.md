@@ -3,6 +3,15 @@
 Status: built for LLM Suite 0.26.0 and RulZ Writer for Android 0.1.0 (2026-11-22). The contract is
 `src/shared/phone.ts`; the phone app (`apps/rulz-writer-android`) copies it verbatim.
 
+This document covers that first version. Later versions added channels to the same connection, described elsewhere:
+
+| Added | Channels | Design |
+| --- | --- | --- |
+| Adventure mode | `adventure:*` (`PHONE_ADVENTURE_CHANNELS`) | [adventure-mode-design.md](adventure-mode-design.md) |
+| Settings per mode, reload, rentals | `writing:mode`, `writing:reloadMode` | [app-modes-design.md](app-modes-design.md), 1.3 |
+| OpenRouter models | `PhoneModel.cloud` | [cloud-design.md](cloud-design.md), section 8 |
+| Guided writing | `guided:*` (`PHONE_GUIDED_CHANNELS`) | [guided-writing-design.md](guided-writing-design.md) |
+
 ## Goal
 
 Write in LLM Suite's Writing mode from an Android phone. The computer does the work: it reads and saves the project

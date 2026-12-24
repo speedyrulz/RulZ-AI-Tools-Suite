@@ -67,11 +67,16 @@ def read_version(root: Path) -> str | None:
 
 
 def install_from(root: Path) -> TrainerInstall | None:
-    root = settings.expand(root).resolve()  # absolute: the helper runs with cwd=root and also gets root
-    if not is_trainer_root(root):
+    """The trainer in this folder, or None when there is none or the folder cannot be read (no permission, a path that is
+    too long, a share that refuses): every page asks for it, so an error here would keep the whole app closed."""
+    try:
+        root = settings.expand(root).resolve()  # absolute: the helper runs with cwd=root and also gets root
+        if not is_trainer_root(root):
+            return None
+        py = venv_python(root)
+        has_venv = py.exists()
+    except (OSError, ValueError, RuntimeError):
         return None
-    py = venv_python(root)
-    has_venv = py.exists()
     if not has_venv:
         py = Path(sys.executable)  # no venv yet: this app's Python, which lacks the trainer's packages (torch, numpy)
     return TrainerInstall(root=root, python=py, version=read_version(root), has_venv=has_venv)
@@ -535,8 +540,10 @@ def open_webui(inst: TrainerInstall) -> str:
             bat = inst.root / "run_webui.bat"
             if not bat.is_file():
                 return f"{bat} not found."
-            subprocess.Popen([str(bat)], cwd=str(inst.root),
-                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            # through a cmd that ends at once: the WebUI is then no child of this app, so Quit in the tray icon menu,
+            # which ends everything this app started, never ends the trainer and a run it is training
+            subprocess.Popen([os.environ.get("COMSPEC") or "cmd.exe", "/c", "start", "", "cmd", "/c", ".\\run_webui.bat"],
+                             cwd=str(inst.root), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
             sh = inst.root / "run_webui.sh"
             if not sh.is_file():

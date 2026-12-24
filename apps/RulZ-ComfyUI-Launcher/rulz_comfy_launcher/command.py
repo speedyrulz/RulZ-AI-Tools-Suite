@@ -61,6 +61,23 @@ def quote_path(path: str) -> str:
     return shlex.quote(path)
 
 
+def quote_arg(word: str) -> str:
+    """Quote one argument for bash. A leading ~/ becomes the home folder, as in a terminal and in the folder
+    fields; everything else (also ``--name=~/x``) is literal."""
+    if word == "~" or word.startswith("~/"):
+        rest = word[2:]
+        return '"$HOME"' + ("/" if word != "~" else "") + (shlex.quote(rest) if rest else "")
+    return shlex.quote(word)
+
+
+def _show_arg(word: str) -> str:
+    """``word`` for the Command box: quoted for a terminal, with a leading ~/ left to work there too."""
+    if word == "~" or word.startswith("~/"):
+        rest = word[2:]
+        return word[:2] + (shlex.quote(rest) if rest else "")
+    return shlex.quote(word)
+
+
 def quote_env_value(value: str) -> str:
     """Quote an environment value for ``export NAME="..."``.
 
@@ -176,6 +193,15 @@ def _pair(name: str, value: str) -> list[str]:
     return [name, value]
 
 
+def _single_value(state: OptionState, windows: bool) -> str:
+    """The value of an option that takes one value. On Windows without the quotes around it that Explorer's
+    "Copy as path" adds, as in the folder fields."""
+    value = state.value.strip()
+    if windows and len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
+        return value[1:-1].strip()
+    return value
+
+
 def option_args(spec: OptionSpec, state: OptionState, windows: bool = False) -> list[str]:
     """The command line words for one enabled option. ``windows``: values are split by Windows rules."""
     name = spec.name
@@ -188,8 +214,9 @@ def option_args(spec: OptionSpec, state: OptionState, windows: bool = False) -> 
             for token in _safe_split(value, windows):
                 words += _pair(name, token)
             return words
-        return _pair(name, value)
+        return _pair(name, _single_value(state, windows))
     if spec.kind == "optional":
+        value = _single_value(state, windows)
         return [name] if not value else _pair(name, value)
     return [name, *_safe_split(value, windows)]
 
@@ -254,7 +281,7 @@ def preview_command(profile: Profile, catalog: Catalog,
         words += ["--cuda-device", "(picked at start)"]
         prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
     words += tail_args(profile, catalog)
-    return prefix + shlex.join(words)
+    return prefix + " ".join(_show_arg(word) for word in words)
 
 
 def resolve_least_gpu(profile: Profile, gpus: list,
@@ -343,6 +370,7 @@ def _check_option(spec: OptionSpec, state: OptionState, windows: bool = False) -
     if spec.kind == "flag":
         return None
     if spec.kind in ("value", "optional") and not spec.repeat:
+        value = _single_value(state, windows)
         if not value:
             return f"{spec.name} needs a value." if spec.kind == "value" else None
         tokens = [value]
@@ -558,7 +586,7 @@ def build_launch_script(profile: Profile, catalog: Catalog) -> str:
     add("  esac")
 
     head = " ".join(q(a) for a in head_args(profile))
-    tail = " ".join(q(a) for a in tail_args(profile, catalog))
+    tail = " ".join(quote_arg(a) for a in tail_args(profile, catalog))
     add(f"  RCL_ARGS=({head} \"${{RCL_GPU_ARGS[@]}}\" {tail})")
     add("  rcl_say \"command: $RCL_PY main.py ${RCL_ARGS[*]}\"")
     add("  rcl_say \"pid=$$ start=$(" + _START_TIME.format(pid="$$") + ")\"")
@@ -700,3 +728,42 @@ def diff_shell_env(base: dict[str, str], interactive: dict[str, str]) -> list[li
             text = _literal(value)
         result.append([name, text])
     return result
+
+
+def merge_env(rows: list, found: list) -> list[list[str]]:
+    """The environment table after an import. Rows are applied top to bottom, so a variable that is already
+    there keeps its place: the imported value goes into its first row and later rows of the same name are
+    dropped (they would override it). Only new names are added at the end."""
+    values = dict(found)
+    result: list[list[str]] = []
+    placed: set[str] = set()
+    for name, value in rows:
+        if name not in values:
+            result.append([name, value])
+        elif name not in placed:
+            placed.add(name)
+            result.append([name, values[name]])
+    result += [[name, value] for name, value in values.items() if name not in placed]
+    return result
+
+
+# argparse's answer to an option ComfyUI does not have (it then exits with USAGE_EXIT).
+_UNKNOWN_ARGS = re.compile(r"^main\.py: error: unrecognized arguments: (.+?)\s*$")
+USAGE_EXIT = 2
+
+
+def unknown_arguments(line: str) -> list[str]:
+    """The option names in ComfyUI's "unrecognized arguments" line, or [] for any other line. A line without
+    an option (only stray values) gives the whole rest of the line."""
+    match = _UNKNOWN_ARGS.match(line)
+    if not match:
+        return []
+    rest = match.group(1)
+    names = [word.split("=", 1)[0] for word in rest.split() if word.startswith("--")]
+    return list(dict.fromkeys(names)) or [rest]
+
+
+def unknown_arguments_hint(names: list[str]) -> str:
+    it, them = ("It", "it") if len(names) == 1 else ("They", "them")
+    return (f"This ComfyUI does not know {', '.join(names)}. {it} may have been removed by an update. "
+            f"Untick {them} under ComfyUI options (or remove {them} from Extra arguments), then start again.")

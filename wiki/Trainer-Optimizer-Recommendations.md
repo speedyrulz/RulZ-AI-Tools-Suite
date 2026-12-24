@@ -17,7 +17,7 @@ Some models have **variants**, chosen in the **Variant** list that appears under
 
 - **MiniMax H3:** **FL2VA** (first-last frame) and **Ref2VA** (reference images). The variant changes the model path in
   the config.
-- **Z-Image:** **Base** (the checkpoint to train on, no training adapter, previews at 25 steps and CFG 4) and **Turbo**
+- **Z-Image:** **Base** (the checkpoint to train on, no training adapter, previews at 30 steps and CFG 4) and **Turbo**
   (8-step distilled, trained with the training adapter, previews at 8 steps and CFG 1).
 - **Anima:** **Base** with previews on Anima Turbo (the default), **Base** with previews on Base itself (20 steps, CFG
   4.5, slower), and the community **2.9B** model (its own model path, previews on itself).
@@ -63,11 +63,21 @@ written into the config.
 ### Dataset check
 
 Under the scan, each dataset folder shows RulZ AI Trainer's own dataset check: how many photos are headshots, waist-up
-and full body, the trainer's warnings (near-duplicates, faces too small or cut off) and the dataset rules that apply
-(few close-ups, one framing only, no distant shots). It reads the check the trainer saved in the dataset's
-`.rulz_cache` folder and says when the photos changed since. **Run the trainer's dataset check** runs it the way the
-trainer's Dataset page does: on the CPU, never the GPU; it can take many minutes, writes `.rulz_cache` inside the
-dataset folder and downloads the face and pose detector models the first time. Needs RulZ AI Trainer 4.18.0 or newer.
+and full body. Needs RulZ AI Trainer 4.18.0 or newer.
+
+**Run the trainer's dataset check** can take many minutes. It writes a `.rulz_cache` folder inside the dataset folder and
+downloads the face and pose detector models the first time.
+
+<details>
+<summary>What it shows and how it runs</summary>
+
+- **Warnings** from the trainer: near-duplicates, faces too small or cut off.
+- **Dataset rules** that apply: few close-ups, one framing only, no distant shots.
+- **Saved results:** it reads the check the trainer saved in the dataset's `.rulz_cache` folder and says when the photos
+  changed since.
+- **How it runs:** the way the trainer's Dataset page does, on the CPU, never the GPU.
+
+</details>
 
 ## 3. Set your goals
 
@@ -121,9 +131,9 @@ off when no dataset folder was scanned.
 
 Some rows follow from the model or the optimizer:
 
-- **LoRA Isolation** (`isolation`) starts on when there is a trigger word, except for Wan 2.2 A14B (T2V and I2V), where the
-  trainer refuses it, and for Krea 2 with OFT. A model's recipe can turn it off: Anima, Z-Image and FLUX.2 Klein 4B start
-  without it.
+- **LoRA Isolation** (`isolation`) starts on, when there is a trigger word and the dataset holds photos only, for MiniMax
+  H3, MiniMax-H3-Image, P-H3-Image, LTX-2.3, LTX-2.5 and Wan 2.2 TI2V-5B. The recipes of the other models turn it off.
+  The trainer refuses it for Wan 2.2 A14B (T2V and I2V), for Ostris MGIT and with video clips.
 - **Learning rate** is left out when the chosen optimizer sets its own rate (Automagic and Keel 3 families), except
   for Ideogram 4.
 - **Rank and alpha** are left out for OFT, and for Ideogram 4 when it uses LoKr.
@@ -164,8 +174,17 @@ data, which may not match yours.
 
 ### Your runs
 
-Under **Recommended settings** a **Your runs** section reads RulZ AI Trainer's run history and compares your earlier runs
-of **this model and this subject**. The subject is the trigger word, else the first dataset folder's name, compared in
+Under **Recommended settings** a **Your runs** section reads RulZ AI Trainer's run history, compares your earlier runs
+of **this model and this subject** and names the best one. **Use this run's recipe** copies that run's settings into the
+recommendation; nothing changes unless you click.
+
+Needs a RulZ AI Trainer with run history. Blind votes need 4.17.0 or newer and the common likeness scale 4.75.0 or
+newer (older trainers: runs are listed and ranked by marks and votes, without scores).
+
+<details>
+<summary>How the runs are compared, and what is copied</summary>
+
+The subject is the trigger word, else the first dataset folder's name, compared in
 lower case without spaces or punctuation, so "Elena Smith" and "elenasmith" are one subject. The first read can take a
 few seconds on a big history; the rest of the page does not wait for it.
 
@@ -188,23 +207,35 @@ did not record takes the trainer's default (marked **default**). RulZ AI Trainer
 **Validate** does: if it refuses it, the reason shows and nothing changes; without a trainer, or when the check cannot
 run, the recipe is used and marked **Not checked**. Steps, save and probe intervals, batch size and datasets stay as
 recommended. Copied rows show a **Your run** chip, the exported YAML names the run in its first lines, and **Undo**
-brings back the recommendation. Nothing changes unless you click.
+brings back the recommendation.
 
-Needs a RulZ AI Trainer with run history; blind votes need 4.17.0 or newer and the common likeness scale 4.75.0 or
-newer (older trainers: runs are listed and ranked by marks and votes, without scores).
+</details>
 
 ### Race a disputed setting
 
 Where the sources disagree about a setting (**Disputed**) and one of them gives a concrete other value, the row gets
-**Race these**. It writes one RulZ AI Trainer race config with your settings as row `current`, one row per side you
-tick, and a `twin` row identical to `current`. The twin is the noise ruler: two equal runs drift a few points apart,
-so a gap counts only when it is larger than the twin's and at least 4 points of mean combined likeness over the second
-half of the run. Nothing is dropped early: every row trains all the steps, and the dialog shows rows x steps with the
-time and cost. One race is one seed; tick **Also save a second-seed copy** and trust a row only when it is ahead on
-both. The race needs likeness probes. Save, Validate and Queue work as for the normal config; **Queue on vast.ai**
-checks the race in the trainer first. Some sides cannot race in one run and the dialog says why: a side that changes
-settings a race shares, automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then), and
-Prodigy. The result shows on the Runs tab as a [Race verdict](Trainer-Optimizer-Run-Analysis#race-verdict).
+**Race these**. It writes one RulZ AI Trainer race config that trains your settings and the other values side by side.
+The result shows on the Runs tab as a [Race verdict](Trainer-Optimizer-Run-Analysis#race-verdict).
+
+The race needs likeness probes, and it costs more than one run: every row trains all the steps.
+
+<details>
+<summary>The rows, the cost and what cannot race</summary>
+
+- **Rows:** your settings as row `current`, one row per side you tick, and a `twin` row identical to `current`.
+- **The twin is the noise ruler:** two equal runs drift a few points apart, so a gap counts only when it is larger than
+  the twin's and at least 4 points of mean combined likeness over the second half of the run.
+- **Cost:** nothing is dropped early. The dialog shows rows x steps with the time and cost.
+- **One race is one seed:** tick **Also save a second-seed copy** and trust a row only when it is ahead on both.
+- **Save, Validate and Queue** work as for the normal config; **Queue on vast.ai** checks the race in the trainer first.
+
+Some sides cannot race in one run, and the dialog says why:
+
+- a side that changes settings a race shares
+- automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then)
+- Prodigy
+
+</details>
 
 ## 5. Export
 
@@ -236,8 +267,8 @@ step of your earlier runs of the same model (runs with the same resolution and b
 this PC or vast.ai, when there are any) times the step count. A second line says what it leaves out: model download and
 loading are not counted, and a rented GPU may be faster or slower than your own. With no earlier run of the model it
 says there is no estimate yet; it never makes one up. Not counted: runs from RulZ AI Trainer older than 4.10.0 (they
-have no training clock), race runs, and runs started with the model family on **Auto** (their saved config does not
-name the model).
+have no training clock) and race runs. Runs started with the model family on **Auto** count only when RulZ AI Trainer's
+run history is available, because their saved config does not name the model.
 
 </details>
 

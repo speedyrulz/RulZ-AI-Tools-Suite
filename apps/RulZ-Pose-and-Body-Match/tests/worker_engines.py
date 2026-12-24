@@ -99,6 +99,23 @@ class Recording(FakeEngine):
         super().unload()
 
 
+class FailsOnce(Recording):
+    """After a CUDA failure every call in this process fails, as after a real driver reset. The text
+    comes from cuda.txt in the test folder; without that file the engine works."""
+
+    engine_id = "t-cuda-v1"
+    broken = ""
+
+    def analyse(self, rgb, boxes=None):
+        text = test_dir() / "cuda.txt"
+        if text.exists():
+            self.broken = text.read_text(encoding="utf-8")
+            text.unlink()
+        if self.broken:
+            raise RuntimeError(self.broken)
+        return super().analyse(rgb, boxes)
+
+
 class LoadRaises(Recording):
     engine_id = "t-load-raise-v1"
 
@@ -335,6 +352,7 @@ class WrongId(Recording):
 
 ENGINE_FACTORIES: dict[str, Callable[[], object]] = {
     "t-rec": Recording,
+    "t-cuda": FailsOnce,
     "t-load-raise": LoadRaises,
     "t-load-crash": LoadCrashes,
     "t-load-hang": LoadHangs,

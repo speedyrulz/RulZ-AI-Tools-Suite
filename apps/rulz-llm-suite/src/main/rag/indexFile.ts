@@ -14,6 +14,8 @@ export interface StoredFile {
   mtimeMs: number
   size: number
   chunks: StoredChunk[]
+  /** An Office file of which only the start was read. */
+  cut?: boolean
 }
 
 export interface IndexFile {

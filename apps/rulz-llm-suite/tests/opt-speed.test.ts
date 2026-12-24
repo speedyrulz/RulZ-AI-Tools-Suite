@@ -17,7 +17,7 @@ import { TraceStore } from '../src/main/re/traces'
 import { writeJsonAtomic } from '../src/main/util/jsonFile'
 import { siblingIndex } from '../src/renderer/src/lib/adventure'
 import { LIVE_CODE_TAIL, LIVE_CODE_WHOLE, liveCodeHead } from '../src/renderer/src/lib/mdBlocks'
-import { NEWEST_FIRST, nextStep, olderFrom, openFrom, shownFrom } from '../src/renderer/src/lib/messageWindow'
+import { canJumpTo, NEWEST_FIRST, nextStep, olderFrom, openFrom, shownFrom } from '../src/renderer/src/lib/messageWindow'
 
 /** The same numbers on every run. */
 function random(seed: number): (below: number) => number {
@@ -519,6 +519,9 @@ describe('the chat window', () => {
     expect(shownFrom(from, 20)).toBe(20 - NEWEST_FIRST)
     // Added ones do not hide what is on the screen.
     expect(shownFrom(from, 120)).toBe(from)
+    // A search jumps to a message once a few above it are there too, or the whole chat is.
+    expect([50, 51, 52].map((target) => canJumpTo(target, 50))).toEqual([false, false, true])
+    expect([canJumpTo(49, 50), canJumpTo(0, 0), canJumpTo(-1, 0)]).toEqual([false, true, false])
     let steps = 0
     while (from > 0 && steps++ < 50) from = olderFrom(from, 3)
     expect(from).toBe(0)

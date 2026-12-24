@@ -5,12 +5,13 @@ import { Button, Dialog, Textarea } from './ui'
 
 /** "Things to always remember": the owner's notes, sent to the AI with every request. */
 export function NotesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const memory = useWorkspace((s) => s.memory)
+  const projectPath = useWorkspace((s) => s.project?.path)
   const setMemory = useWorkspace((s) => s.setMemory)
-  const [text, setText] = useState(memory)
+  const [text, setText] = useState('')
+  // Not again when the notes change meanwhile (on the phone): that would throw away what is being typed.
   useEffect(() => {
-    if (open) setText(memory)
-  }, [open, memory])
+    if (open) setText(useWorkspace.getState().memory)
+  }, [open, projectPath])
 
   return (
     <Dialog
