@@ -18,9 +18,9 @@ later search reads the saved numbers and does not run the engine on the referenc
    "the files are gone" would throw away the analysis work. A scan only changes which files
    belong to which source. Saved analyses, people and thumbnails are deleted only by
    `library remove` and `prune`.
-3. **A source that is missing, or could not be listed completely, keeps its previous
-   membership** and is reported. Any error while listing a source, in any of its subfolders,
-   counts as "not listed completely".
+3. **A source that is missing, or could not be listed completely, loses no files** and is
+   reported. Any error while listing a source, in any of its subfolders, counts as "not listed
+   completely". The images that were found are still added.
 4. **One transaction per analysed image.** A stop or a crash loses at most the image in
    progress.
 5. **Saved numbers of different engines are never mixed.** Every read of analyses or people
@@ -28,15 +28,17 @@ later search reads the saved numbers and does not run the engine on the referenc
 
 ## 2. The data folder
 
-Default: `%LOCALAPPDATA%\RulZ Pose and Body Match\`. Only the command line reads the default,
-and only when `--data-dir` is not given. Every function in `posematch/library/` takes the data
-folder as an argument.
+Default: `%LOCALAPPDATA%\RulZ Pose and Body Match\`. The command line and the window use
+this default when `--data-dir` is not given; an empty `--data-dir` is refused. Every function in
+`posematch/library/` takes the data folder as an argument.
 
 | Path | Content |
 | --- | --- |
 | `library.sqlite` | The database (SQLite, WAL mode; the files `library.sqlite-wal` and `-shm` belong to it) |
 | `thumbs/` | Thumbnails, section 7 |
 | `index.lock` | The lock file, section 6 |
+
+The window also keeps `settings.json`, `inputs/`, `handover/` and `logs/` in this folder.
 
 ## 3. The database
 
@@ -47,7 +49,9 @@ Every connection sets `PRAGMA foreign_keys = ON`. Writes are grouped with `BEGIN
 `meta(key TEXT PRIMARY KEY, value TEXT)` holds `schema_version` (1) and `format_version` (the
 contract's `FORMAT_VERSION`). A database whose stored values differ from the code's is not
 opened: the error names the stored and the expected values, and nothing is migrated or
-overwritten. A database with tables but no `meta` table is refused too.
+overwritten. A database with tables but no `meta` table is refused too. A damaged file gives a
+`LibraryError` that names it and the way out: close the app, rename `library.sqlite` together
+with its `-wal` and `-shm` files, then add the libraries again. The app never does that itself.
 
 ### libraries
 
@@ -82,7 +86,8 @@ One row per image file, even when several sources or libraries contain it.
 ### source_files
 
 `source_files(source_id, file_id)`, primary key on both; deleted with either side. It is the
-membership of a source as of its last complete listing. The files of a library are the union
+membership of a source: the files of its last complete listing, plus those found since by listings
+that were not complete. The files of a library are the union
 over its sources; a file in two sources counts once.
 
 ### engines
@@ -97,7 +102,7 @@ One row per file and engine, primary key `(file_id, engine_id)`; deleted with it
 | Column | Meaning |
 | --- | --- |
 | `size`, `mtime_ns` | The file's size and modified time (nanoseconds) when it was analysed, read just before decoding |
-| `status` | `ok` (people found), `no_person`, `unreadable` (could not be stat-ed or decoded), `engine_error` |
+| `status` | `ok` (people found), `no_person`, `unreadable` (could not be stat-ed or decoded), `engine_error` (the engine failed, or the file could not be read for a temporary reason, section 4) |
 | `error` | The error text for `unreadable` and `engine_error`, else NULL |
 | `width`, `height` | Pixels of the decoded, upright image; NULL if it was not decoded |
 | `analyse_s` | Seconds in `engine.analyse` (for `unreadable`, seconds until the failure); the model load is never included |
@@ -134,6 +139,13 @@ An analysis is valid for a file and an engine when all three hold:
 An `unreadable` analysis is valid like any other: the image is not tried again until its size or
 modified time changes. An `engine_error` is tried again on the next run.
 
+Apart from a failed `os.stat` (section 6), only damaged or unknown content makes a file `unreadable`. When reading fails for a reason that
+can pass (`ImageReadError.temporary`: an error from the system, such as a file locked by another
+program or a network failure, too little memory, or a missing pillow-heif package), the image is
+saved as `engine_error` with the error text, so the next run tries it again. A file that can never be
+opened is therefore tried on every run. Files that an older version saved as `unreadable` for such a
+reason stay so until they change or the saved results are cleared.
+
 ## 5. The scan
 
 The scan is the first step of `index`, with the lock held.
@@ -144,9 +156,13 @@ For each source of the library:
   lower case), in its subfolders too if `recursive`. The listing walks with `os.scandir` and
   records every error. Symbolic links to folders are not entered, and a folder reached twice is
   listed once.
+- The app's own `thumbs/`, `handover/` and `inputs/` folders in the data folder are never listed, so the app
+  does not analyse its own pictures when the data folder is inside a source.
 - A file source is that one file, if it exists and has a supported extension.
 - A source that does not exist is reported as missing. A source that hit any listing error is
-  reported as not listed completely. Both keep their `source_files` as they were.
+  reported as not listed completely (on Windows a drive or a user folder often has subfolders that
+  may not be listed). A missing source keeps its `source_files` as they were. For a source not listed
+  completely the files that were found are added and none is removed.
 - A source listed completely gets its `source_files` made equal to what was found; only the
   difference is written.
 - Every file found is stat-ed and its `files` row is added, or updated if it differs (`path`, `size`,
@@ -186,7 +202,8 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
 4. Analyses each remaining file:
    - `os.stat` the file. If that fails: `unreadable`.
    - `runner.analyse_file(path, thumbnail=True)`: the runner reads the image (if that fails:
-     `unreadable` with the error text, and the model is not loaded for it), makes the thumbnail
+     `unreadable`, or `engine_error` for a temporary reason (section 4), with the error text, and
+     the model is not loaded for it), makes the thumbnail
      bytes, loads the engine on first need, and analyses. A load error, and a
      `NotEnoughVramError` in either phase, stop the run at once and record nothing for the
      image (the cause is the card, not the image).
@@ -194,7 +211,7 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
      `validate_person`, or a worker that crashed or timed out on the image, gives
      `engine_error` with `"{type}: {message}"` (the thumbnail is still written when there is
      one). Five `engine_error`s in
-     a row (not counting `unreadable` files) stop the run by raising the last error, marked with
+     a row (not counting files that could not be read) stop the run by raising the last error, marked with
      the attribute `engine_error_streak` (the count). The command line turns it into one error
      line and exit code 1, with no traceback; the images finished before were saved. No person
      gives `no_person`.
@@ -211,7 +228,7 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
 
 The returned `IndexSummary` has: `members`, `already_valid`, `analysed` (a count per status),
 `not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `unusable_names`
-(files skipped because their name cannot be saved), `to_do`,
+(files skipped because their name cannot be saved), `thumbnails_failed` (section 7), `to_do`,
 `stopped`, `seconds` and `model_load_s` (None if the model was never loaded).
 
 ## 7. Thumbnails
@@ -221,7 +238,10 @@ most 320 px (smaller images are not enlarged), quality 85, made from the RGB arr
 decoded for the analysis. The file name is the SHA-256 hex digest of `f"{key}|{size}|{mtime_ns}"`
 plus `.jpg`, using the `key` of the file and the `size` and `mtime_ns` of the analysis. It is
 written to a temporary file in `thumbs/` and moved into place with `os.replace`. Nothing is
-written for an `unreadable` file. `thumbnail_for_file(data_dir, conn, file_id)` returns the path
+written for a file that could not be read. A thumbnail that cannot be written (on Windows, because
+another program has the old one open) is tried up to three times, then counted in
+`thumbnails_failed`; the analysis is saved and the run goes on. A thumbnail missing for that reason
+is not made again while the analysis stays valid. `thumbnail_for_file(data_dir, conn, file_id)` returns the path
 of a file's thumbnail, or None. Index never deletes thumbnails.
 
 ## 8. What `remove` and `prune` delete
@@ -229,9 +249,11 @@ of a file's thumbnail, or None. Index never deletes thumbnails.
 Both take the lock.
 
 - `prune` deletes every `files` row that no source references any more (its analyses and people
-  go with it), and every file in `thumbs/` whose name is not the thumbnail name of a current
-  `analyses` row (this includes leftover temporary files). It returns the counts. It touches
-  nothing outside the data folder, and no image file.
+  go with it), and every thumbnail in `thumbs/` that does not belong to a current `analyses`
+  row, and leftover temporary files. Only names the app makes are deleted (64 hex digits plus `.jpg`,
+  and `tmp-*.tmp`); any other file stays, and nothing at all is deleted when `thumbs` is a link or
+  junction. It returns the counts. It touches nothing outside the data folder, and no image file.
+  With no database yet it returns zero counts and creates nothing.
 - `remove_library` deletes the library and its sources (their `source_files` go with them), then
   runs `prune`. A file that another library still uses is kept.
 - `remove_source(data_dir, library_name, source_path)` deletes one source and its `source_files`
@@ -242,7 +264,8 @@ Both take the lock.
   The `RemoveSourceResult` has `library`, `path`, `kind` and `members_left`. No command-line
   command uses it yet (the window does).
 - `clear_analyses(data_dir)` deletes every `analyses` row (its `people`, for every engine, go by the
-  cascade) and every regular file in `thumbs/` (nothing at all when `thumbs` is a link or junction),
+  cascade) and every file in `thumbs/` with a name the app makes, as `prune`
+  does (nothing at all when `thumbs` is a link or junction),
   and keeps the libraries, sources, `files`, `source_files` and `engines`. It takes the lock (a held
   lock raises `LockHeldError` and nothing is deleted), and with no database yet it returns zero counts
   and creates nothing. Afterwards it truncates the WAL and runs `VACUUM`, so the deleted poses do not
@@ -353,7 +376,7 @@ two identical references always tie and are ordered by `key`.
 
 ### The order of work
 
-1. Check the arguments: weights finite, not negative and not both zero; `--top` at least 1;
+1. Check the arguments: weights finite (their sum too), not negative and not both zero; `--top` at least 1;
    `--person` at least 0; `--json` ends in `.json`, is not the input image, and its folder
    exists (the folder is checked after the library). Exit 2.
 2. Create the engine by name. Exit 2 if unknown.

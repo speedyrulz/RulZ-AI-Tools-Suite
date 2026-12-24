@@ -195,7 +195,7 @@ def load(data_dir: str | os.PathLike) -> tuple[Settings, list[str]]:
         return Settings(), [f"could not read {SETTINGS_NAME} ({exc}); using the defaults"]
     try:
         raw = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # (RecursionError: nested too deep)
         return Settings(), [f"{SETTINGS_NAME} is not valid JSON ({exc}); using the defaults"
                             + _set_aside(path)]
     return from_mapping(raw)

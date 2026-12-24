@@ -61,6 +61,8 @@ def thumb_size() -> tuple[int, int]:
 CACHE_LIMIT = 240  # about 0.3 MB each; "Show top" starts at 200
 MATCHES_KEY = "matches"
 PARTS_TOO_LITTLE = "The parts left out leave too little to compare."
+# The rank titles name command-line steps ("run index"); the window has its own words for them.
+_CHIP_TITLES = {**GROUP_TITLES, "not_analysed": "Not analysed yet", "engine_error": "Engine error"}
 EntryRole = Qt.ItemDataRole.UserRole
 
 
@@ -535,7 +537,7 @@ class ResultsPanel(QFrame):
             for key in GROUP_ORDER:
                 n = len(result.groups.get(key, ()))
                 if n:
-                    entries.append((key, GROUP_TITLES[key], n))
+                    entries.append((key, _CHIP_TITLES[key], n))
         if result is not None and [k for k, _t, _n in entries] == list(self._chips):
             # The same chips as before (every slider tick lands here): only the counts and the
             # checked one change, so no widget is destroyed or made.

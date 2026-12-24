@@ -689,6 +689,7 @@ class MainWindow(QMainWindow):
         self._invalidate()  # the saved results are about to change
         self._set_running(True, library)
         self.host.start_index(self._next("index"), library)
+        self._request_score()  # the results saved so far, not a "Reading..." that stays for the whole run
 
     def _on_index_progress(self, token, done: int, total: int, path: str, status) -> None:
         if self._current("index", token):
