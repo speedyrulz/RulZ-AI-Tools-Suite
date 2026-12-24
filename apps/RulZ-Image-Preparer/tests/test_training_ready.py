@@ -116,6 +116,7 @@ class _Dir(unittest.TestCase):
         self.src, self.out = self.tmp / "src", self.tmp / "out"
         self.src.mkdir()
         self.out.mkdir()
+        config.settings = lambda: _settings  # with all test files in one process, another one's was set last
         _settings.clear()
 
     def put(self, name: str, data: bytes = b"x", folder: Path | None = None) -> Path:
