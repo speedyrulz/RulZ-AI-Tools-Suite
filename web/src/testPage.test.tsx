@@ -105,6 +105,40 @@ const click = async (el: Element) => { await act(async () => { el.dispatchEvent(
 const text = () => document.body.textContent ?? ''
 
 describe('the results page', () => {
+  it('lists the Also load files with how much matched, and names strength 0 as without the tested LoRA', async () => {
+    const s = new Server()
+    s.view = () => ({
+      status: 200, body: baseView({
+        results: {
+          complete: true, scale: 'run', scale_note: null, best_strength: {}, winner: null, render: null,
+          companions: [{ name: 'detail.safetensors', strength: 0.6, matched: 12, missed: 2, warning: 'Partial match.' }]
+        },
+        grid: { columns: [col('c1', 'Run A', 0), col('c1', 'Run A', 1)], rows: [{ prompt_index: 0, prompt: 'a face', kind: 'face', seed: 1, cells: [cell('base'), cell('a')] }] }
+      })
+    })
+    await mount(s)
+    expect(text()).toContain('detail.safetensors at strength 0.60: 12 of 14 layers matched.')
+    expect(text()).toContain('Warning: Partial match.')
+    expect(text()).toContain('No tested LoRA')
+    expect(text()).toContain('The base model with the Also load files: nothing to pick')
+  })
+
+  it('names the Also load files from the spec while there are no results (running or failed)', async () => {
+    const s = new Server()
+    s.view = () => ({
+      status: 200, body: baseView({
+        state: 'failed', state_text: 'Failed', results: null,
+        spec: { ...baseView().spec, strengths: [0, 1], companions: [{ name: 'detail.safetensors', strength: 0.6 }] },
+        grid: { columns: [col('c1', 'Run A', 0), col('c1', 'Run A', 1)], rows: [{ prompt_index: 0, prompt: 'a face', kind: 'face', seed: 1, cells: [cell('base'), cell('a')] }] }
+      })
+    })
+    await mount(s)
+    expect(text()).toContain('detail.safetensors at strength 0.60')
+    expect(text()).toContain('No tested LoRA')
+    expect(text()).toContain('The base model with the Also load files: nothing to pick')
+    expect(text()).not.toContain('The base model alone')
+  })
+
   it('puts every picture under its own header when the server order is not grouped by contestant', async () => {
     const s = new Server()
     await mount(s)
