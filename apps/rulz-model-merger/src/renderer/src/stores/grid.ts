@@ -1,13 +1,14 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from '@shared/grid'
-import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, GRID_UNKNOWN, gridRowCount, gridYCount } from '@shared/grid'
+import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, GRID_UNKNOWN, gridRowCount, gridYCount, mergeOfSweep } from '@shared/grid'
 import type { TestSetContent } from '@shared/testSets'
 import type { ServerState } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
 import {
   AXIS_DEFAULT,
   EMPTY_Y_FORM,
+  LORA_FILE_OPTION,
   NO_AXIS_KEY,
   activeBlockInputs,
   addModel,
@@ -30,6 +31,7 @@ import {
   changedImageKeys,
   dropGridFailures,
   imageKey,
+  isLoraFileKey,
   mergeGridList,
   missingImages,
   modelFileValues,
@@ -64,10 +66,14 @@ import { useQueue } from './queue'
 interface GridStore {
   template: GridTemplateInfo | null
   loadingTemplate: boolean
-  /** 'ratio', 'multiplier', 'lora:<i>' or 'modelFile'; resolved against the recipe when used. */
+  /** 'ratio', 'multiplier', 'lora:<i>', 'loraFile:<i>', 'loraFile:new' or 'modelFile'; resolved against the recipe when used. */
   axisKey: string
   /** Model file sweeps: the chosen files (relative to diffusion_models), one per column. */
   models: string[]
+  /** LoRA file sweeps: the chosen files (the server's own names), one per column. */
+  loraFiles: string[]
+  /** LoRA file sweeps with an extra slot: its strength. */
+  loraFileStrength: number
   /** Files the picker offers (read from disk), null before the first read. */
   availableModels: string[] | null
   loadingModels: boolean
@@ -78,7 +84,7 @@ interface GridStore {
   valuesText: string
   /** Block ratio as the first setting: the blocks that take the value. */
   blockKeys: string[]
-  /** The second setting (down): 'none', 'ratio', 'multiplier', 'blockRatio' or 'lora:<i>'; resolved against the recipe when
+  /** The second setting (down): 'none', 'ratio', 'multiplier', 'blockRatio', 'lora:<i>' or 'loraFiles'; resolved against the recipe when
    *  used, and off while the first setting is Model file. */
   axisYKey: string
   fromY: number
@@ -142,6 +148,9 @@ interface GridStore {
   addModelFile: (name: string) => void
   removeModelFile: (i: number) => void
   moveModelFile: (i: number, dir: -1 | 1) => void
+  /** Chooses the files of a LoRA file sweep, by the same rules, and switches the setting to "LoRA file" when it is another one. */
+  setLoraFiles: (names: string[]) => void
+  setLoraFileStrength: (strength: number) => void
   /** Reads the diffusion-model files from disk for the picker. */
   loadAvailableModels: () => Promise<void>
   setPrompt: (i: number, text: string) => void
@@ -261,6 +270,8 @@ export const useGrid = create<GridStore>((set, get) => ({
   loadingTemplate: false,
   axisKey: 'ratio',
   models: [],
+  loraFiles: [],
+  loraFileStrength: 1,
   availableModels: null,
   loadingModels: false,
   modelsLoadError: null,
@@ -333,7 +344,7 @@ export const useGrid = create<GridStore>((set, get) => ({
     const opt = resolveAxisOption(useMerge.getState().recipe, axisKey)
     if (!opt) return
     // Values the user typed stay; the range boxes show the new setting's defaults.
-    set(valuesPatchForAxis(xForm(get()), opt))
+    set(valuesPatchForAxis(xForm(get(), opt.key), opt))
   },
 
   setRange: (patch) => {
@@ -377,13 +388,19 @@ export const useGrid = create<GridStore>((set, get) => ({
   },
 
   setModelFiles: (names) => {
-    const models: string[] = []
-    for (const n of names) if (typeof n === 'string' && n && !models.includes(n) && models.length < GRID_MAX_VALUES) models.push(n)
-    set({ axisKey: 'modelFile', models, valuesText: formatValues(modelFileValues(models)), ...(models.length >= 2 ? { steps: clampSteps(models.length) } : {}) })
+    const models = columnFiles(names)
+    set({ axisKey: 'modelFile', models, ...fileColumns(models) })
   },
   addModelFile: (name) => get().setModelFiles(addModel(get().models, name)),
   removeModelFile: (i) => get().setModelFiles(removeModel(get().models, i)),
   moveModelFile: (i, dir) => get().setModelFiles(moveModel(get().models, i, dir)),
+  setLoraFiles: (names) => {
+    const loraFiles = columnFiles(names)
+    const key = get().axisKey
+    const axisKey = isLoraFileKey(key) ? key : (resolveAxisOption(useMerge.getState().recipe, LORA_FILE_OPTION.key)?.key ?? key)
+    set({ axisKey, loraFiles, ...fileColumns(loraFiles) })
+  },
+  setLoraFileStrength: (loraFileStrength) => set({ loraFileStrength }),
   loadAvailableModels: async () => {
     if (get().loadingModels) return
     set({ loadingModels: true, modelsLoadError: null })
@@ -426,11 +443,14 @@ export const useGrid = create<GridStore>((set, get) => ({
     const current = useMerge.getState().recipe
     // A Model file sweep has no merge of its own: the Merge page is left alone.
     if (req.axis.kind !== 'modelFile') {
-      if (mergePageWillChange(current, req.recipe)) toast.info("The Merge page now holds this grid's merge.")
-      useMerge.getState().replaceRecipe({ ...req.recipe, outputName: current.outputName })
+      const merge = mergeOfSweep(req)
+      if (mergePageWillChange(current, merge)) toast.info("The Merge page now holds this grid's merge.")
+      useMerge.getState().replaceRecipe({ ...merge, outputName: current.outputName })
     }
     set({
       ...(f.models ? { models: f.models } : {}),
+      ...(f.loraFiles ? { loraFiles: f.loraFiles } : {}),
+      ...(f.loraFileStrength !== null ? { loraFileStrength: f.loraFileStrength } : {}),
       axisKey: f.axisKey,
       from: f.from,
       to: f.to,
@@ -841,6 +861,8 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
     axis: opt,
     valuesText: s.valuesText,
     models: s.models,
+    loraFiles: s.loraFiles,
+    loraFileStrength: s.loraFileStrength,
     blockKeys: s.blockKeys,
     axisY: optY,
     valuesTextY: s.valuesTextY,
@@ -864,9 +886,21 @@ function isConnected(): boolean {
   return !!st?.reachable && (st.own || st.sharedQueueAccepted)
 }
 
-/** What the first setting's values editor holds. */
-function xForm(s: GridStore): ValuesForm {
-  return { axisKey: s.axisKey, models: s.models, from: s.from, to: s.to, steps: s.steps, valuesText: s.valuesText }
+/** The files of a sweep over files from a list that may hold anything: at most GRID_MAX_VALUES, each once. */
+function columnFiles(names: string[]): string[] {
+  return [...new Set(names.filter((n) => typeof n === 'string' && n))].slice(0, GRID_MAX_VALUES)
+}
+
+/** What the values editor holds for a sweep over files: their positions. */
+function fileColumns(files: string[]): { valuesText: string; steps?: number } {
+  return { valuesText: formatValues(modelFileValues(files)), ...(files.length >= 2 ? { steps: clampSteps(files.length) } : {}) }
+}
+
+/** What the first setting's values editor holds. `next`: the setting that is being chosen. */
+function xForm(s: GridStore, next = s.axisKey): ValuesForm {
+  // The files of the new setting when it has files, else those of the setting it replaces.
+  const files = isLoraFileKey(next) || (next !== 'modelFile' && isLoraFileKey(s.axisKey)) ? s.loraFiles : s.models
+  return { axisKey: s.axisKey, models: files, from: s.from, to: s.to, steps: s.steps, valuesText: s.valuesText }
 }
 
 /** What the second setting's values editor holds. */

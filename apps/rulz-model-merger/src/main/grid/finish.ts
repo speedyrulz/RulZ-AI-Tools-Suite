@@ -10,7 +10,7 @@ import { subfolderOf } from '../merge/modelFiles'
 import { readSafetensorsHeader } from '../models/safetensors'
 import { relativeNameParts } from '../win/paths'
 import { inputFilesNow, type OwnFolders } from './inputs'
-import { filesOf } from './twoGpu'
+import { filesOf, loraNamesOf } from './twoGpu'
 
 export const FINISH_TWO_CARDS = 'This sweep ran on two cards, so its missing images cannot be made later. Reopen it from History and start it again as a new sweep.'
 export const FINISH_NOTHING = 'No image of this sweep is missing.'
@@ -228,11 +228,12 @@ export async function compareFiles(job: GridJob, req: GridRequest, prompts: Arra
     }
   }
   const path = folders.path ?? win32
-  const { models, loras } = filesOf(req)
+  const used = filesOf(req)
+  const { models } = used
   /** What the sweep loads and no record was seen of yet: the name, by kind and name. */
   const wanted = new Map<string, string>()
   for (const m of models) wanted.set(`model\0${slashes(m.name)}`, slashes(m.name))
-  for (const n of loras) wanted.set(`lora\0${slashes(n)}`, slashes(n))
+  for (const n of loraNamesOf(used)) wanted.set(`lora\0${slashes(n)}`, slashes(n))
   const modelFolder = subfolderOf(models[0]?.kind ?? 'diffusion')
   const gone: string[] = []
   const changed: string[] = []

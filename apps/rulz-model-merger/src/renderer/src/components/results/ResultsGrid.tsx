@@ -17,7 +17,11 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
   const title = cellTitle(job, cell)
   return (
     <div className={cn('relative rounded-lg border bg-panel-2 p-1.5', slot ? 'border-accent' : 'border-border')}>
-      {label && <p className="mb-1 truncate pr-16 text-xs text-muted">{label}</p>}
+      {label && (
+        <p className="mb-1 truncate pr-16 text-xs text-muted" title={label}>
+          {label}
+        </p>
+      )}
       <button
         type="button"
         disabled={!done}
@@ -87,7 +91,7 @@ export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; star
           <tr>
             <th />
             {Array.from({ length: cols }, (_, c) => (
-              <th key={c} scope="col" className="px-1 pb-1 text-left align-bottom font-medium tabular-nums">
+              <th key={c} scope="col" className="px-1 pb-1 text-left align-bottom font-medium break-words tabular-nums">
                 {columnLabel(job, c)}
               </th>
             ))}

@@ -18,6 +18,8 @@ export const GRID_ASK_CELLS = 64
 export const GRID_VERSION = 2
 /** The layout of a sweep that ran on two cards. Apps before 0.32.0 hide it: they would render its references on one card. */
 export const GRID_TWO_GPU_VERSION = 3
+/** The layout of a sweep over LoRA files, on one card or two. Apps before it hide the sweep: they cannot name its columns. */
+export const GRID_LORA_FILE_VERSION = 4
 
 /**
  * The swept setting.
@@ -30,25 +32,34 @@ export const GRID_TWO_GPU_VERSION = 3
  * - modelFile: one diffusion-model file per column, no merge (e.g. a model and its quantized copies). The template's
  *   UNETLoader is pointed at each file; the recipe's merge, sources and LoRAs are ignored (the request still carries a
  *   recipe for the shape). `values` are the column indexes 0..n-1. Never together with a second setting.
+ * - loraFile: one LoRA file per column in the place of MergeRecipe.loras[loraIndex] (e.g. the epochs of one LoRA); the slot
+ *   keeps its strengths. `values` are the column indexes 0..n-1. Only as the first setting. The slot's own name in the
+ *   recipe is not used, only kept, so that the merge can be put back as it was.
  */
-export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
+export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio' | 'loraFile'
 
 /** A setting whose columns are files, not numbers on a scale: there is nothing in between two of them. */
 export function isFileAxis(kind: GridAxisKind): boolean {
-  return kind === 'modelFile'
+  return kind === 'modelFile' || kind === 'loraFile'
 }
 
 export interface GridAxis {
   kind: GridAxisKind
-  /** loraStrength only: index into recipe.loras. */
+  /** loraStrength and loraFile only: index into recipe.loras. */
   loraIndex: number | null
-  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). modelFile: 0..n-1. */
+  /** GRID_MIN_VALUES..GRID_MAX_VALUES values, in column order (rounded to 4 decimals by the app). modelFile, loraFile: 0..n-1. */
   values: number[]
   /** modelFile only: GRID_MIN_VALUES..GRID_MAX_VALUES distinct files relative to <models>/diffusion_models, in column
    *  order (values[i] === i). */
   models?: string[]
   /** blockRatio only: 1 or more distinct inputs of the block merge node that take the value. */
   blockKeys?: string[]
+  /** loraFile only: GRID_MIN_VALUES..GRID_MAX_VALUES distinct names from the server's LoRA list, in its own spelling and in
+   *  column order (values[i] === i). */
+  loraFiles?: string[]
+  /** loraFile only: the slot (then the last one) is not on the Merge page. The sweep form added it to this request's recipe,
+   *  with one strength for both the model and the text encoder. */
+  extraSlot?: true
 }
 
 /** What the app found in a template workflow (API format, as saved by ComfyUI's "Export (API)"). */
@@ -265,7 +276,7 @@ export function gridPageLabel(req: GridRequest, page: number): string {
 export function gridRowLabel(req: GridRequest, row: number): string {
   const { page, yi } = gridRowParts(req, row)
   if (!req.axisY) return gridPageLabel(req, page)
-  const y = axisLabel(req.axisY, req.recipe, req.axisY.values[yi] ?? Number.NaN)
+  const y = gridYLabel(req, yi) ?? ''
   return gridPageCount(req) > 1 ? `${y}, ${gridPageLabel(req, page)}` : y
 }
 
@@ -329,11 +340,12 @@ export interface GridTwoGpuState {
 }
 
 /**
- * The `version` of a grid.json: 3 for a sweep on two cards (apps before 0.32.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
+ * The `version` of a grid.json: 4 for a sweep over LoRA files (on two cards too), 3 for a sweep on two cards (apps before 0.32.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
  * else undefined (the field is left out, as before). It is only a "too new" gate for readers: what a grid holds is read
  * from the request's own fields.
  */
 export function gridRecordVersion(req: GridRequest): number | undefined {
+  if (req.axis.kind === 'loraFile') return GRID_LORA_FILE_VERSION
   if (req.twoGpus) return GRID_TWO_GPU_VERSION
   return req.axisY || req.axis.kind === 'blockRatio' ? GRID_VERSION : undefined
 }
@@ -366,6 +378,8 @@ export function blockKeysLabel(keys: string[]): string {
  */
 export function axisPairProblem(x: GridAxis, y: GridAxis): string | null {
   if (x.kind === 'modelFile' || y.kind === 'modelFile') return 'A Model file sweep cannot vary a second setting.'
+  // The first setting's file and any other setting of the merge go together, also that LoRA's own strength.
+  if (y.kind === 'loraFile') return 'LoRA file can only be the first setting.'
   if (x.kind === 'loraStrength' && y.kind === 'loraStrength') {
     return x.loraIndex === y.loraIndex ? 'Choose two different LoRAs to vary.' : null
   }
@@ -389,6 +403,25 @@ export function ratioHasEffect(recipe: MergeRecipe, axes: GridAxis[], inputs: st
   return inputs.some((k) => !set.has(k))
 }
 
+/** The file name without its folder and LoRA extension. */
+const loraStem = (name: string): string => (name.split(/[\\/]/).pop() ?? name).replace(/\.(safetensors|sft|ckpt|pt2?|pth|bin|pkl)$/i, '')
+
+/**
+ * Names for the columns of a sweep over LoRA files: the file name without extension. The folder comes with it when two are
+ * alike, or when the name is only a number (the epochs "10" and "20"), which would read as a value.
+ */
+export function loraFileLabels(files: string[]): string[] {
+  const stems = files.map(loraStem)
+  const same = (list: string[], s: string): boolean => list.filter((x) => x.toLowerCase() === s.toLowerCase()).length > 1
+  const long = files.map((f, i) => {
+    if (!same(stems, stems[i]) && !/^\d*$/.test(stems[i])) return stems[i]
+    const folder = f.split(/[\\/]/).slice(0, -1).join('/')
+    return folder ? `${folder}/${stems[i]}` : f
+  })
+  // Two files that differ only in their extension.
+  return long.map((l, i) => (same(long, l) ? files[i].replace(/\\/g, '/') : l))
+}
+
 /** Label of an axis for column headers, e.g. "Ratio 0.25", "my_lora strength 0.8", "double_blocks 0-9 ratio 0.5". */
 export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): string {
   const v = String(Math.round(value * 10000) / 10000)
@@ -396,6 +429,8 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
     const m = axis.models?.[Math.round(value)] ?? ''
     return (m.split(/[\\/]/).pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
   }
+  // Without a column (a heading, a file name) it is the setting's name.
+  if (axis.kind === 'loraFile') return loraFileLabels(axis.loraFiles ?? [])[Math.round(value)] || 'LoRA file'
   if (axis.kind === 'ratio') return `Ratio ${v}`
   if (axis.kind === 'multiplier') return `Multiplier ${v}`
   if (axis.kind === 'blockRatio') return `${blockKeysLabel(axis.blockKeys ?? [])} ratio ${v}`
@@ -404,9 +439,39 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
   return `${name} strength ${v}`
 }
 
+/** True when the second setting is the strength of the LoRA whose files are the columns: no single file names it. */
+function sweptLoraDown(req: GridRequest): boolean {
+  return req.axis.kind === 'loraFile' && req.axisY?.kind === 'loraStrength' && req.axisY.loraIndex === req.axis.loraIndex
+}
+
+/** Label of a value of the second setting (yi: its index; -1 gives the setting without a value); null without one. */
+export function gridYLabel(req: GridRequest, yi: number): string | null {
+  const y = req.axisY
+  if (!y) return null
+  const label = axisLabel(sweptLoraDown(req) ? { ...y, loraIndex: null } : y, req.recipe, y.values[yi] ?? Number.NaN)
+  return yi < 0 ? label.replace(/ NaN$/, '') : label
+}
+
+/** The merge as it is on the Merge page: without the LoRA slot a sweep over LoRA files added for itself. */
+export function mergeOfSweep(req: Pick<GridRequest, 'recipe' | 'axis'>): MergeRecipe {
+  const { recipe, axis } = req
+  return axis.kind === 'loraFile' && axis.extraSlot ? { ...recipe, loras: recipe.loras.filter((_, i) => i !== axis.loraIndex) } : recipe
+}
+
+/** Every LoRA the sweep loads: with LoRA files as columns each of them in the place of the slot's own file. */
+export function lorasOfSweep(req: Pick<GridRequest, 'recipe' | 'axis'>): MergeRecipe['loras'] {
+  const loras = req.recipe.loras ?? []
+  const { kind, loraIndex, loraFiles } = req.axis
+  return kind === 'loraFile' ? loras.flatMap((l, i) => (i === loraIndex ? (loraFiles ?? []).map((name) => ({ ...l, name })) : [l])) : loras
+}
+
 /** The recipe of one column: the base recipe with the axis value applied. */
 export function recipeForValue(recipe: MergeRecipe, axis: GridAxis, value: number): MergeRecipe {
   if (axis.kind === 'modelFile') return recipe // the column's model is axis.models[value]; no merge
+  if (axis.kind === 'loraFile') {
+    const name = axis.loraFiles?.[Math.round(value)]
+    return name ? { ...recipe, loras: recipe.loras.map((l, i) => (i === axis.loraIndex ? { ...l, name } : l)) } : recipe
+  }
   if (axis.kind === 'ratio') return { ...recipe, ratio: value }
   if (axis.kind === 'multiplier') return { ...recipe, multiplier: value }
   if (axis.kind === 'blockRatio') {
@@ -421,5 +486,9 @@ export function recipeForValue(recipe: MergeRecipe, axis: GridAxis, value: numbe
 /** The recipe of one cell: the base recipe with the column's value and, with a second setting, the row's Y value. */
 export function recipeForCell(req: GridRequest, cell: GridCellRef): MergeRecipe {
   const recipe = recipeForValue(req.recipe, req.axis, req.axis.values[cell.col])
-  return req.axisY ? recipeForValue(recipe, req.axisY, req.axisY.values[gridRowParts(req, cell.row).yi]) : recipe
+  if (!req.axisY) return recipe
+  const y = req.axisY.values[gridRowParts(req, cell.row).yi]
+  const out = recipeForValue(recipe, req.axisY, y)
+  // The slot the sweep added has one strength, so 0 really is "without this LoRA" for a checkpoint's text encoder too.
+  return req.axis.extraSlot && sweptLoraDown(req) ? { ...out, loras: out.loras.map((l, i) => (i === req.axis.loraIndex ? { ...l, clipStrength: y } : l)) } : out
 }

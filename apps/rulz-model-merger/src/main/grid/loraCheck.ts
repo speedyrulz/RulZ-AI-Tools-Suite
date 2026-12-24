@@ -38,5 +38,5 @@ export async function checkSweepLoras(recipe: MergeRecipe, folders: OwnFolders):
   )
   const { problems, warnings } = loraRules(infos, recipe.kind, 'sweep')
   // The same LoRA twice says the same twice.
-  return { problems, notes: [...new Set([...notes, ...warnings])] }
+  return { problems: [...new Set(problems)], notes: [...new Set([...notes, ...warnings])] }
 }

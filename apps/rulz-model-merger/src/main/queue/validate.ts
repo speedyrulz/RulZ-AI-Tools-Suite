@@ -162,7 +162,7 @@ export function validateMixBuildRequest(v: unknown): QuantMixBuildRequest {
   return { reportId: text(r.reportId, 'The report'), mixId: text(r.mixId, 'The mix'), outputName: text(r.outputName, 'The output name') }
 }
 
-const AXIS_KINDS = keysOf<GridAxisKind>({ ratio: true, multiplier: true, loraStrength: true, modelFile: true, blockRatio: true })
+const AXIS_KINDS = keysOf<GridAxisKind>({ ratio: true, multiplier: true, loraStrength: true, modelFile: true, blockRatio: true, loraFile: true })
 const ROW_KINDS = keysOf<GridRowKind>({ prompts: true, seeds: true })
 
 function strings(v: unknown, what: string, max: number): string[] {
@@ -182,6 +182,12 @@ function validateAxis(v: unknown, what: string): GridAxis {
   }
   if (a.models !== undefined) axis.models = array(a.models, 'The model files', GRID_MAX_VALUES).map((m) => text(m, 'A model file'))
   if (a.blockKeys !== undefined) axis.blockKeys = strings(a.blockKeys, 'The blocks', KEYS_MAX)
+  if (a.loraFiles !== undefined) axis.loraFiles = array(a.loraFiles, 'The LoRA files', GRID_MAX_VALUES).map((f) => text(f, 'A LoRA file'))
+  if (a.extraSlot !== undefined) {
+    // Told, not guessed: without it the extra LoRA would be put on the Merge page.
+    if (a.extraSlot !== true) return fail('The extra LoRA of the sweep is not valid.')
+    axis.extraSlot = true
+  }
   return axis
 }
 

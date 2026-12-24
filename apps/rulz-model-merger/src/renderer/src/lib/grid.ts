@@ -13,6 +13,9 @@ import {
   gridRowKind,
   gridRowParts,
   gridYCount,
+  gridYLabel,
+  isFileAxis,
+  loraFileLabels,
   ratioHasEffect,
   type GridAxis,
   type GridAxisKind,
@@ -25,7 +28,7 @@ import {
   type GridTemplateInfo
 } from '@shared/grid'
 import { resumedAtOf } from '@shared/gridFinish'
-import { loraRules, type MergeCheck, type MergeRecipe } from '@shared/merge'
+import { MAX_LORAS, loraRules, type MergeCheck, type MergeRecipe } from '@shared/merge'
 import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraNames, loraSummary, perBlockState, splitName } from './merge'
 import { twoGpuBusyReason, twoGpuKey, twoGpuReason, type TwoGpuSlice } from './twoGpu'
 
@@ -38,13 +41,14 @@ export const GRID_IMAGE_MAX_PIXELS = 24_000_000
 // ---- axes and values ----
 
 export interface AxisOption {
-  /** 'ratio', 'multiplier' or 'lora:<index>'. */
+  /** 'ratio', 'multiplier', 'lora:<index>', 'loraFile:<index>' or 'loraFile:new'. */
   key: string
   axis: Omit<GridAxis, 'values'>
   label: string
 }
 
-export function axisKeyOf(axis: Pick<GridAxis, 'kind' | 'loraIndex'>): string {
+export function axisKeyOf(axis: Pick<GridAxis, 'kind' | 'loraIndex' | 'extraSlot'>): string {
+  if (axis.kind === 'loraFile') return axis.extraSlot ? LORA_FILE_EXTRA_KEY : `loraFile:${axis.loraIndex ?? 0}`
   return axis.kind === 'loraStrength' ? `lora:${axis.loraIndex ?? 0}` : axis.kind
 }
 
@@ -71,21 +75,64 @@ export const NO_AXIS_KEY = 'none'
 /** The Model file sweep: one diffusion-model file per column, no merge (works whatever the Merge page holds). */
 export const MODEL_FILE_OPTION: AxisOption = { key: 'modelFile', axis: { kind: 'modelFile', loraIndex: null }, label: 'Model file' }
 
-/** Everything the "Setting to vary" picker offers: the merge's settings, then Model file. */
-export function axisPickerOptions(recipe: MergeRecipe): AxisOption[] {
-  return [...axisOptions(recipe), MODEL_FILE_OPTION]
+/** The LoRA file sweep as the picker shows it. The form's own key also says which LoRA the files take the place of. */
+export const LORA_FILE_OPTION: AxisOption = { key: 'loraFile', axis: { kind: 'loraFile', loraIndex: null }, label: 'LoRA file' }
+
+/** The LoRA files go into an extra slot that only the sweep has. */
+export const LORA_FILE_EXTRA_KEY = 'loraFile:new'
+
+/** Key of the second setting that is the strength of the LoRA files, whichever slot they are in. */
+export const LORA_FILE_STRENGTH_KEY = 'loraFiles'
+
+export const isLoraFileKey = (key: string): boolean => /^loraFile(:|$)/.test(key)
+
+/** A LoRA file sweep for a key. A LoRA that is not on the Merge page any more becomes the extra slot; so does the picker's own
+ *  key, unless the merge has no room for one more LoRA. */
+function loraFileOption(recipe: MergeRecipe, key: string): AxisOption {
+  const slot = (i: number): AxisOption => ({ ...LORA_FILE_OPTION, key: `loraFile:${i}`, axis: { kind: 'loraFile', loraIndex: i } })
+  const wanted = /^loraFile:(\d+)$/.exec(key)
+  if (wanted && recipe.loras[Number(wanted[1])]?.name) return slot(Number(wanted[1]))
+  const first = recipe.loras.findIndex((l) => l.name)
+  if (key !== LORA_FILE_EXTRA_KEY && recipe.loras.length >= MAX_LORAS && first >= 0) return slot(first)
+  return { ...LORA_FILE_OPTION, key: LORA_FILE_EXTRA_KEY, axis: { kind: 'loraFile', loraIndex: recipe.loras.length, extraSlot: true } }
 }
+
+/** The slots the LoRA files can take: an extra one, or that of a LoRA of the merge. `problem`: why it cannot be chosen, or null. */
+export function loraFileSlots(recipe: MergeRecipe): Array<{ key: string; label: string; problem: string | null }> {
+  return [
+    { key: LORA_FILE_EXTRA_KEY, label: 'An extra LoRA, only for this sweep', problem: recipe.loras.length >= MAX_LORAS ? LORA_SLOTS_FULL : null },
+    ...recipe.loras.flatMap((l, i) => (l.name ? [{ key: `loraFile:${i}`, label: `In place of ${stem(l.name)} (LoRA ${i + 1})`, problem: null }] : []))
+  ]
+}
+
+export const LORA_SLOTS_FULL = `The merge has ${MAX_LORAS} LoRAs, the most it can have. Choose which one the files take the place of.`
+
+/** Everything the "Setting to vary" picker offers: the merge's settings, then LoRA file and Model file. */
+export function axisPickerOptions(recipe: MergeRecipe): AxisOption[] {
+  return [...axisOptions(recipe), LORA_FILE_OPTION, MODEL_FILE_OPTION]
+}
+
+/** The key the picker shows for a setting: the slots of LoRA file are one choice there. */
+export const pickerKeyOf = (key: string): string => (isLoraFileKey(key) ? LORA_FILE_OPTION.key : key)
 
 /** The option for a key, or the first one when the key no longer applies; null when nothing can be swept. */
 export function resolveAxisOption(recipe: MergeRecipe, key: string): AxisOption | null {
   if (key === 'modelFile') return MODEL_FILE_OPTION
+  if (isLoraFileKey(key)) return loraFileOption(recipe, key)
   const opts = axisOptions(recipe)
   return opts.find((o) => o.key === key) ?? opts[0] ?? null
 }
 
-/** The choices of "Second setting (down)": the merge's own settings (never Model file). */
-export function axisPickerOptionsY(recipe: MergeRecipe): AxisOption[] {
-  return axisOptions(recipe)
+/** The choices of "Second setting (down)": the merge's own settings (never files). With LoRA files across, the strength of the
+ *  LoRA they stand for is called that, since no single file has it. */
+export function axisPickerOptionsY(recipe: MergeRecipe, xKey?: string): AxisOption[] {
+  const opts = axisOptions(recipe)
+  if (!xKey || !isLoraFileKey(xKey)) return opts
+  const slot = loraFileOption(recipe, xKey).axis.loraIndex
+  return [
+    { key: LORA_FILE_STRENGTH_KEY, axis: { kind: 'loraStrength', loraIndex: slot }, label: 'Strength of the LoRA files' },
+    ...opts.filter((o) => o.axis.kind !== 'loraStrength' || o.axis.loraIndex !== slot)
+  ]
 }
 
 /**
@@ -95,7 +142,11 @@ export function axisPickerOptionsY(recipe: MergeRecipe): AxisOption[] {
  */
 export function resolveAxisOptionY(recipe: MergeRecipe, key: string, xKey?: string): AxisOption | null {
   if (!key || key === NO_AXIS_KEY || key === 'modelFile' || xKey === 'modelFile') return null
-  return axisOptions(recipe).find((o) => o.key === key) ?? null
+  const opts = axisPickerOptionsY(recipe, xKey)
+  const found = opts.find((o) => o.key === key)
+  if (found || !xKey || !isLoraFileKey(xKey)) return found ?? null
+  // The strength of a LoRA whose place the files took is the strength of the files now.
+  return key === `lora:${loraFileOption(recipe, xKey).axis.loraIndex}` && axisOptions(recipe).some((o) => o.key === key) ? opts[0] : null
 }
 
 export const AXIS_RANGE: Record<GridAxisKind, { min: number; max: number }> = {
@@ -103,6 +154,7 @@ export const AXIS_RANGE: Record<GridAxisKind, { min: number; max: number }> = {
   multiplier: { min: 0, max: 2 },
   loraStrength: { min: -10, max: 10 },
   modelFile: { min: 0, max: GRID_MAX_VALUES - 1 },
+  loraFile: { min: 0, max: GRID_MAX_VALUES - 1 },
   blockRatio: { min: 0, max: 1 }
 }
 
@@ -112,6 +164,7 @@ export const AXIS_DEFAULT: Record<GridAxisKind, { from: number; to: number }> = 
   multiplier: { from: 0.5, to: 1.5 },
   loraStrength: { from: 0, to: 1 },
   modelFile: { from: 0, to: 1 },
+  loraFile: { from: 0, to: 1 },
   blockRatio: { from: 0, to: 1 }
 }
 
@@ -134,9 +187,9 @@ export function formatValues(values: number[]): string {
   return values.map((v) => String(round4(v))).join(', ')
 }
 
-/** What the app writes into the value list for the current setting: the files' positions for a Model file sweep, the range otherwise. */
+/** What the app writes into the value list for the current setting: the files' positions for a sweep over files, the range otherwise. */
 export function generatedValuesText(s: { axisKey: string; models: string[]; from: number; to: number; steps: number }): string {
-  return formatValues(s.axisKey === 'modelFile' ? modelFileValues(s.models) : generateValues(s.from, s.to, s.steps))
+  return formatValues(s.axisKey === 'modelFile' || isLoraFileKey(s.axisKey) ? modelFileValues(s.models) : generateValues(s.from, s.to, s.steps))
 }
 
 /** True while the value list is still the one the app wrote (so changing the range or the setting may rewrite it);
@@ -148,6 +201,7 @@ export function valuesAreGenerated(s: { axisKey: string; models: string[]; from:
 /** What the values editor of one setting holds. The first setting and the second one use the same rules on their own copy. */
 export interface ValuesForm {
   axisKey: string
+  /** The files of a sweep over files: models, or LoRAs. */
   models: string[]
   from: number
   to: number
@@ -159,7 +213,7 @@ export interface ValuesForm {
  *  value list is rewritten only while it is still the one the app wrote (the user's own values stay). */
 export function valuesPatchForAxis(f: ValuesForm, opt: AxisOption): Partial<ValuesForm> {
   const d = AXIS_DEFAULT[opt.axis.kind]
-  if (opt.axis.kind === 'modelFile') return { axisKey: opt.key, valuesText: formatValues(modelFileValues(f.models)) }
+  if (isFileAxis(opt.axis.kind)) return { axisKey: opt.key, valuesText: formatValues(modelFileValues(f.models)) }
   const keep = !valuesAreGenerated(f)
   return { axisKey: opt.key, from: d.from, to: d.to, ...(keep ? {} : { valuesText: formatValues(generateValues(d.from, d.to, f.steps)) }) }
 }
@@ -193,7 +247,7 @@ export function parseValues(text: string): { values: number[]; error: string | n
 
 /** Why the value list cannot be used, or null. */
 export function valuesError(kind: GridAxisKind, text: string): string | null {
-  if (kind === 'modelFile') return null // the columns are the chosen files; see modelsError
+  if (isFileAxis(kind)) return null // the columns are the chosen files; see modelsError and loraFilesError
   const { values, error } = parseValues(text)
   if (error) return error
   if (values.length < GRID_MIN_VALUES || values.length > GRID_MAX_VALUES) {
@@ -207,7 +261,7 @@ export function valuesError(kind: GridAxisKind, text: string): string | null {
 
 // ---- model files ----
 
-/** The column values of a Model file sweep: 0..n-1. */
+/** The column values of a sweep over files: 0..n-1. */
 export function modelFileValues(models: string[]): number[] {
   return models.map((_, i) => i)
 }
@@ -219,6 +273,29 @@ export function modelsError(models: string[]): string | null {
   }
   if (new Set(models).size !== models.length) return 'Every model file must be different.'
   return null
+}
+
+// ---- LoRA files ----
+
+/** Why the chosen LoRA files cannot be swept, or null. */
+export function loraFilesError(files: string[]): string | null {
+  if (files.length < GRID_MIN_VALUES || files.length > GRID_MAX_VALUES) {
+    return `Choose ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} LoRA files. You have ${files.length}.`
+  }
+  return new Set(files).size !== files.length ? 'Every LoRA file must be different.' : null
+}
+
+/** What to know about the chosen files before the start looks at them: one the server does not list (then it is refused), one the
+ *  merge has too. */
+export function loraFileNotes(files: string[], recipe: MergeRecipe, slot: number | null, listed: string[] | null): string[] {
+  const labels = loraFileLabels(files)
+  const pick = (fits: (f: string) => boolean): string => labels.filter((_, i) => fits(files[i])).join(', ')
+  const gone = listed?.length ? pick((f) => !listed.includes(f)) : ''
+  const twice = pick((f) => recipe.loras.some((l, i) => i !== slot && l.name === f))
+  return [
+    ...(gone ? [`Not in the server's LoRA list: ${gone}.`] : []),
+    ...(twice ? [`Also a LoRA of the merge, so its column has it twice: ${twice}.`] : [])
+  ]
 }
 
 /** The list with the file added (unchanged when it is there already or the list is full). */
@@ -525,6 +602,9 @@ export interface GridFormState {
   valuesText: string
   /** Model file sweeps: the chosen files, one per column. */
   models?: string[]
+  /** LoRA file sweeps: the chosen files, and the strength of the slot when it is an extra one. */
+  loraFiles?: string[]
+  loraFileStrength?: number
   rowKind: GridRowKind
   prompts: string[]
   seeds: number[]
@@ -538,25 +618,34 @@ export interface GridFormState {
   blockKeysY?: string[]
 }
 
-/** The axis the request carries for a setting and its value list (Model file lists its files instead). */
-function requestAxis(opt: AxisOption, valuesText: string, models: string[], blockKeys: string[]): GridAxis {
+/** The axis the request carries for a setting and its value list (a sweep over files lists its files instead). */
+function requestAxis(opt: AxisOption, valuesText: string, models: string[], blockKeys: string[], loraFiles: string[] = []): GridAxis {
+  if (opt.axis.kind === 'loraFile') return { ...opt.axis, values: modelFileValues(loraFiles), loraFiles: loraFiles.slice() }
   if (opt.axis.kind === 'modelFile') return { kind: 'modelFile', loraIndex: null, values: modelFileValues(models), models: models.slice() }
   const axis: GridAxis = { ...opt.axis, values: parseValues(valuesText).values }
   if (opt.axis.kind === 'blockRatio') axis.blockKeys = blockKeys.slice()
   return axis
 }
 
+/** The merge of the request: the Merge page's, with one LoRA more when the LoRA files get a slot of their own. */
+function requestRecipe(s: GridFormState): MergeRecipe {
+  if (!s.axis.axis.extraSlot) return s.recipe
+  const strength = s.loraFileStrength ?? 1
+  return { ...s.recipe, loras: [...s.recipe.loras, { name: s.loraFiles?.[0] ?? '', strength, clipStrength: strength }] }
+}
+
 /** The request the Start button sends (the caller has checked gridBlockReason). Seed rows send one prompt and the seeds. */
 export function buildGridRequest(s: GridFormState): GridRequest {
-  const axis = requestAxis(s.axis, s.valuesText, s.models ?? [], s.blockKeys ?? [])
+  const axis = requestAxis(s.axis, s.valuesText, s.models ?? [], s.blockKeys ?? [], s.loraFiles)
+  const recipe = requestRecipe(s)
   // A Model file sweep never carries a second setting.
   const axisY = s.axisY && s.axis.axis.kind !== 'modelFile' ? requestAxis(s.axisY, s.valuesTextY ?? '', [], s.blockKeysY ?? []) : null
   const second = axisY ? { axisY } : {}
   if (s.rowKind === 'seeds') {
     const prompt = (s.prompts[0] ?? '').trim()
-    return { recipe: s.recipe, axis, ...second, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath }
+    return { recipe, axis, ...second, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath }
   }
-  return { recipe: s.recipe, axis, ...second, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath }
+  return { recipe, axis, ...second, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath }
 }
 
 /** What the Sweep form holds after Reopen of a request. `seeds` is null when the request has none (the form keeps its own). */
@@ -568,6 +657,9 @@ export interface GridFormFields {
   valuesText: string
   /** Model file sweeps: the files (null for the other settings; the form keeps its own list). */
   models: string[] | null
+  /** LoRA file sweeps: the files (null for the other settings), and the strength of an extra slot (null without one). */
+  loraFiles: string[] | null
+  loraFileStrength: number | null
   /** Block ratio as the first setting: its blocks (null for the other settings; the form keeps its own). */
   blockKeys: string[] | null
   /** The second setting: its key, or NO_AXIS_KEY when the sweep had none (the form then clears it). */
@@ -601,6 +693,8 @@ export function formFromRequest(req: GridRequest): GridFormFields {
   const y = req.axisY
   const yValues = y?.values ?? []
   const yd = y ? AXIS_DEFAULT[y.kind] : null
+  const files = req.axis.kind === 'loraFile'
+  const filesDown = files && y?.kind === 'loraStrength' && y.loraIndex === req.axis.loraIndex
   return {
     axisKey: axisKeyOf(req.axis),
     from: values[0] ?? d.from,
@@ -608,9 +702,11 @@ export function formFromRequest(req: GridRequest): GridFormFields {
     steps: clampSteps(values.length),
     valuesText: formatValues(values),
     models: req.axis.kind === 'modelFile' ? (req.axis.models ?? []).slice(0, GRID_MAX_VALUES) : null,
+    loraFiles: files ? (req.axis.loraFiles ?? []).slice(0, GRID_MAX_VALUES) : null,
+    loraFileStrength: files && req.axis.extraSlot ? (req.recipe.loras[req.axis.loraIndex as number]?.strength ?? 1) : null,
     blockKeys: req.axis.kind === 'blockRatio' ? (req.axis.blockKeys ?? []).slice() : null,
     // A sweep with one setting clears the second one: it must not stay from an earlier form.
-    axisYKey: y ? axisKeyOf(y) : NO_AXIS_KEY,
+    axisYKey: y ? (filesDown ? LORA_FILE_STRENGTH_KEY : axisKeyOf(y)) : NO_AXIS_KEY,
     fromY: y ? (yValues[0] ?? yd!.from) : EMPTY_Y_FORM.from,
     toY: y ? (yValues[yValues.length - 1] ?? yd!.to) : EMPTY_Y_FORM.to,
     stepsY: y ? clampSteps(yValues.length) : EMPTY_Y_FORM.steps,
@@ -652,11 +748,11 @@ export function templateFit(template: GridTemplateInfo | null, recipe: MergeReci
   return null
 }
 
-/** Why the recipe on the Merge page is not ready for a grid, or null. */
-export function recipeReadiness(recipe: MergeRecipe): string | null {
+/** Why the recipe on the Merge page is not ready for a grid, or null. `extraLora`: the sweep brings a LoRA of its own. */
+export function recipeReadiness(recipe: MergeRecipe, extraLora = false): string | null {
   if (recipe.mode === 'bake') {
     if (!recipe.a) return 'Choose A on the Merge page.'
-    if (!recipe.loras.some((l) => l.name)) return 'Add at least one LoRA on the Merge page.'
+    if (!extraLora && !recipe.loras.some((l) => l.name)) return 'Add at least one LoRA on the Merge page.'
   } else {
     if (!recipe.a || !recipe.b) return 'Choose A and B on the Merge page.'
     if (recipe.mode === 'addDifference' && !recipe.c) return 'Choose C on the Merge page.'
@@ -711,6 +807,8 @@ export interface GridBlockState {
   starting: boolean
   /** Model file sweeps: the chosen files. */
   models?: string[]
+  /** LoRA file sweeps: the chosen files. */
+  loraFiles?: string[]
   /** The second setting (down), already resolved (null or absent: none). */
   axisY?: AxisOption | null
   valuesTextY?: string
@@ -737,6 +835,8 @@ export interface GridFormSlice extends TwoGpuSlice {
   axisKey: string
   valuesText: string
   models: string[]
+  loraFiles?: string[]
+  loraFileStrength?: number
   blockKeys: string[]
   axisYKey: string
   valuesTextY: string
@@ -762,10 +862,11 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
     valuesText: f.valuesText,
     valuesTextY: f.valuesTextY,
     models: f.models,
+    loraFiles: f.loraFiles,
     blockKeys: f.blockKeys,
     blockKeysY: f.blockKeysY,
     activeInputs: activeBlockInputs(check, recipe),
-    loraProblem: sweepLoraProblem(recipe, check),
+    loraProblem: sweepLoraProblem(recipe, check, axis?.axis.kind === 'loraFile' ? axis.axis.loraIndex : null),
     perBlockUnavailable: perBlockState(check) === 'unavailable',
     rowKind: f.rowKind,
     prompts: f.prompts,
@@ -783,12 +884,14 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
 /**
  * The Merge page's LoRA problems, as the reason a sweep of this recipe cannot start; null when there is none. The check
  * counts only when it names exactly the recipe's model A and LoRAs (the Merge store drops it when any of them changes).
+ * `swept`: the slot LoRA files take the place of; its own file is not used.
  */
-export function sweepLoraProblem(recipe: MergeRecipe, check: Partial<Pick<MergeCheck, 'a' | 'loras'>> | null): string | null {
+export function sweepLoraProblem(recipe: MergeRecipe, check: Partial<Pick<MergeCheck, 'a' | 'loras'>> | null, swept: number | null = null): string | null {
   const names = loraNames(recipe.loras)
   if (!check?.a || check.a.name !== recipe.a || !check.loras?.length || check.loras.length !== names.length) return null
   if (!check.loras.every((l, i) => l.name === names[i])) return null
-  return loraRules(check.loras, recipe.kind).problems.join(' ') || null
+  const used = swept === null ? check.loras : check.loras.filter((_, i) => i !== swept)
+  return loraRules(used, recipe.kind).problems.join(' ') || null
 }
 
 /** A request for the two-card check from a form that may be unfinished (no workflow, empty prompts, bad values): the check only
@@ -801,6 +904,8 @@ export function checkRequestOf(f: GridFormSlice, recipe: MergeRecipe): GridReque
     axis,
     valuesText: f.valuesText,
     models: f.models,
+    loraFiles: f.loraFiles,
+    loraFileStrength: f.loraFileStrength,
     blockKeys: f.blockKeys,
     axisY: opt,
     valuesTextY: f.valuesTextY,
@@ -845,14 +950,17 @@ export function gridBlockReason(s: GridBlockState): string | null {
   const modelFile = s.axis?.axis.kind === 'modelFile'
   // Whichever setting is swept, the merge is Per block: the Merge page's rule for when that is possible applies.
   if (!modelFile && s.recipe.mode === 'blocks' && s.perBlockUnavailable) return PER_BLOCK_UNAVAILABLE_TEXT
-  const ready = modelFile ? null : recipeReadiness(s.recipe)
+  const loraFile = s.axis?.axis.kind === 'loraFile'
+  const extraSlot = s.axis?.axis.extraSlot === true
+  const ready = modelFile ? null : recipeReadiness(s.recipe, extraSlot)
   if (ready) return ready
   const fit = templateFit(s.template, s.recipe, modelFile ? 'modelFile' : null)
   if (fit) return modelFile ? 'The workflow needs a Load Diffusion Model node.' : 'The workflow does not fit the merge.'
   // A sweep of model files uses no LoRA of the Merge page.
   if (!modelFile && s.loraProblem) return s.loraProblem
   if (!s.axis) return 'The merge has nothing to vary. Use a ratio, a multiplier or a LoRA.'
-  const ve = modelFile ? modelsError(s.models ?? []) : settingProblem(s.axis, s.valuesText, s.blockKeys, s.activeInputs)
+  if (extraSlot && s.recipe.loras.length >= MAX_LORAS) return LORA_SLOTS_FULL
+  const ve = modelFile ? modelsError(s.models ?? []) : loraFile ? loraFilesError(s.loraFiles ?? []) : settingProblem(s.axis, s.valuesText, s.blockKeys, s.activeInputs)
   if (ve) return ve
   // A second setting never goes with a Model file sweep.
   const y = modelFile ? null : (s.axisY ?? null)
@@ -996,7 +1104,7 @@ export function axisLabelShort(job: GridJob): string {
 
 /** The name of the second setting without a value, or null. */
 export function axisYLabelShort(job: GridJob): string | null {
-  return job.request.axisY ? axisLabel(job.request.axisY, job.request.recipe, Number.NaN).replace(/ NaN$/, '') : null
+  return gridYLabel(job.request, -1)
 }
 
 /** "Ratio" or "Ratio and Strength of my_lora": every setting the sweep varies. */

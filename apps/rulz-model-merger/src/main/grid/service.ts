@@ -15,6 +15,7 @@ import {
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
   GRID_START_CANCELLED,
+  GRID_LORA_FILE_VERSION,
   GRID_TWO_GPU_VERSION,
   GRID_VERSION,
   axisPairProblem,
@@ -26,8 +27,10 @@ import {
   gridRowOf,
   gridRowParts,
   gridYCount,
+  lorasOfSweep,
   ratioHasEffect,
   recipeForCell,
+  recipeForValue,
   splitPages,
   GRID_UNKNOWN,
   type GridAxis,
@@ -47,7 +50,7 @@ import {
 } from '@shared/grid'
 import { resumedAtOf, type GridFinishPlan } from '@shared/gridFinish'
 import { applyZoom } from '@shared/zoom'
-import type { MergeRecipe } from '@shared/merge'
+import { MAX_LORAS, type MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
@@ -256,6 +259,34 @@ function modelFileProblems(models: unknown, values: number[]): string[] {
   }
   if (new Set(names).size !== names.length) problems.push('The model files must all be different.')
   if (values.length !== names.length || !values.every((v, i) => v === i)) problems.push('The values of a model file sweep are the column numbers 0, 1, 2 and so on.')
+  return problems
+}
+
+/**
+ * Problems with the files and the slot of a sweep over LoRA files (empty when fine). Also decides whether a saved one can be
+ * read, so nothing about the axis is taken for granted. The names stay as they are: the server knows them in its own spelling.
+ */
+function loraFileProblems(axis: GridAxis, recipe: MergeRecipe): string[] {
+  const files: unknown = axis.loraFiles
+  if (!Array.isArray(files) || files.length < GRID_MIN_VALUES || files.length > GRID_MAX_VALUES) return [`Choose ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} LoRA files.`]
+  if (!files.every((f): f is string => typeof f === 'string' && f.trim() !== '')) return ['Every LoRA file needs a name.']
+  const problems: string[] = []
+  for (const f of files) {
+    try {
+      sourcePath('C:\\models', 'lora', f)
+    } catch {
+      problems.push(`"${f}" is not a file name inside the loras folder.`)
+    }
+  }
+  if (new Set(files.map(normalizeModelName)).size !== files.length) problems.push('The LoRA files must all be different.')
+  if (axis.values.length !== files.length || !axis.values.every((v, i) => v === i)) problems.push('The values of a LoRA file sweep are the column numbers 0, 1, 2 and so on.')
+  const loras: unknown = recipe.loras
+  const count = Array.isArray(loras) ? loras.length : 0
+  const i = axis.loraIndex
+  const extra: unknown = axis.extraSlot
+  if (typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= count) problems.push('Choose which LoRA the files take the place of.')
+  else if (extra !== undefined && (extra !== true || i !== count - 1)) problems.push('The extra LoRA of this sweep is not valid.')
+  if (extra === true && count > MAX_LORAS) problems.push(`A merge can have at most ${MAX_LORAS} LoRAs, so there is no room for an extra one. Choose which LoRA the files take the place of.`)
   return problems
 }
 
@@ -490,6 +521,9 @@ export class GridService extends EventEmitter {
     else if (axis.kind === 'modelFile') {
       if (isY) add('A Model file sweep cannot vary a second setting.')
       else out.push(...modelFileProblems(axis.models, axis.values).map((m) => (who ? `${who}: ${m}` : m)))
+    } else if (axis.kind === 'loraFile') {
+      if (isY) add('LoRA file can only be the first setting.')
+      else loraFileProblems(axis, recipe).forEach(add)
     } else {
       const [lo, hi, what] =
         axis.kind === 'ratio'
@@ -860,6 +894,7 @@ export class GridService extends EventEmitter {
    */
   private async checkRun(req: GridRequest, json: unknown, connection: Promise<MergeConnection>, start: PendingStart | null): Promise<RunCheck> {
     const modelFile = req.axis.kind === 'modelFile'
+    const loraFile = req.axis.kind === 'loraFile'
     const t = this.tpl()
     const info = t.inspectTemplate(json, req.templatePath)
     if (info.error) throw new Error(info.error)
@@ -919,9 +954,11 @@ export class GridService extends EventEmitter {
         }
       }
       // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
+      // With LoRA files as columns every column is a recipe of its own; what they have in common is said once.
+      const recipes = loraFile ? req.axis.values.map((v) => recipeForValue(checked, req.axis, v)) : [checked]
       const problems = modelFile
         ? []
-        : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
+        : [...new Set(recipes.flatMap((r) => validateRecipe(r, caps, blockInputs)))].filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
       return { blockInputs, error: problems.length ? problems.join(' ') : null, onlyMissingFiles: problems.length > 0 && problems.every((p) => MISSING_FILE_PROBLEM.test(p)) }
     }
     let objectInfo = await this.objectInfo(url, client)
@@ -961,7 +998,7 @@ export class GridService extends EventEmitter {
       if (!conn.own) notes = ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.']
       else if (!folders) notes = ['The app could not check whether the LoRAs fit: the folders of the own server are not known.']
       else {
-        const loraCheck = await checkSweepLoras(req.recipe, folders)
+        const loraCheck = await checkSweepLoras({ ...req.recipe, loras: lorasOfSweep(req) }, folders)
         this.checkpoint(start)
         if (loraCheck.problems.length) throw new Error(loraCheck.problems.join(' '))
         notes = loraCheck.notes
@@ -1593,6 +1630,7 @@ export class GridService extends EventEmitter {
     const yi = gridRowParts(req, cell.row).yi
     const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
     if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
+    if (axis.kind === 'loraFile' && !axis.loraFiles?.[Math.round(axis.values[cell.col])]) throw new Error('This column has no LoRA file.')
     if (req.axisY && missing(req.axisY.values[yi])) throw new Error('This row has no value.')
     let recipe = recipeForCell(req, cell)
     if (recipe.mode === 'blocks' && f.blockInputs) recipe = completeBlocks(recipe, f.blockInputs)
@@ -1768,12 +1806,14 @@ export class GridService extends EventEmitter {
   /**
    * Fields decide, not the version. A grid with a second setting must have what the pages rely on (known settings with 2 to 8
    * values, a pair that works, one cell for every column and row); one without it only needs block names where a block ratio is.
+   * A sweep over LoRA files is always checked in full: a wrong file or slot would put another LoRA in a column.
    */
   private settingsReadable(request: Record<string, unknown>, cells: unknown[]): boolean {
     const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string' && k !== ''))
     const x = recOf(request.axis)
     if (!blockKeysOk(x)) return false
-    if (request.axisY === undefined) return true
+    const loraFile = x.kind === 'loraFile'
+    if (request.axisY === undefined && !loraFile) return true
     const KINDS = ['ratio', 'multiplier', 'loraStrength', 'blockRatio']
     const sound = (a: Record<string, unknown>): boolean =>
       typeof a.kind === 'string' &&
@@ -1783,14 +1823,20 @@ export class GridService extends EventEmitter {
       a.values.length <= GRID_MAX_VALUES &&
       a.values.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
       blockKeysOk(a)
+    if (loraFile) {
+      const loras = recOf(request.recipe).loras
+      const number = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v)
+      if (!Array.isArray(loras) || !loras.map(recOf).every((l) => typeof l.name === 'string' && number(l.strength) && number(l.clipStrength))) return false
+      if (loraFileProblems(x as unknown as GridAxis, request.recipe as MergeRecipe).length > 0) return false
+    } else if (!sound(x)) return false
     const y = recOf(request.axisY)
-    if (!sound(x) || !sound(y)) return false
+    if (request.axisY !== undefined && !sound(y)) return false
     // A LoRA strength down the page needs a LoRA of the recipe to act on (the first setting is not checked: older records stay listed).
     if (y.kind === 'loraStrength') {
       const loras = recOf(request.recipe).loras
       if (typeof y.loraIndex !== 'number' || !Number.isInteger(y.loraIndex) || y.loraIndex < 0 || !Array.isArray(loras) || y.loraIndex >= loras.length) return false
     }
-    if (axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
+    if (request.axisY !== undefined && axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
     const cols = (x.values as unknown[]).length
     const rows = gridRowCount(request as unknown as GridRequest)
     if (cells.length !== cols * rows) return false
@@ -1831,7 +1877,7 @@ export class GridService extends EventEmitter {
       if (this.finishing?.id === folder && this.finishing.before) return structuredClone(this.finishing.before)
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
-      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
+      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION || version === GRID_LORA_FILE_VERSION))) return null
       const job = recOf(recOf(raw).job) as unknown as GridJob
       if (typeof job.id !== 'string' || job.id !== folder || !Array.isArray(job.cells) || typeof job.status !== 'string') return null
       // The shape the pages rely on; a record that lacks it is skipped rather than shown broken.
@@ -1848,9 +1894,12 @@ export class GridService extends EventEmitter {
       ) {
         return null
       }
+      // Version 4 and LoRA files as columns belong together: one without the other is damaged.
+      if ((version === GRID_LORA_FILE_VERSION) !== (recOf(request.axis).kind === 'loraFile')) return null
       if (!this.settingsReadable(request, job.cells)) return null
-      // Version 3 means two cards: its cards and pages must be sound, or scores could mix images of different cards.
-      const twoCards = (typeof version === 'number' && version > GRID_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
+      // Version 3 means two cards, and a sweep over LoRA files (version 4) says so itself: its cards and pages must be sound, or
+      // scores could mix images of different cards.
+      const twoCards = (typeof version === 'number' && version > GRID_VERSION && version !== GRID_LORA_FILE_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
       if (twoCards && !twoCardRecordReadable(request, job)) return null
       // Only a hint where it came from: a damaged one is dropped, not the sweep.
       if (job.sourceId !== undefined && !(typeof job.sourceId === 'string' && ID_PATTERN.test(job.sourceId))) delete job.sourceId

@@ -199,7 +199,7 @@ export function GridResultCard() {
               <th />
               {job.request.axis.values.map((v, c) => (
                 <th key={c} className="px-1 pb-1 text-left align-bottom font-medium">
-                  <div className="tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
+                  <div className="break-words tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
                   {!noUse && !twoSettings && (
                     <Button size="sm" className="mt-1.5" onClick={() => applyValue(v)}>
                       Use this value

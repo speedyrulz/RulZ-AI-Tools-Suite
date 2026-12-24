@@ -7,7 +7,9 @@ import {
   axisPickerOptionsY,
   estimateSweep,
   estimateText,
+  isLoraFileKey,
   parseValues,
+  pickerKeyOf,
   promptsDescription,
   recipeLines,
   recipeReadiness,
@@ -26,6 +28,7 @@ import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { AxisValuesEditor } from './AxisEditor'
+import { LoraFilesEditor } from './LoraFilesEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
 import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS } from '../ui'
 
@@ -99,7 +102,8 @@ export function MergeCard() {
     )
   }
   const fit = templateFit(template, recipe)
-  const ready = recipeReadiness(recipe)
+  const files = isLoraFileKey(axisKey) ? resolveAxisOption(recipe, axisKey)?.axis : undefined
+  const ready = recipeReadiness(recipe, files?.extraSlot)
   return (
     <Card
       title="Merge"
@@ -124,6 +128,13 @@ export function MergeCard() {
           </div>
         ))}
       </dl>
+      {files && (
+        <p className="mt-3 text-[13px] text-muted">
+          {files.extraSlot
+            ? 'For this sweep only, one more LoRA is added after these: the file of the column. The Merge page does not change.'
+            : `For this sweep only, the file of the column takes the place of LoRA ${(files.loraIndex ?? 0) + 1}. The Merge page does not change.`}
+        </p>
+      )}
       {ready && (
         <p className="mt-3 flex items-start gap-1.5 text-[13px] text-warn-text">
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
@@ -150,6 +161,7 @@ export function ValuesCard() {
   const modelFile = opt?.axis.kind === 'modelFile'
   const template = useGrid((s) => s.template)
   const modelFit = modelFile ? templateFit(template, recipe, 'modelFile') : null
+  const loraFile = opt?.axis.kind === 'loraFile'
   // The chosen setting may no longer exist after the merge changed: move to the one that does, with its own range.
   const optKey = opt?.key ?? null
   useEffect(() => {
@@ -160,15 +172,20 @@ export function ValuesCard() {
     <Card title="Values" description="Each value is one column. Pick the setting to vary and the values to try.">
       {!opt ? (
         <div className="space-y-3">
-          <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page, or compare model files.</p>
-          <Button size="sm" onClick={() => setAxisKey('modelFile')}>
-            Compare model files
-          </Button>
+          <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page, or compare files.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setAxisKey('loraFile')}>
+              Compare LoRA files
+            </Button>
+            <Button size="sm" onClick={() => setAxisKey('modelFile')}>
+              Compare model files
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
           <Field label="Setting to vary">
-            <select aria-label="Setting to vary" className={SELECT_CLASS} value={opt.key} onChange={(e) => setAxisKey(e.target.value)}>
+            <select aria-label="Setting to vary" className={SELECT_CLASS} value={pickerKeyOf(opt.key)} onChange={(e) => setAxisKey(e.target.value)}>
               {options.map((o) => (
                 <option key={o.key} value={o.key}>
                   {o.label}
@@ -186,6 +203,8 @@ export function ValuesCard() {
               )}
               <ModelFilesEditor />
             </>
+          ) : loraFile ? (
+            <LoraFilesEditor />
           ) : (
             <AxisValuesEditor side="x" kind={opt.axis.kind} />
           )}
@@ -227,7 +246,7 @@ export function SecondSettingCard() {
         <Field label="Second setting (down)">
           <select aria-label="Second setting (down)" className={SELECT_CLASS} value={optY?.key ?? NO_AXIS_KEY} onChange={(e) => setAxisKeyY(e.target.value)}>
             <option value={NO_AXIS_KEY}>None</option>
-            {axisPickerOptionsY(recipe).map((o) => (
+            {axisPickerOptionsY(recipe, opt.key).map((o) => (
               <option key={o.key} value={o.key} disabled={o.key === opt.key && o.key !== 'blockRatio'}>
                 {o.label}
               </option>

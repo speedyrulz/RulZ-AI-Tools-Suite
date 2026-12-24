@@ -12,7 +12,7 @@ import { extractJobIsActive, extractRecipeSummary, extractStatusView, validExtra
 import { GRID_STATUS, formatDate, round4 } from './grid'
 import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
-import { blockKeysLabel, gridRowKind, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
+import { blockKeysLabel, gridRowKind, loraFileLabels, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
 import { twoGpuSummary } from './twoGpu'
 
 export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'extracts' | 'quantize' | 'measure' | 'verify' | 'grids'
@@ -120,16 +120,17 @@ const num = (v: unknown): string => String(round4(finite(v)))
 
 /** A setting a grid sweeps; its value is left out of the merge summary because every column (or row) differs. */
 export interface SweepOmit {
-  kind: 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
+  kind: GridAxis['kind']
   loraIndex: number | null
   /** blockRatio: the blocks the sweep sets (they are not counted as fixed blocks). */
   blockKeys?: string[]
 }
 
-function loraText(r: MergeRecipe, omitIndexes: number[]): string {
+/** `omitIndexes`: without their strength. `left`: a slot that files of the sweep take, left out. */
+function loraText(r: MergeRecipe, omitIndexes: number[], left: number | null): string {
   return asArr(r.loras)
     .map((l, i) => ({ l, i }))
-    .filter(({ l }) => !!l && !!l.name)
+    .filter(({ l, i }) => !!l && !!l.name && i !== left)
     .map(({ l, i }) => {
       if (omitIndexes.includes(i)) return stem(l.name)
       const clip = r.kind === 'checkpoint' && l.clipStrength !== l.strength ? ` (text ${num(l.clipStrength)})` : ''
@@ -143,7 +144,7 @@ export function mergeRecipeSummary(r: MergeRecipe, omit: SweepOmit | SweepOmit[]
   if (!r || typeof r !== 'object') return ''
   const swept = omit === null || omit === undefined ? [] : Array.isArray(omit) ? omit : [omit]
   const has = (kind: SweepOmit['kind']): boolean => swept.some((o) => o?.kind === kind)
-  const loras = loraText(r, swept.filter((o) => o?.kind === 'loraStrength' && o.loraIndex !== null).map((o) => o.loraIndex as number))
+  const loras = loraText(r, swept.filter((o) => o?.kind === 'loraStrength' && o.loraIndex !== null).map((o) => o.loraIndex as number), swept.find((o) => o?.kind === 'loraFile')?.loraIndex ?? null)
   if (r.mode === 'bake') return loras ? `${stem(r.a)} + ${loras}` : stem(r.a)
   let base: string
   if (r.mode === 'addDifference') base = `${stem(r.a)} + (${stem(r.b)} − ${stem(r.c)})${has('multiplier') ? '' : ` × ${num(r.multiplier)}`}`
@@ -167,6 +168,7 @@ function axisName(a: GridAxis | undefined, recipe: MergeRecipe | undefined): str
   if (a.kind === 'ratio') return 'Ratio'
   if (a.kind === 'multiplier') return 'Multiplier'
   if (a.kind === 'modelFile') return 'Model file'
+  if (a.kind === 'loraFile') return 'LoRA file'
   if (a.kind === 'blockRatio') {
     const keys = asArr(a.blockKeys).filter((k) => typeof k === 'string')
     return keys.length > 0 ? `${blockKeysLabel(keys)} ratio` : 'Block ratio'
@@ -178,8 +180,18 @@ function axisName(a: GridAxis | undefined, recipe: MergeRecipe | undefined): str
 /** "Ratio 0 to 1 (5 values)" for one setting of a grid. */
 function axisSummary(a: GridAxis | undefined, recipe: MergeRecipe | undefined): string {
   const values = asArr(a?.values)
+  if (a?.kind === 'loraFile') {
+    const files = asArr(a.loraFiles).filter((f) => typeof f === 'string')
+    return `LoRA file (${files.length} files: ${loraFileLabels(files).join(', ')})`
+  }
   const range = values.length > 0 ? ` ${num(values[0])} to ${num(values[values.length - 1])}` : ''
   return `${axisName(a, recipe)}${range} (${values.length} values)`
+}
+
+/** The second setting; the strength of LoRA files is not that of one file, so it goes without a LoRA's name. */
+function downAxis(req: GridRequest): GridAxis | undefined {
+  const [x, y] = [req.axis, req.axisY]
+  return x?.kind === 'loraFile' && y?.kind === 'loraStrength' && y.loraIndex === x.loraIndex ? { ...y, loraIndex: null } : y
 }
 
 function sweepOmit(a: GridAxis | undefined): SweepOmit | null {
@@ -205,7 +217,7 @@ export function entrySummary(e: HistoryEntry): string {
     const rows = gridRows(req)
     // With a second setting every prompt or seed is a page of X across and Y down.
     const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} ${req?.axisY ? 'page' : 'row'}${rows === 1 ? '' : 's'}`
-    const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(req.axisY, req.recipe)}` : axisSummary(req?.axis, req?.recipe)
+    const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(downAxis(req), req.recipe)}` : axisSummary(req?.axis, req?.recipe)
     const omit = [sweepOmit(req?.axis), sweepOmit(req?.axisY)].filter((o): o is SweepOmit => o !== null)
     return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}${twoGpuSummary(req)}`
   }, '')
@@ -261,7 +273,7 @@ export function entrySearchText(e: HistoryEntry): string {
       parts.push(e.job.request?.target ?? '', e.job.source ?? '', e.job.targetLabel ?? '', e.job.request?.workflowPath ?? '')
     } else {
       recipe(e.job.request?.recipe)
-      parts.push(e.job.templateName ?? '', ...asArr(e.job.request?.axis?.models))
+      parts.push(e.job.templateName ?? '', ...asArr(e.job.request?.axis?.models), ...asArr(e.job.request?.axis?.loraFiles))
     }
     parts.push(entryKindLabel(e))
     return parts.filter((p) => typeof p === 'string').join(' ').toLowerCase()

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { GridJob } from '@shared/grid'
+import { isFileAxis, type GridJob } from '@shared/grid'
 import {
   CHART_BOX,
   chartName,
@@ -24,7 +24,7 @@ function RowChart({ job, row, points, range, measure }: { job: GridJob; row: num
   const [active, setActive] = useState<number | null>(null)
   const box = CHART_BOX
   const kind = job.request.axis.kind
-  const categories = kind === 'modelFile'
+  const categories = isFileAxis(kind)
   const plot = useMemo(() => layoutSeries(points, range, box), [points, range, box])
   const segments = useMemo(() => (categories ? [] : lineSegments(plot)), [plot, categories])
   const ticks = useMemo(() => tickIndexes(plot), [plot])
@@ -97,11 +97,11 @@ export function ScoreCharts({ job, page }: { job: GridJob; page: number }) {
   const data = useMemo(() => (entry ? pageSeries(job, entry, page, m) : null), [job, entry, page, m])
   if (!entry || !data || !data.range) return null
   const range = data.range
-  const categories = job.request.axis.kind === 'modelFile'
+  const files = isFileAxis(job.request.axis.kind) ? (job.request.axis.kind === 'loraFile' ? 'LoRA file' : 'model file') : null
   return (
     <Card
       title="Score by value"
-      description={categories ? 'One dot per model file. Hover or focus a dot to read it.' : 'Where the change starts. Hover or focus a point to read it.'}
+      description={files ? `One dot per ${files}. Hover or focus a dot to read it.` : 'Where the change starts. Hover or focus a point to read it.'}
       actions={
         lp ? (
           <Segmented
