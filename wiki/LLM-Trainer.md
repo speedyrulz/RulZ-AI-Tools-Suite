@@ -3,7 +3,7 @@
 A LoRA trainer for local language models, with a WebUI. It is a sister app of RulZ AI Trainer and RulZ Music Trainer and
 installs and runs on its own.
 
-Version 0.3 trains LoRA adapters on one or two 16 GB NVIDIA cards (on Windows or Linux, including mismatched cards), and
+It trains LoRA adapters on one or two 16 GB NVIDIA cards (on Windows or Linux, including mismatched cards), and
 it is built for long agent sessions: you give it the Reverse Engineering export of RulZ LLM Suite (or chats, writing or
 plain text), pick a base model, and it trains at up to 16,384 tokens a sample with a base held in int8, 4 bit or bf16.
 It measures a held-out loss while it trains, saves checkpoints you can resume from exactly, and exports a PEFT folder
@@ -49,6 +49,16 @@ The WebUI runs with an icon in the system tray (notification area) and no consol
 Training writes its own export at the end of a run, so step 4 is only needed to export another checkpoint. If a run was
 copied from another PC, the Monitor lists its checkpoints with a note ("not on this PC") for the ones whose folders are
 missing, and the Export page says they cannot be exported.
+
+**Using settings again.** **Use these settings** on a run in the Monitor's list fills the Data and Train pages with
+that run's settings under a new run name; the Train page then lists what could not come along (a data file that is
+gone, for example). **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and
+GPU settings under a name; they never change the data sources or the held-out settings. What you filled in on both
+pages is still there after the app restarts, and **Reset to defaults** clears it.
+
+The trainer, the fit check, the export and Task scores ask Windows not to go to sleep while they run. The screen may still
+turn off, and closing a laptop lid or choosing Sleep still sleeps. Turn it off with **Keep the PC awake while a job
+runs** in **Settings**, or on the command line with `RULZLLM_KEEP_AWAKE=0`.
 
 ## What it trains on
 
@@ -97,7 +107,7 @@ fit on the GPU** then measures each card.
 
 ## Two GPUs
 
-Version 0.2 uses one or two NVIDIA cards in the same PC, on Windows or Linux; the two cards do not need to be the same
+It uses one or two NVIDIA cards in the same PC, on Windows or Linux; the two cards do not need to be the same
 model. On the Train page, the **GPUs** card sets Mode (**One card**, **Two copies**, **Split model**, or **Train +
 helper**, described under [Evaluating a run](#evaluating-a-run)), primary and
 second card pickers showing free memory, **Balance** (**auto** or **even**, Two copies only) and an advanced manual
@@ -146,7 +156,7 @@ this on every new length in Two copies, so their first epoch is slower.
 
 ## Evaluating a run
 
-A falling held-out loss says the model is learning the data, not that its answers are better. Version 0.3 adds ways to
+A falling held-out loss says the model is learning the data, not that its answers are better. The app has ways to
 look at the answers. None of them changes training: the data order, the random numbers and the optimizer are the same
 with or without them, and a resume may change the evaluation settings.
 
@@ -206,9 +216,16 @@ as a dashed line), which checkpoints have probe answers, the helper's state, and
 **How tries count.** A wrong answer, no answer, a try that ran out of tool rounds or time, and a try whose reply was
 cut off at the token limit all count as failed tries. Errors and stopped tries do not count, and they make the two runs
 not comparable: the page then shows the two runs apart with the reason, as it does when the runs differ in set, context
-length, tool-round limit or options. Three tasks per family and two tries are a small sample: read the gap between the
-two scoreboards with that in mind. A run that is stopped part-way cannot be continued from the trainer; start the
+length, tool-round limit or options. Three tasks per family and two tries are a small sample, so the
+verdict is often "too close to tell". A run that is stopped part-way cannot be continued from the trainer; start the
 comparison again on the same set.
+
+Below the scoreboards the page says **how much the result means**. It looks up which tasks the run was trained on, groups
+the tasks into "Trained on", "Held out" and "Never in the data", and warns when trained tasks are in the set: solving
+those again proves little. The verdict (better, worse or too close to tell) comes from an exact paired test over the
+tasks that were never in the data, or over all tasks when there are none or it cannot tell. It needs p below 0.05, which
+takes at least 6 tasks that came out differently. A set of only trained tasks says little about new ones: create a new
+set with another seed.
 
 **Sample length speed.** `python -m rulzllm.bench_lengths config.yaml` is a measurement, not a feature: it times a
 forward and backward pass at sample lengths from 512 to 16,384 tokens, and with `--data` estimates what packing short
@@ -239,7 +256,7 @@ tag or commit.
 **The logits check** compares llama.cpp (the base GGUF plus your GGUF adapter) with the trained model (the base plus the
 PEFT adapter, in full precision on the CPU) on a few prompts. It passes when the gap with the adapter is at most twice
 the gap llama.cpp has on the base alone, and the adapter's own effect is far above that noise. A switch on the Train
-page turns it off. It proves that the conversion to GGUF kept the adapter's behaviour. It does
+and Export pages turns it off. It proves that the conversion to GGUF kept the adapter's behaviour. It does
 not prove that the adapter makes the model better at your task; the held-out loss falling is a sign of learning the data,
 not of better answers. It needs a lot of RAM (about 32 GB for an 8B model) and refuses to start without it.
 
@@ -250,7 +267,7 @@ export that takes too long can be ended with **Force stop**; nothing it had not 
 
 ## Limits
 
-- **Up to two cards** in 0.3.0 (one or two GPUs; more than two cards is not supported yet). `memory.vram_limit_gb` caps
+- **Up to two cards** (more than two is not supported yet). `memory.vram_limit_gb` caps
   each card.
 - **Evaluation:** Train + helper needs two cards. Train + helper and preference accuracy have been run in tests on the
   CPU only, not on a real card yet; probes, the GGUF export and Task scores have been run for real.
@@ -283,7 +300,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 `rulzllm.taskscores` takes `--set-id ID` (score on this task set; without it a new set is generated with
 `--per-family N`, default 3, and `--seed N`), `--attempts N` (tries per task, default 2), `--minutes-per-task M`
-(default 30), `--max-tasks N`, `--scale S` (the adapter's strength), `--out FILE`, and `--url` / `--api-key` for where
+(default 30), `--max-tasks N`, `--scale S` (the adapter's strength), `--out FILE`, `--no-verdict` (leave out the check
+of the trained tasks and the verdict at the end), and `--url` / `--api-key` for where
 RulZ LLM Suite listens. Exit codes: 0 done, 1 another error, 2 RulZ LLM Suite is not running, 3 it does not know the
 model, the adapter or the set, 4 another run is going on there, 5 a run did not finish.
 
@@ -300,6 +318,8 @@ The **Settings** page holds:
 
 - **Look:** dark or light.
 - **Output folder:** where run folders go. Empty means an `output` folder in the app's folder.
+- **Keep the PC awake while a job runs:** on by default, Windows only, for jobs started after you save. The screen may
+  still turn off.
 - **llama.cpp folder:** used for the GGUF adapter. Empty means the `llama.cpp` folder the installer made, then RulZ LLM
   Suite's engine folder. **Check this folder** shows what was found (the converter scripts `convert_lora_to_gguf.py` and `convert_hf_to_gguf.py`, and `llama-perplexity`).
 - **Models folder:** where **Copy GGUF to folder** starts. Empty means RulZ LLM Suite's own models folder.
@@ -308,6 +328,16 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.10.0:** **Use settings again, and Task scores that say how much they mean.**
+  - **Use these settings** on every run in the Monitor starts a new run from an earlier run's settings, and says what
+    could not come along.
+  - **Presets** on the Train page, and a **Reset to defaults** button. The Data and Train pages keep what you filled in
+    after the app restarts.
+  - **Task scores** shows which tasks the run was trained on, held out or never saw, and gives a verdict (better, worse or
+    too close to tell) from a paired test. Comparisons you made earlier get it too.
+  - **The PC stays awake during a job** on Windows. There is a switch for it in Settings.
+  - **Epochs** can be 0 when **Maximum steps** is set.
+  - Old runs resume as before: tests now check that against a run made by 0.9.6.
 - **0.9.6:** **Less GPU memory and less RAM, with the same results.** The old and the new version trained bit for bit the
   same weights in PyTorch's deterministic mode (Qwen3-8B with int8, 4bit and bf16 bases, and Two copies on two cards).
   - **GPU memory in a training step:** on an RTX 5060 Ti 16 GB with Qwen3-8B at 16,384 tokens the peak went from 12.6 to

@@ -117,6 +117,7 @@ def register_pages() -> None:
     ui.page("/compare")(compare_page.build)
     ui.page("/export")(export_page.build)
     ui.page("/settings")(settings_page.build)
+    app.on_shutdown(_save_form)
 
     @app.get(PING_PATH)
     def ping() -> dict:
@@ -129,6 +130,12 @@ def register_pages() -> None:
     @app.post("/_rulz/quit")
     def quit_route(request: Request):
         return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _save_form() -> None:
+    """What was typed since the pages last saved the form is kept too."""
+    if state._state is not None:  # noqa: SLF001
+        state._state.save_form()  # noqa: SLF001
 
 
 def _quit_server() -> None:

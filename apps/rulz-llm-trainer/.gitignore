@@ -6,4 +6,5 @@ __pycache__/
 /models/
 /llama.cpp/
 .webui_*.json
+.webui_*.json.*
 .webui_*.lock
