@@ -34,6 +34,7 @@ import {
   type GridCard,
   type GridCell,
   type GridCellRef,
+  type GridFileRecord,
   type GridJob,
   type GridLane,
   type GridProgress,
@@ -48,12 +49,15 @@ import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
+import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
+import { checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
 import { filesOf, ONE_PAGE, pageCountOf, sameCard, serverDifference, twoCardRecordReadable, twoGpuProblems } from './twoGpu'
-import { blockNodeOptions } from '../merge/inspect'
+import { blockNodeOptions, isTextEncoderLoraKey } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
+import { LoraLogReader } from '../merge/loraLog'
 import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
@@ -103,6 +107,10 @@ export interface GridServiceDeps {
   progressIntervalMs?: number
   /** The server on the other card, for sweeps on two cards. Absent: that option is not offered. */
   second?: SecondServer
+  /** The folders of the own server that runs, or null. Absent: sweeps bring no input files over and record no files. */
+  ownFolders?: () => OwnFolders | null
+  /** Subscribes to the own server's log text; returns the unsubscribe function. Used to count the LoRA weights ComfyUI skipped. */
+  onServerLog?: (listener: (text: string) => void) => () => void
 }
 
 export const GRID_TEMPLATE_MAX_BYTES = 5 * 1024 * 1024
@@ -126,6 +134,8 @@ interface Ctx {
   blockInputs: string[] | null
   /** Model file sweeps: the server's own spelling of a file (backslashes on Windows), by its name with forward slashes. */
   serverNames: Map<string, string>
+  /** Input files the own server reads under another name than the workflow's (see inputs.ts). */
+  inputs: InputRename[]
   /** [the server the sweep was started on, the second server]. */
   lanes: Lane[]
   writing: Promise<void>
@@ -134,6 +144,8 @@ interface Ctx {
   /** Two cards: the reference images rendered so far, by page, and why the set cannot be complete (null: nothing wrong). */
   refs: Map<number, { temp: string; file: string; card: GridCard }>
   refError: string | null
+  /** Stops listening to the server logs; null when the sweep does not listen (any more). */
+  stopLog: (() => void) | null
 }
 
 /** One server's part of a sweep: its prompts, its websocket and its own cancel (RenderState). */
@@ -268,6 +280,8 @@ export class GridService extends EventEmitter {
   /** The app is closing: no new sweep starts and no further image is sent to the server. */
   close(): void {
     this.closing = true
+    // A sweep that runs now is not ended any more, so its log listeners go here.
+    for (const ctx of this.jobs) ctx.stopLog?.()
     this.abortStart(new Error('The app is closing.'))
   }
 
@@ -627,6 +641,7 @@ export class GridService extends EventEmitter {
       info: GridTemplateInfo
       blockInputs: string[] | null
       serverNames: Map<string, string>
+      inputs: InputRename[]
       check: (objectInfo: Record<string, unknown>) => Promise<{ error: string | null }>
     }
   ): Promise<{ client: GridClient; lanes: GridLane[] }> {
@@ -656,18 +671,7 @@ export class GridService extends EventEmitter {
       throw new TargetError(`The second server did not answer: ${(e as Error).message}`)
     }
     this.checkpoint(start)
-    // The cells of one page are enough: the pages differ only in the prompt text and the seed.
-    const prompts: Array<Record<string, unknown>> = []
-    for (let row = 0; row < gridYCount(req); row++) {
-      for (let col = 0; col < req.axis.values.length; col++) {
-        try {
-          prompts.push(this.cellPrompt(req, f, { col, row }))
-        } catch {
-          /* a cell that cannot be built fails on its own, as on one card */
-        }
-      }
-    }
-    const missing = serverDifference(f.objectInfo, objectInfo, f.template, prompts)
+    const missing = serverDifference(f.objectInfo, objectInfo, f.template, this.pagePrompts(req, f))
     if (missing) throw new Error(missing)
     const { error } = await f.check(objectInfo)
     if (error) throw new Error(`The second server cannot run this sweep: ${error}`)
@@ -814,8 +818,34 @@ export class GridService extends EventEmitter {
     const serverNames = new Map(unetNames.map((n) => [normalizeModelName(n), n]))
     const template = recOf(json)
 
+    const folders = conn.own ? (this.d.ownFolders?.() ?? null) : null
+
+    // A LoRA for another model changes nothing and the columns come out the same: refused like on the Merge page, before
+    // anything is copied, started or written.
+    let notes: string[] = []
+    if (!modelFile && (req.recipe.loras ?? []).length > 0) {
+      if (!conn.own) notes = ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.']
+      else if (!folders) notes = ['The app could not check whether the LoRAs fit: the folders of the own server are not known.']
+      else {
+        const loraCheck = await checkSweepLoras(req.recipe, folders)
+        this.checkpoint(start)
+        if (loraCheck.problems.length) throw new Error(loraCheck.problems.join(' '))
+        notes = loraCheck.notes
+      }
+    }
+
+    // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
+    let inputs: InputRename[] = []
+    let files: GridFileRecord[] | undefined
+    if (folders) {
+      const prompts = this.pagePrompts(req, { template, info, blockInputs, serverNames, inputs })
+      const [staged, models] = await Promise.all([stageInputs(prompts, folders), modelRecords(filesOf(req), folders)])
+      inputs = staged.renames
+      files = [...models, ...staged.records]
+    }
+
     this.checkpoint(start)
-    const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, serverNames, check: (i) => check(i, false) }) : null
+    const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, serverNames, inputs, check: (i) => check(i, false) }) : null
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
     const dir = join(this.d.gridsDir, id)
@@ -839,6 +869,8 @@ export class GridService extends EventEmitter {
       cells,
       progress: null,
       error: null,
+      ...(files ? { files } : {}),
+      ...(notes.length ? { notes } : {}),
       ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
     const ctx: Ctx = {
@@ -849,6 +881,7 @@ export class GridService extends EventEmitter {
       serverVersion: conn.version,
       blockInputs,
       serverNames,
+      inputs,
       lanes: two
         ? [newLane(0, client, true, new Set(two.lanes[0].pages)), newLane(1, two.client, true, new Set(two.lanes[1].pages))]
         : [newLane(0, client, conn.own, null)],
@@ -856,7 +889,8 @@ export class GridService extends EventEmitter {
       finishPromise: null,
       cancelling: null,
       refs: new Map(),
-      refError: null
+      refError: null,
+      stopLog: null
     }
     this.startingId = id
     // undefined: the folder was there before, so it is not this start's to remove.
@@ -882,6 +916,8 @@ export class GridService extends EventEmitter {
     this.pendingStart = null
     this.startingId = null
     this.jobs.push(ctx)
+    // ComfyUI only says in its log that it skipped LoRA weights, and only the own server's log is seen.
+    if (conn.own) this.watchLoraLog(ctx)
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
     void this.run(ctx)
@@ -889,6 +925,47 @@ export class GridService extends EventEmitter {
   }
 
   // ---------------------------------------------------------------- running
+
+  /**
+   * Counts the LoRA weights ComfyUI reports as not loaded, on every server of the sweep, until ctx.stopLog. The lines name
+   * no job, so another job on the same server (a merge, say) counts too; the text the user sees says so.
+   */
+  private watchLoraLog(ctx: Ctx): void {
+    const sources: Array<(listener: (text: string) => void) => () => void> = []
+    if (this.d.onServerLog) sources.push(this.d.onServerLog)
+    const second = this.d.second
+    if (ctx.lanes.length > 1 && second) {
+      sources.push((listener) => {
+        second.on('log', listener)
+        return () => {
+          second.off('log', listener)
+        }
+      })
+    }
+    // A diffusion model has no text encoder, so those keys are always left out (as a merge does).
+    const { axis, recipe } = ctx.job.request
+    const countTextEncoder = axis.kind !== 'modelFile' && recipe.kind === 'checkpoint'
+    // One reader per server: their logs must not be joined in the middle of a line.
+    const readers = sources.map(() => new LoraLogReader())
+    const count = (): void => {
+      const all = readers.flatMap((r) => [...r.keys]).filter((k) => countTextEncoder || !isTextEncoderLoraKey(k))
+      const keys = [...new Set(all)]
+      if (keys.length) ctx.job.loraNotLoaded = { count: keys.length, sample: keys.slice(0, 5) }
+    }
+    const offs = sources.map((subscribe, i) =>
+      subscribe((text) => {
+        const had = readers[i].keys.size
+        readers[i].feed(text)
+        if (readers[i].keys.size > had) count()
+      })
+    )
+    ctx.stopLog = () => {
+      ctx.stopLog = null
+      for (const off of offs) off()
+      for (const r of readers) r.flush()
+      count()
+    }
+  }
 
   private persist(ctx: Ctx, job: GridJob = ctx.job): Promise<void> {
     const version = gridRecordVersion(job.request)
@@ -1102,7 +1179,7 @@ export class GridService extends EventEmitter {
         if (lane.cancelled || ctx.refError !== null || ctx.lanes.some((l) => l.cancelled)) return
         if (this.closing) throw new Error('The app was closed.')
         const row = gridRowOf(req, page, 0)
-        const prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(req, row), gridCellSeed(req, row))
+        const prompt = applyInputNames(this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(req, row), gridCellSeed(req, row)), ctx.inputs)
         lane.promptId = null
         lane.lastPrompt = prompt
         const r = await renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${ctx.job.id}`, {
@@ -1176,6 +1253,8 @@ export class GridService extends EventEmitter {
 
   private async finishInner(ctx: Ctx, status: 'done' | 'error' | 'cancelled', error: string | null): Promise<void> {
     const job = ctx.job
+    // Before the copy below, so the count is in what is saved.
+    ctx.stopLog?.()
     const next = structuredClone(job)
     if (status !== 'done') cancelUnfinished(next)
     next.status = status === 'done' && next.cells.every((c) => c.status === 'error') ? 'error' : status
@@ -1191,14 +1270,30 @@ export class GridService extends EventEmitter {
     this.emitJob(ctx)
   }
 
+  /** The prompts of one page's cells, as they are sent. That is enough to see what a sweep uses: the pages differ only in the
+   *  prompt text and the seed. */
+  private pagePrompts(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames' | 'inputs'>): Array<Record<string, unknown>> {
+    const prompts: Array<Record<string, unknown>> = []
+    for (let row = 0; row < gridYCount(req); row++) {
+      for (let col = 0; col < req.axis.values.length; col++) {
+        try {
+          prompts.push(this.cellPrompt(req, f, { col, row }))
+        } catch {
+          /* a cell that cannot be built fails on its own */
+        }
+      }
+    }
+    return prompts
+  }
+
   /** The prompt of one cell. Throws a plain message when the cell has no value or the workflow does not fit. */
-  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames'>, cell: GridCellRef): Record<string, unknown> {
+  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames' | 'inputs'>, cell: GridCellRef): Record<string, unknown> {
     const axis = req.axis
     if (axis.kind === 'modelFile') {
       const model = axis.models?.[Math.round(axis.values[cell.col])]
       if (!model) throw new Error('This column has no model file.')
       const name = f.serverNames.get(model) ?? model
-      return (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, name, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
+      return applyInputNames((this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, name, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row)), f.inputs)
     }
     const yi = gridRowParts(req, cell.row).yi
     const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
@@ -1206,7 +1301,7 @@ export class GridService extends EventEmitter {
     if (req.axisY && missing(req.axisY.values[yi])) throw new Error('This row has no value.')
     let recipe = recipeForCell(req, cell)
     if (recipe.mode === 'blocks' && f.blockInputs) recipe = completeBlocks(recipe, f.blockInputs)
-    return this.tpl().buildGridPrompt(f.template, f.info, recipe, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
+    return applyInputNames(this.tpl().buildGridPrompt(f.template, f.info, recipe, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row)), f.inputs)
   }
 
   private async runCell(ctx: Ctx, lane: Lane, cell: GridCell): Promise<void> {

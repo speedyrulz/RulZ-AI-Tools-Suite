@@ -182,8 +182,8 @@ export function matchesOnPage(page: number, text: string, query: string): PageMa
   for (let at = lower.indexOf(q); at !== -1; at = lower.indexOf(q, at + q.length)) {
     count++
     if (snippets.length >= SNIPPETS_PER_PAGE || at < lastEnd) continue
-    const from = Math.max(0, at - SNIPPET_SIDE)
-    const to = Math.min(body.length, at + q.length + SNIPPET_SIDE)
+    const from = cutAt(body, Math.max(0, at - SNIPPET_SIDE))
+    const to = cutAt(body, Math.min(body.length, at + q.length + SNIPPET_SIDE))
     lastEnd = to
     snippets.push(`${from > 0 ? '…' : ''}${body.slice(from, to)}${to < body.length ? '…' : ''}`)
   }
@@ -247,7 +247,7 @@ export function renderPages(info: PdfInfo, asked: number[], pages: PageText[], o
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i]
     const body = pageBody(p)
-    const start = i === 0 ? Math.min(opts.offset ?? 0, body.length) : 0
+    const start = i === 0 ? cutAt(body, Math.min(opts.offset ?? 0, body.length)) : 0
     const piece = body.slice(start)
     const label = `\n\n--- Page ${p.page} ---\n`
     if (shown > 0 && used + label.length + piece.length > budget) {
@@ -286,7 +286,7 @@ function sliceAtBreak(body: string, start: number, end: number): number {
   const nl = window.lastIndexOf('\n')
   if (nl > 0) return end - window.length + nl + 1
   const sp = window.lastIndexOf(' ')
-  return sp > 0 ? end - window.length + sp + 1 : end
+  return sp > 0 ? end - window.length + sp + 1 : cutAt(body, end)
 }
 
 /** A search result: pages with matches and short snippets. */
