@@ -62,6 +62,7 @@ import {
   ADD_NOTHING_NEW,
   ADD_NOTHING_OLD,
   addedNote,
+  carriedNotes,
   dropDamagedReuse,
   recordsForBoth,
   sharedFiles,
@@ -78,6 +79,7 @@ import {
   CLIPS_NO_FOLDERS,
   CLIPS_NO_NODES,
   CLIPS_NO_SOUND,
+  CLIPS_NONE,
   CLIPS_NOT_OWN,
   CLIPS_RATE_ASSUMED,
   CLIPS_RATE_UNREAD,
@@ -117,7 +119,7 @@ import {
   type FinishDifference
 } from './finish'
 import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
-import { checkSweepLoras } from './loraCheck'
+import { LORAS_UNCHECKED, checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderOutcome, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
@@ -1253,7 +1255,8 @@ export class GridService extends EventEmitter {
     } catch (e) {
       // A sweep that never ran leaves no folder behind.
       if (made !== undefined) {
-        for (const name of [...copied, 'template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlinkWithRetry(join(dir, name)))
+        // The record goes first: a stop in between must not leave one that names images which are gone.
+        for (const name of ['grid.json', 'grid.json.tmp', ...copied, 'template.json']) await quietly(() => unlinkWithRetry(join(dir, name)))
         await quietly(() => rmdirWithRetry(dir))
       }
       throw e
@@ -1362,25 +1365,20 @@ export class GridService extends EventEmitter {
     return out
   }
 
-  /** What the record of the new sweep says about the copied images. Server, versions and warnings are those of the source, as
-   *  when its missing images are made later: a later look then asks about every difference again. */
-  private describeAdded(job: GridJob, { source, takes }: AddCheck): void {
+  /** What the record of the new sweep says before anything is copied. Server and versions are those of the source, as when its
+   *  missing images are made later: a later look then asks about every difference again. */
+  private describeAdded(job: GridJob, { source }: AddCheck): void {
     job.own = source.own
     job.serverUrl = source.serverUrl
     job.continuedFrom = { id: source.id, reused: 0 }
-    const notes: unknown[] = Array.isArray(source.notes) ? source.notes : []
-    for (const n of notes) if (typeof n === 'string') addNote(job, n)
-    if (source.loraNotLoaded) job.loraNotLoaded = structuredClone(source.loraNotLoaded)
-    const stars = takes.filter((t) => t.starred).map(({ col, row }) => ({ col, row }))
-    if (stars.length) job.favourites = stars
   }
 
-  /** Copies the images that exist already under the names of their new cells, then records them. `copied` gets every name that
-   *  may be there, for a start that fails. */
+  /** Copies the images that exist already under the names of their new cells, then records them, with the stars and what the
+   *  source says about them. `copied` gets every name that may be there, for a start that fails. */
   private async copyImages(ctx: Ctx, { source, takes }: AddCheck, copied: string[]): Promise<void> {
     const { job } = ctx
     const byPlace = new Map(job.cells.map((c) => [`${c.row}:${c.col}`, c]))
-    let reused = 0
+    const used: GridCell[] = []
     for (const t of takes) {
       const cell = byPlace.get(`${t.row}:${t.col}`)
       if (t.from === null || !cell) continue
@@ -1399,11 +1397,18 @@ export class GridService extends EventEmitter {
       cell.file = file
       cell.seconds = typeof from.seconds === 'number' && Number.isFinite(from.seconds) ? from.seconds : null
       cell.reused = true
-      reused++
+      used.push(from)
       if (job.request.clips === true && from.clip) await this.copyClip(ctx, cell, join(this.d.gridsDir, source.id), from.clip, copied)
     }
-    if (!reused) throw new Error(ADD_NOTHING_OLD)
-    job.continuedFrom = { id: source.id, reused }
+    if (!used.length) throw new Error(ADD_NOTHING_OLD)
+    job.continuedFrom = { id: source.id, reused: used.length }
+    // Not before: after a crash half way there would be stars and notes about images that are not there.
+    const stars = takes.filter((t) => t.starred).map(({ col, row }) => ({ col, row }))
+    if (stars.length) job.favourites = stars
+    const workflowLoras = Object.values(ctx.template).some((n) => /lora/i.test(String(recOf(n).class_type)))
+    const unchecked = job.notes?.some((n) => n.startsWith(LORAS_UNCHECKED)) ? lorasOfSweep(job.request).map((l) => l.name) : []
+    // The new sweep keeps clips, whatever kept the old one from it.
+    for (const n of carriedNotes(source, used, workflowLoras, unchecked)) if (!ctx.clips || !n.startsWith(CLIPS_NONE)) addNote(job, n)
     await this.persist(ctx).catch((e: Error) => {
       throw new Error(`The grid could not be saved: ${e.message}`)
     })

@@ -2,9 +2,10 @@
 // The run itself is GridService's (service.ts); nothing here changes a file.
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { gridCellPrompt, gridCellSeed, gridRowCount, recipeForCell, type GridCellRef, type GridFileRecord, type GridJob, type GridRequest } from '@shared/grid'
+import { EARLIER_SWEEP_RAN, gridCellPrompt, gridCellSeed, gridRowCount, loraNotLoadedText, lorasOfSweep, recipeForCell, type GridCell, type GridCellRef, type GridFileRecord, type GridJob, type GridRequest } from '@shared/grid'
 import { completeBlocks } from '../merge/graph'
-import { soundRecords, type FinishDifference } from './finish'
+import { LATER_HEAD, soundRecords, type FinishDifference } from './finish'
+import { isLoraCheckNote } from './loraCheck'
 import { filesOf, loraNamesOf } from './twoGpu'
 
 export const ADD_NOTHING_NEW = 'There is nothing left to make: every image of the new sweep is in this one already.'
@@ -149,9 +150,59 @@ export function recordsForBoth(source: GridJob, req: GridRequest, now: GridFileR
 
 // ---------------------------------------------------------------- the record
 
+const ADDED_HEAD = 'Some images were copied from an earlier sweep, and the others were not made under the same conditions: '
+/** What the two notes about conditions are called in a sweep that copied such images. */
+const MAY_BE = 'Some of the copied images may have been made later, with '
+const COPIED_HEADS: Array<[string, string]> = [
+  [LATER_HEAD, `${MAY_BE}Finish missing images, and not under the same conditions as the others: `],
+  [ADDED_HEAD, `${MAY_BE}Add to this sweep, and not under the same conditions as the others: `]
+]
+
 /** The note about the differences the user agreed to, or null when there are none. */
 export function addedNote(found: FinishDifference[]): string | null {
-  return found.length ? `Some images were copied from an earlier sweep, and the others were not made under the same conditions: ${found.map((f) => f.note).join('; ')}.` : null
+  return found.length ? `${ADDED_HEAD}${found.map((f) => f.note).join('; ')}.` : null
+}
+
+/** Whether ComfyUI can have looked for LoRA weights for this image. It does not read a LoRA whose strengths are 0. */
+function loadsLoras(req: GridRequest, cell: GridCellRef): boolean {
+  // Then the warning is about something else, which is in the new sweep too.
+  if (req.axis.kind === 'modelFile' || !lorasOfSweep(req).length) return true
+  const { kind, loras } = recipeForCell(req, cell)
+  return loras.some((l) => l.strength !== 0 || (kind === 'checkpoint' && l.clipStrength !== 0))
+}
+
+/**
+ * The warnings of the source that can be about the images copied from it, in words that are true in the new sweep. `copied`: the
+ * source's cells of those images. `workflowLoras`: the workflow, which is the same in both, loads LoRAs itself. The notes of the
+ * LoRA check stay behind: the new sweep has its own, about its own files. Only when its check was not possible the old ones about
+ * `unchecked`, the LoRAs of the new sweep, are all that is known.
+ */
+export function carriedNotes(source: GridJob, copied: GridCell[], workflowLoras: boolean, unchecked: string[] = []): string[] {
+  const own = copied.filter((c) => !c.reused)
+  // A record does not say which of the images a sweep copied its notes were about.
+  const older = copied.filter((c) => c.reused)
+  const withLoras = (cells: GridCell[]): boolean => cells.some((c) => workflowLoras || loadsLoras(source.request, c))
+  const out: string[] = []
+  for (const note of (Array.isArray(source.notes) ? source.notes : []) as unknown[]) {
+    if (typeof note !== 'string') continue
+    if (isLoraCheckNote(note)) {
+      if (unchecked.some((name) => note.startsWith(`${name} `))) out.push(note)
+      continue
+    }
+    const head = COPIED_HEADS.find(([h]) => note.startsWith(h))
+    if (head) {
+      // With several rounds of Finish missing images it is not known which round made an image, so the note says "may".
+      const concerned = own.some((c) => (c.madeAt !== undefined) === (head[0] === LATER_HEAD))
+      if (concerned) out.push(head[1] + note.slice(head[0].length))
+    } else if (note.startsWith(MAY_BE)) {
+      if (older.length) out.push(note)
+    } else if (note.startsWith(EARLIER_SWEEP_RAN)) {
+      if (withLoras(older)) out.push(note)
+    } else out.push(note)
+  }
+  const weights = loraNotLoadedText(source.loraNotLoaded, true)
+  if (weights && withLoras(own)) out.push(weights)
+  return out
 }
 
 /** Only hints about where images came from: damaged ones are dropped, not the sweep. */

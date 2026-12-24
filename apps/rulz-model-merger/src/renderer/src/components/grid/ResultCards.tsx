@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, loraFilesNote, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
@@ -132,7 +132,7 @@ export function GridResultCard() {
   return (
     <Card
       title="Result"
-      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}${twoSettings ? `, ${gridDimsText(job.request)}` : ''}`}
+      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}${twoSettings ? `, ${gridDimsText(job.request)}` : ''}${loraFilesNote(job.request)}`}
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
           <StatusChip tone={st.tone} label={st.label} busy={st.busy} />

@@ -7,6 +7,7 @@ import {
   LORA_SLOTS_FULL,
   addModel,
   filterModels,
+  loraFileGoneText,
   loraFileNotes,
   loraFileSlots,
   loraFilesError,
@@ -46,7 +47,8 @@ export function LoraFilesEditor() {
   const extra = opt?.axis.extraSlot === true
   const swept = resolveAxisOptionY(recipe, axisYKey, axisKey)?.key === LORA_FILE_STRENGTH_KEY
   const slots = loraFileSlots(recipe)
-  const slotProblem = slots.find((s) => s.key === opt?.key)?.problem ?? null
+  const gone = opt ? loraFileGoneText(opt.key) : null
+  const slotProblem = gone ?? slots.find((s) => s.key === opt?.key)?.problem ?? null
   const own = slot !== null ? recipe.loras[slot] : undefined
   const err = loraFilesError(files)
   const notes = loraFileNotes(files, recipe, slot, available)
@@ -62,7 +64,12 @@ export function LoraFilesEditor() {
   return (
     <div className="space-y-4">
       <Field label="Where the files go" hint={ownHint}>
-        <select aria-label="Where the files go" className={SELECT_CLASS} value={opt?.key} onChange={(e) => setAxisKey(e.target.value)}>
+        <select aria-label="Where the files go" className={SELECT_CLASS} value={opt?.key} aria-invalid={gone !== null} onChange={(e) => setAxisKey(e.target.value)}>
+          {gone && (
+            <option value={opt?.key} disabled>
+              Choose where the files go
+            </option>
+          )}
           {slots.map((s) => (
             <option key={s.key} value={s.key} disabled={s.problem !== null}>
               {s.label}
@@ -70,14 +77,13 @@ export function LoraFilesEditor() {
           ))}
         </select>
       </Field>
-      {slotProblem ? (
+      {slotProblem && (
         <p className="flex items-start gap-1.5 text-[13px] text-danger-text">
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
           {slotProblem}
         </p>
-      ) : (
-        slots[0].problem && <p className="text-xs text-faint">An extra LoRA is off. {LORA_SLOTS_FULL}</p>
       )}
+      {slots[0].problem && slotProblem !== slots[0].problem && <p className="text-xs text-faint">An extra LoRA is off. {LORA_SLOTS_FULL}</p>}
       {extra && (
         <div className="w-40">
           <Field label="Strength" hint={swept ? sweptText : undefined}>

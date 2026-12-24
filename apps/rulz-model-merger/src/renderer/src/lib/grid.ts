@@ -16,6 +16,7 @@ import {
   gridYLabel,
   isFileAxis,
   loraFileLabels,
+  loraNotLoadedText,
   ratioHasEffect,
   type GridAxis,
   type GridAxisKind,
@@ -28,8 +29,9 @@ import {
   type GridTemplateInfo
 } from '@shared/grid'
 import { resumedAtOf } from '@shared/gridFinish'
-import { MAX_LORAS, loraRules, type MergeCheck, type MergeRecipe } from '@shared/merge'
+import { MAX_LORAS, loraRules, type LoraEntry, type MergeCheck, type MergeRecipe } from '@shared/merge'
 import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraNames, loraSummary, perBlockState, splitName } from './merge'
+import { rowKey } from './rowKeys'
 import { twoGpuBusyReason, twoGpuKey, twoGpuReason, type TwoGpuSlice } from './twoGpu'
 
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
@@ -41,7 +43,7 @@ export const GRID_IMAGE_MAX_PIXELS = 24_000_000
 // ---- axes and values ----
 
 export interface AxisOption {
-  /** 'ratio', 'multiplier', 'lora:<index>', 'loraFile:<index>' or 'loraFile:new'. */
+  /** 'ratio', 'multiplier', 'lora:<index>', 'loraFile:<index>', 'loraFile:new' or 'loraFile:gone:<name>'. */
   key: string
   axis: Omit<GridAxis, 'values'>
   label: string
@@ -86,15 +88,71 @@ export const LORA_FILE_STRENGTH_KEY = 'loraFiles'
 
 export const isLoraFileKey = (key: string): boolean => /^loraFile(:|$)/.test(key)
 
-/** A LoRA file sweep for a key. A LoRA that is not on the Merge page any more becomes the extra slot; so does the picker's own
- *  key, unless the merge has no room for one more LoRA. */
+/** Key of the files when the LoRA they took the place of is gone; its name follows. The user has to choose a slot again. */
+const LORA_FILE_GONE_KEY = 'loraFile:gone:'
+
+/** Why the files have no slot any more, or null when they have one. */
+export function loraFileGoneText(key: string): string | null {
+  if (!key.startsWith(LORA_FILE_GONE_KEY)) return null
+  const name = key.slice(LORA_FILE_GONE_KEY.length)
+  return `The LoRA the files took the place of${name ? ` (${stem(name)})` : ''} was removed or changed on the Merge page. Choose again where the files go.`
+}
+
+/** A LoRA file sweep for a key. The picker's own key becomes the extra slot, unless the merge has no room for one more LoRA.
+ *  A LoRA that is not on the Merge page any more is never swapped for another slot. */
 function loraFileOption(recipe: MergeRecipe, key: string): AxisOption {
   const slot = (i: number): AxisOption => ({ ...LORA_FILE_OPTION, key: `loraFile:${i}`, axis: { kind: 'loraFile', loraIndex: i } })
   const wanted = /^loraFile:(\d+)$/.exec(key)
   if (wanted && recipe.loras[Number(wanted[1])]?.name) return slot(Number(wanted[1]))
+  if (wanted || key.startsWith(LORA_FILE_GONE_KEY)) return { ...LORA_FILE_OPTION, key: wanted ? LORA_FILE_GONE_KEY : key }
   const first = recipe.loras.findIndex((l) => l.name)
   if (key !== LORA_FILE_EXTRA_KEY && recipe.loras.length >= MAX_LORAS && first >= 0) return slot(first)
   return { ...LORA_FILE_OPTION, key: LORA_FILE_EXTRA_KEY, axis: { kind: 'loraFile', loraIndex: recipe.loras.length, extraSlot: true } }
+}
+
+/** The place in `after` of the row that is at place i of `before`, or -1. A row keeps its key when it is moved or edited, so
+ *  this also tells two rows with the same LoRA apart. */
+function rowPlace(before: LoraEntry[], after: LoraEntry[], i: number): number {
+  if (!before[i]) return -1
+  const key = rowKey(before[i])
+  return after[i] && rowKey(after[i]) === key ? i : after.findIndex((l) => rowKey(l) === key)
+}
+
+/** Where the LoRA at place i went when the merge's list changed; null when it is gone or it is not certain which one it is. */
+function loraPlace(before: LoraEntry[], after: LoraEntry[], i: number): number | null {
+  const name = before[i]?.name
+  if (!name) return null
+  const at = rowPlace(before, after, i)
+  if (at >= 0) return after[at].name === name ? at : null
+  if (JSON.stringify(before) === JSON.stringify(after)) return i
+  // Another merge was put in, so only the name can tell. A row that was there before is another LoRA, whatever its name.
+  const old = new Set(before.map(rowKey))
+  const same = after.flatMap((l, k) => (l.name === name ? [k] : []))
+  return same.length === 1 && !old.has(rowKey(after[same[0]])) ? same[0] : null
+}
+
+/** The first setting's key after the merge's LoRA list changed: the files stay with the LoRA whose place they take. */
+export function followLoraFileKey(before: LoraEntry[], after: LoraEntry[], key: string): string {
+  const slot = /^loraFile:(\d+)$/.exec(key)
+  if (!slot) return key
+  const at = loraPlace(before, after, Number(slot[1]))
+  return at === null ? `${LORA_FILE_GONE_KEY}${before[Number(slot[1])]?.name ?? ''}` : `loraFile:${at}`
+}
+
+/** The key of a setting that is the strength of a LoRA, after the rows of the merge were moved. */
+export function followRow(before: LoraEntry[], after: LoraEntry[], key: string): string {
+  const lora = /^lora:(\d+)$/.exec(key)
+  const at = lora ? rowPlace(before, after, Number(lora[1])) : -1
+  return at < 0 ? key : `lora:${at}`
+}
+
+/** The same for a second setting that is the strength of a LoRA: off when that LoRA is gone. */
+export function followStrengthKey(before: LoraEntry[], after: LoraEntry[], key: string): string {
+  const lora = /^lora:(\d+)$/.exec(key)
+  if (!lora) return key
+  const row = rowPlace(before, after, Number(lora[1]))
+  const at = row >= 0 ? row : loraPlace(before, after, Number(lora[1]))
+  return at === null ? NO_AXIS_KEY : `lora:${at}`
 }
 
 /** The slots the LoRA files can take: an extra one, or that of a LoRA of the merge. `problem`: why it cannot be chosen, or null. */
@@ -147,6 +205,17 @@ export function resolveAxisOptionY(recipe: MergeRecipe, key: string, xKey?: stri
   if (found || !xKey || !isLoraFileKey(xKey)) return found ?? null
   // The strength of a LoRA whose place the files took is the strength of the files now.
   return key === `lora:${loraFileOption(recipe, xKey).axis.loraIndex}` && axisOptions(recipe).some((o) => o.key === key) ? opts[0] : null
+}
+
+/** The second setting's key when the first setting changes from `from` to `to`. The strength of the LoRA files and the strength of
+ *  the LoRA whose place they take are one setting with two names. */
+export function secondKeyFor(recipe: MergeRecipe, yKey: string, from: string, to: string): string {
+  if (isLoraFileKey(to)) return resolveAxisOptionY(recipe, yKey, to)?.key ?? yKey
+  if (yKey !== LORA_FILE_STRENGTH_KEY || !isLoraFileKey(from)) return yKey
+  const { loraIndex, extraSlot } = loraFileOption(recipe, from).axis
+  if (extraSlot || loraIndex === null) return yKey
+  // Never the same setting twice.
+  return to === `lora:${loraIndex}` ? NO_AXIS_KEY : `lora:${loraIndex}`
 }
 
 export const AXIS_RANGE: Record<GridAxisKind, { min: number; max: number }> = {
@@ -291,10 +360,12 @@ export function loraFileNotes(files: string[], recipe: MergeRecipe, slot: number
   const labels = loraFileLabels(files)
   const pick = (fits: (f: string) => boolean): string => labels.filter((_, i) => fits(files[i])).join(', ')
   const gone = listed?.length ? pick((f) => !listed.includes(f)) : ''
-  const twice = pick((f) => recipe.loras.some((l, i) => i !== slot && l.name === f))
+  // Without a slot it is not known yet which LoRA stays.
+  const twice = slot === null ? [] : labels.filter((_, n) => recipe.loras.some((l, i) => i !== slot && l.name === files[n]))
   return [
     ...(gone ? [`Not in the server's LoRA list: ${gone}.`] : []),
-    ...(twice ? [`Also a LoRA of the merge, so its column has it twice: ${twice}.`] : [])
+    ...(twice.length === 1 ? [`Already a LoRA of the merge: ${twice[0]}. It stays on in every column, and its own column has it twice.`] : []),
+    ...(twice.length > 1 ? [`Already LoRAs of the merge: ${twice.join(', ')}. They stay on in every column, and the column of each has it twice.`] : [])
   ]
 }
 
@@ -499,22 +570,34 @@ export interface SweepEstimate {
   cards?: 2
 }
 
-/** Median seconds of the images a grid made (done, with a time; not the ones copied from another sweep); null when there are none. */
-export function medianCellSeconds(job: GridJob): number | null {
-  const s = (job.cells ?? [])
-    .filter((c) => c.status === 'done' && !c.reused && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
+/** The times of a grid's finished images, shortest first. `copied`: also those copied from another sweep. */
+function cellTimes(job: GridJob, copied: boolean): number[] {
+  return (job.cells ?? [])
+    .filter((c) => c.status === 'done' && (copied || !c.reused) && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
     .map((c) => c.seconds as number)
     .sort((a, b) => a - b)
-  if (s.length === 0) return null
-  const mid = Math.floor(s.length / 2)
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
-/** How long `cells` images take, from the newest sweep that is no longer running and has finished images. null when there is none. */
+function median(sorted: number[]): number | null {
+  if (sorted.length === 0) return null
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/** Median seconds of the images a grid made (done, with a time; not the ones copied from another sweep); null when there are none. */
+export function medianCellSeconds(job: GridJob): number | null {
+  return median(cellTimes(job, false))
+}
+
+/** With fewer images the time to load the models, which the first one includes, would be most of the median. */
+const ENOUGH_TIMES = 3
+
+/** How long `cells` images take, from the newest sweep that is no longer running and has times. The times of copied images count
+ *  too when it made only a few itself. null when there is none. */
 export function estimateSweep(grids: GridJob[], cells: number, busiestCard?: number | null): SweepEstimate | null {
   const finished = grids.filter((g) => g.status !== 'running').sort((a, b) => b.createdAt - a.createdAt)
   for (const g of finished) {
-    const perCell = medianCellSeconds(g)
+    const perCell = median(cellTimes(g, cellTimes(g, false).length < ENOUGH_TIMES))
     // On two cards the cards work at the same time: the time is that of the card with the most images, not of all of them.
     if (perCell !== null) return { perCell, total: perCell * (busiestCard ?? cells), from: formatDate(g.createdAt), ...(busiestCard != null ? { cards: 2 as const } : {}) }
   }
@@ -958,10 +1041,12 @@ export function gridBlockReason(s: GridBlockState): string | null {
   if (!modelFile && s.recipe.mode === 'blocks' && s.perBlockUnavailable) return PER_BLOCK_UNAVAILABLE_TEXT
   const loraFile = s.axis?.axis.kind === 'loraFile'
   const extraSlot = s.axis?.axis.extraSlot === true
-  const ready = modelFile ? null : recipeReadiness(s.recipe, extraSlot)
+  const gone = s.axis ? loraFileGoneText(s.axis.key) : null
+  const ready = modelFile ? null : recipeReadiness(s.recipe, extraSlot || gone !== null)
   if (ready) return ready
   const fit = templateFit(s.template, s.recipe, modelFile ? 'modelFile' : null)
   if (fit) return modelFile ? 'The workflow needs a Load Diffusion Model node.' : 'The workflow does not fit the merge.'
+  if (gone) return gone
   // A sweep of model files uses no LoRA of the Merge page.
   if (!modelFile && s.loraProblem) return s.loraProblem
   if (!s.axis) return 'The merge has nothing to vary. Use a ratio, a multiplier or a LoRA.'
@@ -1001,16 +1086,7 @@ export function gridBlockReason(s: GridBlockState): string | null {
  */
 export function sweepWarnings(job: Pick<GridJob, 'notes' | 'loraNotLoaded'>): string[] {
   const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string' && t !== '') : [])
-  const out = texts(job.notes)
-  const count = job.loraNotLoaded?.count
-  if (typeof count === 'number' && Number.isInteger(count) && count > 0) {
-    const sample = texts(job.loraNotLoaded?.sample).slice(0, 3)
-    const example = sample.length ? ` (for example ${sample.join(', ')})` : ''
-    out.push(
-      `While this sweep ran, ComfyUI reported ${count} LoRA ${count === 1 ? 'weight' : 'weights'} it did not load${example}. Its log does not say which LoRA or job they belong to: it can be a LoRA of this sweep (it may be for another model), a LoRA loader in the workflow, or another job on the same server.`
-    )
-  }
-  return [...new Set(out)]
+  return [...new Set([...texts(job.notes), ...texts([loraNotLoadedText(job.loraNotLoaded)])])]
 }
 
 export const GRID_STATUS: Record<GridStatus, { label: string; tone: 'ok' | 'warn' | 'danger' | 'idle'; busy: boolean }> = {
@@ -1117,6 +1193,26 @@ export function axisYLabelShort(job: GridJob): string | null {
 export function axesLabelShort(job: GridJob): string {
   const y = axisYLabelShort(job)
   return y ? `${axisLabelShort(job)} and ${y}` : axisLabelShort(job)
+}
+
+/** Where the files of a LoRA file sweep went and the strength they ran at: "in place of cat at strength 0.8". The strength is left
+ *  out when the second setting sets it; '' when there is nothing to say. */
+export function loraFilesPlace(req: Pick<GridRequest, 'recipe' | 'axis' | 'axisY'>): string {
+  const { recipe, axis, axisY } = req
+  const own = axis.kind === 'loraFile' ? recipe.loras[axis.loraIndex ?? -1] : undefined
+  if (!own) return ''
+  // The same LoRA twice in the merge: its number says which one.
+  const twice = recipe.loras.filter((l) => l.name === own.name).length > 1
+  const place = axis.extraSlot ? [] : [`in place of ${stem(own.name)}${twice ? ` (LoRA ${(axis.loraIndex ?? 0) + 1})` : ''}`]
+  const clip = recipe.kind === 'checkpoint' && own.clipStrength !== own.strength ? ` (text ${round4(own.clipStrength)})` : ''
+  const swept = axisY?.kind === 'loraStrength' && axisY.loraIndex === axis.loraIndex
+  return [...place, ...(swept ? [] : [`at strength ${round4(own.strength)}${clip}`])].join(' ')
+}
+
+/** The same as a last part of the line under a sweep's title. */
+export function loraFilesNote(req: GridRequest): string {
+  const place = loraFilesPlace(req)
+  return place ? `, LoRA files ${place}` : ''
 }
 
 export function formatDate(ms: number): string {

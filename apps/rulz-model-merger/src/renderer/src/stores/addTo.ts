@@ -31,6 +31,8 @@ interface AddToStore {
   close: () => void
   edit: (patch: Partial<AddDraft>) => void
   type: (patch: Partial<AddTyped>) => void
+  /** Back to the lists of the sweep, and nothing typed. */
+  undo: () => void
   /** Asks the main process how many images are copied and made, and what is in the way. */
   check: () => Promise<void>
   tick: (code: string, on: boolean) => void
@@ -80,6 +82,13 @@ export const useAddTo = create<AddToStore>((set, get) => ({
   },
 
   type: (patch) => set({ typed: { ...get().typed, ...patch } }),
+
+  undo: () => {
+    const { job, starting } = get()
+    if (!job || starting) return
+    get().edit(draftOf(job))
+    set({ typed: NOTHING_TYPED })
+  },
 
   check: async () => {
     const { job, draft } = get()

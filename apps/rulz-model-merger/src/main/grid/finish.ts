@@ -94,9 +94,11 @@ export function addNote(job: GridJob, note: string): void {
   if (!have.includes(note)) job.notes = [...have, note]
 }
 
+export const LATER_HEAD = 'Some images were made later, with Finish missing images, and not under the same conditions as the others: '
+
 /** The note about the differences the user agreed to, or null when there are none. */
 export function laterNote(found: FinishDifference[]): string | null {
-  return found.length ? `Some images were made later, with Finish missing images, and not under the same conditions as the others: ${found.map((f) => f.note).join('; ')}.` : null
+  return found.length ? `${LATER_HEAD}${found.map((f) => f.note).join('; ')}.` : null
 }
 
 /** Throws when the user has not agreed to every difference. */

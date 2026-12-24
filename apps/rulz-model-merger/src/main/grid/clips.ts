@@ -21,6 +21,7 @@ const PART_NAME = /^\.rulz-clip-[0-9a-f]{16}\.tmp$/
 const SERVER_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}_00001_\.mp4$/
 
 const firstLine = (why: string): string => why.split('\n')[0].slice(0, 300)
+export const CLIPS_NONE = 'No video clips were kept: '
 export const CLIPS_NOT_OWN = 'No video clips were kept: the app did not start this server, so it cannot reach the files it saves. Each image shows the first frame.'
 export const CLIPS_NO_FOLDERS = 'No video clips were kept: the folders of the own server are not known.'
 export const CLIPS_NO_NODES = 'No video clips were kept: this ComfyUI cannot save an H.264 mp4 with its own nodes (CreateVideo and SaveVideo). A newer version can.'

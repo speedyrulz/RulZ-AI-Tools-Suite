@@ -9,10 +9,10 @@ import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
 import { combineJobIsActive, combineRecipeSummary, combineStatusView, validCombineName } from './combine'
 import { extractJobIsActive, extractRecipeSummary, extractStatusView, validExtractName } from './extract'
-import { GRID_STATUS, formatDate, round4 } from './grid'
+import { GRID_STATUS, formatDate, loraFilesPlace, round4 } from './grid'
 import { LORA_JOB_STATUS, isReweight, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
-import { blockKeysLabel, gridRowKind, loraFileLabels, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
+import { blockKeysLabel, gridRowKind, loraFileLabels, lorasOfSweep, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
 import { twoGpuSummary } from './twoGpu'
 
 export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'extracts' | 'quantize' | 'measure' | 'verify' | 'grids'
@@ -201,7 +201,7 @@ function sweepOmit(a: GridAxis | undefined): SweepOmit | null {
 /** Said of a sweep made with "Add to this sweep". */
 function addedSummary(job: GridJob): string {
   const n = job.continuedFrom?.reused
-  return typeof n === 'number' ? ` Added to an earlier sweep, with ${n} copied ${n === 1 ? 'image' : 'images'}.` : ''
+  return typeof n === 'number' && n > 0 ? ` Made from an earlier sweep with Add to this sweep: ${n} ${n === 1 ? 'image was' : 'images were'} copied from it.` : ''
 }
 
 /** A short recipe summary (sources and numbers) for any entry; '' when it cannot be read. */
@@ -223,7 +223,9 @@ export function entrySummary(e: HistoryEntry): string {
     const rows = gridRows(req)
     // With a second setting every prompt or seed is a page of X across and Y down.
     const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} ${req?.axisY ? 'page' : 'row'}${rows === 1 ? '' : 's'}`
-    const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(downAxis(req), req.recipe)}` : axisSummary(req?.axis, req?.recipe)
+    const place = safe(() => loraFilesPlace(req), '')
+    const first = `${axisSummary(req?.axis, req?.recipe)}${place ? ` ${place}` : ''}`
+    const settings = req?.axisY ? `${first} by ${axisSummary(downAxis(req), req.recipe)}` : first
     const omit = [sweepOmit(req?.axis), sweepOmit(req?.axisY)].filter((o): o is SweepOmit => o !== null)
     return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}${twoGpuSummary(req)}${addedSummary(e.job)}`
   }, '')
@@ -278,8 +280,10 @@ export function entrySearchText(e: HistoryEntry): string {
     } else if (e.kind === 'quantVerify') {
       parts.push(e.job.request?.target ?? '', e.job.source ?? '', e.job.targetLabel ?? '', e.job.request?.workflowPath ?? '')
     } else {
-      recipe(e.job.request?.recipe)
-      parts.push(e.job.templateName ?? '', ...asArr(e.job.request?.axis?.models), ...asArr(e.job.request?.axis?.loraFiles))
+      const req = e.job.request
+      // Only LoRAs that ran: not the one whose place LoRA files took. Their labels are searched too, as the row shows them.
+      recipe(safe(() => ({ ...req.recipe, loras: lorasOfSweep(req) }), req?.recipe))
+      parts.push(e.job.templateName ?? '', ...asArr(req?.axis?.models), ...safe(() => loraFileLabels(asArr(req.axis.loraFiles)), []))
     }
     parts.push(entryKindLabel(e))
     return parts.filter((p) => typeof p === 'string').join(' ').toLowerCase()

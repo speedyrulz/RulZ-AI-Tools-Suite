@@ -11,7 +11,7 @@ import { LikenessLine } from './LikenessLine'
 import { ScoreLine } from './ScoreLine'
 
 /** One cell: the picture opens large, the A/B button picks it for comparing, the star saves it as a favourite. */
-function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: string }) {
+function Tile({ job, cell }: { job: GridJob; cell: GridCellRef }) {
   const selection = useResults((s) => s.selection)
   const toggleSelect = useResults((s) => s.toggleSelect)
   const setOpen = useResults((s) => s.setOpen)
@@ -21,11 +21,6 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
   const clip = cellClip(job, cell) !== null
   return (
     <div className={cn('relative rounded-lg border bg-panel-2 p-1.5', slot ? 'border-accent' : 'border-border')}>
-      {label && (
-        <p className="mb-1 truncate pr-16 text-xs text-muted" title={label}>
-          {label}
-        </p>
-      )}
       <button
         type="button"
         disabled={!done}
@@ -81,7 +76,9 @@ export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; star
       <ul className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
         {stars.map((c) => (
           <li key={`${c.col}/${c.row}`}>
-            <Tile job={job} cell={c} label={[cellTitle(job, c), rowCardText(job, c.row)].filter(Boolean).join(' · ')} />
+            {/* Above the tile, whose buttons would cover it, and never cut off: names of LoRA files differ only at the end (the epoch). */}
+            <p className="mb-1 text-xs break-words text-muted">{[cellTitle(job, c), rowCardText(job, c.row)].filter(Boolean).join(' · ')}</p>
+            <Tile job={job} cell={c} />
           </li>
         ))}
       </ul>

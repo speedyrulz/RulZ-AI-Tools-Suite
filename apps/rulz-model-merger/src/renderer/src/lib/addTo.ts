@@ -1,5 +1,5 @@
 // Pure helpers for "Add to this sweep" (no React, no IPC): what the dialog holds, what it sends, and what it says.
-import { GRID_ASK_CELLS, axisLabel, isFileAxis, type GridJob } from '@shared/grid'
+import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, isFileAxis, loraFileLabels, type GridJob } from '@shared/grid'
 import { ADD_TWO_CARDS, seedsOf, type GridAddChanges, type GridAddPlan } from '@shared/gridAdd'
 import {
   activePrompts,
@@ -111,10 +111,21 @@ export function draftProblem(job: GridJob, d: AddDraft): string | null {
 
 /** The labels of the columns of the draft ("0.5", or the names of the files). */
 export function columnLabels(job: GridJob, d: AddDraft): string[] {
-  const { axis, recipe } = job.request
-  if (!isFileAxis(axis.kind)) return d.values.map(String)
-  const files = axis.kind === 'modelFile' ? { models: d.files } : { loraFiles: d.files }
-  return d.files.map((_, i) => axisLabel({ ...axis, ...files }, recipe, i))
+  // Model files are named like LoRA files here: with their folder when two have the same name.
+  return isFileAxis(job.request.axis.kind) ? loraFileLabels(d.files) : d.values.map(String)
+}
+
+/** Why no more can be added to a list, or null. */
+export const fullText = (n: number, max: number, what: string): string | null => (n >= max ? `The list is full (${max} ${what}).` : null)
+
+/** Why each field is switched off, or null: nothing can be typed into it or added from it then. */
+export function fieldsOff(d: AddDraft): Record<keyof AddTyped, string | null> {
+  return {
+    values: fullText(d.values.length, GRID_MAX_VALUES, 'values'),
+    valuesY: fullText(d.valuesY.length, GRID_MAX_VALUES, 'values'),
+    prompt: d.seeds.length > 1 && d.prompts.length > 0 ? ADD_ONE_PROMPT : fullText(d.prompts.length, GRID_MAX_PROMPTS, 'prompts'),
+    seed: d.prompts.length > 1 && d.seeds.length > 0 ? ADD_ONE_SEED : fullText(d.seeds.length, GRID_MAX_SEEDS, 'seeds')
+  }
 }
 
 /** Why "Add to this sweep" is off, or null. */
@@ -155,7 +166,9 @@ export function addStartReason(s: {
   if (s.starting) return 'The images are being copied.'
   if (s.busy) return 'Another sweep is being started.'
   if (s.grids.some((g) => g.status === 'running')) return ZOOM_RUNNING
-  if (Object.values(s.typed).some((t) => t.trim() !== '')) return 'Something you typed was not added yet. Press its Add button, or clear the field.'
+  // Text in a field that is switched off can be neither added nor cleared, so it does not count.
+  const off = fieldsOff(s.draft)
+  if ((Object.keys(off) as Array<keyof AddTyped>).some((k) => off[k] === null && s.typed[k].trim() !== '')) return 'Something you typed was not added yet. Press its Add button, or clear the field.'
   const problem = draftProblem(s.job, s.draft)
   if (problem) return problem
   if (!isChanged(s.job, s.draft)) return ADD_CHANGE
@@ -168,8 +181,9 @@ export function addStartReason(s: {
 
 /** Said on Results about a sweep that was made this way, or null. */
 export function addedText(job: GridJob, grids: GridJob[]): string | null {
-  if (!job.continuedFrom) return null
+  // None: the app stopped before the images were copied.
+  if (!job.continuedFrom?.reused) return null
   const { id, reused } = job.continuedFrom
   const source = grids.find((g) => g.id === id)
-  return `This sweep was added to ${source ? `the one of ${formatDate(source.createdAt)}` : 'an earlier one'}: ${images(reused)} ${reused === 1 ? 'was' : 'were'} copied from it.`
+  return `Made from ${source ? `the sweep of ${formatDate(source.createdAt)}` : 'an earlier sweep'} with Add to this sweep: ${images(reused)} ${reused === 1 ? 'was' : 'were'} copied from it.`
 }
