@@ -4,6 +4,8 @@ import { Children, isValidElement, memo, useMemo, useState, type ReactElement, t
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cn } from '../lib/format'
+import { nestsTooDeep } from '../lib/nesting'
+import { ErrorBoundary } from './ErrorBoundary'
 
 /** `live`: the text is still streaming, so skip language detection (it tries every grammar). */
 function highlight(code: string, lang: string | undefined, live = false): string {
@@ -72,11 +74,19 @@ const liveComponents: Components = { ...components, pre: makePre(true) }
 
 /** `live`: the text is still streaming in; unlabelled code blocks get highlighted once it is done. */
 export const Markdown = memo(function Markdown({ text, className, live = false }: { text: string; className?: string; live?: boolean }) {
+  const plain = <p className="break-words whitespace-pre-wrap">{text}</p>
   return (
     <div className={cn('md', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={live ? liveComponents : components}>
-        {text}
-      </ReactMarkdown>
+      {/* Checked before parsing: very deep text can freeze or crash the whole window, which no boundary can catch. */}
+      {nestsTooDeep(text) ? (
+        plain
+      ) : (
+        <ErrorBoundary resetKey={text} fallback={plain}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={live ? liveComponents : components}>
+            {text}
+          </ReactMarkdown>
+        </ErrorBoundary>
+      )}
     </div>
   )
 })

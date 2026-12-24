@@ -37,8 +37,8 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 ![My Hub in the new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Huggingface-Manager/docs/screenshots/02-new-look.png)
 
-- A rail on the left with **My Hub** and **vast.ai**, your **pinned** repos (favourites, then up to five recent
-  ones) and Settings at its foot.
+- A rail on the left with **My Hub** and **vast.ai**, your **pinned** repos (the first 12 favourites, then up to
+  five recent ones) and Settings at its foot.
 - The **Activity card** shows what is running. Click it for the Activity panel, which no longer opens by itself;
   Esc closes it.
 - A meter shows the free space where downloads go, and **Open a repo or URL** sits in the rail (Ctrl+K).
@@ -59,7 +59,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 ## Requirements
 
 - Windows 10 or 11 (it also runs under WSL / Ubuntu, see [Getting Started](HF-Manager-Getting-Started#wsl--ubuntu)).
-- Python 3.10 or newer. The launcher installs it for you if it's missing.
+- Python 3.11 or newer. The launcher installs it for you if it's missing.
 - A Hugging Face account and an access token with **Write** permission to change things. Without a token you can
   still browse public repos.
 - No graphics card needed.
@@ -75,8 +75,15 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.15.6** | **Fixes from an audit.**<br>• **Copy to…** asks before it overwrites files at the destination.<br>• A bucket **Sync** with delete stops when a local folder cannot be read; before, that folder's files were deleted from the bucket.<br>• A README you preview can no longer cover the app or show a form in it.<br>• On the vast.ai page, Test, Attach, Retry and the Cancel question no longer get lost when the page updates, a dropped connection no longer starts a transfer twice, and a very long output line no longer freezes the command prompt.<br>• Settings that cannot be saved say so, and the download folder must be a full path.<br>• The start scripts repair a Python environment that no longer works, start without internet, and show `--version`, `--help` and a wrong port in the console.<br>• Clearer messages when you are offline or the network address is wrong.<br>• Needs Python 3.11 (its NiceGUI already did) and NiceGUI 4.2 or newer. |
 | **1.15.5** | **Closed tabs give their memory back.** Closing a tab with a repo or bucket now frees its file list, and a preview you left open in it, at once. Before, the lists of closed tabs could stay in memory for a long time while the app sat idle. |
 | **1.15.4** | **Less memory.** The list of a very big repo or bucket takes about a third of the memory it took: 42 MB instead of 123 MB for 100,000 files. A Mirror push lets go of that list before it uploads. Small files you download go straight to disk instead of through memory. A text file or picture you previewed leaves the memory as soon as you close it. READMEs you looked at are no longer kept by the hundred, and opening one no longer makes the page wait while it is converted. The vast.ai command prompt keeps only the lines it can show, however much a command prints. On the instance, following a transfer of very many files no longer reads the whole file list again every time. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **1.15.3** | **Faster everywhere.** The app starts in about half the time once a start has passed, and My Hub is asked for while the browser still opens. Moving, copying and downloading many small files (captions, configs) takes a fraction of the time: 200 of them moved in 2 seconds instead of 11 on our test Hub. Ticking, sorting and filtering no longer send the whole list to the browser again, which you notice in folders with thousands of files. My Hub shows your last list at once while it asks for news. Previews, .zip downloads, opening a repo by its name and, on vast.ai, Attach, Test and transfers of many small files are quicker too. |
 | **1.15.2** | **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started while it was shutting down. Before, such a program could stay running after the app was gone. |
 | **1.15.1** | **Less repeated work.** Copying many ticked repo files to a bucket goes in one batch instead of about four requests per file. A .zip download through the browser takes about half the temporary space, and is cleaned up while the app just keeps running. My Hub asks for models, datasets, spaces and buckets at the same time when it lists someone else's account. The Filter boxes wait for a short pause in your typing, so big folders stay quick. While a vast.ai transfer is being followed, the page reads the transfer list from the instance every 30 seconds instead of every 5; the progress still moves on. The Activity list is only built when you open it. |
@@ -100,12 +107,6 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 | **1.7.1** | **The rest of the audit fixes.** Saving an edited file no longer overwrites a commit someone made after you opened it: the save is refused and you are asked to reopen the file. A double click opens one preview or one download, and **Copy to…** opens one dialog. The History tab tries again after a failed load. Bucket downloads stop with an error when a file was deleted after the list was read, instead of leaving it out. On the vast.ai page, an older search or transfer list no longer replaces a newer one, and removing an item from the transfer list works with two tabs open. The Activity panel and the transfer list update in place instead of being redrawn every moment, so a click on Cancel or Follow is no longer lost. Large JSON previews no longer stall the app. On the instance, a stuck install stops after 15 minutes, a newer required huggingface_hub is installed when needed, and a rejected token is not retried. |
 | **1.7.0** | **Fixes from an audit.** Transfers followed on a vast.ai instance no longer hold up local uploads and downloads. One click on Send can no longer start the same transfer twice, and the clash check now tells revisions and repo types apart. The folder pickers no longer choose a different folder from the one shown, and the instance picker's Hidden switch works again. A damaged settings file is always kept as a backup before it is saved over. A bucket sync preview is thrown away when its settings change. Large Markdown previews no longer freeze the app. Temporary download folders are cleaned up. |
 | **1.6.2** | **Files can be selected in the file picker.** In the window for choosing files and folders on your computer, files could not be selected, neither by ticking their box nor by clicking their name (folders could). Both work now, and files show a file icon instead of a blank space. In a repo's file list, files of unrecognised types (such as LICENSE or .bat) could not be ticked either; fixed as well. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | Highlights |
-| --- | --- |
 | **1.6.1** | **The file picker scrolls again.** In the window for choosing files and folders on your computer (Upload, Sync, and the other folder pickers), a long folder showed only its first screen and could not be scrolled. The list now scrolls inside the window. |
 | **1.6.0** | **New look and icon.** The same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a drive with a download arrow. |
 | **1.5.0** | **File dates.** The file list has an **Updated** column: in a repo the date of the last commit that changed each file (filled in a moment after the list appears), in a bucket the file's own date plus when it was **Uploaded**. The repo header shows when the repo was created. The file picker on your computer shows **Created** and **Modified**, and the vast.ai folder browser shows when each file and folder last changed. |

@@ -31,7 +31,7 @@ public class KeepAlivePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        ConnectionService.setBusy(false);
+        ConnectionService.setBusy(false, true);
         getContext().stopService(new Intent(getContext(), ConnectionService.class));
         super.handleOnDestroy();
     }
@@ -60,10 +60,10 @@ public class KeepAlivePlugin extends Plugin {
         call.resolve(result);
     }
 
-    /** { busy }: a writing job is running on the computer. Works in the background. */
+    /** { busy, connected }: a job is running on the computer; whether the connection to it is up. Works in the background. */
     @PluginMethod
     public void setBusy(PluginCall call) {
-        ConnectionService.setBusy(Boolean.TRUE.equals(call.getBoolean("busy", false)));
+        ConnectionService.setBusy(Boolean.TRUE.equals(call.getBoolean("busy", false)), Boolean.TRUE.equals(call.getBoolean("connected", true)));
         call.resolve();
     }
 
@@ -95,7 +95,7 @@ public class KeepAlivePlugin extends Plugin {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(ConnectionService.lockScreenVersion(getContext(), channel,
-                waiting ? "RulZ Writer needs you" : "A writing job ended"))
+                waiting ? "RulZ Writer needs you" : "A job on your computer ended"))
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {

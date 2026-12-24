@@ -44,7 +44,11 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   restarts after a Stop you pressed, after a clean exit, or when a start check failed (folder,
   Python, port, GPU). A restart uses the settings the server was started with, and it is
   refused (with the reason in the log) when a normal start would have asked a question: a
-  conflict on a port or GPU, an option error, or low WSL RAM.
+  conflict on a port or GPU, an option error, or low WSL RAM. It is also not restarted when
+  ComfyUI ended because it does not know an option it was given (see below).
+- **Options a new ComfyUI no longer has.** When a start fails that way (typically after a ComfyUI
+  update), the log names the option, says to untick it under **ComfyUI options** (or remove it
+  from **Extra arguments**), and the launcher reads that install's option list again.
 - **Server status.** While a server runs, the list shows what it is doing, for example
   "2 running · 5 waiting · 14.2 GB", read from the server's own queue every 5 seconds (every
   15 seconds while the window is hidden in the tray). The header of the selected server adds, for
@@ -64,7 +68,9 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   below. Off by default.
 - **Notifications.** Messages in the notification area when a server is ready, crashes or is
   restarted, stops, or when WSL RAM runs low. Each kind can be switched on or off in
-  Preferences; they need the notification area.
+  Preferences; they need the notification area. The "not answering" and "not running any more"
+  (a server that keeps running) messages come with the crash setting, and the warning a minute
+  before an idle stop with the stopped setting.
 - **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
   (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
   word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
@@ -148,7 +154,7 @@ The **Command** box always shows what will run.
 
 | Setting | Meaning |
 | --- | --- |
-| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
@@ -341,7 +347,8 @@ differently:
   the launcher closes before that, the server keeps its entry and its log says so.
 - A server whose configuration was deleted while the launcher was closed has no line in the list,
   but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
-  deleted)", a tray message says so, and **Stop all** stops it. It is never stopped by itself.
+  deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
+  with its name or id. It is never stopped by itself.
 - While the launcher is closed nothing looks after the server: no crash restart, no idle stop,
   no notifications. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
   at each start.

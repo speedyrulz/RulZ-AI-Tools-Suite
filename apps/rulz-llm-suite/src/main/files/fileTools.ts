@@ -9,6 +9,7 @@ import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
 import { runGrepInWorker } from './grepRunner'
+import { NETWORK_OR_DEVICE, refuseNetworkLinks } from './localPath'
 import { runWebTool, type WebToolDeps } from '../web/tools'
 import { runPythonTool, type PythonDeps } from '../python/sandbox'
 
@@ -140,13 +141,6 @@ const MAX_LIST_ENTRIES = 500
 const MAX_SCANNED = 200_000
 const SEARCH_TIME_MS = 15_000
 
-/**
- * Network shares (\\host\share, //host) and device paths (\\?\, \\.\). Opening a share makes
- * Windows sign in to that host with the user's NTLM credentials, so a model told to read one
- * could leak them; these tools are for this computer's own files.
- */
-const NETWORK_OR_DEVICE = /^[\\/]{2}/
-
 /** Expands %VAR% and checks the path is absolute and on this computer. */
 export function expandPath(input: unknown, env: NodeJS.ProcessEnv = process.env): string {
   if (typeof input !== 'string' || !input.trim()) throw new Error('A path is required.')
@@ -229,9 +223,11 @@ async function readDir(dir: string): Promise<Dirent[]> {
   return [...dirs, ...files]
 }
 
+/** A file's size. A link is not followed: one that leads to a network share would sign in to that host. */
 async function sizeOf(path: string): Promise<string> {
   try {
-    return formatSize((await fs.stat(path)).size)
+    const st = await fs.lstat(path)
+    return st.isSymbolicLink() ? 'link' : formatSize(st.size)
   } catch {
     return '?'
   }
@@ -249,6 +245,7 @@ export async function listDirectory(args: { path?: unknown; depth?: unknown }): 
   let root: string
   try {
     root = expandPath(args.path)
+    await refuseNetworkLinks(root)
   } catch (e) {
     return { text: (e as Error).message, isError: true }
   }
@@ -303,6 +300,7 @@ export async function findFiles(
   let root: string
   try {
     root = expandPath(args.root)
+    await refuseNetworkLinks(root)
   } catch (e) {
     return { text: (e as Error).message, isError: true }
   }
@@ -394,6 +392,7 @@ export async function grepFiles(
   let root: string
   try {
     root = expandPath(args.path)
+    await refuseNetworkLinks(root)
   } catch (e) {
     return { text: (e as Error).message, isError: true }
   }
@@ -624,6 +623,7 @@ export async function resolveScoped(input: unknown, roots: string[], base: strin
   if (typeof input !== 'string' || !input.trim()) throw new Error('A path is required.')
   const raw = input.trim().replace(/^["']|["']$/g, '')
   const full = isAbsolute(raw) ? expandPath(raw) : resolve(base, raw)
+  await refuseNetworkLinks(full)
   const real = await realish(full)
   for (const root of roots) {
     const r = resolve(root)

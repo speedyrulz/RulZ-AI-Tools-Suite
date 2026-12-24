@@ -1,5 +1,10 @@
 # RulZ Pose and Body Match: plan for the new look
 
+**Status:** the new look shipped as a preview in 0.2.0. 1.0.0 (new look by default) and 1.1.0 (old look removed) are
+still to come. Differences from this plan: a click on the rail's ring does nothing (scrolling to the library was not
+built), the *Look* group in Settings is called **Appearance**, and the header button is called **Unload**. The rest of
+this page is the plan as it was written.
+
 Written 2026-12-19 against the RulZ Design Guide (GitHub copy `speedyrulz/RulZ-Design-Guide`, main of that day). The
 app then: version **0.1.4**, Python 3.12 + PySide6, the guide's compact look (48px top bar, 14px text, 32/36/44px
 controls), installed from source by the launcher. The preview ships in **0.2.0**.
@@ -165,7 +170,7 @@ places.
 - **Design guide**, with 0.2.0: add the app to the PySide6 row of "One look in every app", and record how the rail and
   page size were built in Qt, as was done for WinForms and WPF.
 
-## Proposals (need your OK)
+## Proposals (1 to 8 built in 0.2.0)
 
 1. **One screen, 72px rail.** Compare stays a separate window rather than becoming a second place on the rail.
 2. **The engine badge and Unload now** move from the top bar into the PageHeader's right side. The rail's running slot

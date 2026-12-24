@@ -4,7 +4,7 @@
 // runner would take.
 import { answerRequest, newState, readWorkflow, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import type {
-  Draft, Facts, FlowApi, FlowSettings, FolderPick, GpuFact, ItemView, LogLine, Options, Overview, Result, RunId, RunRow, RunView, StepResult, StepStateV
+  Draft, Facts, FlowApi, FlowSettings, FolderPick, GpuFact, ItemView, LogLine, Options, Overview, Result, RunId, RunRow, RunView, StepReport, StepResult, StepStateV
 } from '@shared/flow/window'
 import { currentStep } from '../model'
 import { buildWorkflow, defaultAnswers, type Answers } from '../workflow'
@@ -23,6 +23,22 @@ const OPTIONS: Record<string, Options> = {
   train: { config: [saved('Character, 2,000 steps', { steps: 2000 }), saved('Character, 3,000 steps', { steps: 3000 }), saved('Style, 1,500 steps', { steps: 1500 })] },
   'lora-test': { prompts: [saved('Character set, 5 prompts', { prompts: PROMPTS.map((text) => ({ text, kind: 'scene' })), seeds: [1, 2] }), saved('Quick check, 2 prompts', { prompts: PROMPTS.slice(0, 2).map((text) => ({ text, kind: 'scene' })), seeds: [1] })] }
 }
+
+/** What the training of the failed run printed, already as main would clean it. */
+const TRAIN_LOG = [
+  'Loading the model from %USERPROFILE%\\models\\sd_xl_base_1.0.safetensors (6.46 GB)',
+  '240 pictures, 240 captions, resolution 1024',
+  'Caching latents: 100%|██████████| 240/240 [01:48<00:00,  2.21it/s]',
+  'Training to 2000 steps, saving every 500',
+  ...Array.from({ length: 24 }, (_, i) => `step ${(i + 1) * 50}/2000  loss ${(0.19 - i * 0.003).toFixed(4)}  1.42 it/s`),
+  'Saved D:\\workflows\\kai_v1\\steps\\train\\kai_v1-000500.safetensors',
+  'Traceback (most recent call last):',
+  '  File "%USERPROFILE%\\RulZ\\trainer\\train.py", line 412, in train',
+  '    loss.backward()',
+  '  File "%USERPROFILE%\\RulZ\\trainer\\venv\\Lib\\site-packages\\torch\\_tensor.py", line 581, in backward',
+  '    torch.autograd.backward(self, gradient, retain_graph, create_graph, inputs=inputs)',
+  'torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 1.25 GiB. GPU 0 has a total capacity of 23.99 GiB of which 212.00 MiB is free.'
+]
 
 interface Fake {
   view: RunView
@@ -214,20 +230,20 @@ function world(now: number): Record<RunId, Fake> {
     const w = buildWorkflow(answers('kai_v1', 'kai_v1'))
     const s = blank(w)
     const t = now - 3 * 3_600_000
-    for (const [i, x] of w.steps.slice(0, 5).entries()) begin(s, x.id, t + i * 20 * 60_000, t + i * 20 * 60_000 + 15 * 60_000)
-    begin(s, 'train', t + 105 * 60_000)
+    for (const [i, x] of w.steps.slice(0, 6).entries()) begin(s, x.id, t + i * 20 * 60_000, t + i * 20 * 60_000 + 15 * 60_000)
+    begin(s, 'train', t + 125 * 60_000)
     const closedAt = now - 40 * 60_000
     ;(s.steps.train as StepStateV).state = 'failed'
     s.steps.train.error = { code: 'job-lost', message: 'The training did not answer when it was asked to end.' }
     ;(s.steps.train as StepStateV).unsure = {
       after: 'close', at: closedAt,
-      programs: [{ pid: 18244, program: 'python.exe', startedAt: t + 105 * 60_000, longJob: true }, { pid: 18310, program: 'python.exe', startedAt: t + 106 * 60_000, longJob: false }]
+      programs: [{ pid: 18244, program: 'python.exe', startedAt: t + 125 * 60_000, longJob: true }, { pid: 18310, program: 'python.exe', startedAt: t + 126 * 60_000, longJob: false }]
     }
     s.status = 'failed'
     s.step = 'train'
     make(7, w, s, {
       results: { collect: result(286), prepare: result(240, 8), caption: result(240), check: result(240) },
-      log: [line(now - 30 * 60_000, 'Step 6 was started once more to end its training. It did not answer within 10 minutes. 2 programs may still be running.', 'train', 'warning'), line(now - 35 * 60_000, 'Step 6 did not end within 10 minutes. Its helper programs were ended.', 'train', 'warning'), line(closedAt, 'You closed the run.', null), line(t + 105 * 60_000, 'Training started on GPU 0.', 'train')]
+      log: [line(now - 30 * 60_000, 'Step 7 was started once more to end its training. It did not answer within 10 minutes. 2 programs may still be running.', 'train', 'warning'), line(now - 35 * 60_000, 'Step 7 did not end within 10 minutes. Its helper programs were ended.', 'train', 'warning'), line(closedAt, 'You closed the run.', null), line(t + 125 * 60_000, 'Training started on GPU 0.', 'train')]
     })
   }
   // 8. the check said stop
@@ -328,6 +344,22 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
       const f = runs[id]
       const list = f?.items[step]
       return wait<Result<ItemView[]>>(list ? { ok: list } : { error: 'There is nothing to show for that step yet.' })
+    },
+    stepReport: (id, step) => {
+      const f = runs[id]
+      const st = f?.view.state.steps[step]
+      const def = f?.view.workflow.steps.find((s) => s.id === step)
+      if (!f || !st || def?.type !== 'job' || st.attempt < 1) return wait<Result<StepReport>>({ error: f ? 'This step has nothing to report.' : 'That run is not in the list any more.' })
+      // (only the training of run 7 left a log)
+      const logged = id === pid(7) && step === 'train'
+      const at = new Date(st.startedAt ?? now).toISOString()
+      return wait<Result<StepReport>>({
+        ok: {
+          step, attempt: st.attempt, error: st.error?.message ?? st.verdict?.reasons.join(' ') ?? null,
+          log: logged ? TRAIN_LOG : [], logCut: logged, logState: logged ? 'ok' : 'none',
+          runner: logged ? [`${at} The command of step train did not answer when it was asked to end.`] : []
+        }
+      })
     },
     facts: () => {
       const apps: Facts['apps'] = {}
