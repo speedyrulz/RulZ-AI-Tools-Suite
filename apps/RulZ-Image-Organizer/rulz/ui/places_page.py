@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config, places
 from . import theme
 from .bgquery import BackgroundQuery
-from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural, show_menu
+from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
+                     show_menu)
 from .tilegrid import Section, Tile, TileGrid
 
 MISSING = ("RulZ can't tell where a photo was taken without its place list (assets/places.tsv.gz in the app folder). "
@@ -214,7 +215,7 @@ class PlaceDetail(QWidget):
         if place is None:
             self.owner.back()
             return
-        self.name.setText(places.place_name(place))
+        self.name.setText(button_text(places.place_name(place)))
         key = (place, self.ctx.data_version)
         if self._shown == key and not reset_scroll:
             return
