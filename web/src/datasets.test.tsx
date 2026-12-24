@@ -2,7 +2,7 @@
 // The Datasets place and the dataset page through the real components with a fake server: the caption box (debounce, one
 // save in flight, Changed elsewhere), bulk captions (preview, confirm, changed, undo), destructive actions (plan, then
 // token), draft-only rows, the folder dialog, upload and jobs.
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatasetPage, DatasetSidePanel } from './DatasetPage'
@@ -10,6 +10,7 @@ import { DatasetsPage } from './DatasetsPage'
 import { forgetDatasetKeep, forgetLocal } from './useDatasets'
 import { forgetChoices, useKept } from './kept'
 import { confirmLeave, forgetDatasetStores, leaveWarning } from './datasetStore'
+import { Toasts } from './Toasts'
 import { draftFixture } from './trainFixtures'
 import type { DatasetItem, Picture } from './datasetModel'
 
@@ -989,5 +990,151 @@ describe('demo check fixes', () => {
     await shell(s)
     expect(text()).toContain('Not downloaded yet: press Download here.')
     expect(text()).not.toContain('not on this PC any more')
+  })
+})
+
+describe('dataset clean-up in place', () => {
+  const answer = (extra: Record<string, unknown> = {}) => ({ ...PICS, matching: 2, ...extra })
+  const pictures = (s: Server, body: (q: URLSearchParams) => unknown) =>
+    s.handlers.push((m, p, _b, q) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: body(q) } : undefined))
+  const moves = (s: Server) => s.handlers.push((m, p, b) => {
+    if (m !== 'POST' || !p.startsWith('/api/v1/datasets/d1/pictures/move-')) return undefined
+    const { names, apply } = b as { names: string[]; apply?: boolean }
+    if (p.endsWith('move-back')) return { status: 200, body: { moved: names, errors: [], excluded: 0 } }
+    if (!apply) return { status: 200, body: { token: `t-${names[0]}` } }
+    return { status: 200, body: { moved: names, places: { [names[0]]: names[0] === 'a.png' ? 'a_2.png' : names[0] }, errors: [], draft_rev: 1 } }
+  })
+  const query = () => document.querySelector<HTMLInputElement>('.ds-filter input')!
+  /** The page with the app's messages beside it (Undo is a button in one). */
+  const withToasts = (s: Server) => mount(s, createElement(Fragment, null, createElement(DatasetPage, { id: 'd1' }), createElement(Toasts)), () => document.querySelector('textarea') != null)
+
+  it('asks for the filtered pictures from the first page, and the pager counts the matches', async () => {
+    const s = new Server()
+    pictures(s, (q) => answer({ total: 80, matching: q.get('q') ? 30 : 80, offset: Number(q.get('offset')) }))
+    await page(s)
+    await click(btn('Next'))
+    await type(query(), 'red coat')
+    await advance(400)
+    const last = s.to('GET', /pictures$/).at(-1)!.query
+    expect(new URLSearchParams(last).get('q')).toBe('red coat')
+    expect(new URLSearchParams(last).get('offset')).toBe('0')
+    expect(text()).toContain('Matches 1 to 24 of 30 (80 pictures in the dataset)')
+    await click(btn('Next'))
+    expect(btn('Next')!.disabled).toBe(true)
+    await click(btn('No caption'))
+    expect(new URLSearchParams(s.to('GET', /pictures$/).at(-1)!.query).get('show')).toBe('no_caption')
+    expect(new URLSearchParams(s.to('GET', /pictures$/).at(-1)!.query).get('offset')).toBe('0')
+  })
+
+  it('queues quick clicks: plan then apply, one picture after the other, and one Undo sends the places back', async () => {
+    const s = new Server()
+    pictures(s, () => answer())
+    moves(s)
+    await withToasts(s)
+    const first = btn('Set aside a.png')!, second = btn('Set aside b.png')!
+    await act(async () => { first.click(); second.click() })
+    await flush()
+    await until(() => s.to('POST', /move-out$/).length === 4, 'both moves')
+    expect(s.to('POST', /move-out$/).map((c) => c.body)).toEqual([
+      { names: ['a.png'], apply: false }, { names: ['a.png'], apply: true, token: 't-a.png' },
+      { names: ['b.png'], apply: false }, { names: ['b.png'], apply: true, token: 't-b.png' }
+    ])
+    await until(() => text().includes('Set aside 2 pictures'), 'one message for both')
+    await click(btn('Undo'))
+    await until(() => s.to('POST', /move-back$/).length === 1, 'the undo')
+    expect(s.to('POST', /move-back$/)[0].body).toEqual({ names: ['a_2.png', 'b.png'] })
+    await until(() => text().includes('Tick Face ref and Body ref again'), 'what to tick again')
+  })
+
+  it('saves the caption being typed before its picture moves, and keeps the picture when it cannot', async () => {
+    const s = new Server()
+    let fail = false
+    pictures(s, () => answer())
+    moves(s)
+    s.handlers.push((m, p) => (m === 'PUT' && p.startsWith('/api/v1/datasets/d1/caption/')
+      ? fail ? { status: 500, body: { error: 'write', message: 'disk full' } } : { status: 200, body: { stamp: 's-new' } } : undefined))
+    await withToasts(s)
+    await type(box('a.png'), 'typed just now')
+    await click(btn('Set aside a.png'))
+    await until(() => s.to('POST', /move-out$/).length === 2, 'the move')
+    const order = s.calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/api/v1/datasets/d1')).map((c) => c.method)
+    expect(order).toEqual(['PUT', 'POST', 'POST'])
+    fail = true
+    await type(box('b.png'), 'will not save')
+    await click(btn('Set aside b.png'))
+    await until(() => text().includes('b.png was not set aside'), 'the refusal')
+    expect(s.to('POST', /move-out$/)).toHaveLength(2)
+    expect(box('b.png').value).toBe('will not save')
+  })
+
+  it('takes a set aside picture off the Look scan baselines, also from the answer kept from before', async () => {
+    const s = new Server()
+    pictures(s, () => answer())
+    moves(s)
+    // (this server still names it: the page itself must not send it on)
+    s.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/look' ? { status: 200, body: { mode: 'face', scores: {}, marks: [], baselines: ['a.png', 'b.png'], median: null, cutoff: null, device: 'cpu', excluded: 0 } } : undefined))
+    s.handlers.push((m, p) => (m === 'POST' && p.endsWith('/look/scan') ? { status: 409, body: { error: 'gpu_busy', message: 'no' } } : undefined))
+    await page(s)
+    const scanned = async () => {
+      await click(btn('Look filter'))
+      await click(btn('Scan'))
+      const sent = s.to('POST', /look\/scan$/).at(-1)!.body
+      await click(btn('Pictures'))
+      return sent
+    }
+    await click(btn('Set aside a.png'))
+    await until(() => s.to('POST', /move-out$/).length === 2, 'the move')
+    expect(await scanned()).toEqual({ mode: 'face', baselines: ['b.png'] })
+    // the page opened again
+    await act(async () => { root!.unmount() })
+    root = null
+    host!.remove()
+    host = null
+    await page(s)
+    expect(await scanned()).toEqual({ mode: 'face', baselines: ['b.png'] })
+  })
+
+  it('says when some of an Undo were not set aside any more', async () => {
+    const s = new Server()
+    pictures(s, () => answer())
+    s.handlers.push((m, p) => (m === 'POST' && p.endsWith('/pictures/move-back') ? { status: 200, body: { moved: ['b.png'], errors: [], gone: ['a_2.png'], excluded: 0 } } : undefined))
+    moves(s)
+    await withToasts(s)
+    await click(btn('Set aside a.png'))
+    await click(btn('Set aside b.png'))
+    await until(() => text().includes('Set aside 2 pictures'), 'one message for both')
+    await click(btn('Undo'))
+    await until(() => text().includes('1 picture was not set aside any more.'), 'the note')
+    expect(text()).toContain('Brought back b.png.')
+    expect(text()).not.toContain('Not brought back')
+  })
+
+  it('shows the set aside pictures read only, with Restore', async () => {
+    const s = new Server()
+    pictures(s, (q) => q.get('show') === 'moved' ? answer({ matching: 1, pictures: [{ ...pic('a.png', 'old words', 's'), moved: true, flags: [] }] }) : answer())
+    moves(s)
+    await page(s)
+    await click(btn('Set aside'))
+    expect(text()).toContain('old words')
+    expect(document.querySelector('textarea')).toBeNull()
+    expect(document.querySelector('.ds-pic img')!.getAttribute('src')).toContain('/thumb/a.png?moved=1')
+    await click(btn('Restore a.png'))
+    await until(() => s.to('POST', /move-back$/).length === 1, 'the restore')
+    expect(s.to('POST', /move-back$/)[0].body).toEqual({ names: ['a.png'] })
+  })
+
+  it('lists the caption findings of the check, without a saved report, and opens their pictures', async () => {
+    const s = new Server()
+    s.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/check' ? { status: 200, body: {
+      report: null, stale: false, findings: [], resolutions: null, near_dups: [],
+      captions: { limit: 77, repeated: [{ text: 'a woman', pictures: ['a.png', 'b.png'] }], too_long: [{ name: 'a.png', tokens: 90 }], common: [{ word: 'beach', count: 10, of: 10, pictures: ['a.png'] }] }
+    } } : undefined))
+    await page(s)
+    await click(btn('Check'))
+    await until(() => text().includes('Same caption on 2 pictures'), 'the findings')
+    expect(text()).toContain('Probably too long')
+    expect(text()).toContain('"beach" is in 10 of 10 captions')
+    await click(btn('Show 2 pictures'))
+    expect(document.querySelector('img[src*="/image/a.png"]')).not.toBeNull()
   })
 })
