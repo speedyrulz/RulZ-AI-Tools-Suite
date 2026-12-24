@@ -1,4 +1,4 @@
-import { Check, Copy, Pencil, Square, X } from 'lucide-react'
+import { Check, Copy, Pencil, RotateCcw, Square, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { WritingJob } from '@shared/phone'
@@ -8,14 +8,20 @@ import { cn } from '../lib/format'
 import { isRunning, jobLine } from '../lib/jobs'
 import { proposalOps, resolveSceneRefs } from '../lib/outlineOps'
 import { choose, partsOf } from '../lib/partial'
+import { actionOf, retryBlock, retryJob, retryNeed, takesNote, type Passage, type RetryEnv } from '../lib/retry'
 import { onlyAdditions, trimContext, wordDiff } from '../lib/wordDiff'
+import { sceneText } from '../stores/actions'
 import { useScene } from '../stores/editor'
-import { useJobs, useProjectJobs } from '../stores/jobs'
+import { anyJobRunning, useJobs, useProjectJobs } from '../stores/jobs'
+import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
+import { link } from '../lib/remote'
+import { useSavedNotes } from '../stores/savedNotes'
 import { pickComputer, pickKey, typedText, useResultPicks } from '../stores/resultPicks'
 import { useUi } from '../stores/ui'
+import { NoteChips } from './NoteChips'
 import { acceptEnv, AskFirst, KeptTexts, PartsList, placeOf, useKeptTexts } from './ResultParts'
-import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
+import { Badge, Button, Field, Sheet, Spinner, Textarea } from './ui'
 
 /** Actions whose results are handled in the Writing sheet (state, checks and interviews have their own pages). */
 const SHEET_ACTIONS = ['continue', 'rewrite', 'expand', 'condense', 'dialogue', 'draftScene', 'summarizeScene', 'summarizeChapter', 'outlineChapters', 'outlineScenes']
@@ -40,7 +46,7 @@ export function JobShell({ job, hasResult = false, children, footer }: { job: Wr
   const dismiss = useJobs((s) => s.dismiss)
   const running = isRunning(job)
   return (
-    <section className="space-y-3 rounded-2xl border border-border bg-panel p-3.5">
+    <section data-job={job.id} className="space-y-3 rounded-2xl border border-border bg-panel p-3.5">
       <div className="flex items-center gap-2">
         {running && <Spinner className="text-accent" />}
         <div className="min-w-0 flex-1 text-[14px] font-medium">{jobLine(job)}</div>
@@ -74,6 +80,201 @@ export function JobShell({ job, hasResult = false, children, footer }: { job: Wr
       {children}
       {footer}
     </section>
+  )
+}
+
+/** Retrying (lib/retry.ts) with the app's stores, read at the moment they are asked. */
+export const retryEnv: RetryEnv = {
+  job: (id) => useJobs.getState().jobs[id],
+  busy: () => anyJobRunning(useJobs.getState().jobs),
+  online: () => link.connected && !useProject.getState().fromCopy,
+  original: (job) => {
+    const memo = useJobs.getState().memos[job.id]
+    // (Every choice made from the job holds the same text.)
+    const pick = Object.values(useResultPicks.getState().picks).find((p) => p.computerId === pickComputer() && p.jobId === job.id)
+    return originalFor(memo, pick)
+  },
+  buffer: () => {
+    const b = useScene.getState().buffer
+    return b && { folder: b.folder, path: b.path, text: b.text, baseHash: b.baseHash, readOnly: b.readOnly }
+  },
+  scenePath: (job) => acceptEnv.scenePath(job),
+  chapterThere: (job) => {
+    const project = useProject.getState().state
+    return !!project && project.folder === job.folder && project.outline.chapters.some((c) => c.id === job.request.chapterId)
+  },
+  sceneText,
+  run: (req) => useJobs.getState().run(req)
+}
+
+/** Where a retry note being typed is kept (stores/savedNotes.ts). */
+const retryKey = (jobId: string): string => `retry:${pickComputer()}\n${jobId}`
+
+/** The note goes with the job: accepted, rejected or closed. */
+useJobs.subscribe((now, before) => {
+  if (now.removedAt === before.removedAt) return
+  for (const id of Object.keys(now.removedAt)) if (now.removedAt[id] !== before.removedAt[id]) useSavedNotes.getState().setDraft(retryKey(id), undefined)
+})
+
+/** Follows everything `retryBlock` and `retryNeed` look at. */
+function useRetryState(job: WritingJob): void {
+  useJobs((s) => anyJobRunning(s.jobs))
+  useJobs((s) => s.memos[job.id])
+  useLink((s) => s.state?.kind)
+  useProject((s) => s.fromCopy)
+  useProject((s) => s.state)
+  useScene((s) => s.buffer)
+}
+
+/** The passage for a retry, chosen in the scene's text as it is now. */
+function ChoosePassage({ text, selection, passage, onChoose }: { text: string; selection: boolean; passage: Passage | null; onChoose: (p: Passage) => void }) {
+  const read = (el: HTMLTextAreaElement): void => {
+    const { selectionStart: from, selectionEnd: to } = el
+    // A tap that only drops the selection keeps the passage chosen before.
+    if (!selection || to > from) onChoose({ text, from, to })
+  }
+  const cut = (s: string): string => (s.length > 90 ? `${s.slice(0, 44)} … ${s.slice(-44)}` : s)
+  const chosen = passage && (selection ? `Chosen: “${cut(text.slice(passage.from, passage.to))}”` : passage.to === text.length ? 'At the end of the scene.' : `After “${text.slice(Math.max(0, passage.to - 40), passage.to).trim()}”`)
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[13.5px] text-warn">The scene changed since this was written. {selection ? 'Select the passage again.' : 'Tap where the new text should go.'}</p>
+      <Textarea
+        rows={7}
+        readOnly
+        aria-label={selection ? 'Scene text: select the passage' : 'Scene text: tap where to write'}
+        value={text}
+        onSelect={(e) => read(e.currentTarget)}
+        onClick={(e) => read(e.currentTarget)}
+      />
+      <div className="flex items-center gap-2">
+        <p className="min-w-0 flex-1 text-[12.5px] break-words text-muted">{chosen ?? (selection ? 'Nothing selected.' : 'No place chosen.')}</p>
+        {!selection && (
+          <Button size="sm" className="h-11" onClick={() => onChoose({ text, from: text.length, to: text.length })}>
+            At the end
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function RetrySheet({ job, onClose }: { job: WritingJob; onClose: () => void }) {
+  useRetryState(job)
+  const key = retryKey(job.id)
+  const draft = useSavedNotes((s) => s.drafts[key])
+  const note = draft ?? job.request.note
+  const text = useScene((s) => s.buffer?.text ?? '')
+  const setScene = useUi((s) => s.setScene)
+  const [passage, setPassage] = useState<Passage | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  const need = retryNeed(retryEnv, job)
+  const blocked = busy ? null : retryBlock(retryEnv, job)
+  const def = actionOf(job.request)
+  const withNote = takesNote(job.request)
+  const chosen = passage && passage.text === text ? passage : null
+  const missing = def?.needsNote && !note.trim() ? 'Write a note first.' : ''
+  const incomplete = need.kind === 'elsewhere' || (need.kind === 'passage' && (!chosen || (need.selection && chosen.to <= chosen.from)))
+  const change = (next: string): void => {
+    setProblem('')
+    useSavedNotes.getState().setDraft(key, next === job.request.note ? undefined : next)
+  }
+  const send = async (): Promise<void> => {
+    setBusy(true)
+    setProblem('')
+    try {
+      const done = await retryJob(retryEnv, job.id, note, chosen ?? undefined)
+      if (done?.ok) {
+        onClose()
+        // The new card is at the top of the Writing sheet.
+        setTimeout(() => document.querySelector(`[data-job="${done.id}"]`)?.scrollIntoView({ block: 'nearest' }), 50)
+      } else if (done) setProblem(done.reason)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Sheet
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Retry: ${job.label}`}
+      description="The result you have stays until you accept or reject it."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          {need.kind === 'elsewhere' ? (
+            <Button variant="primary" onClick={() => job.request.sceneId && setScene(job.request.sceneId)}>
+              Open that scene
+            </Button>
+          ) : (
+            <Button variant="primary" disabled={busy || !!blocked || !!missing || incomplete} onClick={() => void send()}>
+              {busy ? <Spinner /> : <RotateCcw size={16} />} Retry
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-3 px-4 pb-4">
+        {need.kind === 'elsewhere' && <p className="text-[13.5px] text-warn">This was written for another scene.</p>}
+        {need.kind === 'passage' && <ChoosePassage key={text} text={text} selection={need.selection} passage={chosen} onChoose={setPassage} />}
+        {need.kind === 'draft' && <p className="text-[13.5px] text-warn">The scene changed since this was written. The draft is written for the scene as it is now.</p>}
+        {need.kind === 'summary' && <p className="text-[13.5px] text-muted">It reads the scene as it is now.</p>}
+        {withNote ? (
+          <>
+            <Field label="Note" hint={def?.needsNote ? 'Needed for this one.' : 'Optional. Tell the AI what to do differently.'}>
+              <Textarea rows={3} value={note} disabled={busy} onChange={(e) => change(e.target.value)} />
+            </Field>
+            <NoteChips note={note} onChange={change} />
+          </>
+        ) : (
+          <p className="text-[13.5px] text-muted">Summaries take no note. Retry writes a new one.</p>
+        )}
+        {(blocked || missing || problem) && (
+          <p role="alert" className="text-[13.5px] text-warn">
+            {blocked || problem || missing}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+/** The Retry button of a card, and the sheet it opens. `reason` shows under the card's other text why it is off. */
+function useRetry(job: WritingJob, disabled = false): { button: ReactNode; reason: ReactNode } {
+  useRetryState(job)
+  const [open, setOpen] = useState(false)
+  const blocked = retryBlock(retryEnv, job)
+  return {
+    button: (
+      <>
+        <Button className="px-2.5" disabled={disabled || !!blocked} onClick={() => setOpen(true)}>
+          <RotateCcw size={15} /> Retry
+        </Button>
+        {open && <RetrySheet job={job} onClose={() => setOpen(false)} />}
+      </>
+    ),
+    reason: blocked && <p className="text-[12.5px] text-faint">{blocked}</p>
+  }
+}
+
+/** Retry for a card without a result (failed, or stopped with nothing). */
+function RetryRow({ job }: { job: WritingJob }) {
+  const retry = useRetry(job)
+  if (isRunning(job)) return null
+  return (
+    <>
+      {retry.reason}
+      <div className="flex justify-end">{retry.button}</div>
+    </>
+  )
+}
+
+/** A card with no result to show. */
+function PlainCard({ job }: { job: WritingJob }) {
+  return (
+    <JobShell job={job}>
+      <RetryRow job={job} />
+    </JobShell>
   )
 }
 
@@ -122,13 +323,14 @@ function ProseCard({ job }: { job: WritingJob }) {
   const buffer = useScene((s) => s.buffer)
   const applying = useScene((s) => s.applying)
   const project = useProject((s) => s.state)
+  const retry = useRetry(job, busy || applying)
   const index = Math.min(chosen, (result?.alts.length ?? 1) - 1)
   const alt = pickAlt(job, index)
   const pick = pickAt(index)
   const original = originalFor(memo, pick)
   const parts = useMemo(() => alt && partsOf(job.request, alt, original), [job.request, alt, original])
   const choice = useMemo(() => parts && choose(parts, pick), [parts, pick])
-  if (!result || !alt || !parts || !choice) return <JobShell job={job} />
+  if (!result || !alt || !parts || !choice) return <PlainCard job={job} />
 
   const other = job.request.sceneId !== null && job.request.sceneId !== sceneId
   const { split } = parts
@@ -248,17 +450,20 @@ function ProseCard({ job }: { job: WritingJob }) {
         </div>
       )}
       {other && !sceneGone && <p className="text-[13.5px] text-warn">This was written for another scene.</p>}
+      {!asking && retry.reason}
       {asking === 'parts' ? (
         <AskFirst question={split ? 'Go back to the parts? What you typed is lost.' : 'Go back to the AI’s text? What you typed is lost.'} no="Keep my text" yes="Go back" onNo={() => setAsking(null)} onYes={closeEdit} />
       ) : asking === 'reject' ? (
         <AskFirst question="Reject this result? The text you changed by hand is lost." no="Keep it" yes="Reject" onNo={() => setAsking(null)} onYes={() => void dismiss(job.id)} />
       ) : (
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" disabled={working} onClick={() => (typedAnywhere ? setAsking('reject') : void dismiss(job.id))}>
+        <div className="flex flex-wrap justify-end gap-1.5">
+          <Button variant="ghost" className="px-2.5" disabled={working} onClick={() => (typedAnywhere ? setAsking('reject') : void dismiss(job.id))}>
             Reject
           </Button>
+          {retry.button}
           {parts.region && !editing && (
             <Button
+              className="px-2.5"
               disabled={working}
               onClick={() => {
                 setOpened(index)
@@ -273,7 +478,7 @@ function ProseCard({ job }: { job: WritingJob }) {
               Open that scene
             </Button>
           ) : (
-            <Button variant="primary" disabled={working || !buffer || !!stale || !!empty} onClick={() => void accept()}>
+            <Button variant="primary" className="px-2.5" disabled={working || !buffer || !!stale || !!empty} onClick={() => void accept()}>
               {working ? <Spinner /> : <Check size={16} />} Accept
             </Button>
           )}
@@ -290,7 +495,8 @@ function ProposalCard({ job }: { job: WritingJob }) {
   const state = useProject((s) => s.state)
   const [busy, setBusy] = useState(false)
   const [summary, setSummary] = useState(result?.kind === 'summary' ? result.reply.summary : '')
-  if (!result || !state || (result.kind !== 'summary' && result.kind !== 'chapters' && result.kind !== 'scenes')) return <JobShell job={job} />
+  const retry = useRetry(job, busy)
+  if (!result || !state || (result.kind !== 'summary' && result.kind !== 'chapters' && result.kind !== 'scenes')) return <PlainCard job={job} />
 
   const accept = async (): Promise<void> => {
     setBusy(true)
@@ -345,10 +551,12 @@ function ProposalCard({ job }: { job: WritingJob }) {
       {(result.kind === 'chapters' || result.kind === 'scenes') && result.unresolved.length > 0 && (
         <p className="text-[12.5px] text-warn">Not in the story bible: {result.unresolved.join(', ')}. They are left out.</p>
       )}
+      {retry.reason}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" disabled={busy} onClick={() => void dismiss(job.id)}>
           Reject
         </Button>
+        {retry.button}
         <Button variant="primary" disabled={busy || (result.kind === 'summary' && !summary.trim())} onClick={() => void accept()}>
           {busy ? <Spinner /> : <Check size={16} />} Accept
         </Button>
@@ -362,7 +570,7 @@ export function JobCard({ job }: { job: WritingJob }) {
   const kind = isRunning(job) ? undefined : job.result?.kind
   if (kind === 'prose') return <ProseCard key={job.id} job={job} />
   if (kind === 'summary' || kind === 'chapters' || kind === 'scenes') return <ProposalCard key={job.id} job={job} />
-  return <JobShell job={job} />
+  return <PlainCard key={job.id} job={job} />
 }
 
 /** The results of the Writing actions, in a sheet that opens by itself when something is started or ready. */

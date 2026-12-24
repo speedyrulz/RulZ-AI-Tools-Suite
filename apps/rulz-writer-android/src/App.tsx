@@ -29,6 +29,7 @@ import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
 import { useResultPicks } from './stores/resultPicks'
 import { useResume } from './stores/resume'
+import { useSavedNotes } from './stores/savedNotes'
 import { useUi } from './stores/ui'
 
 let started = false
@@ -48,6 +49,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useOffline.getState().init()
   void useResume.getState().ready()
   void useResultPicks.getState().ready()
+  void useSavedNotes.getState().ready()
   initDraftSync()
   listenForProjectChanges()
   listenForFileChanges()
@@ -81,6 +83,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       void keepDraftsNow()
       void useResume.getState().flush()
       void useResultPicks.getState().flush()
+      void useSavedNotes.getState().flush()
     }
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))

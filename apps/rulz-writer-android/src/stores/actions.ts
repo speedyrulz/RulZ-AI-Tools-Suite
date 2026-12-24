@@ -15,7 +15,7 @@ import { useUi } from './ui'
 // Starting writing jobs from the screens. Each one builds the request from the open project and the editor.
 
 /** The scene's text and base hash: the open buffer for the scene being written, else the file as the computer has it. */
-async function sceneText(sceneId: string): Promise<{ text: string; baseHash: string } | null> {
+export async function sceneText(sceneId: string): Promise<{ text: string; baseHash: string } | null> {
   const project = useProject.getState().state
   const found = project && findScene(project.outline, sceneId)
   if (!project || !found) return null
