@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -261,7 +262,7 @@ def test_near_duplicates_and_small_pictures_take_no_place(tmp_path, monkeypatch)
         write_pic(src, f"{i}c", RED, (40, 40 + i))
     svc = PicFake()
     run = sample(tmp_path, src, svc=svc, near_duplicates="strict")
-    assert [c["url"].rsplit("/", 1)[-1] for c in cards(run)] == ["0a.jpg", "1a.jpg", "2a.jpg"] and len(svc.seen) == 3
+    assert [Path(c["url"]).name for c in cards(run)] == ["0a.jpg", "1a.jpg", "2a.jpg"] and len(svc.seen) == 3
     assert run.stats["near_duplicates"] == 2 and run.stats["skipped"] == 2
 
 
