@@ -387,6 +387,14 @@ def _list_runs(history, folder):
         history.json = real
 
 
+def _dataset_triggers(config):
+    """Each dataset's own trigger word ('' for none), [] when no dataset has one."""
+    entries = config.get("datasets")
+    entries = [d for d in entries if isinstance(d, dict)] if isinstance(entries, list) else []
+    triggers = [d["trigger"] if isinstance(d.get("trigger"), str) else "" for d in entries]
+    return triggers if any(triggers) else []
+
+
 def _run_entry(history, record, votes_of, aliases=None, root=None):
     full = record.get("config_all")
     subset = record.get("config") or {}
@@ -406,7 +414,7 @@ def _run_entry(history, record, votes_of, aliases=None, root=None):
              "arch": str(record.get("arch") or ""), "state": str(record.get("state") or ""),
              "started": record.get("started"), "step": record.get("step"), "total": record.get("total"),
              "race": race, "config": config, "trigger": _dataset_trigger(full or {}),
-             "datasets": _dataset_names(full or {}),
+             "datasets": _dataset_names(full or {}), "triggers": _dataset_triggers(full or {}),
              "best": None if race else _safe_best(history, record),
              "votes": votes_of.get(rid, [])}
     alias = (aliases or {}).get(rid)
@@ -665,18 +673,22 @@ def main(argv):
     if argv[1] in ("comfy-target", "comfy-copy"):
         return _emit({"ok": False, "message": "Missing arguments."})
     command, root, cfg_path = argv[1], Path(argv[2]), argv[3]
+
+    def refuse(message):  # to a queue call as JSON: the app then knows that nothing was queued
+        if command == "queue":
+            return _emit({"ok": False, "message": message})
+        print(message)
+        return 1
     sys.path.insert(0, str(root))
     try:
         from rulztrainer.config import TrainConfig
     except Exception as e:  # noqa: BLE001
-        print(f"Could not import the trainer from {root}: {type(e).__name__}: {e}")
-        return 1
+        return refuse(f"Could not import the trainer from {root}: {type(e).__name__}: {e}")
     try:
         cfg = TrainConfig.load(cfg_path)
         cfg.validate()
     except Exception as e:  # noqa: BLE001
-        print(f"{type(e).__name__}: {e}")
-        return 1
+        return refuse(f"{type(e).__name__}: {e}")
     if command == "validate":
         print(f"Valid: {cfg.job_name or '(no job name)'} on {getattr(cfg, 'model_arch', '?')}")
         return 0

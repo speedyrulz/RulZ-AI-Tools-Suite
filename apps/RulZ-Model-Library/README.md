@@ -35,8 +35,8 @@ hashing and file actions carry on while the page is drawn again.
   and Problems, each with a count, Missing and Runs), **Space** and **Holding**. At its foot: Help, the theme and
   Settings. Under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
-  **Cancel**. Under it, the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
-  click it for the text and the buttons.
+  **Cancel**. Under it, the free space of each drive that holds a folder you scan (for WSL also that of the Windows
+  drive holding its disk file, since 0.15.0). In a narrow window it is a ring: click it for the text and the buttons.
 - **Search** is in the rail: **Ctrl+K** jumps to it.
 - **Rescan** and **Hash all** are at the top of the Library; **Check a workflow** and **Export CSV** are in its **...**
   menu. The selected file's panel stays beside the table, and on a narrower window it slides in from the right.
@@ -304,8 +304,20 @@ pictures. The tab only shows runs the app could link to the Trainer's run histor
 Where the disk space goes: the total, then by source, by kind and by base model, the 20 biggest files, the space
 duplicates waste, and what **Empty all** would free. The tab only looks: nothing on it changes a file. **Hard links count as copies.**
 
+With WSL folders, a **WSL disk** card (0.15.0) shows how much room the Windows drive under WSL really has.
+
 <details>
 <summary>More details</summary>
+
+- **WSL disk:** WSL keeps its files in one disk file (`ext4.vhdx`) on a Windows drive, and can report far more free
+  space than that drive has. The card shows the size of the disk file, the space used inside WSL, the free space on the
+  Windows drive, and about how much Windows still holds for files deleted inside WSL (an estimate). It says **Low
+  space** under 10% free.
+- Deleting files or emptying Holding inside WSL does not make the disk file smaller. The app never shrinks it, never
+  stops WSL and runs no `wsl` command for this.
+- A move from Windows into WSL warns when the Windows drive has less free than the files plus 1 GiB. It does not
+  refuse, because WSL can reuse space already inside the disk file.
+- The card is shown only on Windows, for a WSL 2 distro with a turned-on folder on its own disk (not under `/mnt/`).
 
 - Sizes show files, bytes and a bar for the share of the total. Files with no base model are under *Unknown*.
 - Click one of the biggest files to open it in the Library. The 10 worst duplicate groups have a link to
@@ -486,6 +498,8 @@ ComfyUI install on Windows, is scanned but cannot be the destination.
   was moved and what was not.
 - A move to another drive copies, verifies, and puts the original in Holding, so the space in Downloads comes back when
   Holding is emptied.
+- A move into WSL adds one warning when the Windows drive holding WSL's disk file has too little free space for the
+  whole list (see *Space*).
 - If the files changed since the plan, the dialog shows the new plan and asks again.
 
 </details>

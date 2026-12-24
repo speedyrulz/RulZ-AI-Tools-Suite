@@ -5,10 +5,13 @@ held-out pairs). The Evaluator here ties them to one model; the trainer uses it 
 
     ev = Evaluator(cfg, job, model=m, info=info, lora=lora, tokenizer=tok, device=dev, max_tokens=16384)
     notes = ev.prepare()                       # reads and renders the probes and pairs (ProbeFileError / PairsError)
-    ev.run_probes(0)                           # the base model (the LoRA switched off): probes/step-0.jsonl
+    ev.run_probes(0)                           # what the run started from: probes/step-0.jsonl
     ev.run_preference(0)                       # preference/step-0.json
     ev.run_probes(step); ev.run_preference(step)       # a checkpoint's LoRA, which the caller loaded
     scan(job)                                  # status.json's `probes`, `preference`, from the files on disk
+
+Step 0 is the base model (the LoRA switched off) or, for a run that continues from an earlier one (start.run), that
+run's adapter, which the caller has loaded (rulzllm.starting.apply).
 
 The files on disk are the truth (a step's file is written whole, so it is either there or not): scan() derives the status
 fields from them, so the trainer's status.json, a resume and the helper's own helper.json always agree. Every run_*
@@ -252,12 +255,12 @@ class Evaluator:
             only = preference.evaluation_only(path, self.cfg)
             if self.build is not None:
                 used, counts = preference.split_by_training(pairs, self.cfg, self.build)
-            elif only:
+            elif only and not self.cfg.start.run:  # (what the earlier run trained can be in any file)
                 used, counts = list(pairs), {"trained": 0, "held_out": 0, "unmatched": len(pairs)}
             else:
                 used, counts = [], {"trained": 0, "held_out": 0, "unmatched": 0}
-                notes.append(f"pairs: {path} is beside a training source and the run's data split is not available: "
-                             f"none of it is scored")
+                why = "an earlier run may have trained on it" if only else "it is beside a training source"
+                notes.append(f"pairs: {path}: {why} and the run's data split is not available: none of it is scored")
             files.append({"file": str(path), "pairs": len(pairs), "scored": len(used), "evaluation_only": only,
                           **counts})
             for k, v in counts.items():
@@ -275,8 +278,13 @@ class Evaluator:
         fp = getattr(self.build, "fingerprint", None) if self.build is not None else None
         _fresh_folder(preference.pref_dir(self.job), {"pairs_sha256": preference.sha256_files(ev.pairs),
                                                       "data_fingerprint": fp})
+        earlier = getattr(self.build, "history", None)
         label = (f"{totals['held_out']} held-out requests, {totals['unmatched']} evaluation-only, "
-                 f"{totals['trained']} left out because the run trains on them")
+                 f"{totals['trained']} left out because the run trains on them"
+                 + (" or an earlier run did" if self.cfg.start.run else ""))
+        if enc and earlier is not None and earlier.unknown:
+            notes.append("pairs: what the earlier runs trained is not fully known, so some of them may have been "
+                         "trained before and the accuracy can look better than it is")
         if not enc:
             notes.append(f"pairs: none to score (read {len(all_rows)}; {label}"
                          + (f"; refused {json.dumps(dict(refused))}" if refused else "") + ")")
@@ -292,26 +300,29 @@ class Evaluator:
         return preference.step_path(self.job, step).is_file()
 
     def run_probes(self, step: int) -> dict | None:
-        """Answer the probes for `step` (0 = the base, LoRA off; else the LoRA as it is loaded now). None when there
-        are no probes or the step is already done."""
+        """Answer the probes for `step` (0 = what the run started from: the base, LoRA off, or with start.run the LoRA
+        as it is loaded now, like any other step). None when there are no probes or the step is already done."""
         if not self.has_probes or self.probes_done(step):
             return None
         with preserve_rng():
             res = probes.answer_probes(self.model, self.tokenizer, self.probes, step=step, device=self.device,
                                        stop=self.stop, out_dir=probes.probes_dir(self.job), lora=self.lora,
-                                       lora_on=step > 0, should_stop=self.should_stop, on_oom=self.on_oom)
+                                       lora_on=step > 0 or bool(self.cfg.start.run), should_stop=self.should_stop,
+                                       on_oom=self.on_oom)
         log.info("Probes at step %d: %d answered in %.1f s%s%s", step, res["count"], res["seconds"],
                  f", {res['refused']} not run (too long)" if res["refused"] else "",
                  f", {res['oom']} out of memory" if res["oom"] else "")
         return res
 
     def run_preference(self, step: int) -> dict | None:
-        """Score the held-out pairs for `step` (0 = the base). None when there are no pairs or the step is done."""
+        """Score the held-out pairs for `step` (0 as in run_probes). None when there are no pairs or the step is
+        done."""
         if not self.has_pairs or self.preference_done(step):
             return None
         with preserve_rng():
             res = preference.score_pairs(self.model, self.info, self.pairs, self.device, step=step, lora=self.lora,
-                                         lora_on=step > 0, should_stop=self.should_stop, on_oom=self.on_oom,
+                                         lora_on=step > 0 or bool(self.cfg.start.run),
+                                         should_stop=self.should_stop, on_oom=self.on_oom,
                                          loss=str(self.cfg.memory.loss), chunk=int(self.cfg.memory.ce_chunk),
                                          batch=self.batch_pairs)
         if res["n"] == 0:  # every pair ran out of memory: nothing to record

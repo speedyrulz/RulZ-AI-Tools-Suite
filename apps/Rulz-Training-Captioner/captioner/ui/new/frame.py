@@ -30,13 +30,19 @@ CHECK_AT_ONCE = 500  # ...and one of this size or less right away
 VAST_POLLS = 12  # Activity reads the vast.ai runs again every so many polls (3 seconds)
 SIDES = ("activity", "tags", "log", "settings", "help")
 SIDE_TITLES = {"activity": "Activity", "tags": "Tags and words", "log": "Log", "settings": "Settings", "help": "Help"}
-CHIPS = (("all", "All"), ("missing", "Missing"), ("captioned", "Captioned"), ("review", "Review"), ("failed", "Failed"))
+CHIPS = (("all", "All"), ("missing", "Missing"), ("captioned", "Captioned"), ("review", "Review"), ("failed", "Failed"),
+         ("unchecked", "Not checked"))
 WIKI = "https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner"
 HELP = (
     ("Captioning", "Add images or folders, write a prompt on the left, then press Caption all. Each caption is saved "
                    "as a .txt file next to its image. A caption you type in a card is saved when you leave the box."),
+    ("Second prompt", "Every image is asked about twice and gets one caption: the second answer, or both on one line. "
+                      "Write {previous} in the second prompt where the first answer goes. Not for clips, Revise, "
+                      "vast.ai or Compare."),
     ("Filters", "The chips under the title show all images, those missing a caption, the captioned ones, the ones the "
-                "caption check flags for review and the ones that failed. Search finds names and caption text."),
+                "caption check flags for review, the ones that failed and the ones not marked as checked. Under Review "
+                "you can pick one problem. Search finds names and caption text; Sort changes the order, which Caption "
+                "all and Preview follow."),
     ("Review and restore", "After a run, Review changes steps through the captions it wrote: keep, revert or edit "
                            "each. Edit, Restore points brings back the captions of earlier runs and bulk changes, also after "
                            "the app was closed."),
@@ -47,7 +53,8 @@ HELP = (
 KEYS = (("Ctrl+O", "Add images"), ("Ctrl+Shift+O", "Add a folder"), ("Ctrl+Enter", "Caption all"),
         ("Ctrl+Shift+Enter", "Caption selected"), ("Esc", "Stop the run, or close a side panel"),
         ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Ctrl+H", "Find and replace"), ("Del", "Remove the selected images"),
-        ("Space", "Preview the image"), ("F6", "Move between the prompt, the command bar and the grid"),
+        ("Space", "Preview the image"), ("Ctrl+M", "Mark as checked"), ("Ctrl+Shift+M", "Remove the checked mark"),
+        ("Ctrl+Shift+Enter in Preview", "Checked, go to the next"), ("F6", "Move between the prompt, the command bar and the grid"),
         ("Ctrl+,", "Settings"))
 
 
@@ -311,10 +318,13 @@ class NewFrame(QObject):
         titles.addWidget(self.sub)
         h.addLayout(titles)
         h.addSpacing(px(16))
-        self.note = _label("", "pageNote")  # the status bar's messages: the new look shows no status bar
+        # the status bar's messages (the new look shows no status bar), on two lines in a narrow window
+        self.note = _label("", "pageNote", True)
+        self.note_full = ""
         self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
+        self.note.installEventFilter(self)  # its width decides how much of a message fits
         self.review_btn = _button("", w.a_review.trigger, None, "Step through the captions the run wrote: keep, "
                                   "revert or edit each")
         self.review_btn.hide()  # only after a run (see review_changed)
@@ -360,9 +370,12 @@ class NewFrame(QObject):
     def _command_bar(self):
         w, px = self.w, style.px
         bar = self.command_bar = QWidget()
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(0, 0, 0, 0)
+        rows = QVBoxLayout(bar)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(px(8))
+        h = QHBoxLayout()  # which images; the second row below: how they are found and shown
         h.setSpacing(px(8))
+        rows.addLayout(h)
         self.chips = QButtonGroup(bar)
         self.chips.setExclusive(True)
         self.chip = {}
@@ -377,19 +390,31 @@ class NewFrame(QObject):
         self.chips.idClicked.connect(w.filter_box.setCurrentIndex)
         w.filter_box.currentIndexChanged.connect(self._chip_from_filter)
         h.addSpacing(px(8))
+        h.addWidget(w.reason_box)
+        h.addStretch(1)
+        h = QHBoxLayout()
+        h.setSpacing(px(8))
+        rows.addLayout(h)
         w.search.setPlaceholderText("Search captions and names")
         w.search.setMinimumWidth(px(180))
         h.addWidget(w.search, 1)
         self._taken.append(w.search)
         h.addSpacing(px(8))
+        h.addWidget(_label("Sort", "hint"))
+        h.addWidget(w.sort_box)
+        h.addWidget(w.sort_again_btn)
+        self._taken += [w.reason_box, w.sort_box, w.sort_again_btn]
+        h.addSpacing(px(8))
         h.addWidget(_label("Thumbnails", "hint"))
         h.addWidget(w.thumb_slider)
         self._taken.append(w.thumb_slider)
-        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_review,
+        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked,
+                                              w.a_unchecked, None, w.a_review,
                                               w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
         h.addWidget(self.edit_btn)
         w.search.show()
         w.thumb_slider.show()
+        w.sort_box.show()
         return bar
 
     def _selection_bar(self):
@@ -408,6 +433,7 @@ class NewFrame(QObject):
                 ("compare", "Compare prompts", w.compare_prompts, None),
                 ("export", "Export selected", lambda: w.export_dataset(True), None),
                 ("checked", "Mark as checked", w.mark_checked, None),
+                ("unchecked", "Remove checked mark", w.unmark_checked, None),
                 ("clear", "Clear captions", w._clear_selected_captions, None),
                 ("remove", "Remove", w.remove_selected, "danger")):
             b = _button(text, slot, kind)
@@ -692,6 +718,11 @@ class NewFrame(QObject):
         self.w.apply_settings(self.settings_form.result_settings())
         self.show_note("Settings applied")
 
+    def show_settings(self, values):
+        """Settings that changed elsewhere (a prompt was picked): the open panel shows them, so Apply keeps them."""
+        if self.side_name == "settings" and not self.side.isHidden():
+            self.settings_form.set_values(values)
+
     def _page_size(self, percent):
         self.w._side_after = "settings"
         QTimer.singleShot(0, lambda: self.w.set_page_size(percent))
@@ -766,6 +797,9 @@ class NewFrame(QObject):
 
     def _fit(self):
         self._fit_review()
+        narrow = self.w.width() < NARROW_BELOW
+        self.sub.setWordWrap(narrow)  # the totals go on two lines rather than push the window wider
+        self.sub.setMinimumWidth(style.px(270) if narrow else 0)
         if self.folded:
             self.left.setFixedWidth(style.px(FOLDED_W))
         else:
@@ -777,7 +811,8 @@ class NewFrame(QObject):
         w = self.w
         n, c = len(w.model.items), w.model.captioned_count()
         failed = sum(1 for it in w.model.items if it["status"] == ERROR) if n else 0
-        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review, "failed": failed}
+        counts = {"all": n, "missing": n - c, "captioned": c, "review": w.model.review, "failed": failed,
+                  "unchecked": c - w.model.checked_count()}
         for mode, (b, label) in self.chip.items():
             b.setText(f"{label}  {counts[mode]:,}")
             b.setAccessibleName(f"{label}, {counts[mode]}")
@@ -803,8 +838,10 @@ class NewFrame(QObject):
 
     def _show_checked(self):
         w = self.w
-        self.sel_buttons["checked"].setVisible(w.model.review > 0 and any(w.model.items[r].get("issues")
-                                                                          for r in w._selected_rows()))
+        can_mark, can_unmark = w._mark_choices()
+        # one of the two: both would push a narrow window wider (Edit, the right-click menu and the keys have both)
+        self.sel_buttons["checked"].setVisible(can_mark)
+        self.sel_buttons["unchecked"].setVisible(can_unmark and not can_mark)
 
     def _chip_from_filter(self, i):
         b = self.chips.button(i)
@@ -834,12 +871,33 @@ class NewFrame(QObject):
             self.rail_btn["log"].set_dot(True)
 
     def _status(self, text):
-        self.note.setText(text)
+        self.note.setText(self._shortened(text))
+        self.note_full = text
         self.note.setToolTip(f"<p>{html.escape(text)}</p>" if "<" in text else text)
+
+    def _shortened(self, text):
+        """A message too long for the header's height ends in "…" after a whole word (the tooltip and, for what
+        matters, the log have all of it)."""
+        label = self.note
+        if not label.isVisible() or not text:
+            return text
+
+        def fits(shown):
+            label.setText(shown)
+            return label.heightForWidth(label.width()) <= label.height()
+        if fits(text):
+            return text
+        words = text[:2000].split(" ")  # far more than there is room for
+        low, high = 1, len(words)  # low words fit, or are all there is
+        while high - low > 1:
+            mid = (low + high) // 2
+            low, high = (mid, high) if fits(" ".join(words[:mid]) + "…") else (low, mid)
+        return " ".join(words[:low]) + "…"
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)
-        QTimer.singleShot(ms, lambda: self.w.frame is self and self.note.text() == text and self.note.setText(""))
+        self.note_full = text
+        QTimer.singleShot(ms, lambda: self.w.frame is self and self.note_full == text and self.note.setText(""))
 
     def _servers_alive(self):
         """How many local servers run. ServerManager.running() is about all of them: one that died leaves the others
@@ -858,8 +916,8 @@ class NewFrame(QObject):
             self._selection_changed()
         self.undo.setEnabled(w.a_undo.isEnabled())
         self.redo.setEnabled(w.a_redo.isEnabled())
-        self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)")
-        self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)")
+        self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)".replace("&&", "&"))
+        self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)".replace("&&", "&"))
         if self.side_name == "activity" and not self.side.isHidden():
             self.polls += 1  # the vast.ai runs are read from their files: every few seconds is enough
             self._refresh_activity(full=self.polls % VAST_POLLS == 0)
@@ -869,16 +927,18 @@ class NewFrame(QObject):
         running = w.a_stop.isEnabled()
         value, maximum = w.progress.value(), w.progress.maximum()
         if running:
-            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done" if maximum > 0 else
-                                   "Working…")
+            left = w.eta_text()
+            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done"
+                                   + (f", {left}" if left else "") if maximum > 0 else "Working…")
         else:
             self.act_state.setText("Nothing is running. Caption all starts a run.")
         self.act_bar.setVisible(running)
         self.act_bar.setRange(0, max(0, maximum))
         if maximum > 0:
             self.act_bar.setValue(max(0, value))
-        self.act_now.setText(self.note.text())
-        self.act_now.setVisible(bool(self.note.text()))
+        note = self.note_full if self.note.text() else ""
+        self.act_now.setText(note)
+        self.act_now.setVisible(bool(note) and note != w.progress_line)  # the line above says that already
         fails = []
         if w.failures:
             fails.append(f"{w.failures} failed")
@@ -928,6 +988,8 @@ class NewFrame(QObject):
         if obj is self.root and ev.type() == QEvent.Resize:
             self._place_side()
             self._fit()
+        elif obj is self.note and ev.type() == QEvent.Resize and self.note.text():
+            self.note.setText(self._shortened(self.note_full))
         elif obj is self.root and ev.type() == QEvent.Show:
             QTimer.singleShot(0, self._start_focus)
         return False
@@ -950,6 +1012,7 @@ class NewFrame(QObject):
             w.removeAction(a)
         QApplication.instance().removeEventFilter(self.keys)
         self.root.removeEventFilter(self)
+        self.note.removeEventFilter(self)
         for sig, slot in ((w.filter_box.currentIndexChanged, self._chip_from_filter),
                           (self.sel_model.selectionChanged, self._selection_moved),
                           (w.proxy.modelReset, self._selection_moved),

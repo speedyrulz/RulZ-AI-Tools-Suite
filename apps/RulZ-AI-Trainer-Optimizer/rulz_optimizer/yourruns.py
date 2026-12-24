@@ -39,6 +39,7 @@ MARK_WORD = {'good': 'Good', 'ok': 'OK', 'bad': 'Bad'}  # the mark as the UI say
 MIN_VOTES = 2  # in-group blind comparisons before a run's win share counts
 NEUTRAL_SHARE = 0.5  # the win share a run with fewer comparisons is ranked at (neither won nor lost)
 YOUR_RUN = 'your_run'  # Choice.origin of a setting copied from one of your runs
+OTHER_RUN = 'other_run'  # the same, from your run of another person than the one on the page
 # a run scored without these keys was scored with the trainer's defaults
 DEFAULT_FACE_MODEL = str(DEFAULTS.get('face_model', 'buffalo_l'))
 DEFAULT_BODY_SCORE = str(DEFAULTS.get('body_score', 'appearance'))
@@ -293,9 +294,10 @@ def _reason(best: YourRun, ranked: list[YourRun], primary: tuple | None) -> str:
     return ', '.join(parts) or (_votes_text(best) if best.share is not None else 'your only run of this subject')
 
 
-def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidence:
+def evidence(history: dict, marks: dict, model_id: str, subject: str, others: set[str] = frozenset()) -> Evidence:
     """Your runs of `model_id` on `subject`, ranked (see the module text). history: bridge.history_runs' answer;
-    marks: marks.load_marks(). Never raises on odd entries (they are skipped)."""
+    marks: marks.load_marks(). others: ids of runs known to be of other people though they may share the trigger word
+    (otherpeople.Pool.others). Never raises on odd entries (they are skipped)."""
     subject = clean_subject(subject)
     entries = [e for e in ((history or {}).get('runs') or []) if isinstance(e, dict) and e.get('id')]
     marks = marks if isinstance(marks, dict) else {}
@@ -318,9 +320,9 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
             candidates.append((run, votes))
         except Exception:  # noqa: BLE001 - an odd entry is skipped
             continue
-    group = [(r, v) for r, v in candidates if subject and r.subject == subject]
+    group = [(r, v) for r, v in candidates if subject and r.subject == subject and r.id not in others]
     # runs of another KNOWN subject (a record without its whole config has no subject: counted nowhere)
-    other = sum(1 for r, _ in candidates if r.subject and r.subject != subject)
+    other = sum(1 for r, _ in candidates if r.subject and (r.subject != subject or r.id in others))
     ids = {r.id for r, _ in group}
     runs = []
     for run, votes in group:
@@ -431,15 +433,16 @@ def _own_recipe_keys(run: YourRun) -> dict:
     return {k: v for k, v in (run.config or {}).items() if k in COPYABLE and v is not None}
 
 
-def recipe(ev: Evidence) -> dict:
-    """The best run's WHOLE coupled set of training settings, typed: every COPYABLE key RulZ AI Trainer has, the run's
+def recipe(ev: Evidence | None, run: YourRun | None = None) -> dict:
+    """The best run's (or `run`'s) WHOLE coupled set of training settings, typed: every COPYABLE key RulZ AI Trainer has, the run's
     value, else (the run's trainer did not have the key, or kept None) the trainer default (trainer_keys.DEFAULTS), so
     nothing of the recommendation's coupled choices survives next to the run's. {} without a best run, when the run
     holds none of the keys (a record without its whole config), or when one of its values cannot be used (the keys
     are copied together or not at all)."""
-    if ev is None or ev.best is None:
+    run = run or (ev.best if ev is not None else None)
+    if run is None:
         return {}
-    own = _own_recipe_keys(ev.best)
+    own = _own_recipe_keys(run)
     if not own:
         return {}
     values = {k: own[k] if k in own else DEFAULTS[k] for k in COPYABLE if k in KEYS and (k in own or k in DEFAULTS)}
@@ -449,12 +452,12 @@ def recipe(ev: Evidence) -> dict:
         return {}
 
 
-def recipe_defaults(ev: Evidence) -> set[str]:
-    """The keys of recipe(ev) that come from the trainer defaults, not from the run (shown as "default")."""
-    values = recipe(ev)
+def recipe_defaults(ev: Evidence | None, run: YourRun | None = None) -> set[str]:
+    """The keys of recipe(ev, run) that come from the trainer defaults, not from the run (shown as "default")."""
+    values = recipe(ev, run)
     if not values:
         return set()
-    own = _own_recipe_keys(ev.best)
+    own = _own_recipe_keys(run or ev.best)
     return {k for k in values if k not in own}
 
 
@@ -464,16 +467,18 @@ def why_text(run: YourRun) -> str:
     return f'From your run {job} ({run.reason}).' if run.reason else f'From your run {job}.'
 
 
-def apply_recipe(rec: Recommendation, values: dict, run: YourRun) -> Recommendation:
+def apply_recipe(rec: Recommendation, values: dict, run: YourRun, label: str = '') -> Recommendation:
     """A NEW Recommendation with each of the run's COPYABLE values (keys RulZ AI Trainer lacks are ignored) set as a
     RunChoice (confidence None, sources [], origin YOUR_RUN), added when the recommendation had no such key (it drops
     learning_rate under automagic, rank and alpha under OFT). Steps, cadence, datasets and every other choice stay as
-    they were; rec itself is not changed. ValueError (nothing applied) when a value cannot be used."""
+    they were; rec itself is not changed. ValueError (nothing applied) when a value cannot be used.
+    label: the run is of another person (origin OTHER_RUN, and the why says `label`, never the run's job name)."""
     typed = _coerced(values or {})
     choices = dict(rec.choices)
-    why = why_text(run)
+    why = f'From {label} that you marked Good.' if label else why_text(run)
+    origin = OTHER_RUN if label else YOUR_RUN
     for key, value in typed.items():
-        choices[key] = RunChoice(key, value, why, None, [], YOUR_RUN, run_job=run.job or run.id)
+        choices[key] = RunChoice(key, value, why, None, [], origin, run_job=run.job or run.id)
     warnings = list(rec.warnings)
     if GUESS_WARNING in warnings and not any(c.confidence == 'GUESS' for c in choices.values()):
         warnings.remove(GUESS_WARNING)
