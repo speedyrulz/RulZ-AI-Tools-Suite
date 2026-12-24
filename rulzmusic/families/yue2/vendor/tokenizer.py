@@ -1,7 +1,8 @@
 # Vendored from github.com/ostris/ai-toolkit, extensions_built_in/audio_models/yue2/src/tokenizer.py (MIT, Copyright (c)
 # 2024 Ostris, LLC; see LICENSE in this folder). Changed: the ai-toolkit imports and mixins are removed, only
 # the bf16 checkpoint loads (no int8 convrot repack); SheetSage2 (the ABC transcriber) is left out; MERT loads at a
-# given revision; a .pt head loads as plain data only (weights_only=True).
+# given revision; a .pt head loads as plain data only (weights_only=True); a MERT that computes its rotary
+# frequencies itself is left as it is.
 """Text side and audio side of YuE2 conditioning.
 
 - ``YuE2TextTokenizer``: the Qwen BPE that ComfyUI embeds in the checkpoint
@@ -81,9 +82,12 @@ class TokenizerHead(nn.Module):
 def _rebuild_rotary(model: nn.Module) -> int:
     """MERT2's RotaryEmbedding keeps ``inv_freq`` as a non-persistent buffer; transformers'
     meta-device loading materializes it uninitialized (zeros on a fresh GPU, garbage or NaN
-    otherwise). Recompute it from the module's own formula and drop the cos/sin cache."""
+    otherwise). Recompute it from the module's own formula and drop the cos/sin cache. MERT's code since 2026-12-08
+    computes it itself (a property, which cannot be set): nothing to do there."""
     n = 0
     for m in model.modules():
+        if isinstance(getattr(type(m), "inv_freq", None), property):
+            continue
         if hasattr(m, "inv_freq") and hasattr(m, "head_dim") and hasattr(m, "base"):
             inv = 1.0 / (m.base ** (torch.arange(0, m.head_dim, 2, dtype=torch.float32) / m.head_dim))
             m.inv_freq = inv.to(device=m.inv_freq.device)
