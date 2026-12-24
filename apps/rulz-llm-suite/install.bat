@@ -10,7 +10,7 @@ echo.
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] Node.js was not found. Install Node.js 22 or newer from https://nodejs.org and run this again.
+  echo [ERROR] Node.js was not found. Install Node.js 22.12 or newer from https://nodejs.org and run this again.
   goto :fail
 )
 for /f "delims=" %%v in ('node --version') do echo Node.js %%v found.

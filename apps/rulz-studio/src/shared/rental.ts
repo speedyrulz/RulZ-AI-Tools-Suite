@@ -189,6 +189,15 @@ export interface RentRequest {
   limits: RentalLimits
 }
 
+/**
+ * Why a rental was stopped (or is being ended). user: Stop or Destroy was chosen. hours / dollars: that limit was reached;
+ * limit: a limit was reached and which is not known (a rental that was found again). idle: it stopped while RulZ Render
+ * was not connected for so long that it stops itself; somebody on vast.ai may have been first. no-answer: nobody answered the question after the work. unknown: anything
+ * else, stopped on vast.ai's site for example.
+ */
+export const RENTAL_STOP_REASONS = ['user', 'hours', 'dollars', 'limit', 'idle', 'no-answer', 'unknown'] as const
+export type RentalStopReason = (typeof RENTAL_STOP_REASONS)[number]
+
 /** "The work is done. What now?" */
 export interface RentalAsk {
   /** Epoch ms. */
@@ -239,6 +248,10 @@ export interface RentalView {
   endAction: 'stop' | 'destroy' | null
   /** vast.ai no longer has it, and Studio did not destroy it: there is nothing left to start. Phase is `stopped`. */
   gone?: true
+  /** A setup failed and nothing has tried it again yet. A connection that is down for a moment is not this. */
+  setupFailed?: true
+  /** Set while stopped or ending, when known: notes written by an older version of RulZ Render have none. */
+  stopReason?: RentalStopReason
 }
 
 export interface RentalState {

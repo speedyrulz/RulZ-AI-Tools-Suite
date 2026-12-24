@@ -1,5 +1,7 @@
 # Development
 
+Needs [Node.js](https://nodejs.org) 22.12 or newer.
+
 ```
 npm install
 node node_modules/electron/install.js   # first time only: Electron downloads its binary lazily
@@ -24,14 +26,22 @@ Add `$env:RULZ_REAL_REA = '1'` to also run the REA check, which needs REA set up
 
 | Folder | What's there |
 | --- | --- |
-| `src/main` | Electron main process: agent loop (`agent/`), RulZ client (`rulz/`), projects and Undo (`project/`), tool servers (`mcp/`), PDF reading (`pdf/`), phone access (`remote/`), settings |
+| `src/main` | Electron main process: agent loop (`agent/`), RulZ client (`rulz/`), projects and Undo (`project/`), tool servers (`mcp/`), PDF reading (`pdf/`), phone access (`remote/`), Save to GitHub (`github/`), settings |
 | `src/renderer` | React UI: pages, components (including `ModelSettings.tsx`), stores |
 | `src/shared` | Types, defaults and IPC channels shared by both |
 | `tests` | Unit tests, e2e tests and the mock RulZ server (`tests/helpers/mockRulz.ts`) |
 
 ## Releases
 
-The Android app is released separately (see [Android app](#android-app) below). The desktop app lives in `apps/rulz-coding-agent` of the suite repository. Pushing a tag named `coding-agent-v<version>` (for example `coding-agent-v0.18.1`) runs the suite's **Apps** workflow (`.github/workflows/apps.yml`): it type-checks, runs the unit tests, builds the installer and attaches it to a GitHub Release in the suite repository, which is where the launcher downloads it from. The tag's version must match `version` in `package.json`, or the release stops.
+The desktop app lives in `apps/rulz-coding-agent` of the suite repository. The Android app is released separately (see [Android app](#android-app) below).
+
+**Merging a new `version` to `main` makes the release**, so merge a version bump only when you want one:
+
+1. The **Auto tag** workflow (`.github/workflows/auto-tag.yml`) pushes the tag `coding-agent-v<version>` (for example `coding-agent-v0.18.1`) and starts the suite's **Apps** workflow (`.github/workflows/apps.yml`). Pushing the tag by hand does the same.
+2. The Apps workflow type-checks, runs the unit tests and builds the installer.
+3. It attaches the installer to a GitHub Release in the suite repository, which is where the launcher downloads it from.
+
+The tag's version must match `version` in `package.json`, or the release stops.
 
 ## Android app
 

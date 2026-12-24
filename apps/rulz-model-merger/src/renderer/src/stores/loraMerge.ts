@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type {
+  LoraBlockTable,
+  LoraBlockTableProgress,
   LoraMergeCheck,
   LoraMergeDtype,
   LoraMergeJob,
@@ -15,7 +17,9 @@ import { carryRowKeys } from '../lib/rowKeys'
 import { loraRowsFromRecipe } from '../lib/history'
 import { refreshModelLists } from './app'
 import { useQueue } from './queue'
+import { blockTableKey } from '../lib/blockTable'
 import {
+  blocksOfRows,
   buildInspectRequest,
   buildRecipe,
   emptyRows,
@@ -27,7 +31,7 @@ import {
   type LoraRow
 } from '../lib/loraMerge'
 
-/** The rank table of the page: computed on demand, valid for the inputs (names and weights) it was made for. */
+/** The rank table of the page: computed on demand, valid for the inputs (names, weights and block strengths) it was made for. */
 export interface RankTableState {
   status: 'idle' | 'running' | 'done' | 'error'
   table: LoraRankTable | null
@@ -41,6 +45,19 @@ export interface RankTableState {
 
 const IDLE_TABLE: RankTableState = { status: 'idle', table: null, error: null, progress: null, key: null, requestId: null }
 let requestCounter = 0
+
+/** The block table: valid for the named LoRAs it was made for, whatever their weights and block strengths are. */
+export interface BlockTableState {
+  status: 'idle' | 'running' | 'done' | 'error'
+  table: LoraBlockTable | null
+  error: string | null
+  progress: LoraBlockTableProgress | null
+  /** blockTableKey of the rows the table is for; null while idle. */
+  key: string | null
+  requestId: string | null
+}
+
+const IDLE_BLOCKS: BlockTableState = { status: 'idle', table: null, error: null, progress: null, key: null, requestId: null }
 
 interface LoraMergeStore {
   rows: LoraRow[]
@@ -56,6 +73,7 @@ interface LoraMergeStore {
   jobs: LoraMergeJob[]
   starting: boolean
   rankTable: RankTableState
+  blockTable: BlockTableState
   list: string[]
   listLoading: boolean
   listError: string | null
@@ -69,6 +87,9 @@ interface LoraMergeStore {
   computeRankTable: () => Promise<void>
   /** Stops a running table and clears it. */
   cancelRankTable: () => Promise<boolean>
+  computeBlockTable: () => Promise<void>
+  /** Stops a running block table and clears it. */
+  cancelBlockTable: () => Promise<boolean>
   loadList: () => Promise<void>
   start: () => Promise<void>
   /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
@@ -80,6 +101,7 @@ interface LoraMergeStore {
 
 let checkSeq = 0
 let tableSeq = 0
+let blockSeq = 0
 let checkTimer: number | undefined
 let listSeq = 0
 
@@ -96,6 +118,7 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
   jobs: [],
   starting: false,
   rankTable: IDLE_TABLE,
+  blockTable: IDLE_BLOCKS,
   list: [],
   listLoading: false,
   listError: null,
@@ -106,16 +129,21 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     if (rows === before) return
     carryRowKeys(before, rows)
     const namesChanged = namedList(before).join('\n') !== namedList(rows).join('\n')
-    const weightsChanged = namedRows(before).map((r) => r.weight).join('\n') !== namedRows(rows).map((r) => r.weight).join('\n')
+    // Names, weights and block strengths: everything the check and the rank table look at.
+    const inputsChanged = rankTableKey(before) !== rankTableKey(rows)
     const patch: Partial<LoraMergeStore> = { rows }
-    if (!get().nameTouched && namesChanged) patch.outputName = suggestLoraOutputName(rows, get())
+    // One LoRA with block strengths is named after them, so the suggested name follows those too.
+    if (!get().nameTouched && inputsChanged) patch.outputName = suggestLoraOutputName(rows, get())
     set(patch)
-    // A table made for other LoRAs or weights no longer says anything about these.
+    // A table made for other LoRAs, weights or block strengths no longer says anything about these.
     const rt = get().rankTable
     if (rt.status !== 'idle' && rt.key !== rankTableKey(rows)) void get().cancelRankTable()
-    // The named inputs (and their order) make a new question. A weight change asks again too (the check words some
-    // warnings by weight) but keeps the answer on screen until the new one comes.
-    if (!namesChanged && weightsChanged) get().runCheck()
+    // The block table stays for other weights and strengths, not for other LoRAs.
+    const bt = get().blockTable
+    if (bt.status !== 'idle' && bt.key !== blockTableKey(rows)) void get().cancelBlockTable()
+    // The named inputs (and their order) make a new question. A change of a weight or a block strength asks again
+    // too (the check depends on them) but keeps the answer on screen until the new one comes.
+    if (!namesChanged && inputsChanged) get().runCheck()
     if (namesChanged) {
       set({ check: null, checkError: null })
       get().runCheck()
@@ -124,6 +152,8 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
 
   setOptions: (patch) => {
     set(patch)
+    // The rank table's card is only there to shrink: one left running could not be seen or cancelled.
+    if (patch.mode === 'concat' && get().rankTable.status === 'running') void get().cancelRankTable()
     // One LoRA shrunk is named after its rank, so the suggested name follows the mode and rank.
     if (!get().nameTouched) set({ outputName: suggestLoraOutputName(get().rows, get()) })
     set({ check: null, checkError: null })
@@ -144,6 +174,8 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
       checkError: null
     })
     if (get().rankTable.status !== 'idle') void get().cancelRankTable()
+    const bt = get().blockTable
+    if (bt.status !== 'idle' && bt.key !== blockTableKey(get().rows)) void get().cancelBlockTable()
     get().runCheck()
   },
 
@@ -174,13 +206,14 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
   computeRankTable: async () => {
     const { rows, rank, rankTable } = get()
     const named = namedRows(rows)
-    if (rankTable.status === 'running' || named.length < 1) return
+    // The two tables share one slot.
+    if (rankTable.status === 'running' || get().blockTable.status === 'running' || named.length < 1) return
     const seq = ++tableSeq
     const key = rankTableKey(rows)
     const requestId = `table-${++requestCounter}-${Date.now().toString(36)}`
     set({ rankTable: { status: 'running', table: null, error: null, progress: null, key, requestId } })
     try {
-      const table = await invoke('loraMerge:rankTable', { id: requestId, names: named.map((r) => r.name), weights: named.map((r) => r.weight), rank })
+      const table = await invoke('loraMerge:rankTable', { id: requestId, names: named.map((r) => r.name), weights: named.map((r) => r.weight), ...blocksOfRows(rows), rank })
       if (seq !== tableSeq) return
       set({ rankTable: { status: 'done', table, error: null, progress: null, key, requestId: null } })
     } catch (e) {
@@ -197,6 +230,36 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     if (!wasRunning) return true
     try {
       return await invoke('loraMerge:rankTableCancel')
+    } catch {
+      return false
+    }
+  },
+
+  computeBlockTable: async () => {
+    const { rows, blockTable, rankTable } = get()
+    const names = namedList(rows)
+    if (blockTable.status === 'running' || rankTable.status === 'running' || names.length < 1) return
+    const seq = ++blockSeq
+    const key = blockTableKey(rows)
+    const requestId = `blocks-${++requestCounter}-${Date.now().toString(36)}`
+    set({ blockTable: { status: 'running', table: null, error: null, progress: null, key, requestId } })
+    try {
+      const table = await invoke('loraMerge:blockTable', { id: requestId, names })
+      if (seq !== blockSeq) return
+      set({ blockTable: { status: 'done', table, error: null, progress: null, key, requestId: null } })
+    } catch (e) {
+      if (seq !== blockSeq) return
+      set({ blockTable: { status: 'error', table: null, error: errText(e), progress: null, key, requestId: null } })
+    }
+  },
+
+  cancelBlockTable: async () => {
+    const wasRunning = get().blockTable.status === 'running'
+    blockSeq++
+    set({ blockTable: IDLE_BLOCKS })
+    if (!wasRunning) return true
+    try {
+      return await invoke('loraMerge:blockTableCancel')
     } catch {
       return false
     }
@@ -219,6 +282,7 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     if (get().starting) return
     // The main process stops a table when a merge starts; the page drops it too.
     if (get().rankTable.status === 'running') void get().cancelRankTable()
+    if (get().blockTable.status === 'running') void get().cancelBlockTable()
     set({ starting: true })
     try {
       const { rows, mode, rank, dtype, outputName } = get()
@@ -256,6 +320,10 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
       const rt = get().rankTable
       if (rt.status === 'running' && rt.requestId === progress.id) set({ rankTable: { ...rt, progress } })
     })
+    const offBlocks = window.rulz.on('loraMerge:blockTableProgress', (progress) => {
+      const bt = get().blockTable
+      if (bt.status === 'running' && bt.requestId === progress.id) set({ blockTable: { ...bt, progress } })
+    })
     void (async () => {
       const jobs = await call('loraMerge:jobs')
       if (!jobs) return
@@ -266,6 +334,7 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     return () => {
       off()
       offProgress()
+      offBlocks()
     }
   }
 }))

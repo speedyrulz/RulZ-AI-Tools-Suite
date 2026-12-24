@@ -81,6 +81,7 @@ Each task runs in a fresh folder, `coding-practice\<run>\<task>-<try>`, in the a
 <summary>More details</summary>
 
 - **Your own project opens again** when the run ends. If the app closes or crashes during a run, it opens again the next time the app starts. If the note of which project to reopen can't be read, no run starts until you open your project yourself and delete `coding-return.json` in the app's data folder.
+- **Pages stay in their folder.** A practice page can load nothing but the files in its own folder. Since 0.37.1 it also runs no background scripts (web workers), because they could read other files on the computer.
 - **Kept for 30 days.** Practice folders, with their Undo history, are deleted when the app starts 30 days after the run. The scores stay.
 - **Removing a run** deletes its folders at once (not while one of them is the open project). Anything that can't be deleted then, such as a locked file, is deleted at the next start.
 

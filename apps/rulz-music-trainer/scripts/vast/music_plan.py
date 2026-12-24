@@ -4,8 +4,8 @@
 travel and what has to change for the instance: the dataset folder (as `datasets/<name>`, with the `.rulz_stems` files
 that travel), local model folders and a checkpoint to resume from (an upload, or the instance's own download), the run
 folder (`output/<job>`), settings that only mean something on this PC (the encoding cache, the Hugging Face cache
-folder), and the facts that live in files that do not travel (the dataset's rights, its held-out songs), which are
-pinned into the config. A race (0.9.0) is planned as the base config plus `config["race"] = {"name", "setting",
+folder), and the facts that live in files that do not travel (the dataset's rights, its excluded, trimmed and held-out
+songs), which are pinned into the config. A race (0.9.0) is planned as the base config plus `config["race"] = {"name", "setting",
 "values"}`: the plan checks them, says "Race: ..." in its changes (a row with `apply: False`: a line of text, not a
 setting), and keeps the normalized spec in `plan.race`. The config `apply` returns is always the base config the
 trainer reads, never with a `race` key (RunConfig refuses unknown keys). Anything that cannot be sent is a blocker. `apply(plan, choices)` returns the config the
@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+import music_identity
+
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR: inside a dataset, only its *.flac and *.stems.json travel
 PREP_DIR = ".rulz_prep"  # rulzmusic.prep.store.STORE_DIR: only the lyric timings directly in it travel (*.timing.json)
 MODEL_KEYS = ("model_dir", "dit_dir", "vae_dir", "text_encoder_dir")  # local model folders in the config's model section
@@ -33,6 +35,8 @@ JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # rulzmusic.webu
 SA3_LICENSE_NOTE = ("Your acceptance of the Stability AI Community License and the Gemma Terms of Use applies to "
                     "this run on your rented instance.")  # the same words as the send dialog's (vastui.SA3_LICENSE_NOTE)
 LICENSE_REASON = ("accept the licence in the WebUI first (the Stability AI Community License and the Gemma Terms of Use)")
+YUE2_LICENSE_REASON = ("accept YuE2's non-commercial licence first (on the Train page, press Read and accept in the Model "
+                       "card)")
 
 
 @dataclass
@@ -103,10 +107,10 @@ def _inventory(path: Path) -> tuple[int, int, int]:
     return count, size, stems
 
 
-def _held_out_pin(dataset: Path):
+def _held_out_pin(dataset: Path, exclude: list):
     from rulzmusic import probes
 
-    return [str(p).replace("\\", "/") for p in probes.held_out_songs(dataset, None)]
+    return [str(p).replace("\\", "/") for p in probes.held_out_songs(dataset, None, exclude=exclude)]
 
 
 def _value_label(value) -> str:
@@ -212,6 +216,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
     # ---- the licence of a family that needs the owner's acceptance
     if config.get("family") == "stableaudio3" and model.get("license_accepted") is not True:
         blocker("model.license_accepted", model.get("license_accepted"), LICENSE_REASON)
+    if config.get("family") == "yue2" and model.get("license_accepted") is not True:  # a loaded or remembered form
+        blocker("model.license_accepted", model.get("license_accepted"), YUE2_LICENSE_REASON)
 
     # ---- facts that live in files that do not travel, pinned into the config
     if dataset_loc is not None:
@@ -219,8 +225,21 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         rights = runsettings.resolve_rights(local)
         if config.get("rights") != rights:
             change(("rights",), config.get("rights"), rights, "pinned: the dataset's rights file stays on this PC")
+        try:
+            songs = runsettings.run_songs(local)
+            songs.check()
+        except ValueError as e:
+            blocker("dataset", str(dataset_loc), str(e))
+            return plan
+        for key, now, what in (("exclude", songs.excluded, "excluded songs"), ("trim", songs.trim, "trims")):
+            # only when there are any: an app version before 0.29.0 refuses the keys. The dataset file is not on the
+            # instance, so a config without them means none there (a race writes its own lists when it is made)
+            if now and config.get(key) != now:
+                change((key,), config.get(key), now, f"pinned: the dataset's list of {what} stays on this PC")
+            elif not now:
+                plan.config.pop(key, None)
         if isinstance(probes_cfg, dict) and probes_cfg.get("held_out") is None:
-            change(("probes", "held_out"), None, _held_out_pin(dataset_loc),
+            change(("probes", "held_out"), None, _held_out_pin(dataset_loc, songs.excluded),
                    "pinned: the dataset's held-out list stays on this PC")  # [] means none, and is kept as such
 
     # ---- a full fine-tune cannot be part of a race; its delta to continue from travels like a checkpoint
@@ -265,6 +284,11 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         plan._rewrites.append((loc, ("file", entry["path"])))
     plan.total_bytes = sum(d["bytes"] for d in plan.datasets) + sum(f["bytes"] for f in plan.files)
     return plan
+
+
+def songs_too_old(plan: SendPlan, version) -> str:
+    """music_identity.songs_too_old for the config this plan sends."""
+    return music_identity.songs_too_old({**plan.config, **{c["key"]: c["new"] for c in plan.changes}}, version)
 
 
 def apply(plan: SendPlan, choices: dict) -> dict:
@@ -329,7 +353,7 @@ def plan_queue(config: dict, root, race: dict | None = None) -> dict:
       them and the encoding cache does not; `datasets` has each folder's file count, bytes and `stems_files`.
     - changes: [{"key", "old", "new", "reason"}], as the Send dialog lists them (the race line included).
     - licence_line: the Stable Audio 3 note when that family's licence is accepted, else "".
-    - refused: one sentence, or "". A Stable Audio 3 config without `license_accepted` is refused; so is anything the
+    - refused: one sentence, or "". A Stable Audio 3 or YuE2 config without `license_accepted` is refused; so is anything the
       send plan blocks, and a model file only on this PC that is not a standard one (a checkpoint to resume from): the
       queue uploads datasets, not model files, so those go through Send to vast.ai."""
     cfg = copy.deepcopy(config)

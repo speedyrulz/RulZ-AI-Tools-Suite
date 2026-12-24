@@ -10,13 +10,18 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 1. Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v<version>-win64.zip` from the
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and unzip it anywhere.
-2. Double-click `RulZ Image Grid.exe`. You can also drag images or a folder onto the .exe.
+2. Double-click `RulZ Image Grid.exe`. You can also drag images, a folder or a saved grid file onto the .exe.
 
 ## Features
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
-- **Rearrange**: drag a tile to a new slot, or *Sort A–Z* by file name. Delete removes the selected tile.
-- **File names and labels**: a name under each image, and your own row and column labels.
+- **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
+- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *Sort A–Z*). Delete
+  removes the selected tile.
+- **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
+- **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
+- **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
+- **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
 - **Export** (Ctrl+E): one PNG or JPG (with a quality setting) at 1–200% of full resolution, with a live preview and the
@@ -26,11 +31,51 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 <details>
 <summary>Adding and arranging images</summary>
 
-- A folder's images are added in name order (img2 before img10). Its subfolders are skipped.
+- A folder's images are added in name order (img2 before img10). Its subfolders are skipped, except as described
+  under *Grids from folders and empty slots* below.
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
-- Right-click a tile to remove it or show it in File Explorer. *Sort A–Z* puts img2 before img10 too.
+- Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
+- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns* and *Sort A–Z* (img2 before img10 too).
+- Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
+  text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
+
+</details>
+
+<details>
+<summary>Grids from folders and empty slots</summary>
+
+- Drop two or more folders, or pick them with **Arrange** > *From folders…*. One folder that holds no images itself, only
+  subfolders with images, works too. *From folders* asks whether each folder is a row or a column (or *Just add the
+  images*), and whether to line them up *By file name* or *By position*.
+- Folder names become labels. File names label the other side when you line up by name and all are 24 characters or
+  shorter.
+- The new grid replaces the one you had (Undo brings it back) and has *Keep rows and columns* on.
+- *Remove and leave a gap* (right-click) empties a slot; *Remove gap* closes it. Empty slots show a dashed outline on
+  screen and are blank in the saved image.
+- With *Keep rows and columns* on, removing leaves a gap, dragging swaps two images, and added files fill the empty
+  slots or start a new row. Changing *Columns* or sorting asks first, then switches it off.
+
+</details>
+
+<details>
+<summary>Saving and opening grids</summary>
+
+- The **Grid** menu has *Save grid* (Ctrl+S), *Save grid as…*, *Open grid…* and *Find missing images…*. A grid file
+  dropped by itself on the window or the .exe opens too.
+- A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
+  They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
+  its images.
+- Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
+  pick and its subfolders. It never guesses between matches it can't tell apart.
+- Opening a grid replaces the one on screen (Undo brings it back). A `*` after the file name in the title bar marks
+  changes that aren't saved.
+- The app asks whether to save before closing, clearing, opening or a grid from folders would lose something: changes
+  to a grid that has a file, or texts, labels or gaps you made in one that doesn't.
+- Images on a network share (other than the one the grid file is on) are only looked for after you say yes, because
+  looking there can send your Windows sign-in details to that computer. With more than 15 shares in one file, none is
+  looked at.
 
 </details>
 
@@ -38,6 +83,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 <summary>Labels, tile sizes and layout</summary>
 
 - File names are shown without the extension. Turn them off with *Show file name under each image*.
+- To write something else under an image, double-click the text, or right-click the tile > *Edit text*. The file keeps its
+  name, and *Use the file name again* puts it back. *Lines of text* (1–6) lets longer text wrap before it ends in "…".
 - Type row and column labels in the side panel (one per line), or double-click a header on the grid. Each set can be
   turned off.
 - A set of labels you leave completely empty takes no space in the saved image. One empty label in a set that has others
@@ -50,11 +97,14 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 </details>
 
 <details>
-<summary>Dark or light look, and where settings are kept</summary>
+<summary>Dark or light look, and what is remembered</summary>
 
 - Black and red (the default) or white and red, matching the other RulZ apps.
 - Switch with the *Light mode* checkbox at the right end of the toolbar.
-- The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`.
+- The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
+  only if you set them by hand; *Auto-size text & padding* forgets them. Labels, the text under images and *Keep rows
+  and columns* aren't kept there (a grid file keeps them), nor is the column count of a grid that keeps its rows and
+  columns. The options of a grid you open aren't remembered unless you change them.
 
 </details>
 
@@ -94,8 +144,8 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 - A narrow bar on the left holds the RulZ mark, a turning ring while images load, and **Help**, the theme and
   **Settings** at its foot.
 - The header names the grid ("12 images in a 4 × 3 grid") and says how big the tiles and the saved image are.
-  **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image** sit at its right; in a narrow window
-  they show only their icons, with tooltips.
+  **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** and **Export image** sit at its right; in a narrow
+  window they show only their icons, with tooltips.
 - The **Layout** panel at the right holds the grid, file-name and label options, most with a line saying what
   they do. The number boxes have − and + buttons.
 - The zoom slider, **Fit** and **100%** are in a bar under the grid, with the status line. 100% still shows one image
@@ -118,7 +168,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -129,13 +179,26 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/OldUi/OldLayout.cs` | The old look: toolbar, settings panel and status bar, with **Try the new UI** |
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
+| `src/FolderWindow.cs` | The *From folders* window and its preview, and the labels of a grid from folders |
+| `src/FolderPicker.cs` | Windows' folder dialog, for picking one folder or several at once |
+| `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
+| `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
+| `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
+| `src/GridPaths.cs` | Paths in grid files, worked out as text only, and which of them are on a network share |
+| `src/MissingImages.cs` | Looks for missing images by file name in a folder and its subfolders |
+| `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
 | `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
+| `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
+| `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
+| `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
+| `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
 

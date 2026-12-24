@@ -4,12 +4,15 @@
 
 1. Open the **RulZ AI Tools Suite** launcher and click **RulZ Huggingface Manager** (under **Models**).
 2. Click **Install**. The launcher installs Python first if it's missing, then makes a Python environment in the
-   app's folder and installs the app's two packages (about 110 MB).
+   app's folder and installs the packages the app needs (about 110 MB).
 3. Click **Launch**. The app starts with an icon in the system tray (notification area) and opens in your browser at
    <http://localhost:8765>. Right-click the icon and choose **Quit** to stop it. First-run setup still shows a console.
 
 > RulZ Huggingface Manager is in launcher version **1.10.0** and later. If you don't see it, update the launcher
 > first (see [Settings and Launcher Updates](Settings-and-Launcher-Updates)).
+
+<details>
+<summary>Updates, the install folder and starting it twice</summary>
 
 **Updates** show up as an **Update** button on the app's card. With Git installed the launcher updates it with
 `git pull`; without Git it downloads the new version.
@@ -19,11 +22,13 @@ launcher's install folder. Your settings and token are kept elsewhere, so updati
 
 Launching it a second time while it's running just opens the running app in your browser again.
 
+</details>
+
 ## Without the launcher
 
 Get the app's folder from the [source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Huggingface-Manager)
 and double-click **`start-windows.bat`**. The first run makes a Python environment (`.venv`) and installs what the
-app needs; after that it starts straight away. You need Python 3.10 or newer from
+app needs; after that it starts straight away. You need Python 3.11 or newer from
 <https://www.python.org/downloads/> (tick **Add python.exe to PATH** when you install it).
 
 Options go after the file name, for example `start-windows.bat --port 9000`:
@@ -35,9 +40,20 @@ Options go after the file name, for example `start-windows.bat --port 9000`:
 | `--host 0.0.0.0` | Listen on your whole network. Not recommended: anyone who can reach it can use your token |
 | `--version` | Print the version and exit |
 
-If another program already uses the port, the app started from the tray icon does not start and says so in an error box that names the port. With `--console` (see below) it takes the next free port instead and the console says which.
+<details>
+<summary>Console window, a taken port, and a start that repairs itself</summary>
 
-To run the app in a console window as before, turn on **Show console window** on its page in the launcher, or start it with `start-windows.bat --console`. Closing that console window stops the app.
+- **Console window:** to run the app in one as before, turn on **Show console window** on its page in the launcher, or
+  start it with `start-windows.bat --console`. Closing that console window stops the app.
+- **The port is taken by another program:** the app started from the tray icon does not start and says so in an error
+  box that names the port. With `--console` it takes the next free port instead and the console says which.
+- **`--host` with one network address of this PC** (since 1.15.6): the app runs in the console window, because the tray
+  icon could not reach it there. An address that is not one of this PC's gives "Cannot listen on …".
+- **A Python environment that no longer works** (its Python was removed or is too old, or its setup was cut short) is
+  made again at the next start (since 1.15.6). Without internet the app starts with the packages it has, as long as they
+  work.
+
+</details>
 
 ### WSL / Ubuntu
 
@@ -63,12 +79,17 @@ and the top right shows **Add token**; both open Settings. To see your own priva
 2. In the app click **Settings**, paste the token and click **Save & test**. It shows who you are signed in as,
    the token's name and its permission.
 
-If you already signed in with `hf auth login` (or set `HF_TOKEN`), the app uses that automatically, and
-**Import from "hf auth login" / HF_TOKEN** (only shown when such a token is found) saves it in the app. Logins made
-through the browser with recent `hf` versions are *temporary* and expire after a few weeks; Settings shows the date.
-For something that keeps working, save a regular access token.
-
 3. Check the **Download folder** under Settings (the default is `Downloads\HuggingFace`).
+
+<details>
+<summary>If you already signed in with hf auth login</summary>
+
+- The app uses that login (or `HF_TOKEN`) automatically. **Import from "hf auth login" / HF_TOKEN** (only shown when such
+  a token is found) saves it in the app.
+- Logins made through the browser with recent `hf` versions are *temporary* and expire after a few weeks; Settings shows
+  the date. For something that keeps working, save a regular access token.
+
+</details>
 
 ## Find your way around
 

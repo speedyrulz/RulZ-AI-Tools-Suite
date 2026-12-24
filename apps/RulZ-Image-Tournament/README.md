@@ -112,12 +112,18 @@ Images you add during a tournament join the end of the current round. Images you
 |---|---|---|
 | Keep left image | **Keep Left** | `←`, `A`, `1` |
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
+| Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
+| Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
+| Take out the obvious rejects before the first pick | **More > Quick cull** (**Quick cull** in the new look) | |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom (both images) | Mouse wheel (zooms toward the cursor) | `+` / `-` |
 | Pan (both images) | Click and drag | |
 | Reset zoom | Double-click, **Fit** | `F`, `0`, `Home` |
 | Side by side / split | **Side by Side**, **Split** | `V` or `S` toggles |
 | Move the split line | Drag the red divider | |
+| Flip view: one image at a time in the same spot | **More > Flip view** | `X`, then hold `X` to see the other image |
+| Show the settings each image was made with | **More > Show generation settings** (a checkbox in the new look's Settings) | `I` |
+| Show in Explorer, copy path, copy image, copy settings | Right-click an image | |
 | Add images / folder | **Add Images…**, **Add Folder…**, or drag and drop | `Ctrl+O`, `Ctrl+Shift+O` |
 
 Zoom and pan stay in sync. Both images show the same spot measured as a fraction of each image's size from its center, so images of different resolutions still line up. From 300% zoom up, true pixels are shown without smoothing.
@@ -135,11 +141,17 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
   - *Delete permanently*. It asks you to confirm when you choose it, and again at the first pick after the app starts if it is still selected from last time.
   - *Leave in place*, if you only want to find a favorite.
 - **If the loser can't be handled** (it is open in another program, or its drive isn't connected), the app tells you and the pick isn't recorded.
-- **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it. The undo history ends when you close the app.
+- **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without it. The undo history ends when you close the app.
+- **Decide later** puts the pair at the end of the round, and **Keep both** sends both images to the next round. They touch no files, don't count as decided matches, and can be undone. Decide later is off for the round's last match, Keep both in the final. Both take effect only once the changed tournament is saved, so a crash can't lose track of later picks; if it can't be saved, the app says so and nothing changes.
+- **Quick cull** (under **More**; between the pick buttons in the new look) shows all images at once before the first pick. Click the ones that are clearly out, or press Space on them; Shift+click marks a range. At least two must stay. They only leave the tournament: their files stay where they are, whatever the **Loser** setting says, and one **Undo** brings them all back. It needs three or more images, and goes once you pick, put off or keep a pair. Images handed to the app meanwhile are added when the window closes. Add an image again to bring back only that one.
+- **Standings** (on the champion's screen; under **More** in the old look) shows how far every image got: the champion, the runner-up, then the *Last 4*, *Last 8* and so on. Images that went out in the same round are tied, since a knockout doesn't rank them. Copy the best ones to a folder, under names such as `01 champion - sunset.png`, or save the list as CSV. Recycled and deleted images are listed but can't be copied. Images taken out with Quick cull have no place; the window tells how many there were. The standings go when you close the app or start a new tournament.
+- **Wins by group** (the second tab of the standings) shows how often images of each folder, LoRA, model or sampler won, such as *Won 7 of 12, 58%*. See [Wins by group](#wins-by-group).
 - If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
+- **Hide names until there is a champion** (under **More**) hides the file names and sizes during a match, so they can't sway you. Images you add are then shuffled. Turned on before the first pick, it also shuffles the images already there. The right-click menu is off while names are hidden.
+- **Show generation settings** (under **More**, or in the new look's Settings; key `I`) shows a box at the bottom of each image with what it was made with: model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt. See [Generation settings](#generation-settings).
 - **Light mode** (at the right end of the toolbar) switches between the dark look and a light one with a white background. It switches immediately and is remembered.
 
 The first time the app starts, it asks you to choose a look, Dark or Light. Closing that window without choosing keeps Dark. You can change it any time with **Light mode**.
@@ -169,6 +181,22 @@ To keep settings and progress somewhere else, set the `RULZ_TOURNAMENT_DATA` env
 set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
 "RulZ Image Tournament.exe"
 ```
+
+## Generation settings
+
+Press `I` to see how the images were made. The settings are read from PNG files made with ComfyUI or A1111/Forge. Lines that differ between the two images are marked with `≠`, in bold and in the accent colour. A long prompt is cut to the part where the two differ. Right-click an image and choose **Copy settings** to copy its values in full.
+
+Custom ComfyUI nodes may leave a line empty. JPEG and WebP files are not read. While names are hidden, the settings are hidden too until there is a champion.
+
+## Wins by group
+
+Once there is a champion, open **Standings** and choose **Wins by group**. It shows the wins, matches and win rate for each **folder**, **LoRA**, **model** or **sampler**.
+
+- It is a hint, not a test: in a knockout, strong images play more matches than weak ones. Groups with fewer than 10 matches are marked *Too few to tell* and come last.
+- A match between two images of the same group isn't counted. An image counts for each LoRA that the other image doesn't have. **No LoRA** stands for images whose settings name none, when they meet an image that has some.
+- A folder is where the image was before the tournament moved it.
+- Models, LoRAs and samplers come from the [generation settings](#generation-settings). Matches with an image that has none aren't counted, and neither are matches played before version 1.14.0. The window tells how many there were. Folders count for all of these. Matches from before 1.11.0 weren't recorded at all, so they are missing here.
+- *Decide later* and *Keep both* don't count. **Save as CSV** saves the list that is shown.
 
 ## The new look (preview)
 
@@ -208,16 +236,41 @@ Open source under the [MIT License](LICENSE).
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
 
-The new look's icons are from [Lucide](https://lucide.dev) 0.544.0, drawn from their path data:
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0 (ISC, and MIT for the parts from Feather), drawn from
+their path data.
 
-> ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
-> other copyright (c) for Lucide are held by Lucide Contributors 2022.
+<details>
+<summary>Lucide's license notices</summary>
+
+> ISC License
 >
-> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
-> granted, provided that the above copyright notice and this permission notice appear in all copies.
+> Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c)
+> for Lucide are held by Lucide Contributors 2025.
 >
-> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
-> ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
-> DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-> WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
-> USE OR PERFORMANCE OF THIS SOFTWARE.
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+> provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+> INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+> ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+> THIS SOFTWARE.
+>
+> The MIT License (MIT) (for portions derived from Feather)
+>
+> Copyright (c) 2013-2023 Cole Bemis
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+</details>

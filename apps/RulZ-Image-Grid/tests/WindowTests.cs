@@ -15,7 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using RulZImageGrid;
 
-static class WindowTests
+static partial class WindowTests
 {
     const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     static Action<bool, string> Check;
@@ -29,6 +29,9 @@ static class WindowTests
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Theme.Init(app, Palette.Dark);
+        // Many tests close a window with labels, texts or gaps on it: nobody is there to answer the question about saving.
+        usualAsk = MainWindow.AskSave;
+        MainWindow.AskSave = (o, title, text) => MessageBoxResult.No;
 
         var w = ShowWindow();
         Check(w.IsVisible, "the main window opens (off screen)");
@@ -55,6 +58,9 @@ static class WindowTests
         SharpenChangedFile(dir, files);
         ShowMissingFile(dir, files);
         LockedSettings();
+        UndoTests(dir, files);
+        SlotTests(dir, files);
+        FileTests(dir, files);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.
@@ -73,7 +79,7 @@ static class WindowTests
         {
             w.AddFiles(new[] { path });
             PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
-            var sharp = Get<Dictionary<ImageItem, BitmapSource>>(w, "sharp");
+            var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
             w.ZoomActualSize();
             Check(PumpUntil(() => sharp.Count == 1, 10000), "100% loads a sharper copy");
             w.FitNow();
@@ -146,7 +152,7 @@ static class WindowTests
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] // so no local here keeps an image alive
     static List<WeakReference> Thumbs(MainWindow win) =>
-        Get<List<ImageItem>>(win, "items").Select(i => new WeakReference(i.Thumb)).ToList();
+        Get<Dictionary<int, BitmapSource>>(win, "thumbs").Values.Select(t => new WeakReference(t)).ToList();
 
     // Starting in a look loads that look only: its styles and its colours, one change of the app's resources each.
     static void StartingLook()
@@ -208,7 +214,7 @@ static class WindowTests
             w.ClearAllNow();
             Check(PumpUntil(() => Get<int>(w, "loading") == 0, 20000), "the cleared load ends");
             Check(read < 40, $"Clear All leaves the rest of the images unread ({read} of 80 read)");
-            Check(Get<List<ImageItem>>(w, "items").Count == 0 && w.statusText.Text == "Cleared.", "and adds none of those it had read");
+            Check(Get<List<Cell>>(w, "cells").Count == 0 && w.statusText.Text == "Cleared.", "and adds none of those it had read");
         }
         finally { ImageLoader.ReadOne = ImageLoader.ReadInfo; w.Close(); }
     }
@@ -217,7 +223,8 @@ static class WindowTests
     static void LessRebuilding(List<string> files)
     {
         var w = ShowWindow();
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
+        var thumbs = Get<Dictionary<int, BitmapSource>>(w, "thumbs");
         var tiles = Get<List<Image>>(w, "tileImages");
         var canvas = Get<Canvas>(w, "canvas");
         CaptionLayer Captions() => canvas.Children.OfType<CaptionLayer>().Single();
@@ -226,11 +233,11 @@ static class WindowTests
         void SameAsFresh(string what)
         {
             var layout = Get<GridLayout>(w, "layout");
-            bool ok = tiles.Count == items.Count && canvas.Children.OfType<Image>().SequenceEqual(tiles);
-            for (int i = 0; ok && i < items.Count; i++)
+            bool ok = tiles.Count == cells.Count && canvas.Children.OfType<Image>().SequenceEqual(tiles);
+            for (int i = 0; ok && i < cells.Count; i++)
             {
-                var r = layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
-                ok = tiles[i].Source == items[i].Thumb && tiles[i].Opacity == 1 && tiles[i].Width == r.Width && tiles[i].Height == r.Height
+                var r = layout.ImageRect(i, cells[i].Image.PixelW, cells[i].Image.PixelH);
+                ok = tiles[i].Source == thumbs[cells[i].Id] && tiles[i].Opacity == 1 && tiles[i].Width == r.Width && tiles[i].Height == r.Height
                     && Canvas.GetLeft(tiles[i]) == r.X && Canvas.GetTop(tiles[i]) == r.Y;
             }
             Check(ok, "every tile shows its own image in its own place after " + what);
@@ -271,7 +278,7 @@ static class WindowTests
         Pump(50);
         Check(tiles[0] == first, "a new padding moves the tiles instead of making them again");
         SameAsFresh("a new padding");
-        items.Reverse();
+        cells.Reverse();
         Call(w, "Rebuild");
         SameAsFresh("a new order");
         Call(w, "Select", 2);
@@ -344,7 +351,7 @@ static class WindowTests
             && Program.CleanPageSize(90) == 90, "page sizes are clamped to 75-110% and rounded to 5%");
 
         var w = ShowWindow();
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
         var S = Get<GridSettings>(w, "S");
         var settings = Get<Settings>(w, "settings");
         w.AddFiles(files);
@@ -363,7 +370,7 @@ static class WindowTests
         w.SwitchLook(true);
         Pump(200);
         Check(Theme.NewLook && w.CurrentLayout is NewLayout && settings.Get("ui", "") == "new", "Try the new UI switches to the new look and remembers it");
-        Check(items.Count == files.Count, "the images stay after the switch");
+        Check(cells.Count == files.Count, "the images stay after the switch");
         Check(w.columnsBox.Value == 2 && S.Columns == 2, "the columns stay");
         Check(w.bgCombo.SelectedIndex == 3 && S.Background == Colors.Black && w.textColorCombo.SelectedIndex == 2, "the background and text colour stay");
         Check(w.captionsCheck.IsChecked == false && !S.ShowCaptions, "the file-name switch stays");
@@ -387,7 +394,7 @@ static class WindowTests
         w.SwitchLook(false);
         Pump(200);
         Check(!Theme.NewLook && w.CurrentLayout is OldLayout && settings.Get("ui", "") == "old", "Back to the old UI switches back and remembers it");
-        Check(items.Count == files.Count && w.columnsBox.Value == 2 && w.bgCombo.SelectedIndex == 3, "the images and settings stay on the way back");
+        Check(cells.Count == files.Count && w.columnsBox.Value == 2 && w.bgCombo.SelectedIndex == 3, "the images and settings stay on the way back");
         Check(Math.Abs(zoomT.ScaleX - 0.5) < 1e-6, "the old look is drawn at 100%");
         Check(((FrameworkElement)w.Content).LayoutTransform == null || ((FrameworkElement)w.Content).LayoutTransform.Value.IsIdentity, "with no page scaling");
         w.Close();
@@ -401,12 +408,12 @@ static class WindowTests
         for (int k = 0; k < 80; k++) File.Copy(files[k % files.Count], Path.Combine(folder, $"p{k:00}.jpg"));
 
         var w = ShowWindow();
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
 
         // Grid still empty (the first load is running): Clear All needs no confirmation and still stops the load.
         // Cleared just as the files have been read, before they are added (the case that failed).
         int cleared = 0;
-        MainWindow.AfterFilesRead = () => { if (cleared++ == 0) { Check(items.Count == 0 && Get<int>(w, "loading") == 1, "the load is under way, grid empty"); Call(w, "ClearAll"); } };
+        MainWindow.AfterFilesRead = () => { if (cleared++ == 0) { Check(cells.Count == 0 && Get<int>(w, "loading") == 1, "the load is under way, grid empty"); Call(w, "ClearAll"); } };
         try
         {
             w.AddFiles(new[] { folder });
@@ -414,18 +421,18 @@ static class WindowTests
         }
         finally { MainWindow.AfterFilesRead = null; }
         Check(cleared == 1, "the load got as far as reading its files");
-        Check(items.Count == 0, $"Clear All on an empty grid cancels the load that is running (items: {items.Count})");
+        Check(cells.Count == 0, $"Clear All on an empty grid cancels the load that is running (items: {cells.Count})");
 
         // A later load works as normal.
         w.AddFiles(files);
         PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
-        Check(items.Count == files.Count, "adding images after a Clear All works");
+        Check(cells.Count == files.Count, "adding images after a Clear All works");
 
         // Grid with images and a second load running (cleared before it has even listed the folder).
         w.AddFiles(new[] { folder });
         w.ClearAllNow(); // straight away, while the folder is still being listed
         Check(PumpUntil(() => Get<int>(w, "loading") == 0, 20000), "the second load ends");
-        Check(items.Count == 0, $"Clear All during a load leaves the grid empty (items: {items.Count})");
+        Check(cells.Count == 0, $"Clear All during a load leaves the grid empty (items: {cells.Count})");
         Check(Get<TextBlock>(w, "statusText").Text == "Cleared.", "and the status isn't overwritten with Added: " + Get<TextBlock>(w, "statusText").Text);
         w.Close();
     }
@@ -465,8 +472,8 @@ static class WindowTests
                 if (timer.IsEnabled || Get<bool>(win, "sharpenBusy")) quiet = DateTime.UtcNow;
                 return (DateTime.UtcNow - quiet).TotalMilliseconds > 500;
             }, 15000);
-            var wanted = Get<Dictionary<ImageItem, int>>(win, "wanted");
-            var sharp = Get<Dictionary<ImageItem, BitmapSource>>(win, "sharp");
+            var wanted = Get<Dictionary<int, int>>(win, "wanted");
+            var sharp = Get<Dictionary<int, BitmapSource>>(win, "sharp");
             Check(settled && wanted.Count > 0, "the zoomed-in view wants sharp tiles and settles");
             Check(perPath.Count > 0 && perPath.Values.All(n => n == 1),
                 "a decode that finished while the view refreshed is kept, not decoded again: " +
@@ -503,7 +510,7 @@ static class WindowTests
             win = ShowWindow();
             win.AddFiles(files);
             PumpUntil(() => Get<int>(win, "loading") == 0, 20000);
-            var sharp = Get<Dictionary<ImageItem, BitmapSource>>(win, "sharp");
+            var sharp = Get<Dictionary<int, BitmapSource>>(win, "sharp");
             var timer = Get<DispatcherTimer>(win, "sharpenTimer");
             var scroller = Get<System.Windows.Controls.ScrollViewer>(win, "scroller");
 
@@ -525,7 +532,7 @@ static class WindowTests
             }, 15000);
             Check(settled, "the sharpening settles");
             Check(Volatile.Read(ref most) == 1, $"never more than one sharp decode at a time (most at once: {most}, decodes: {calls})");
-            var wanted = Get<Dictionary<ImageItem, int>>(win, "wanted");
+            var wanted = Get<Dictionary<int, int>>(win, "wanted");
             Check(wanted.Count > 0, "the zoomed-in view wants sharp tiles");
             Check(sharp.Count > 0 && wanted.All(kv => sharp.TryGetValue(kv.Key, out var b) && b.PixelWidth >= kv.Value),
                 $"every tile in view ends up with a sharp copy ({sharp.Count} copies, {wanted.Count} wanted)");
@@ -557,7 +564,7 @@ static class WindowTests
             win.UpdateLayout();
             Call(win, "RefreshSharpness");
             PumpUntil(() => !Get<bool>(win, "sharpenBusy") && !timer.IsEnabled, 10000);
-            Get<Dictionary<ImageItem, BitmapSource>>(win, "sharp").Clear();
+            Get<Dictionary<int, BitmapSource>>(win, "sharp").Clear();
             MainWindow.SharpenLoad = (path, orientation, width) =>
             {
                 lock (order) order.Add(path);
@@ -566,8 +573,8 @@ static class WindowTests
             Call(win, "RefreshSharpness");
             PumpUntil(() => !Get<bool>(win, "sharpenBusy"), 10000);
             var view = scroller.TransformToDescendant(Get<Canvas>(win, "canvas")).TransformBounds(new Rect(0, 0, scroller.ViewportWidth, scroller.ViewportHeight));
-            var items = Get<List<ImageItem>>(win, "items");
-            var seen = order.Select(p => layout.ImageRect(items.FindIndex(i => i.Path == p), 600, 400).IntersectsWith(view)).ToList();
+            var cells = Get<List<Cell>>(win, "cells");
+            var seen = order.Select(p => layout.ImageRect(cells.FindIndex(c => c.Image.Path == p), 600, 400).IntersectsWith(view)).ToList();
             Check(seen.Contains(true) && seen.Contains(false), "the view has tiles in it and tiles just outside it: " + string.Join(", ", seen));
             Check(seen.SequenceEqual(seen.OrderByDescending(x => x)), "the tiles in view are sharpened first: " + string.Join(", ", seen));
         }
@@ -583,9 +590,10 @@ static class WindowTests
     {
         var w = ShowWindow();
         var S = Get<GridSettings>(w, "S");
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
         var canvas = Get<Canvas>(w, "canvas");
-        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        S.UserSized = true; // or adding images picks the sizes
+        Insert(w, files.Select(ImageLoader.ReadInfo));
         string State(MainWindow m) => string.Join("\n", Get<Canvas>(m, "canvas").Children.OfType<TextBlock>().Select(t => string.Join("|",
             t.Text, t.ToolTip, t.Width, t.Height, Canvas.GetLeft(t), Canvas.GetTop(t), t.FontSize, t.FontStyle, t.Opacity, t.Foreground, t.TextAlignment)));
         void Same(string what)
@@ -595,15 +603,15 @@ static class WindowTests
             var fresh = ShowWindow();
             var F = Get<GridSettings>(fresh, "S");
             foreach (var f in typeof(GridSettings).GetFields()) f.SetValue(F, f.GetValue(S));
-            Get<List<ImageItem>>(fresh, "items").AddRange(items);
+            Insert(fresh, (List<ImageItem>)Call(w, "ItemsToDraw"));
             Call(fresh, "Rebuild");
             Check(State(w) == State(fresh), "the headers are right after " + what);
             fresh.Close();
-            var saved = GridLayout.Compute(S.ForExport(items.Count), items);
+            var saved = GridLayout.Compute(S.ForExport(cells.Count), cells);
             string size = $"{Math.Round(saved.Width):N0} × {Math.Round(saved.Height):N0} px";
             string info = Get<TextBlock>(w.CurrentLayout, "infoText").Text;
             Check(info.EndsWith(size), $"and so is the saved size after {what} ({size}): {info}");
-            var kids = canvas.Children.Cast<UIElement>().Take(items.Count).ToList();
+            var kids = canvas.Children.Cast<UIElement>().Take(cells.Count).ToList();
             Check(kids.All(k => k is Image) && kids.SequenceEqual(Get<List<Image>>(w, "tileImages")), "and the pictures come first");
         }
         Same("the first rebuild");
@@ -627,11 +635,11 @@ static class WindowTests
         Same("column labels off");
         S.ShowRowLabels = false;
         S.ShowColLabels = true;
-        items.RemoveRange(2, 3);
+        cells.RemoveRange(2, 3);
         Same("row labels off and images removed");
         S.ShowRowLabels = true;
         S.ShowCaptions = false;
-        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        Insert(w, files.Select(ImageLoader.ReadInfo));
         Same("row labels back and images added");
         w.Close();
     }
@@ -676,10 +684,14 @@ static class WindowTests
     static void FitsAHugeGrid(List<string> files)
     {
         var w = ShowWindow();
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
         w.AddFiles(files);
         PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
-        foreach (var it in items) it.PixelH = 60000;
+        var high = (List<ImageItem>)Call(w, "ItemsToDraw");
+        foreach (var it in high) it.PixelH = 60000;
+        Get<GridSettings>(w, "S").UserSized = true; // the sizes stay as they were for the real images
+        cells.Clear();
+        Insert(w, high);
         w.columnsBox.Value = 1;
         Call(w, "Rebuild");
         w.FitNow();
@@ -716,7 +728,7 @@ static class WindowTests
         var w = ShowWindow();
         w.SwitchLook(true);
         Pump(100);
-        var items = Get<List<ImageItem>>(w, "items");
+        var cells = Get<List<Cell>>(w, "cells");
         var remove = Get<Button>(w.CurrentLayout, "removeButton");
         var clear = Get<Button>(w.CurrentLayout, "clearButton");
 
@@ -725,7 +737,7 @@ static class WindowTests
         Check(Get<int>(w, "loading") == 1 && clear.IsEnabled, "Clear all can stop the first load");
         if (clear.IsEnabled) clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
-        Check(items.Count == 0 && !clear.IsEnabled, $"and it did ({items.Count} images)");
+        Check(cells.Count == 0 && !clear.IsEnabled, $"and it did ({cells.Count} images)");
         w.ClearAllNow();
 
         w.AddFiles(files);
@@ -829,9 +841,9 @@ static class WindowTests
         }
     }
 
-    static MainWindow ShowWindow()
+    static MainWindow ShowWindow(Settings settings = null)
     {
-        var w = new MainWindow(new Settings())
+        var w = new MainWindow(settings ?? new Settings())
         {
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -30000,
@@ -868,6 +880,10 @@ static class WindowTests
         }
         return true;
     }
+
+    /// <summary>Puts images that were read elsewhere at the end of the grid.</summary>
+    static void Insert(MainWindow w, IEnumerable<ImageItem> images) =>
+        Call(w, "InsertImages", Get<List<Cell>>(w, "cells").Count, images.ToList());
 
     static T Get<T>(object o, string field) => (T)o.GetType().GetField(field, Private).GetValue(o);
     static object Call(object o, string method, params object[] args) => o.GetType().GetMethod(method, Private).Invoke(o, args);

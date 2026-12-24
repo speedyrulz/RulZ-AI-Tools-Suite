@@ -328,12 +328,13 @@ namespace RulZImageGrid
             SyncBox(); // Enter saves with the focus still in the box: show the scale that is used
             // Say up front which images are gone, rather than failing partway through a long save. Checked off the UI
             // thread: on a slow or unavailable network drive each check can take a while.
-            var paths = items.Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var paths = items.Where(i => !i.IsEmpty && !i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var refused = items.Where(i => i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); // never looked for
             List<string> missing;
             checking = true;
             Cursor = System.Windows.Input.Cursors.Wait;
             statusText.Text = "Checking the images…";
-            try { missing = await Task.Run(() => paths.Where(p => !File.Exists(p)).ToList()); }
+            try { missing = await Task.Run(() => paths.Where(p => !Disk.Exists(p)).ToList()); }
             finally
             {
                 checking = false;
@@ -341,6 +342,7 @@ namespace RulZImageGrid
                 statusText.Text = "";
             }
             if (!IsVisible) return; // the window was closed while checking
+            missing.AddRange(refused);
             if (missing.Count > 0)
             {
                 Dialogs.Show(this, "Some images can't be found",
@@ -441,11 +443,17 @@ namespace RulZImageGrid
             catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { return false; }
             foreach (var it in items)
             {
+                if (it.IsEmpty) continue;
+                if (it.Refused) // compared as text: even GetFullPath can look at the disk
+                {
+                    if (string.Equals(it.Path, full, StringComparison.OrdinalIgnoreCase)) return true;
+                    continue;
+                }
                 try { if (string.Equals(Path.GetFullPath(it.Path), full, StringComparison.OrdinalIgnoreCase)) return true; }
                 catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { }
             }
             var target = FileIdentity(full);
-            return target != null && items.Any(it => target.Equals(FileIdentity(it.Path)));
+            return target != null && items.Any(it => !it.IsEmpty && !it.Refused && target.Equals(FileIdentity(it.Path)));
         }
 
         /// <summary>What tells a file from every other one, whatever its path; null when that can't be found out.</summary>
@@ -453,7 +461,7 @@ namespace RulZImageGrid
         {
             try
             {
-                if (!File.Exists(path)) return null;
+                if (!Disk.Exists(path)) return null;
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     if (!GetFileInformationByHandle(fs.SafeFileHandle, out var info)) return null;
