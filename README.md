@@ -94,6 +94,12 @@ memory and load.
 **Running**
 
 - The launcher looks every 10 seconds while its window is showing, and finds apps whoever started them.
+- AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager and Image Crawler also
+  say what they are doing: the mark then reads, for example, **Working: A training run**. *No job reported* does not
+  always mean idle: runs on vast.ai, waiting queues and a run picked up again after the app restarted are not reported.
+- **Keep this PC awake while an app is working** in Settings, on by default: Windows does not go to sleep by itself while
+  one of these apps reports a job. The launcher asks them every 30 seconds, also from the tray. The screen can still turn
+  off, and closing the lid or choosing Sleep still works.
 - **Closed right after starting:** when an app you started from the launcher ends with an error within a minute, its page
   says so, with the exit code and the buttons **Check** and **Repair** (or **Reinstall latest**). With the launcher in
   the tray you get a notification.

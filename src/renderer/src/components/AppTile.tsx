@@ -1,5 +1,6 @@
 import { ArrowUpCircle, ArrowUpRight, CircleDashed, Download, FolderOpen, FolderSearch, Globe, MoreHorizontal, Square, Trash2, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { badgeOf } from '@shared/badge'
 import { enterAction } from '@shared/search'
 import { tileMenu, type TileMenuItem } from '@shared/tileMenu'
 import type { AppView } from '@shared/types'
@@ -28,8 +29,9 @@ function tileBadge(view: AppView): ReactNode {
       </Badge>
     )
   }
-  if (!view.running && !view.missing && !i.needsSetup && !view.closedEarly && !view.updateAvailable && !view.held) return null
-  return <StatusBadge view={view} />
+  const kind = badgeOf(view, true)
+  if (kind === null || kind === 'installed' || kind === 'found') return null
+  return <StatusBadge view={view} cap="max-w-full" />
 }
 
 /**

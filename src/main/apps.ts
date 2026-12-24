@@ -38,6 +38,7 @@ import {
 import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, updatable, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
+  AppWork,
   AppView,
   CatalogApp,
   ClosedEarly,
@@ -56,6 +57,7 @@ import type {
   VersionList,
   VersionOffer
 } from '@shared/types'
+import type { BusyTarget, WorkAnswer } from './busyWatch'
 import {
   exists,
   extractZip,
@@ -150,6 +152,7 @@ import {
   runCommand,
   signalTray,
   statusPage,
+  workPage,
   type NamedProc
 } from './process'
 import { Reach, type Look } from './reach'
@@ -395,6 +398,8 @@ export interface ProcessTools {
   signal(mutex: string, event: string): Promise<TraySignal>
   /** What GET /_rulz/status answers on this PC's port; null when nothing answers. */
   status(port: number): Promise<StatusAnswer | null>
+  /** The same asked about running work (busyWatch.ts), telling a refused connection from no answer. Left out: no answer. */
+  work?(port: number): Promise<WorkAnswer>
   /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
   readSettings(dirName: string): Promise<string | null>
   sleep(ms: number): Promise<void>
@@ -419,6 +424,7 @@ const realTools: Omit<ProcessTools, 'realpath'> = {
   trays: probeTrays,
   signal: signalTray,
   status: statusPage,
+  work: workPage,
   readSettings: async (dirName) => {
     const base = process.env.APPDATA
     if (!base || /[\\/]/.test(dirName)) return null
@@ -509,6 +515,8 @@ export interface AppManagerOptions {
   emitUpdateAll?: (state: UpdateAllState, news: UpdateAllSummary | null) => void
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
+  /** Told each status answer the look at the running apps reads from a tray's port. */
+  onStatus?: (id: string, port: number, answer: StatusAnswer | null) => void
   /** How the disk is asked about an installed app's files (tests give one with fake file calls). */
   reach?: Reach
 }
@@ -679,6 +687,8 @@ export class AppManager {
    * RUNNING_EVERY_MS while the launcher's window is showing (setWatching).
    */
   private found = new Map<string, FoundApp>()
+  /** What each browser app last said it is working on (busyWatch.ts). */
+  private work = new Map<string, AppWork>()
   /**
    * What the last real tray probe found for a browser app, so a look where nothing changed does not start a second
    * PowerShell for it (see lookForRunning). Only a probe that found the tray is kept.
@@ -898,6 +908,7 @@ export class AppManager {
     // that are offered, so `updateAvailable` stays false while the app is held.
     const held = !!installed?.managed && installed.held === true
     const newer = this.updateAvailable(app, installed, latest?.info ?? null)
+    const running = this.isRunning(app.id) || this.foundNow(app.id) !== null
     return {
       app,
       icon: this.iconUrl(app.id),
@@ -912,13 +923,47 @@ export class AppManager {
       updateAvailable: newer && !held,
       held,
       newerAvailable: newer,
-      running: this.isRunning(app.id) || this.foundNow(app.id) !== null,
+      running,
+      work: running ? (this.work.get(app.id) ?? null) : null,
       browserUrl: this.foundNow(app.id)?.browserUrl ?? null,
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
       lastUsed: this.o.usage?.lastUsed(app.id) ?? null,
       closedEarly: this.closedEarlyOf(app.id)
     }
+  }
+
+  /**
+   * The ports to ask about running work: every installed browser app's found port, saved port and default. Confirmed is
+   * the port its tray was found on, or, with none found, any of them while the launcher counts the app as running. One
+   * entry per port; no programs are listed for this.
+   */
+  async workTargets(): Promise<BusyTarget[]> {
+    const byPort = new Map<number, BusyTarget>()
+    for (const app of CATALOG) {
+      if (!app.webui) continue
+      const installed = this.o.store.getInstalled(app.id)
+      if (!installed || this.isMissing(installed)) continue
+      const found = this.foundNow(app.id)?.port ?? null
+      for (const port of await this.trayPorts(app, [], found === null ? [] : [found])) {
+        const confirmed = found === null ? this.isRunning(app.id) : port === found
+        const prior = byPort.get(port)
+        if (!prior || (confirmed && !prior.confirmed)) byPort.set(port, { id: app.id, port, confirmed })
+      }
+    }
+    return [...byPort.values()]
+  }
+
+  askWork(port: number): Promise<WorkAnswer> {
+    return this.tools.work?.(port) ?? Promise.resolve('silent')
+  }
+
+  setWork(id: string, work: AppWork | null): void {
+    const before = this.work.get(id) ?? null
+    if (before?.state === work?.state && (before?.state !== 'busy' || work?.state !== 'busy' || before.what === work.what)) return
+    if (work) this.work.set(id, work)
+    else this.work.delete(id)
+    this.changed()
   }
 
   /** The notice for an app's card and page: none while the app counts as running or is not installed. */
@@ -3667,7 +3712,9 @@ export class AppManager {
           }
           const port = memo ? memo.port : asks[i].port
           found.port = port
-          if (statusPageAnswers(await this.tools.status(port))) {
+          const answer = await this.tools.status(port)
+          this.o.onStatus?.(id, port, answer)
+          if (statusPageAnswers(answer)) {
             found.browserUrl = browserUrl(port)
             const key = keys.get(id)
             if (!memo && key?.programs != null) this.trayMemo.set(id, { ...key, programs: key.programs, port, at: probedAt })

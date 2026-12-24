@@ -115,6 +115,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             disabled={settings.trayMode !== true}
             onChange={(v) => void act(() => update({ warnVastMoney: v }))}
           />
+          <Toggle
+            label="Keep this PC awake while an app is working"
+            hint="Windows does not go to sleep by itself while an app reports a job. Works while the launcher is open or in the tray, for the AI, Music and LLM Trainers, Trainer Optimizer, Model Library, Huggingface Manager and Image Crawler. Runs on vast.ai and waiting queues do not count."
+            checked={settings.keepAwakeWhileBusy !== false}
+            onChange={(v) => void act(() => update({ keepAwakeWhileBusy: v }))}
+          />
           <JobNotifications />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle

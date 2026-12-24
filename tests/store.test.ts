@@ -246,6 +246,26 @@ describe('tray and quick-launch settings', () => {
     }
   })
 
+  it('keeps keepAwakeWhileBusy when it is true or false, and drops anything else', async () => {
+    for (const [saved, want] of [
+      [true, true],
+      [false, false],
+      ['no', undefined],
+      [0, undefined],
+      [null, undefined]
+    ]) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ keepAwakeWhileBusy: saved }))
+      const store = new Store(dir)
+      await store.init()
+      expect(store.getSettings().keepAwakeWhileBusy, String(saved)).toBe(want)
+      expect('keepAwakeWhileBusy' in store.getSettings()).toBe(want !== undefined)
+    }
+    const store = new Store(dir)
+    await store.init()
+    await store.updateSettings({ keepAwakeWhileBusy: false })
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).keepAwakeWhileBusy).toBe(false)
+  })
+
   it('keeps jobNotifications when it is a boolean, and drops anything else', async () => {
     for (const [saved, want] of [
       [true, true],
