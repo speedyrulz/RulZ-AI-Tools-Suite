@@ -122,8 +122,9 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
     stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not among the
     items; excluded songs never are, and a folder with no training song left is refused. `on_encoded(seconds)` is called
-    for each song that was really encoded. The keys of `held_items` are the held-out songs whose loss is measured: they
-    are encoded last, each into its value, and one that cannot be is taken out with a warning."""
+    for each song that was really encoded, but not for the first: the stages load their encoders in it. The keys of
+    `held_items` are the held-out songs whose loss is measured: they are encoded last, each into its value, and one that
+    cannot be is taken out with a warning."""
     dataset = Path(cfg.dataset)
     if not scan_dataset(dataset):
         raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
@@ -170,6 +171,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     entry_current = getattr(stage, "entry_current", None)  # False for the few songs an older version encoded wrongly
     items = []
     timed = 0
+    loaded = False  # whether a song was encoded already, which loads the encoders
 
     def check_stop() -> None:
         if should_stop is not None and should_stop():
@@ -180,7 +182,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
 
     def entry_of(audio: Path, label: str) -> dict:
         """One song's cache entry: the one in the folder while it is current, else encoded now."""
-        nonlocal timed
+        nonlocal timed, loaded
         target = cache_dir / _cache_name(audio, dataset)
         sidecars = read_sidecars(audio)
         source_audio = audio
@@ -212,8 +214,9 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
         buf = io.BytesIO()
         torch.save(cached, buf)
         atomic_write_bytes(target, buf.getvalue())
-        if on_encoded is not None:
+        if on_encoded is not None and loaded:
             on_encoded(time.perf_counter() - t0)
+        loaded = True
         return cached
 
     if progress is not None:
@@ -336,13 +339,18 @@ def _training_device(nets: dict) -> str:
     return "cpu"
 
 
-def _gpu_name(nets: dict, controller: Any = None) -> str | None:
-    """torch's name of the GPU the run trains on, None on the CPU or when the driver does not say."""
+def _gpu(nets: dict, controller: Any = None) -> dict[str, Any]:
+    """The GPU the run trains on, as status.json names it: `gpu` (torch's name) and `gpu_gb` (its memory, which tells
+    two cards of one name apart). Nothing on the CPU, and what the driver does not say is left out."""
+    out: dict[str, Any] = {}
     try:
         device = _training_device(nets) if controller is None else str(controller.device)
-        return torch.cuda.get_device_name(device) if device.startswith("cuda") else None
+        if device.startswith("cuda"):
+            out["gpu"] = torch.cuda.get_device_name(device)
+            out["gpu_gb"] = round(torch.cuda.get_device_properties(device).total_memory / 2 ** 30, 1)
     except Exception:  # only a note in status.json: it must never stop a run
-        return None
+        pass
+    return out
 
 
 def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: list[str], state: dict | None,
@@ -499,9 +507,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     else:
         nets = stage.load_trainable(cfg.model)
     if status is not None:
-        gpu = _gpu_name(nets, controller)
-        if gpu:
-            status.update(gpu=gpu)
+        status.update(**_gpu(nets, controller))
     out = Path(cfg.output_dir)
     job_root = status.job_dir if status is not None else out
 
