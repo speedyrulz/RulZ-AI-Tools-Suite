@@ -3,6 +3,7 @@
 // stream and the saved files.
 import { create } from 'zustand'
 import type { JudgeVerdict } from '@shared/judge'
+import type { WindowJobEnd } from '@shared/notify'
 import { toast } from 'sonner'
 import {
   newRun,
@@ -271,6 +272,7 @@ export const useWbench = create<WbenchState>((set, get) => {
       startReply: (input) => startBenchReply(input, id),
       onText: (key, text) => set({ live: key ? { key, text } : null })
     })
+    const asked = get().stopping !== null
     set({ ...flags(null, false), stopping: null, live: null })
     if (result.error) toast.error(`The writing benchmark stopped: ${result.error}`)
     else if (result.busy) toast(`The writing benchmark paused: ${result.busy} Resume it when that is finished.`, { duration: 15000 })
@@ -278,6 +280,11 @@ export const useWbench = create<WbenchState>((set, get) => {
       const p = runProgress(result.run)
       toast(result.run.status === 'done' ? `Writing benchmark finished: ${p.finished} outputs, ${p.pairs} pairs to vote on.` : 'Writing benchmark stopped. You can resume it.', { duration: 10000 })
     }
+    // Main decides whether to show it. Not after Stop: the user knows.
+    const state: WindowJobEnd['state'] | null = result.error ? 'failed' : result.busy ? 'paused' : result.run?.status === 'done' ? 'finished' : null
+    if (asked || !state || !result.run) return
+    const p = runProgress(result.run)
+    void invoke('notify:job', { kind: 'wbench', state, id, name: result.run.label, done: p.finished - p.failed, failed: p.failed, total: p.total }).catch(() => undefined)
   }
 
   /** The prompts file could not be read: saving would replace it with only what is shown. */
