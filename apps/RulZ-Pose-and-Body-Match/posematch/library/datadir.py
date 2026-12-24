@@ -12,6 +12,8 @@ THUMBS_NAME = "thumbs"
 HANDOVER_NAME = "handover"  # pictures the window made to hand over (posematch/ui/handover.py)
 INPUTS_NAME = "inputs"  # pasted input images (posematch/ui/inputs.py)
 LOCK_NAME = "index.lock"
+MARKS_NAME = "marks.json"  # pinned, hidden and used pictures (posematch/library/marks.py)
+MARKS_LOCK_NAME = "marks.lock"
 
 
 def default_data_dir() -> Path:

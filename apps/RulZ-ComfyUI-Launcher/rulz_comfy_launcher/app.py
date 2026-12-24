@@ -142,7 +142,7 @@ def _install_crash_log(folder: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog=APP_NAME, description="Start ComfyUI instances that run in WSL or on Windows.")
+    parser = argparse.ArgumentParser(prog=APP_NAME, description="Start ComfyUI servers in WSL or on Windows.")
     parser.add_argument("--config", help="path of the config file (default: %%APPDATA%%\\RulZ ComfyUI Launcher\\config.json)")
     parser.add_argument("--minimized", action="store_true", help="start hidden in the tray")
     parser.add_argument("--autostart", action="store_true", help="started at sign-in (used by the Startup shortcut)")

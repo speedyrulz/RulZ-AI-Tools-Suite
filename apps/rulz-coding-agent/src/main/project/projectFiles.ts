@@ -8,8 +8,10 @@
 import { promises as fs, realpath as realpathCb } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { FileDiff, ProjectFileContent, ProjectFileEntry, ProjectFileListing } from '@shared/types'
 import { SKIP_DIRS } from '../agent/fileTools'
+import { fileUrlInside } from '../agent/pageCheck'
 import { isInside, PathError, resolveInProject } from '../agent/pathGuard'
 
 /** Files larger than this are not read. */
@@ -173,6 +175,29 @@ async function locate(root: string, input: unknown, what: 'folder' | 'file'): Pr
   return { rel, real, realRoot, blocked: false }
 }
 
+/**
+ * Whether a page whose picture goes to the phone (run:screenshot) may load this file: address: only a file that is really
+ * inside the project, with no sensitive name on the way, as given and as Windows really names it. Folders are refused (the
+ * browser would show a list of their files) and Windows shortcuts too (it would open what they point at). Installed and
+ * generated folders are fine here: a built page is often in one (dist).
+ */
+export async function pageFileAllowed(root: string, url: string): Promise<boolean> {
+  try {
+    // First by path: a network path is refused before the disk is asked about it.
+    if (!(await fileUrlInside(url, root))) return false
+    const path = fileURLToPath(new URL(url))
+    const [realRoot, real] = await Promise.all([realNative(root), realNative(path)])
+    if (!isInside(realRoot, real)) return false
+    const parts = relative(realRoot, real).split(sep)
+    for (const base of [root, realRoot]) if (isInside(base, path)) parts.push(...relative(base, path).split(sep))
+    if (parts.some((p) => isBlockedName(p) || p.includes(':') || DEVICE.test(plain(p)) || plain(p).endsWith('.lnk'))) return false
+    return (await fs.stat(real)).isFile()
+  } catch {
+    // Not there, or not readable: there is nothing to show either way.
+    return false
+  }
+}
+
 const byName = (a: ProjectFileEntry, b: ProjectFileEntry): number => {
   if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
   const x = a.name.toLowerCase()
@@ -279,6 +304,9 @@ export function projectFileHandlers(deps: ProjectFileDeps) {
   }
 
   return {
+    /** The open project's folder once every project-level check passed, for run:screenshot; `stillOpen` after its waits. */
+    root: (projectPath: unknown): Promise<string> => plainErrors('', () => project(projectPath)),
+    stillOpen,
     list: (projectPath: unknown, dir: unknown): Promise<ProjectFileListing> => plainErrors(dir, () => list(projectPath, dir)),
     read: (projectPath: unknown, path: unknown): Promise<ProjectFileContent> => plainErrors(path, () => read(projectPath, path))
   }

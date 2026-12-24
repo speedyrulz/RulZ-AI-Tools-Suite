@@ -13,7 +13,7 @@ import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
 import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingHoldsConnection, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
-import { QueueRunner, queueRefusesSettings } from './agent/queue'
+import { QueueRunner, queueRefusesSettings, type SleepBlocker } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
@@ -23,7 +23,10 @@ import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
 import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, WINDOW_CALLER } from './ipc'
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
+import { KeepAwake } from './keepAwake'
 import { phoneDiff, projectFileHandlers } from './project/projectFiles'
+import { appShotHandler } from './project/appShot'
+import { createPageGate } from './project/pageGate'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, gitUsable, type Snapshotter } from './project/snapshots'
@@ -312,6 +315,9 @@ async function main(): Promise<void> {
     broadcast: (state) => broadcast('batch:changed', state)
   })
 
+  /** Keeps Windows from going to sleep by itself; the display may still turn off. */
+  const sleep: SleepBlocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
+
   // ---- The task queue (attended: approvals and questions wait for the owner; the loop lives here too) ----
   const queue = new QueueRunner({
     session: () => session,
@@ -327,11 +333,14 @@ async function main(): Promise<void> {
       }
     },
     broadcast: (state) => broadcast('queue:changed', state),
-    sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
+    sleep
   })
   // ---- Save to GitHub (this computer only; the model is never involved) ----
   const githubRunner = new ProcessRunner()
   const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run, userData })
+
+  // Every visit to a page in the hidden check window goes through here: the agent's checks, practice grading and the phone's pictures.
+  const pageGate = createPageGate(checkPageInWindow)
 
   // ---- Coding practice (the loop lives here; it opens each practice folder as the project, and the owner's project after) ----
   const practiceRoot = join(userData, 'coding-practice')
@@ -352,7 +361,7 @@ async function main(): Promise<void> {
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
     identity: (choice, offMachineOk, signal) =>
       readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk, { instructions: settings.get().instructions, signal }),
-    checkPage: checkPageInWindow,
+    checkPage: pageGate.check,
     // The address requests really go to (the client's), which a reconnect can move as well as the settings.
     serverUrl: () => connection.url,
     // The open project is the practice folder while a task is graded: its app (Run my app) is stopped first.
@@ -425,7 +434,7 @@ async function main(): Promise<void> {
       github.assertIdle()
       if (owner !== CODING_OWNER) coding.assertIdle()
     },
-    // Uploads under way for this project are cancelled (a phone's half-sent PDF), and PDFs a phone uploaded but never sent are removed.
+    // Uploads under way for this project are cancelled (a phone's half-sent file), and PDFs and pictures a phone uploaded but never sent are removed.
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
     create: (abs) => createProject(abs)
@@ -510,7 +519,7 @@ async function main(): Promise<void> {
       refreshModels: () => void refreshModels(),
       snapshotter,
       trash,
-      checkPage: checkPageInWindow,
+      checkPage: pageGate.check,
       // The saved checks use the app "Run my app" runs, when it is this project's.
       appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
@@ -569,7 +578,7 @@ async function main(): Promise<void> {
       void connect()
     }
     if (next.model !== before.model) client.reset()
-    // The window follows a change made from the phone.
+    // The window follows a change made from the phone, and so does keeping the computer awake ("Stay awake").
     broadcast('settings:changed', next)
     return next
   })
@@ -613,6 +622,14 @@ async function main(): Promise<void> {
     emit: (status) => broadcast('remote:changed', status),
     ...(testHost ? { addresses: () => [testHost], dnsName: async () => undefined } : {})
   })
+  // Awake while a task runs (also one that waits for the owner's answer: the phone must still reach this computer to give
+  // it), during a batch or coding practice run, and all the time phone access is on when the owner chose that. All of
+  // these change with a broadcast, so that is when it is looked at again.
+  const awake = new KeepAwake(sleep, () => {
+    const s = settings.get()
+    return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
+  })
+  onBroadcast(() => awake.sync())
   handle('remote:status', () => phone.status())
   handle('remote:setEnabled', (enabled) => phone.setEnabled(enabled))
   handle('remote:pairing', () => phone.pairing())
@@ -817,6 +834,12 @@ async function main(): Promise<void> {
     assertIdle()
     requireSession(path).startFixCheck(String(taskId))
   })
+  // Fine while a task runs (the owner looks at how it is coming along): only the check window itself is taken in turns.
+  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), shot: pageGate.shot })
+  handle('run:screenshot', (path, view) => {
+    coding.assertIdle()
+    return appShot(path, view)
+  })
 
   // ---- Saved checks (the list and Run/Delete are on this computer only; see remote/server.ts) ----
   handle('checks:list', (path) => requireSession(path).listChecks())
@@ -914,6 +937,7 @@ async function main(): Promise<void> {
   })
   void connect()
   void phone.start()
+  awake.sync()
 
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.

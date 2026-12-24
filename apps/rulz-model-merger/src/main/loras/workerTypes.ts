@@ -1,8 +1,8 @@
 // Messages between LoraMergeService and the merge worker thread.
-import type { LoraMergeRecipe, LoraRankTable } from '@shared/loraMerge'
+import type { LoraBlockTable, LoraMergeRecipe, LoraRankTable } from '@shared/loraMerge'
 
 export interface LoraWorkerRequest {
-  inputs: Array<{ name: string; path: string; weight: number }>
+  inputs: Array<{ name: string; path: string; weight: number; blocks?: Record<string, number> }>
   recipe: LoraMergeRecipe
   /** Windows path the merged file is written to (inside this job's staging folder). */
   outPath: string
@@ -36,7 +36,7 @@ export type LoraWorkerMessage =
 /** Computes a rank table instead of a merge (the worker tells the two apart by `kind`). */
 export interface RankTableWorkerRequest {
   kind: 'rankTable'
-  inputs: Array<{ name: string; path: string; weight: number }>
+  inputs: Array<{ name: string; path: string; weight: number; blocks?: Record<string, number> }>
   /** The rank chosen on the page; its row is always in the table. */
   rank: number
   workerPath?: string
@@ -46,4 +46,17 @@ export interface RankTableWorkerRequest {
 export type RankTableWorkerMessage =
   | { type: 'progress'; done: number; total: number }
   | { type: 'tableDone'; table: LoraRankTable; helperLayers?: number }
+  | { type: 'error'; message: string }
+
+/** Computes the block table (only the inner products per block; weights and block strengths stay on the page). */
+export interface BlockTableWorkerRequest {
+  kind: 'blockTable'
+  inputs: Array<{ name: string; path: string }>
+  workerPath?: string
+  helpers?: number
+}
+
+export type BlockTableWorkerMessage =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'blockTableDone'; table: LoraBlockTable; helperLayers?: number }
   | { type: 'error'; message: string }
