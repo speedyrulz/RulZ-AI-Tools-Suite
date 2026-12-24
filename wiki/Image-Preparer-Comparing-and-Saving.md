@@ -22,7 +22,8 @@ small for training.
 
 - **Training size** (512 to 2048, 1024 until you choose): the size you train at. A picture is marked **Small** when
   training would have to enlarge it by more than a quarter in area, the same rule as in RulZ Trainer.
-- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values or painted areas) and
+- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values, painted areas or a crop box set
+  by hand) and
   **Could not open** (also pictures that are **Not found**). The count beside it says how many are shown.
 - Pictures that don't show are only **hidden**. They stay in the list, in the same order, and **Save all** saves them
   too. They are not selected, and the arrows, **Ctrl+A**, Remove, **Reset shown to global** and Auto crop leave them
@@ -44,24 +45,27 @@ number 2 of 4, where number 1 is the largest.
 
 ## The list is kept
 
-Close the app and start it again: your pictures are still in the list, with their own values and painted areas.
+Close the app and start it again: your pictures are still in the list, with their own values, painted areas and crop boxes
+([set in Auto crop](Image-Preparer-Auto-Crop#set-the-box-yourself)).
 
 <details>
 <summary>More details</summary>
 
 - The list is saved as you work, in a file that holds paths and settings, never pictures
   ([where it is](Image-Preparer-Settings-and-Data#the-list-file)). To start empty, click **Clear**. When painted
-  areas or own values would be lost, the question says how many pictures have them.
+  areas, crop boxes or own values would be lost, the question says how many pictures have them.
 - **Not found** on a card means the file isn't there now, for example because it was moved or its drive isn't
   connected. Its settings are kept, and it is looked for again when you come back to the window. You can't open it
   meanwhile, and the arrows skip it. The count at the top says how many are not found.
-- **Changed** on a card means the file changed since you last had it here. Check its painted areas. Opening the
-  picture removes the mark.
+- **Changed** on a card means the file changed since you last had it here. Check its painted areas and its crop box.
+  Opening the picture removes the mark.
+- **Crop box** on a card means you set its crop box by hand. **Auto crop** crops the picture to it; **Save all** does
+  not crop. If the file's size changes, the box is removed and the app tells you.
 - A **second window** opened while one is running starts empty and is not remembered. The first window keeps the
   list, and pictures sent by other RulZ apps go to it while it is open.
 - When **pictures arrive from another RulZ app** while the restored list is showing and you haven't done anything
   with it yet, the app asks: **Add to the list** (the default, also with Esc) or **Start fresh with these**. It says
-  when painted areas or own values would be lost by starting fresh.
+  when painted areas, crop boxes or own values would be lost by starting fresh.
 
 </details>
 

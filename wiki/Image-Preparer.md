@@ -26,6 +26,7 @@ uploaded.
   contrast and color, with the edge blended in.
 - **Auto crop:** type what to crop (a face, a dog, a car) and an AI model (SAM 3.1) finds it in each picture.
   Preview the crop, then crop and save them all, optionally cleaning them up in the same press.
+- **Crop box by hand:** drag the crop box's edges and corners, move it, or draw one. This needs no AI.
 - **Save all** (or **Save selected**): writes the pictures, each with its own settings, to a folder you choose. Your originals are never
   changed. Caption files (`.txt`) are copied with their pictures.
 - **Phone photos:** HEIC, HEIF and AVIF pictures open too, and are saved as JPG, or as PNG when they have
@@ -52,7 +53,7 @@ uploaded.
 - Windows 10 or 11
 - Python 3.10 or newer: the launcher installs it for you if it's missing
 - About 600 MB of disk space for the app (about 200 MB to download)
-- **Only for Best quality (AI) mode and Auto crop:** an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
+- **Only for Best quality (AI) mode and Auto crop's search** (cropping to boxes you draw needs none of this): an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
   with an up-to-date driver, and a few GB more for the AI parts (about 3 GB to download, plus 1.7 GB for Auto
   crop's model). Without a supported card the AI features still run, but very slowly.
 
@@ -69,6 +70,7 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.17.0** | **Fix the crop box by hand.** In **Auto crop**, drag the box's edges and corners, move it, or draw one, also where nothing was found. **Back to found box** and **Ctrl+Z** undo it. A box set by hand stays when you change words or padding, snaps to **Divisible by**, and is remembered when you close the app. You can crop by hand without setting up the AI: pictures without a box are then skipped and counted ([Set the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself)). |
 | **0.16.0** | **HEIC and AVIF.** Phone photos (`.heic`, `.heif`) and `.avif` pictures can now be added, cleaned and cropped. They are saved as JPG at quality 97, or as PNG when they have transparency, with either **File types** choice; your originals are never changed. HDR photos become normal colors, and only the main picture of a burst or live photo is used. A HEIC file named `.jpg` opens too. **Update** in the launcher installs the two new packages; run from source, the start file does it ([HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif)). |
 | **0.15.0** | **Selections, sizes and look-alikes.** Right-click a card to **Copy settings**, **Paste settings** onto the selected pictures (**Ctrl+C** / **Ctrl+V**) or **Save selected**. Cards show each picture's size, and **Small** marks the ones too small for the **Training size** you choose. A **Show** filter lists only the too small, look-alike, own-settings or unopenable pictures; hidden ones stay in the list, and **Save all** still saves them. **Select all but the largest** picks the others of each look-alike group, so you can look and then remove them from the list; no file is deleted ([Sizes, filters and look-alikes](Image-Preparer-Comparing-and-Saving#sizes-filters-and-look-alikes)). |
 | **0.14.0** | **Your work is remembered.** The list of pictures, their own values and painted shadow areas are still there when you start the app again. A card says **Not found** when its file isn't there (the settings are kept) and **Changed** when the file is different from before. **Save all** and **Auto crop** leave out pictures that are not found and say how many. A second window starts empty and is not remembered. When another RulZ app sends pictures to a restored list you haven't touched, the app asks whether to add them or start fresh ([The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)). |

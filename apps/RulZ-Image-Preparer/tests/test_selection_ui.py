@@ -557,10 +557,9 @@ class ActionTests(_Base):
                 taken.append((items, library))
 
             exec = deleteLater = lambda self: None
+            boxChanged = mock.Mock()
 
-        with mock.patch.object(main_window, "AutoCropDialog", Dialog), \
-                mock.patch.object(main_window, "ensure_crop_ready", lambda _: True), \
-                mock.patch.object(main_window.QThreadPool, "globalInstance"):
+        with mock.patch.object(main_window, "AutoCropDialog", Dialog):
             w._auto_crop()
             self.select(3)
             w._auto_crop()
@@ -661,7 +660,7 @@ class AlikeTests(_Base):
         w = self.win
         w.showing.choose(ALIKE)
         w.showing.select_btn.click()
-        self.assertIn("painted areas of 1 of them would go", self.status())
+        self.assertIn("painted areas and crop boxes of 1 of them would go", self.status())
 
     def test_a_picture_that_changed_leaves_its_group(self):
         """Its new file has no print (a flat picture), or can't be read."""

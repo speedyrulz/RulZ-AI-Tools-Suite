@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .. import ai_jpeg, ai_mask, config, heif, imageio, rulz_sendto
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import receive, theme
-from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
+from .ai_setup import cpu_warning, ensure_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .cards import CARD_H, CARD_W, ITEM_ROLE, PIC_H, PIC_W, SHORT, CardDelegate, CardGrid
 from .controls import AdjustRow, ModeSwitch
@@ -164,6 +164,7 @@ class MainWindow(QMainWindow):
         self._emitter.done.connect(self._on_thumb)
         self._thumb_side = _thumb_side()
         self._saver: SaveAll | None = None
+        self._crop_screen: AutoCropDialog | None = None  # while Auto crop is open
         self._copied: dict[str, int] | None = None  # the values Copy settings took, for Paste settings
         self._closing = False
         # Send to (see start_receiving): what other apps hand over is taken on a thread of its own, held here until
@@ -226,9 +227,9 @@ class MainWindow(QMainWindow):
         self.save_btn = QPushButton(theme.icon("save", "#ffffff"), "  Save all…", clicked=self._save_all)
         self.save_btn.setProperty("primary", True)
         self.crop_btn = QPushButton(theme.icon("crop"), "  Auto crop…", clicked=self._auto_crop)
-        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, "
-                                 "and crop them to it.\nCtrl+click or Shift+click to select; with none "
-                                 "selected, every picture shown is used.")
+        self.crop_btn.setToolTip("Find something you describe (e.g. a face) in the selected pictures with AI, and crop "
+                                 "them to it, or set the crop box yourself.\nCtrl+click or Shift+click to select; with "
+                                 "none selected, every picture shown is used.")
         tl.addWidget(add)
         tl.addWidget(self.clear_btn)
         self.file_types = FileTypesBox()
@@ -563,6 +564,11 @@ class MainWindow(QMainWindow):
         else:
             it.thumb, it.error, it.why = result, None, ""
             self._queue_render([it])
+            if it.drop_misfit():
+                self.remember.box_dropped()
+                self._update_counts()
+                if self._crop_screen is not None:
+                    self._crop_screen.box_gone(it)
         self.remember.stamp_learnt(it)
         self.showing.learnt(it)
         self._refresh_card(it)
@@ -887,8 +893,8 @@ class MainWindow(QMainWindow):
         return m
 
     def _copy_settings(self):
-        """Take the values one picture has now, its own or the global ones. Painted areas belong to their picture. The
-        copy is kept in the window: the clipboard stays as it is."""
+        """Take the values one picture has now, its own or the global ones. Painted areas and the crop box belong to
+        their picture. The copy is kept in the window: the clipboard stays as it is."""
         items = self._selected()
         if len(items) != 1:
             self.statusBar().showMessage("Select one picture to copy its settings.", 6000)
@@ -896,8 +902,13 @@ class MainWindow(QMainWindow):
         it, = items
         self._copied = it.settings(self.globals)
         text = f"Copied the settings of {it.path.name}: {self._copied_text()}."
-        if it.shadow is not None and it.shadow.strokes:
+        painted = it.shadow is not None and it.shadow.strokes
+        if painted and it.box:
+            text += " Its painted areas and its crop box are not copied: they stay with their picture."
+        elif painted:
             text += " Its painted areas are not copied: they stay with their picture."
+        elif it.box:
+            text += " Its crop box is not copied: it stays with its picture."
         self.statusBar().showMessage(text, 10000)
 
     def _copied_text(self) -> str:
@@ -1039,16 +1050,29 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("No picture shows with this filter. Set Show to All first.", 6000)
             return
         items = self._there(asked, "Auto crop")
-        if not items or not ensure_crop_ready(self):
+        if not items:
             return
-        QThreadPool.globalInstance().start(ai_mask.warm_up_task())  # load the model while the screen opens
+        # Load the model while the screen opens, when it is there and there is something to look for in a picture
+        if any(it.box is None for it in items) and ai_mask.status() == ai_mask.READY:
+            QThreadPool.globalInstance().start(ai_mask.warm_up_task())
         dlg = AutoCropDialog(items, self.globals, self.mode, self, library=self.items,
                              left_out=len(asked) - len(items))
-        dlg.exec()
+        dlg.boxChanged.connect(self._on_box)
+        self._crop_screen = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._crop_screen = None
         if dlg.cropped:
             self.remember.acted()
         self.file_types.refresh()  # it may have been changed on that screen
         dlg.deleteLater()  # it's the window's child: kept, with every picture's mask, until the app closed
+
+    def _on_box(self, it: ImageItem):
+        """A picture's crop box was set, changed or removed in Auto crop."""
+        self._refresh_card(it)
+        self._update_counts()
+        self._edited()
 
     # ---- saving ----------------------------------------------------------
     def _still_saving(self) -> bool:

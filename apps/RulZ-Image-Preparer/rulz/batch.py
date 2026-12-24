@@ -18,6 +18,7 @@ import numpy as np
 from . import ai_jpeg, ai_mask, heif, imageio
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
+from .handbox import HandBox
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
 COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
@@ -132,6 +133,10 @@ class Found:
         return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
 
 
+class BoxMisfit(ValueError):
+    """The picture has another size than its crop box was made on."""
+
+
 def problem_text(e: BaseException) -> str:
     """Why a picture could not be read, cleaned or saved, for the user. Windows' own words come with an error number
     and the name of a temporary file, OpenCV's with C++ details."""
@@ -215,36 +220,45 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
 
 def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: CropSettings, mode: str,
              cleanup: dict | None = None, shadow: ShadowEdit | None = None, found: Found | None = None,
-             cancel=None, keep=None, as_png: bool | None = None) -> bool:
+             cancel=None, keep=None, as_png: bool | None = None, box: HandBox | None = None) -> bool:
     """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
     `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
     nothing is written then. Errors (also those of `as_png`) and ai_jpeg.Cancelled are raised as in save_one; here
     `cancel` also counts after the search and before writing, as a cancelled crop can outlive its screen: its picture
     must not come later and replace one saved there since. `keep` is called with the Found of a search made here, to
-    pass back as `found`."""
+    pass back as `found`.
+
+    A `box` set by hand is cropped instead (snapped to Divisible by): nothing is searched then. When the picture has
+    another size than the box was made on, ValueError is raised and nothing is written."""
     img = imageio.decode(data, name)
     _check_name(data, name, img, as_png)
-    if found is not None:
-        mask = found.mask
+    if box is not None:
+        if not box.fits(img.shape[:2]):
+            raise BoxMisfit(f"{name} now has another size than when its crop box was set. Set the box again.")
+        area = box.area(crop.divisible_by)
     else:
-        mask, scores = ai_mask.find(img, find.prompt, find.confidence, find.mask_threshold, find.best_only)
-        if keep is not None:
-            keep(Found.of(mask, scores, img.shape[:2]))
+        if found is not None:
+            mask = found.mask
+        else:
+            mask, scores = ai_mask.find(img, find.prompt, find.confidence, find.mask_threshold, find.best_only)
+            if keep is not None:
+                keep(Found.of(mask, scores, img.shape[:2]))
     if cancel is not None and cancel():
         raise ai_jpeg.Cancelled()
-    box = crop_box(mask, crop, *img.shape[:2])
-    del mask  # full size: not wanted while the picture is cleaned
     if box is None:
-        return False
+        area = crop_box(mask, crop, *img.shape[:2])
+        del mask  # full size: not wanted while the picture is cleaned
+        if area is None:
+            return False
     icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
     img = _without_mask(img, data, dst)
     del data
     if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
         pics = [img]  # as in save_one
         del img
-        out = process_crop(pics.pop(), box, cleanup, mode, shadow=shadow, cancel=cancel)
+        out = process_crop(pics.pop(), area, cleanup, mode, shadow=shadow, cancel=cancel)
     else:
-        x0, y0, x1, y1 = box
+        x0, y0, x1, y1 = area
         out = np.ascontiguousarray(img[y0:y1, x0:x1])
         del img
     if cancel is not None and cancel():

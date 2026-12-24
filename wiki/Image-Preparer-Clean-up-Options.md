@@ -90,7 +90,7 @@ Per-picture values are kept after you close the app (see
   **Reset shown to global** and leaves hidden pictures as they are.
 - To give pictures the same values as another one, right-click it and choose **Copy settings** (**Ctrl+C**), select
   the others and choose **Paste settings** (**Ctrl+V**). All three values are copied, its own or the global ones, and
-  become the others' own values. Painted shadow areas are not copied.
+  become the others' own values. Painted shadow areas and crop boxes are not copied.
 - On the main screen, **Set all to 0** moves all three global sliders back to 0 in one click.
 
 Changing a global slider updates every picture that follows it; pictures with their own value for that slider stay

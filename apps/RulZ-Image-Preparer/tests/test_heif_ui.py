@@ -33,6 +33,7 @@ from tests.test_heif import _avif, _bgr, _heic, _smooth, need_avif, need_heic  #
 from tests.test_selection_ui import _picture, _wait, tearDownModule  # noqa: E402,F401
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 
 RGB = _smooth(120, 160)
