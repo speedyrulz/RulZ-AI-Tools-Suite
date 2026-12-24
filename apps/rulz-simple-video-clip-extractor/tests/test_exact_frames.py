@@ -276,11 +276,13 @@ def test_without_a_count_or_a_rate_nothing_changes():
     assert job.finish is None
 
 
-def test_a_lossless_cut_ignores_the_count():
+def test_a_lossless_command_ignores_the_count():
     info = info_30()
     want = build_commands(info, 1.0, 4.0, "o.mp4", ExportSettings(mode="lossless"))
     assert build_commands(info, 1.0, 4.0, "o.mp4", ExportSettings(mode="lossless", fps="30", frames=90)) == want
-    assert make_export_job(info, 1.0, 4.0, "o.mp4", ExportSettings(mode="lossless", fps="30", frames=90)).finish is None
+    # (the finished file is counted all the same: the source can lack a frame)
+    assert make_export_job(info, 1.0, 4.0, "o.mp4", ExportSettings(mode="lossless", fps="30", frames=90)).finish
+    assert make_export_job(info, 1.0, 4.0, "o.mp4", ExportSettings(mode="lossless")).finish is None
 
 
 def test_png_frames_ignore_the_count(tmp_path):
@@ -472,8 +474,39 @@ def test_a_batch_tells_which_clips_to_check(ini, video, tmp_path, monkeypatch):
 
 def test_other_warnings_are_not_frame_counts():
     for text in (export.TRACKS_DROPPED, export.EXTRA_FRAME):
-        assert not text.startswith(FRAMES_OFF_PREFIX)
+        assert FRAMES_OFF_PREFIX not in text
     panel, e = ClipListPanel(), ClipEntry(0.0, 1.0, status=DONE, error=export.TRACKS_DROPPED)
     panel.set_clips([e])
     assert panel.tree.topLevelItem(0).text(5) == "saved"
     assert Fraction(framegrid.rate_text("16")) == 16 and framegrid.rate_text("30000/1001") == "29.97"
+
+
+def test_a_single_frame_is_never_cut_losslessly():
+    assert not exact_lossless_ok(info_30(), 1.0, 1.0 + 1 / 30, "30")
+    assert exact_lossless_ok(info_30(), 1.0, 1.0 + 2 / 30, "30")
+
+
+@needs_ffmpeg
+def test_a_lossless_cut_that_lacks_a_frame_is_told(tmp_path):
+    """Frames dropped by the recording: the average rate still looks right, and only the file shows it."""
+    src = str(tmp_path / "vfr.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=120",
+                    "-vf", "select='not(between(n,60,64))'", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-bf", "0", "-g", "1000", "-force_key_frames", "2,6.03", src], check=True)
+    info = probe(src)
+    e = ClipEntry(2.0, nominal(2.0, 97, "24"), out_fps="24", out_frames=97)
+    s = entry_settings(info, e, ExportSettings(), True)
+    assert s.mode == "lossless"
+    out = str(tmp_path / "o.mp4")
+    job = make_export_job(info, e.start, e.end, out, s)
+    got = _run_job(job, timeout=60)
+    assert got and got[0][0], got
+    assert count_frames(out) == 92
+    assert job.warning.startswith(FRAMES_OFF_PREFIX + "92 frames instead of 97.") and "re-encode" in job.warning
+
+
+def test_the_count_warning_is_found_behind_another():
+    panel = ClipListPanel()
+    panel.set_clips([ClipEntry(0.0, 1.0, status=DONE,
+                               error=f"{export.TRACKS_DROPPED} {FRAMES_OFF_PREFIX}23 frames instead of 24.")])
+    assert panel.tree.topLevelItem(0).text(5) == "saved, check"

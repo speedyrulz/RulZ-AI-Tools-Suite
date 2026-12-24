@@ -627,7 +627,7 @@ class BatchExport(QObject):
             # is kept rather than deleted and written again later)
             e.status, e.out_path, e.error = DONE, self._out, getattr(job, "warning", "") or ""
             self._saved += 1
-            if e.error.startswith(FRAMES_OFF_PREFIX):
+            if FRAMES_OFF_PREFIX in e.error:
                 self.warned += 1
                 self.first_warning = self.first_warning or e.error
             self._save(it)
@@ -760,7 +760,7 @@ class ClipListPanel(QFrame):
         if e.status == RUNNING:
             text = f"{int(e.progress * 100)} %"
         colour = {DONE: theme.Q_MUTED, FAILED: theme.Q_ACCENT_TEXT, RUNNING: theme.Q_ACCENT_TEXT}.get(e.status)
-        if e.status == DONE and e.error.startswith(FRAMES_OFF_PREFIX):
+        if e.status == DONE and FRAMES_OFF_PREFIX in e.error:
             text, colour = "saved, check", theme.Q_ACCENT_TEXT
         item.setText(5, text)
         item.setForeground(5, QBrush(colour) if colour is not None else QBrush())

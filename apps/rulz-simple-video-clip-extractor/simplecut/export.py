@@ -255,9 +255,12 @@ HIDES_FRAME_EXTS = (".mp4", ".m4v", ".mov", ".qt", ".3gp")
 def exact_lossless_ok(info: VideoInfo, start: float, end: float, fps: str) -> bool:
     """Whether a lossless cut of this range also has the frame count asked for at `fps`. That the cut itself is
     possible is for lossless_start_ok and lossless_end_ok to tell. Not with an extra last frame, even a hidden
-    one (it is still in the file's frame count), nor where the video ends first or its frame rate varies."""
+    one (it is still in the file's frame count), nor where the video ends first or its frame rate varies. Nor for
+    a single frame, which some containers' cuts leave out. A frame missing from the source doesn't show here: the
+    finished file is counted for that."""
     fd = info.frame_duration
-    return (same_rate(info.fps, fps, end - start) and end <= info.end_time + fd / 2
+    return ((end - start) * float(Fraction(fps)) >= 1.5
+            and same_rate(info.fps, fps, end - start) and end <= info.end_time + fd / 2
             and (info.min_gap is None or info.min_gap >= 0.75 * fd)
             and not has_extra_frame(info, end))
 
@@ -904,17 +907,19 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         from .repair.export import PipedExportJob
         return PipedExportJob(info, start, end, out_path, s, parent)
     if s.mode == "lossless":
-        extra = has_extra_frame(info, end)
+        if s.frames and s.fps:   # (exact_lossless_ok let it through: there is no extra frame to hide)
+            finish = lambda: lossless_frames_off(out_path, s.frames)  # noqa: E731
+        else:
+            finish = (lambda: hide_extra_frame(out_path)) if has_extra_frame(info, end) else None
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
-                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED,
-                         finish=(lambda: hide_extra_frame(out_path)) if extra else None)
+                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED, finish=finish)
     n = exact_frames(s)
     return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s),
                      finish=(lambda: frames_off(out_path, n)) if n else None)
 
 
 # What the warning about a clip without the exact frame count it should have starts with: the clip list and
-# the batch tell it from other warnings by this.
+# the batch look for it (one about dropped tracks can stand before it).
 FRAMES_OFF_PREFIX = "The clip has "
 
 
@@ -932,6 +937,12 @@ def frames_off(out_path: str, wanted: int) -> str:
     except Exception:  # noqa: BLE001 - whatever stops the check, the export itself went well
         return f"{FRAMES_OFF_PREFIX}been saved, but its frames could not be counted ({wanted} expected)."
     return "" if n == wanted else f"{FRAMES_OFF_PREFIX}{n} frame{'s' if n != 1 else ''} instead of {wanted}."
+
+
+def lossless_frames_off(out_path: str, wanted: int) -> str:
+    """The same for a lossless cut, which can only have the frames that the source has there."""
+    text = frames_off(out_path, wanted)
+    return f"{text} A re-encode gives the exact count." if text else ""
 
 
 def hide_extra_frame(out_path: str) -> str:
