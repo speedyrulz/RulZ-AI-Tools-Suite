@@ -41,8 +41,10 @@ from PySide6.QtWidgets import (
 )
 
 from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult
+from posematch.library.view import ViewFilters, facing_counts, visible_entries
 
 from . import theme
+from .search_options import filter_words
 from .widgets import Button, Chip, FlowLayout, IconLabel, Label, SectionHeader
 
 ITEM_W, ITEM_H = 176, 236  # a tile in the old look
@@ -58,6 +60,7 @@ def thumb_size() -> tuple[int, int]:
     return (THUMB_W, THUMB_H) if not theme.NEW_LOOK else (theme.px(176), theme.px(132))
 CACHE_LIMIT = 240  # about 0.3 MB each; "Show top" starts at 200
 MATCHES_KEY = "matches"
+PARTS_TOO_LITTLE = "The parts left out leave too little to compare."
 # The rank titles name command-line steps ("run index"); the window has its own words for them.
 _CHIP_TITLES = {**GROUP_TITLES, "not_analysed": "Not analysed yet", "engine_error": "Engine error"}
 EntryRole = Qt.ItemDataRole.UserRole
@@ -96,25 +99,28 @@ class ThumbCache:
 
 
 class ResultsModel(QAbstractListModel):
-    """The visible matches: best first, at or above the minimum score, at most top N."""
+    """The visible matches: best first, those that pass the view filters, at most top N."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._all: list[RankedEntry] = []
         self._rows: list[RankedEntry] = []
-        self._min_score = 0.0
+        self._filters = ViewFilters()
         self._top_n = 200
 
     def set_entries(self, entries: list[RankedEntry]) -> None:
         self._all = list(entries)
         self._refilter()
 
-    def set_filters(self, min_score: float, top_n: int) -> None:
-        self._min_score, self._top_n = float(min_score), int(top_n)
+    def set_filters(self, filters: ViewFilters | float, top_n: int) -> None:
+        """``filters``, or just a minimum score."""
+        if not isinstance(filters, ViewFilters):
+            filters = ViewFilters(min_score=float(filters))
+        self._filters, self._top_n = filters, int(top_n)
         self._refilter()
 
     def _refilter(self) -> None:
-        rows = [e for e in self._all if e.total >= self._min_score][: self._top_n]
+        rows = visible_entries(self._all, self._filters, self._top_n)
         self.beginResetModel()
         self._rows = rows
         self.endResetModel()
@@ -272,6 +278,8 @@ class ResultsPanel(QFrame):
     # Called with (RankedEntry, QMenu) before a context menu is shown; the menu is shown only if
     # a slot added an action (the hand-over actions, task 3.3).
     context_menu_requested = Signal(object, object)
+    reset_requested = Signal()  # "Reset options" on the empty page
+    facing_counts_changed = Signal(object)  # {facing group: entries}, or None without a result
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -355,7 +363,10 @@ class ResultsPanel(QFrame):
         self._result: RankResult | None = None
         self._message: str | None = None
         self._group = MATCHES_KEY
-        self._min_score = 0
+        self._filters = ViewFilters()
+        self._parts_left_out = False  # the result was scored with body parts left out
+        self._counts: dict[str, int] | None = None
+        self._counting = False  # counted only while the chips show (the options are unfolded)
         self._chips: dict[str, Chip] = {}
         self._filled: tuple[str, list] | None = None  # the group the table shows, to skip a refill
         self._summary = ""
@@ -384,9 +395,10 @@ class ResultsPanel(QFrame):
             self._summary = text
             self.summary_changed.emit(text)
 
-    def _show_empty(self, text: str) -> None:
+    def _show_empty(self, text: str, action: tuple | None = None) -> None:
         self.empty.setText(text)
-        action = self.empty_action_provider() if (theme.NEW_LOOK and self.empty_action_provider) else None
+        if action is None and theme.NEW_LOOK and self.empty_action_provider:
+            action = self.empty_action_provider()
         self.empty_icon.setVisible(theme.NEW_LOOK)
         if action is None:
             self.empty_button.setVisible(False)
@@ -405,11 +417,18 @@ class ResultsPanel(QFrame):
             self._empty_callback()
 
     # -- API --------------------------------------------------------------------------------
-    def set_filters(self, min_score: int, top_n: int) -> None:
-        """Filter the grid. Only reorders and refilters rows: thumbnails stay cached."""
-        self._min_score = min_score
-        self._keeping_current(lambda: self.model.set_filters(min_score, top_n))
+    def set_filters(self, filters: ViewFilters | float, top_n: int) -> None:
+        """Filter the grid (``filters``, or just a minimum score). Only reorders and refilters
+        rows: thumbnails stay cached."""
+        if not isinstance(filters, ViewFilters):
+            filters = ViewFilters(min_score=filters)
+        self._filters = filters
+        self._keeping_current(lambda: self.model.set_filters(filters, top_n))
         self._refresh()
+
+    def set_parts_left_out(self, left_out: bool) -> None:
+        """Whether the result set next was scored with body parts left out (for its empty text)."""
+        self._parts_left_out = left_out
 
     def set_result(self, result: RankResult | None) -> None:
         self._result = result
@@ -465,8 +484,21 @@ class ResultsPanel(QFrame):
         view.selectionModel().setCurrentIndex(self.model.index(row, 0), flags)
         bar.setValue(value)
 
+    def set_counting(self, on: bool) -> None:
+        """Whether the facing counts are wanted. Off, they are cleared, never left to go stale."""
+        self._counting = on
+        self._sync_counts()
+
+    def _sync_counts(self) -> None:
+        counts = (facing_counts(self._result.ranked, self._filters)
+                  if self._counting and self._result is not None else None)
+        if counts != self._counts:
+            self._counts = counts
+            self.facing_counts_changed.emit(counts)
+
     def _refresh(self) -> None:
         self._rebuild_chips()
+        self._sync_counts()
         result = self._result
         if result is None:
             self._set_summary("")
@@ -478,15 +510,24 @@ class ResultsPanel(QFrame):
             self._fill_group(self._group)
             self.stack.setCurrentIndex(2)
         elif shown == 0:
+            reset = None
             if result.scored == 0:
                 text = "Nothing in this library could be scored yet. Analyse the library first, or look at the groups above."
+            elif not result.ranked and self._parts_left_out and result.groups.get("not_enough_body"):
+                text, reset = PARTS_TOO_LITTLE, self._reset_action()
             elif not result.ranked:
                 text = "Not enough of the body is visible to compare. Look at the groups above."
+            elif self._filters.narrows and any(e.total >= self._filters.min_score for e in result.ranked):
+                text = f"No match passes the options: {', '.join(filter_words(self._filters))}."
+                reset = self._reset_action()
             else:
-                text = f"No match at or above {self._min_score}"
-            self._show_empty(self._message or text)
+                text = f"No match at or above {self._filters.min_score:g}"
+            self._show_empty(self._message or text, None if self._message else reset)
         else:
             self.stack.setCurrentIndex(1)
+
+    def _reset_action(self) -> tuple:
+        return "Reset options", "refresh-cw", self.reset_requested.emit
 
     def _rebuild_chips(self) -> None:
         result = self._result

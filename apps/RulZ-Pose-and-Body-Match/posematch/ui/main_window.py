@@ -8,6 +8,8 @@ engine; the host also drops replies that are no longer current):
     input chosen   -> host.search -> input_ready -> person 0 picked, skeletons drawn
     then, with a library chosen and its ReferenceSet loaded for this engine -> host.score -> ranked
     a click on another person, a slider, the mirror switch -> host.score again (arithmetic only)
+    the wanted facing or the compared parts -> the same, with the person adjusted (``query_options``)
+    "Show only", minimum score, top N -> the list is filtered only
     library chosen, edited or analysed -> the ReferenceSet is read again, then scored again
     engine or card changed -> query, reference set and results are cleared, the input is searched again
 
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget
 from posematch import gpu
 from posematch.library import LibraryError, LockHeldError, clear_analyses
 from posematch.library.rank import RankedEntry
+from posematch.query_options import adjust_query, effective_ignored
 
 from . import handover, inputs
 from . import settings as settings_module
@@ -53,7 +56,7 @@ from .errors import HostError
 from .input_panel import InputPanel
 from .library_panel import LibraryPanel
 from .names import device_label, engine_label
-from .results import ResultsPanel
+from .results import ResultsPanel, tile_size
 from .settings import Settings
 from .layout import UiLayout
 
@@ -131,6 +134,10 @@ class MainWindow(QMainWindow):
         self._input_path: str | None = None
         self._analysis = None
         self._person: int | None = None
+        # (the input person, the options, the person scored for them): the same object is scored
+        # again after a slider move, which LastComparison recognises.
+        self._adjusted: tuple | None = None
+        self._rank_parts_left_out = False  # of the ranking asked for last
         self._refset = None
         self._refs_pending = False
         self._refs_skipped = False  # the saved results were wanted while the library was being removed
@@ -171,7 +178,7 @@ class MainWindow(QMainWindow):
         self._connect()
         self._sync_theme_button()
         self._update_badge()
-        self.results.set_filters(self.controls.min_score(), self.controls.top_n())
+        self._apply_filters()
 
     # -- building -------------------------------------------------------------------------
     def _build_panels(self) -> None:
@@ -180,6 +187,11 @@ class MainWindow(QMainWindow):
         self.controls = ControlsPanel(self.settings, self._save_settings)
         self.results = ResultsPanel()
         self.results.empty_action_provider = self._empty_action
+        self.results.reset_requested.connect(self.controls.search.reset)
+        self.results.facing_counts_changed.connect(self.controls.set_facing_counts)
+        self.controls.search.expanded_changed.connect(self.results.set_counting)
+        self.controls.room_provider = self._controls_room
+        self.controls.watch_room(self.results.stack)
         # a name that matches the old attribute, kept for the panels' own drop zone
         self.drop_zone = self.input_panel.drop_zone
 
@@ -242,6 +254,14 @@ class MainWindow(QMainWindow):
         self._update_badge()
         self.ui.header_changed()
 
+    def _controls_room(self) -> int:
+        """The height the controls may take while a full row of results stays under them."""
+        chrome = self.results.height() - self.results.stack.height()
+        return self.controls.height() + self.results.height() - chrome - tile_size().height() - 2
+
+    def _apply_filters(self) -> None:
+        self.results.set_filters(self.controls.view_filters(), self.controls.top_n())
+
     def _empty_action(self):
         """The button the results show when there is nothing to show yet (new look only)."""
         if not self.library_panel.current_library():
@@ -277,8 +297,7 @@ class MainWindow(QMainWindow):
         self.library_panel.remove_failed.connect(self._on_remove_failed)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
-        self.controls.filters_changed.connect(
-            lambda: self.results.set_filters(self.controls.min_score(), self.controls.top_n()))
+        self.controls.filters_changed.connect(self._apply_filters)
 
         self.results.summary_changed.connect(lambda _text: self.ui.header_changed())
         self.results.result_activated.connect(self.open_compare)
@@ -361,6 +380,9 @@ class MainWindow(QMainWindow):
             has_joint_conf=self.host.has_joint_conf,
             weights=self.controls.weights(),
             allow_mirror=self.controls.allow_mirror(),
+            query_person=self._query_person(),
+            wanted_facing=self.controls.query_options().facing,
+            left_out=self._left_out(),
         )
         compare = self._compare_window()
         shown = compare.current_entry()
@@ -386,7 +408,8 @@ class MainWindow(QMainWindow):
         if self._analysis is None or self._person is None:
             return
         compare.update_scoring(list(self._analysis.people), self._person,
-                               self.controls.weights(), self.controls.allow_mirror())
+                               self.controls.weights(), self.controls.allow_mirror(),
+                               self._query_person(), self.controls.query_options().facing, self._left_out())
 
     def _clear_compare(self) -> None:
         self._drag_waiting = None
@@ -481,8 +504,23 @@ class MainWindow(QMainWindow):
         self._refset, self._refs_pending, self._refs_skipped = None, False, False
         self._clear_compare()  # nothing it shows may be of the old input, library or engine
 
+    def _query_person(self):
+        """The person to score: the matched input person, changed as the search options say."""
+        person = self._analysis.people[self._person]
+        options = self.controls.query_options()
+        if self._adjusted is None or self._adjusted[0] is not person or self._adjusted[1] != options:
+            self._adjusted = (person, options, adjust_query(person, options))
+        return self._adjusted[2]
+
+    def _left_out(self) -> frozenset[str]:
+        """The body parts that do not count for the matched input person."""
+        person = self._analysis.people[self._person]
+        return effective_ignored(person, self.controls.query_options().ignored)
+
     def _reset_query(self) -> None:
         self._analysis, self._person = None, None
+        self._adjusted = None
+        self.controls.set_query_person(None)
         self._input_failed = False
         self.input_panel.clear_people()
 
@@ -519,7 +557,9 @@ class MainWindow(QMainWindow):
             return
         self._searching = False
         self._analysis = analysis
+        self._adjusted = None
         people = analysis.people
+        self.controls.set_query_person(people[0] if people else None)
         if not people:
             self._person = None
             self.input_panel.show_people([], None)
@@ -555,6 +595,7 @@ class MainWindow(QMainWindow):
             return
         self._person = index
         self.input_panel.set_selected(index)
+        self.controls.set_query_person(self._analysis.people[index])
         self._request_score()
         self._update_compare()
 
@@ -567,8 +608,9 @@ class MainWindow(QMainWindow):
         if self._refset is None:
             self._request_references()  # (does nothing while a reading is on its way)
             return
+        self._rank_parts_left_out = bool(self._left_out())
         self.host.score(
-            self._next("rank"), self._refset, self._analysis.people[self._person],
+            self._next("rank"), self._refset, self._query_person(),
             self.controls.weights(), self.controls.allow_mirror(),
         )
 
@@ -590,6 +632,7 @@ class MainWindow(QMainWindow):
 
     def _on_ranked(self, token, result) -> None:
         if self._current("rank", token):
+            self.results.set_parts_left_out(self._rank_parts_left_out)
             self.results.set_result(result)
 
     def _on_rank_failed(self, token, error: HostError) -> None:

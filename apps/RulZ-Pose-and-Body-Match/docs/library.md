@@ -417,3 +417,20 @@ It holds `library`, `engine_id`, `settings` (weights, `combine`, `allow_mirror`,
 `no_person`, `not_enough_body`; entries have `path`, `key` and `error`), `other_engines`, and
 `input` (its path, the chosen person, how many people were found, and its facing). Paths are
 strings, and the file has no NaN (a number that is not finite is written as `null`).
+
+## 11. View filters
+
+`posematch/library/view.py` chooses which ranked entries are shown. It scores nothing again and
+changes no order. `ViewFilters` has `min_score`, `facings` (of `FACING_GROUPS`; empty means all),
+`arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs).
+
+- `visible_entries(entries, filters, top_n)`: the first `top_n` entries that pass every filter.
+- `facing_group(yaw)`: by the size of the yaw, so left and right, and a mirrored match, are the
+  same group: below 22.5 `front`, below 67.5 `three_quarter`, below 112.5 `profile`, otherwise
+  `back`. An entry without a facing is in no group and is hidden when `facings` is not empty.
+- `facing_counts(entries, filters)`: entries per group under every filter except the facing one,
+  without `top_n`.
+
+`RankedEntry.arms_in_frame` is true when the reference shows both shoulders, elbows and wrists,
+`legs_in_frame` when it shows both hips, knees and ankles (confidence at or above
+`CONF_THRESHOLD`). Neither is part of `to_dict()` or the JSON file.

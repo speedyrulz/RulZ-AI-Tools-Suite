@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from posematch.contract import NUM_JOINTS, Person, ScoreWeights
+from posematch.contract import CONF_THRESHOLD, JOINT_INDEX, NUM_JOINTS, Person, ScoreWeights
 from posematch.scoring import BatchComparison, compare_batch, facing_batch, weigh_batch
 
 from .files import map_files
@@ -31,6 +31,11 @@ from .store import (
 from .thumbs import thumb_name, thumbs_dir
 
 _STACK_ROWS = 4096  # saved people turned into arrays at a time
+# The joints a reference must show for "arms in frame" and "legs in frame".
+_ARM_JOINTS = [JOINT_INDEX[f"{side}_{part}"] for side in ("left", "right")
+               for part in ("shoulder", "elbow", "wrist")]
+_LEG_JOINTS = [JOINT_INDEX[f"{side}_{part}"] for side in ("left", "right")
+               for part in ("hip", "knee", "ankle")]
 
 GROUP_ORDER = (
     "missing", "not_analysed", "engine_error", "unreadable", "no_person", "not_enough_body",
@@ -61,6 +66,11 @@ class RankedEntry:
     people_in_reference: int
     thumbnail: str | None
     file_id: int = -1  # the files row; not in to_dict() (the JSON output is unchanged)
+    arms_in_frame: bool = False  # not in to_dict() either: for the view filters
+    legs_in_frame: bool = False
+
+
+_NOT_IN_DICT = frozenset({"file_id", "arms_in_frame", "legs_in_frame"})
 
 
 @dataclass
@@ -91,7 +101,9 @@ class RankResult:
             "members": self.members,
             "scored": self.scored,
             "scoring_seconds": self.scoring_seconds,
-            "ranked": [_clean({k: v for k, v in vars(e).items() if k != "file_id"}) for e in self.ranked],
+            "ranked": [
+                _clean({k: v for k, v in vars(e).items() if k not in _NOT_IN_DICT}) for e in self.ranked
+            ],
             "groups": {
                 name: [_clean(vars(e)) for e in self.groups.get(name, [])]
                 for name in GROUP_ORDER
@@ -133,6 +145,8 @@ class ReferenceRow:
     people_in_reference: int
     reference_facing: str | None  # plain-words label of the reference's facing
     reference_yaw_deg: float | None
+    arms_in_frame: bool  # both shoulders, elbows and wrists seen
+    legs_in_frame: bool  # both hips, knees and ankles seen
 
 
 @dataclass(frozen=True)
@@ -275,6 +289,9 @@ def load_reference_set(
     ref_joints, ref_conf = _stack_saved(people)
     del people
     faces = facing_batch(ref_joints, ref_conf, has_joint_conf=has_joint_conf)
+    seen = ref_conf >= CONF_THRESHOLD
+    arms = seen[:, _ARM_JOINTS].all(axis=1).tolist()
+    legs = seen[:, _LEG_JOINTS].all(axis=1).tolist()
     # One listing of the thumbnails folder instead of one stat per reference.
     thumb_folder = str(thumbs_dir(data_dir))
     try:
@@ -292,6 +309,8 @@ def load_reference_set(
             people_in_reference=counts.get(file_id, 1),
             reference_facing=None if face is None else sys.intern(face.label),
             reference_yaw_deg=None if face is None else face.yaw_deg,
+            arms_in_frame=arms[i],
+            legs_in_frame=legs[i],
         ))
     for arr in (ref_joints, ref_conf):  # the set is shared between threads: never written
         arr.flags.writeable = False
@@ -372,6 +391,8 @@ def rank_references(
             people_in_reference=row.people_in_reference,
             thumbnail=row.thumbnail,
             file_id=row.file_id,
+            arms_in_frame=row.arms_in_frame,
+            legs_in_frame=row.legs_in_frame,
         ))
     # Equal totals stay in the order of `refset.rows`, which is key order.
     ranked.sort(key=attrgetter("total"), reverse=True)

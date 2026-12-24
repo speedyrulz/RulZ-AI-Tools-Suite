@@ -16,6 +16,14 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.4.0**: **Search options**, a new button by the sliders. Everything in it is off at the start, and the results are then
+the same as before.
+
+- **Facing wanted** looks for your input's pose from another side, for example in profile or from behind.
+- **Compare** leaves the arms, the legs or the head out of the score.
+- **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to compare.
+- The compare view follows the same choices.
+
 **0.3.10**: the license notices of the Lucide icons are complete, with the right years and the MIT notice for the parts
 from Feather. The app itself is unchanged.
 
@@ -179,6 +187,8 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 4. **Review the results:** the best matches come first.
 5. **Use a match:** double-click it for the compare view, or drag it onto ComfyUI.
 
+To search for something else than the input shows, click **Search options** by the sliders.
+
 <details>
 <summary>More about analysing, sorting and copying</summary>
 
@@ -189,6 +199,21 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 - **Match mirrored poses** also finds mirror-image poses.
 - A minimum score and top-N limit trim the list.
 - Right-click a match to copy the image or its path, open its folder or save a copy.
+
+</details>
+
+<details>
+<summary>What the search options do</summary>
+
+- **Facing wanted**: keep the pose but look for references that face another way: front, three-quarter, profile, back
+  three-quarter or back. Left and right are the image's. **Same as input** is the default.
+- **Compare**: turn **Arms**, **Legs** or **Head** off to leave them out of the score. A part stays on when too little of
+  the input would be left to compare, and the app says so.
+- **Show only**: hide results by the way they face, when their legs or arms are not in frame, or when fewer limbs were
+  compared than you ask for. The counts show how many results face each way. *In frame* means inside the picture; with
+  the NLF engine a limb hidden behind something still counts.
+- Your choices are remembered. While the options are closed, a line under the sliders shows what is on, and **Reset
+  options** puts everything back. In a small window the opened options take the place of the sliders.
 
 </details>
 

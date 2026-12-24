@@ -150,6 +150,28 @@ Click **Launch** in the launcher, or double-click `start-windows.bat` (source in
 
 </details>
 
+### Search options
+
+Click **Search options** by the sliders to search for something else than the input shows. Everything
+in it is off at the start, and your choices are remembered. **Reset options** puts it all back.
+
+![Search options](docs/images/search-options.png)
+*Search options opened, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>What the search options do</summary>
+
+- **Facing wanted** keeps the pose but looks for references that face another way: front,
+  three-quarter, profile, back three-quarter or back. Left and right are the image's.
+- **Compare** leaves the arms, the legs or the head out of the score. A part stays on when too little
+  of the input would be left to compare.
+- **Show only** hides results by the way they face, when the arms or legs are not in frame, or when
+  fewer limbs were compared than you ask for. *In frame* means inside the picture; with the NLF engine
+  a limb hidden behind something still counts.
+- In a small window the opened options take the place of the sliders until you close them.
+
+</details>
+
 ### Compare view
 
 Double-click a result, or select it and press Enter. You see the input and the reference side by
