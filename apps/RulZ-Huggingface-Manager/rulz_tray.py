@@ -10,6 +10,10 @@ area (Open in browser, Open log, Quit), and ends the server when you choose Quit
 shown, so every console program it starts later (git, nvidia-smi, ffmpeg, training runs) inherits it and shows no
 window either; that is why the server is started with python.exe and not pythonw.exe.
 
+Every few seconds the tray asks the status route with the token (below). An app may answer "alerts", a list of
+{"id", "kind": "ok" or "error", "title", "text"} with ids rising from 1; each new one is shown as a notification (more
+than 3 at once: one summary). Nothing is shown under RULZ_BACKGROUND.
+
 Quit asks http://127.0.0.1:<port>/_rulz/status first. Only an HTTP 200 answer with a JSON object whose "busy" is false
 counts as idle and quits at once. {"busy": true, "what": "..."} gets a Yes/No question before its work is stopped, and
 so does any other answer (an error, a timeout, a 404, no JSON, no true/false "busy"): the box then says the tray could
@@ -69,6 +73,10 @@ TASKKILL_NOT_FOUND = 128  # taskkill's exit code for "no such process": the serv
 WM_CANCELMODE = 0x1F  # closes a menu its window has open
 TAIL_LINES = 15
 BACKGROUND_ENV = "RULZ_BACKGROUND"  # set by a coding agent that launches the app to test it
+STATUS_EVERY = 5  # seconds between two status asks once the app is up
+# what Windows takes for a notification, in UTF-16 units (its fields of 256 and 64 end in a zero)
+NOTIFY_TEXT, NOTIFY_TITLE = 255, 63
+NOTIFY_AT_ONCE = 3  # more new alerts than this become one summary
 
 
 def background_mode(environ=None) -> bool:
@@ -131,10 +139,60 @@ def tail_lines(path, n: int = TAIL_LINES, max_bytes: int = 64 * 1024) -> str:
     return "\n".join(lines[-n:])
 
 
+def parse_alerts(value) -> list[dict]:
+    """The "alerts" of a status answer; an entry that is not exactly as described above is left out."""
+    if not isinstance(value, list):
+        return []
+    return [{"id": a["id"], "kind": "error" if a.get("kind") == "error" else "ok", "title": a["title"],
+             "text": a["text"]}
+            for a in value
+            if isinstance(a, dict) and type(a.get("id")) is int  # (not a bool)
+            and isinstance(a.get("title"), str) and isinstance(a.get("text"), str)]
+
+
+def new_alerts(alerts: list[dict], last_id: int) -> tuple[list[dict], int]:
+    """(the alerts not shown yet, oldest first; the last id seen now). Ids that end below the last one seen mean the
+    server restarted and counts from 1 again."""
+    if not alerts:
+        return [], last_id
+    top = max(a["id"] for a in alerts)
+    if top < last_id:
+        last_id = 0
+    return sorted((a for a in alerts if a["id"] > last_id), key=lambda a: a["id"]), top
+
+
+def clip(text: str, limit: int) -> str:
+    """`text` in at most `limit` UTF-16 units (an emoji takes two), never half a character."""
+    text = text.replace("\0", " ")
+    if len(text.encode("utf-16-le", "replace")) // 2 <= limit:
+        return text
+    out, used = [], 3  # for the "..."
+    for ch in text:
+        used += 2 if ord(ch) > 0xFFFF else 1
+        if used > limit:
+            break
+        out.append(ch)
+    return "".join(out) + "..."
+
+
+def notifications(new: list[dict], name: str) -> list[tuple[str, str]]:
+    """(text, title) of what to show for the new alerts."""
+    if len(new) <= NOTIFY_AT_ONCE:
+        return [(clip(a["text"], NOTIFY_TEXT) or " ", clip(a["title"], NOTIFY_TITLE)) for a in new]
+    failed = sum(a["kind"] == "error" for a in new)
+    done = len(new) - failed
+    parts = []
+    if done:
+        parts.append(f"{done} transfer{'' if done == 1 else 's'} finished")
+    if failed:
+        parts.append(f"{failed} failed" if done else f"{failed} transfers failed")
+    return [(", ".join(parts), clip(name, NOTIFY_TITLE))]
+
+
 def parse_status(text) -> dict:
-    """The status endpoint's answer as {"busy": bool, "what": str, "urls": [str]}. Anything unreadable, or not an
-    object, is "not busy"."""
-    empty = {"busy": False, "what": "", "urls": []}
+    """The status endpoint's answer as {"busy": bool, "what": str, "urls": [str], "alerts": [dict]}. Anything
+    unreadable, or not an object, is "not busy"."""
+    empty = {"busy": False, "what": "", "urls": [], "alerts": []}
     try:
         data = json.loads(text)
     except (TypeError, ValueError):
@@ -145,7 +203,8 @@ def parse_status(text) -> dict:
     urls = [u for u in urls if isinstance(u, str) and u.startswith(("http://", "https://"))] \
         if isinstance(urls, list) else []
     what = data.get("what")
-    return {"busy": data.get("busy") is True, "what": what.strip() if isinstance(what, str) else "", "urls": urls}
+    return {"busy": data.get("busy") is True, "what": what.strip() if isinstance(what, str) else "", "urls": urls,
+            "alerts": parse_alerts(data.get("alerts"))}
 
 
 def _sanitized(name: str) -> str:
@@ -233,12 +292,15 @@ def is_our_app(port: int, timeout: float = 1.5) -> bool:
         return False
 
 
-def fetch_status(port: int, timeout: float = 2.0) -> dict:
-    """GET /_rulz/status for its "urls" (any error or a 404 reads as "not busy", no urls). Never used to decide that
-    the app is idle: Quit asks check_busy."""
+def fetch_status(port: int, timeout: float = 2.0, token: str = "") -> dict:
+    """GET /_rulz/status for its "urls" and, with the token, its "alerts" (any error or a 404 reads as "not busy",
+    neither of them). Never used to decide that the app is idle: Quit asks check_busy. No proxy and no redirect: the
+    token is for this computer only."""
+    req = urllib.request.Request(local_url(port, STATUS_PATH), headers={TOKEN_HEADER: token} if token else {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
-        with _open_local(local_url(port, STATUS_PATH), timeout) as r:
-            return parse_status(r.read(65536).decode("utf-8", errors="replace"))
+        with opener.open(req, timeout=timeout) as r:
+            return parse_status(r.read(262144).decode("utf-8", errors="replace"))
     except Exception:  # noqa: BLE001  (HTTP error, refused, timeout: not busy)
         return parse_status(None)
 
@@ -537,6 +599,7 @@ class Tray:
         self.quitting = threading.Event()
         self.ready = False
         self.urls: list[str] = []
+        self.last_alert = 0  # the id of the newest alert shown
         self.warned = False
         self.stop_failed = False  # stop_server already told the user the server may still run
         self.stop_requested = False  # a Quit began: a server that ends now ended because of it, not by itself
@@ -850,13 +913,30 @@ class Tray:
                         args=(f"{self.name} has not answered on port {self.port} after {self.a.start_timeout:g} "
                               f"seconds. It is still running; the log is at {self.log_path.resolve()}.\n\n"
                               f"{tail_lines(self.log_path)}", self.name, MB_ICONWARNING)).start()
-            elif time.time() - last_status > 30:
+            elif time.time() - last_status > STATUS_EVERY:
                 self.refresh_urls()
                 last_status = time.time()
             self.quitting.wait(0.5)
 
+    def show_alerts(self, alerts: list[dict]) -> None:
+        """Show the alerts that are new. Until the icon is up they are left for the next ask."""
+        quiet = background_mode()
+        if not quiet and not getattr(self.icon, "visible", False):
+            return
+        new, self.last_alert = new_alerts(alerts, self.last_alert)
+        if quiet:
+            return
+        for text, title in notifications(new, self.name):
+            try:
+                self.icon.notify(text, title)
+            except Exception as e:  # noqa: BLE001  (notifications off, or no support for them)
+                self.log(f"notification failed: {e!r}")
+
     def refresh_urls(self) -> None:
-        urls = fetch_status(self.port)["urls"]
+        """Ask the status route: new alerts are shown, and the menu follows the "urls"."""
+        status = fetch_status(self.port, token=self.token)
+        self.show_alerts(status["alerts"])
+        urls = status["urls"]
         if urls != self.urls:
             self.urls = urls
             if self.icon is not None:
