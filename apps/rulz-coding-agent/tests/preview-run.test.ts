@@ -398,7 +398,7 @@ describe('what closes the preview', () => {
   })
 
   // index.ts builds the app and can't be loaded here, so its handlers are read. The real app: e2e/preview-run.e2e.ts.
-  const index = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf8')
+  const index = readFileSync(resolve(__dirname, '../src/main/index.ts'), 'utf8').replace(/\r\n/g, '\n')
   const body = (start: string): string => {
     const at = index.indexOf(start)
     expect(at, start).toBeGreaterThan(0)
