@@ -28,6 +28,7 @@ class OldFrame:
         w.grid.show()
         self._menus()
         self._toolbar()
+        self._view_toolbar()
         self._docks()
         sb = QStatusBar()
         w.setStatusBar(sb)
@@ -50,7 +51,8 @@ class OldFrame:
         f.setToolTipsVisible(True)  # the entry says why it is off
         f.aboutToShow.connect(w._update_send_action)
         ed = m.addMenu("&Edit")
-        for a in (w.a_undo, w.a_redo, None, w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked):
+        for a in (w.a_undo, w.a_redo, None, w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked,
+                  w.a_unchecked):
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(w._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
@@ -106,6 +108,27 @@ class OldFrame:
         self.try_new.setToolTip("A preview of the new RulZ look. Settings in the new look has Back to the old UI.")
         self.try_new.clicked.connect(lambda: w.switch_look(True))
         tb.addWidget(self.try_new)
+
+    def _view_toolbar(self):
+        """A second row: sort, and the problem to show under Needs review (the first row is full)."""
+        w = self.w
+        w.addToolBarBreak()
+        tb = self.view_bar = QToolBar("Sort and filter")
+        tb.setMovable(False)
+        w.addToolBar(tb)
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(QLabel(" Sort: "))
+        controls = (w.sort_box, w.sort_again_btn, w.reason_box)
+        for c in controls:
+            row.addWidget(c)
+            c.show()
+        row.addStretch(1)
+        holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(holder)
+        self._holders.append((holder, controls))
 
     def _docks(self):
         w = self.w
@@ -169,8 +192,10 @@ class OldFrame:
                 inner.setParent(None)
             w.removeDockWidget(dock)
             dock.deleteLater()
-        w.removeToolBar(self.toolbar)
-        self.toolbar.deleteLater()
+        w.removeToolBarBreak(self.view_bar)
+        for bar in (self.toolbar, self.view_bar):
+            w.removeToolBar(bar)
+            bar.deleteLater()
         sb = w.statusBar()
         for c in (w.stats, w.progress):
             sb.removeWidget(c)
