@@ -847,7 +847,7 @@ export const CATALOG: CatalogApp[] = [
     notes: [
       'Needs Windows 10 or 11 and a ComfyUI that is already installed, in a WSL 2 distro or on Windows itself. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
-      'Closing the launcher stops the servers it started, unless you turned on close to tray.'
+      'Closing the launcher asks first, then stops the servers it started. A server in WSL can keep running (Keep running when the launcher closes), and Preferences can keep the launcher in the tray instead.'
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },

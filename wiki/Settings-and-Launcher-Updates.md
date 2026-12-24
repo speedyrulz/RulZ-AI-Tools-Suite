@@ -219,6 +219,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.55.7 | The page of [RulZ ComfyUI Launcher](ComfyUI-Launcher) now says what happens when you close it: it asks first, then stops the servers it started. A server in WSL can keep running (**Keep running when the launcher closes**), and **Preferences** can keep the launcher in the tray instead. Nothing else changed. |
 | 1.55.5 | Nothing new to see: the script in the source code that builds RulZ Image Tournament for its screenshots works with the current app again, and a test now keeps it that way. The launcher itself works as before. |
 | 1.55.2 | Only corrects a note in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Tournament](Image-Tournament): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
 | 1.55.0 | **Updates** list: apps installed from source, such as RulZ AI Trainer and Rulz Training Captioner, now show one line from the notes of each release you are about to get, as the other apps already did (newest first, up to five, then *and N more releases*). **New commits** is still there for the full list. No extra requests are made to GitHub. A copy installed in the minutes before its release was published may list that release although you already have it. |
