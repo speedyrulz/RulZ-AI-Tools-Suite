@@ -33,7 +33,7 @@ the **Light mode** checkbox at the right end of the toolbar.
 
 ## Your first grid
 
-1. Drag a few pictures (or a folder) onto the window, or click **Add Images…** (Ctrl+O).
+1. Drag a few pictures (or a folder) onto the window, click **Add Images…** (Ctrl+O), or paste copied pictures with Ctrl+V.
 2. Set **Columns** in the side panel to how many pictures you want across.
 3. Optional: type row and column labels in the side panel, one per line.
 4. Click **Export Image…** (Ctrl+E), check the size, and click **Save…**.
