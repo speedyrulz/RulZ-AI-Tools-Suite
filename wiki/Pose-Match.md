@@ -10,6 +10,8 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.10**: the license notices of the Lucide icons are complete, with the right years and the MIT notice for the
+  parts from Feather. The app itself is unchanged.
 - **0.3.7**: NLF-L needs less graphics memory, with the same results. The parts of the model that the app never uses
   are let go of after loading (about 160 MiB), and spare memory is given back after each image: while the model
   waits, PyTorch keeps about 450 MiB instead of up to 1,100 MiB (measured on an RTX 5060 Ti; the driver's own share
