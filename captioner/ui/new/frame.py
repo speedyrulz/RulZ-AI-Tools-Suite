@@ -46,6 +46,10 @@ HELP = (
     ("Review and restore", "After a run, Review changes steps through the captions it wrote: keep, revert or edit "
                            "each. Edit, Restore points brings back the captions of earlier runs and bulk changes, also after "
                            "the app was closed."),
+    ("Check against image", "Edit, Check against image asks the model to compare captions with their images. A caption with a "
+                            "detail it thinks doesn't match goes to Review; what a caption leaves out is only listed in "
+                            "the preview. The model can be wrong, and no caption is changed: edit it, or mark it as "
+                            "checked. Not for vast.ai."),
     ("Side panels", "The rail opens Tags and words (count, filter, rename or delete tags), the Log, Help, the light or "
                     "dark theme and Settings. The ring at the top opens Activity: the run, the local servers and open "
                     "vast.ai runs."),
@@ -141,6 +145,7 @@ class RunRing(QToolButton):
         self.setAccessibleName("Activity")
         self.setCheckable(True)
         self.running, self.value, self.maximum, self.servers, self.turn = False, 0, 0, False, 0
+        self.doing = "Captioning"
         self.clicked.connect(lambda _=False: slot())
 
     def set_state(self, running, value, maximum, servers):
@@ -157,7 +162,7 @@ class RunRing(QToolButton):
         if not self.running:
             return "Nothing running" + (", servers loaded" if self.servers else "")
         if self.maximum > 0:
-            return f"Captioning, {self.value} of {self.maximum}"
+            return f"{self.doing}, {self.value} of {self.maximum}"
         return "Working"
 
     def paintEvent(self, e):
@@ -408,9 +413,8 @@ class NewFrame(QObject):
         h.addWidget(_label("Thumbnails", "hint"))
         h.addWidget(w.thumb_slider)
         self._taken.append(w.thumb_slider)
-        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked,
-                                              w.a_unchecked, None, w.a_review,
-                                              w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
+        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_vision,
+                                              w.a_checked, w.a_unchecked, None, w.a_review, w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
         h.addWidget(self.edit_btn)
         w.search.show()
         w.thumb_slider.show()
@@ -909,6 +913,7 @@ class NewFrame(QObject):
         w = self.w
         running = w.a_stop.isEnabled()
         servers = self._servers_alive() > 0
+        self.ring.doing = "Checking" if w.check_run else "Captioning"
         self.ring.set_state(running, w.progress.value(), w.progress.maximum() if running else 0, servers)
         if self.stop_btn.isHidden() == running:
             self.caption_split.setVisible(not running)
@@ -928,7 +933,8 @@ class NewFrame(QObject):
         value, maximum = w.progress.value(), w.progress.maximum()
         if running:
             left = w.eta_text()
-            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done"
+            self.act_state.setText(f"{'Checking against the image' if w.check_run else 'Captioning'}: "
+                                   f"{max(0, value):,} of {maximum:,} done"
                                    + (f", {left}" if left else "") if maximum > 0 else "Working…")
         else:
             self.act_state.setText("Nothing is running. Caption all starts a run.")
@@ -939,11 +945,7 @@ class NewFrame(QObject):
         note = self.note_full if self.note.text() else ""
         self.act_now.setText(note)
         self.act_now.setVisible(bool(note) and note != w.progress_line)  # the line above says that already
-        fails = []
-        if w.failures:
-            fails.append(f"{w.failures} failed")
-        if w.warnings:
-            fails.append(f"{w.warnings} warning(s)")
+        fails = w.run_problems()
         self.act_fail.setText(", ".join(fails) + ". The log has the details." if fails else "")
         self.act_fail.setVisible(bool(fails))
         self.act_stop.setEnabled(running)

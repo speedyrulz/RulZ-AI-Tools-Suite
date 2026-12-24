@@ -23,6 +23,7 @@ CHECKS = [
     ("word", "Contains one of your flagged words"),
     ("required", "Missing a required word"),
     ("banned", "Contains a banned word"),
+    ("vision", "The model thinks a detail doesn't match (from Check against image)"),
     ("toolong", "Too long for the model you train: an estimate, see Training for"),
 ]
 CODES = [c for c, _ in CHECKS]
@@ -30,13 +31,15 @@ SET_CODES = frozenset(("length", "duplicate"))  # found by comparing captions (r
 # a word or two per check, for the card itself (the tooltip has the whole sentence)
 TAGS = {"cut": "cut off", "refusal": "refusal", "preamble": "chat text", "image": "about the image",
         "markup": "markup", "repeat": "repeats", "length": "length", "duplicate": "duplicate",
-        "word": "flagged word", "required": "missing word", "banned": "banned word", "toolong": "too long"}
+        "word": "flagged word", "required": "missing word", "banned": "banned word", "vision": "doesn't match",
+        "toolong": "too long"}
 
 MIN_SET = 8          # length outliers need this many captions to compare with
 SHORT, LONG = 3, 3   # a third of the median length or less, three times it or more
 DUP_WORDS = 5        # shorter captions ("a woman", a trigger word) repeat for good reasons
 SDXL_LIMIT = 77      # CLIP's window; the start and end tokens take 2 of it
 MGIT_LIMIT = 256
+VISION_SHOWN = 3     # details named in the message of a caption the image check flags; the preview lists them all
 
 _AP = "['’]"  # straight or curly apostrophe
 # The three "starts with" patterns are only tried on captions whose first word could begin one (_STARTS),
@@ -132,6 +135,26 @@ def token_count(text, limit, trigger=""):
 def only_too_long(issues):
     """True when being too long is all that is wrong: a long caption is not a broken one."""
     return bool(issues) and all(code == "toolong" for code, _ in issues)
+
+
+def sure(issues):
+    """True when something is found that says the caption is broken: not only that it is too long, or that the model
+    thinks a detail doesn't match the image (it can be wrong)."""
+    return any(code not in ("toolong", "vision") for code, _ in issues)
+
+
+def detail(text, why):
+    """One entry of a vision_check.Finding's `wrong`, in words."""
+    return f'"{text}" ({why})' if why else f'"{text}"'
+
+
+def vision_issue(wrong):
+    """The issue for details the image check called wrong ([(words of the caption, why)]), or None."""
+    if not wrong:
+        return None
+    more = len(wrong) - VISION_SHOWN
+    return "vision", ("the model thinks this doesn't match the image: " + ", ".join(
+        detail(*entry) for entry in wrong[:VISION_SHOWN]) + (f" and {more} more" if more > 0 else ""))
 
 
 def _repeats(words):
