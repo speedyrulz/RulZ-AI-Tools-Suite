@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import numpy as np
@@ -127,5 +128,6 @@ def test_in_frame_flags_of_a_ranking(tmp_path):
         "noankle": (True, False), "noface": (True, True),
     }
     keys = set(result.to_dict()["ranked"][0])
-    assert not keys & {"arms_in_frame", "legs_in_frame", "file_id"}
-    assert keys == set(vars(result.ranked[0])) - {"arms_in_frame", "legs_in_frame", "file_id"}
+    not_in_dict = {"arms_in_frame", "legs_in_frame", "file_id", "person", "box", "image_size", "row"}
+    assert not keys & not_in_dict
+    assert keys == {f.name for f in dataclasses.fields(RankedEntry)} - not_in_dict
