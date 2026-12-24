@@ -64,18 +64,17 @@ Open **Context that will be sent** to read it before you ask. It is plain Markdo
 - the model's knowledge: summary, facts, the base recipe, how to evaluate, known flaws and fixes, open questions, each
   with its confidence and sources
 - optional: the dataset summary (counts, captions, median size, aspect ratios, near-duplicate and small-image counts,
-  trigger word, warnings)
+  warnings)
 - optional: the recommendation (goals, steps, the settings table, warnings)
 - optional: the run analysis (job name, model, whether it finished, a few key settings, the likeness table, the
   detected findings and the fixes you proposed)
 - your question
 
 **Not sent:** your images, your captions and your folder paths. A folder shows as "(local folder)", and a file by its
-name only.
+name only. Since 0.40.2 `<trigger>` replaces your trigger word and the names of your dataset folders, also in prompts and
+job names.
 
-**Sent as they are:** the trigger word, the job name and anything you type in the question. If one of them is a person's
-name, the AI service sees it. If you leave the trigger box empty, the app makes the trigger from the first dataset
-folder's name, so type a neutral one if that folder is named after a person.
+**Sent as it is:** anything you type in the question. If you type a person's name, the AI service sees it.
 
 The text goes to the AI service behind the tool you chose, the same as anything else you type into that tool. Don't
 ask if you wouldn't use that tool for it.

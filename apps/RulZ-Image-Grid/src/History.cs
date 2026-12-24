@@ -37,7 +37,7 @@ namespace RulZImageGrid
         /// <param name="stillTyping">The box the change comes from still has the focus: it is the same step after a pause too.</param>
         public void Record(GridState now, string what, string kind = null, bool stillTyping = false)
         {
-            if (now.SameAs(Current)) return;
+            if (now.SameAs(Current) && now.Document == Current.Document) return;
             int time = Environment.TickCount;
             bool grows = kind != null && kind == burst && undo.Count > 0 && (stillTyping || unchecked(time - burstAt) <= BurstMs);
             if (!grows)
@@ -50,7 +50,7 @@ namespace RulZImageGrid
             burst = kind;
             burstAt = time;
             // Typed and deleted again: nothing is left to undo.
-            if (grows && undo[undo.Count - 1].State.SameAs(now))
+            if (grows && undo[undo.Count - 1].State.SameAs(now) && undo[undo.Count - 1].State.Document == now.Document)
             {
                 undo.RemoveAt(undo.Count - 1);
                 burst = null;
