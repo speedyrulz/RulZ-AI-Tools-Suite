@@ -395,7 +395,7 @@ def cached_build(build_fn, cfg_data, tokenizer, *, max_tokens: int, cache_dir, w
     cfg = _data_config(cfg_data)
     try:
         key = cache_key(cfg, tokenizer, max_tokens=max_tokens)
-    except (DataError, OSError):
+    except (DataError, OSError, UnicodeEncodeError):  # (a file name that is not UTF-8)
         key = None  # a source the build refuses: the build says why
         state = None
     else:

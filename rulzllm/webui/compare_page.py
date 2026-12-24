@@ -51,7 +51,7 @@ def read_probes(job_dir: str | Path, step: int) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     try:
         # not splitlines(): an answer may hold a raw U+2028, U+2029 or U+0085, which that would cut in two
-        lines = path.read_text(encoding="utf-8").split("\n")
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return out
     for idx, line in enumerate(lines, start=1):

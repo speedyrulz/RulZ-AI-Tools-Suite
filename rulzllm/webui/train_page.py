@@ -40,8 +40,10 @@ def parse_inline_probes(text: str) -> list[dict[str, Any]]:
     `messages`, or a plain prompt string turned into `{"id": "p<N>", "prompt": <line>}` (N = its place, or the next
     number no other row uses). Two rows with the same id are an error: the trainer would drop the second."""
     rows: list[dict[str, Any]] = []
+    # not splitlines(): pasted text may hold a raw U+2028, U+2029 or U+0085, which that would cut in two
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     ids: set[str] = set()  # as text, as rulzllm.evals.probes compares them
-    for line_no, raw in enumerate((text or "").splitlines(), start=1):
+    for line_no, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line:
             continue
@@ -69,8 +71,12 @@ def parse_inline_probes(text: str) -> list[dict[str, Any]]:
 
 
 def probes_body(probes: list[dict[str, Any]]) -> bytes:
-    """The bytes of a probes JSONL file."""
-    return "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in probes).encode("utf-8")
+    """The bytes of a probes JSONL file. ValueError for a prompt with half of an emoji ("\\ud83d"), which UTF-8 cannot
+    hold."""
+    try:
+        return "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in probes).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("A prompt holds a broken character (half of an emoji). Remove it and save again.") from None
 
 
 def probes_save_path(output_root: str | Path, run_name: str, body: bytes) -> Path:
@@ -537,12 +543,18 @@ def build() -> None:
     st = state.get()
     form = st.form
     form["output_root"] = str(st.output_root())
+    root_error = ""
     if not str(form.get("name") or "").strip():
-        form["name"] = suggest_free_name(st.output_root(), "run-" + time.strftime("%Y%m%d"),
-                                         st.queue.reserved_names(st.output_root()))
+        form["name"] = "run-" + time.strftime("%Y%m%d")
+        try:
+            form["name"] = suggest_free_name(st.output_root(), form["name"], st.queue.reserved_names(st.output_root()))
+        except OSError as e:  # a folder this user may not enter: the page says so instead of failing
+            root_error = f"The output folder {st.output_root()} cannot be read ({e}). Choose another in Settings."
     registry: dict[str, ui.element] = {}
     with frame("train"):
         page_title("Train", "Set up the LoRA, check that it fits the card, then start.")
+        if root_error:
+            ui.label(root_error).classes("text-sm rz-warn")
         text, number, select, switch = bound_fields(form, lambda: preview(), registry)
 
         notes, st.loaded_notes = st.loaded_notes, []
@@ -788,14 +800,15 @@ def build() -> None:
                 def save_inline_probes() -> None:
                     try:
                         rows = parse_inline_probes(probes_editor.value or "")
+                        body = probes_body(rows)
                     except ValueError as e:
                         notify_error(e)
                         return
                     if not rows:
                         notify_error("Enter at least one prompt first.")
                         return
-                    dest = probes_save_path(st.output_root(), str(form.get("name") or "run"), probes_body(rows))
                     try:
+                        dest = probes_save_path(st.output_root(), str(form.get("name") or "run"), body)
                         write_probes_file(dest, rows)
                     except OSError as e:
                         notify_error(f"Could not save probes: {e}")
@@ -869,7 +882,7 @@ def build() -> None:
 
         with card("Export", "inventory_2", "Runs at the end of training. The PEFT folder is always written."):
             switch("Also write the GGUF adapter (for LLM Suite and llama.cpp)", "export_gguf")
-            switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an 8B model)",
+            switch("Check the GGUF adapter against llama.cpp (needs about 5 GB of free RAM for an 8B model)",
                    "logits_check")
             switch("Also export the best checkpoint", "export_best").mark("export-best")
             ui.label("The one with the lowest held-out loss, when it is not the last one. It is kept for that and "
@@ -983,9 +996,13 @@ def build() -> None:
             root = st.output_root()
             job_dir = root / name
             reserved = st.queue.reserved_names(root)  # a queued run's folder does not exist yet
-            used = job_taken(root, name)
-            if used or name.casefold() in reserved:
-                free = suggest_free_name(root, name, reserved)
+            try:
+                used = job_taken(root, name)
+                free = suggest_free_name(root, name, reserved) if used or name.casefold() in reserved else ""
+            except OSError as e:
+                notify_error(f"The output folder {root} cannot be read ({e}). Choose another in Settings.")
+                return None
+            if free:
                 form["name"] = free
                 registry["name"].set_value(free)  # the field and the folder line show what the next click starts
                 why = f"The run folder {job_dir} already holds a run." if used else \

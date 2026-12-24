@@ -15,6 +15,8 @@ from typing import Any
 import yaml
 from nicegui import ui
 
+from rulzllm.prepare import unmatched_ids
+
 from . import runconfig, state
 from .frame import frame, notify_error, notify_ok
 from .inspect_view import InspectView, note, reason_text, source_labels
@@ -361,6 +363,9 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
             ui.label("Refused rows, by reason").classes("rz-card-title")
             for text, count, _key in n["refused"]:
                 ui.label(f"{fmt_int(count)}  {text}").classes("text-sm rz-num")
+        unmatched = unmatched_ids(report or {})
+        if unmatched:
+            ui.label(unmatched + ".").classes("text-sm rz-warn").mark("held-out-unmatched")
         ui.label("Assistant turns").classes("rz-card-title")
         with ui.row().classes("w-full gap-3"):
             metric("Trained", fmt_int(n["turns_trained"]), f"of {fmt_int(n['turns_total'])}")
@@ -473,7 +478,7 @@ def build() -> None:
             with ui.row().classes("w-full gap-3 items-start"):
                 with ui.column().classes("w-56"):
                     number("Longest sample (tokens)", "max_tokens", minimum=256, integer=True,
-                           hint="16384 is what fits a 16 GB card.")
+                           hint="16384 fits an 8B model on a 16 GB card.")
                 with ui.column().classes("w-72"):
                     select("Longer sessions", "long_sessions", runconfig.LONG_SESSION_CHOICES)
                 with ui.column().classes("w-56"):

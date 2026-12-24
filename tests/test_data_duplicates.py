@@ -382,10 +382,11 @@ def test_a_switch_is_another_training_and_the_refusal_names_it():
         assert train.config_changes(config.to_dict(plain), cfg) == [line]
         assert not config.same_training("x", config.to_dict(plain), cfg)
     for bad, words in (({"duplicates": "remove"}, "data.duplicates must be one of keep, drop"),
-                       ({"held_out": {"stable": "yes"}}, "data.held_out.stable must be true or false"),
+                       ({"held_out": {"stable": "maybe"}}, "data.held_out.stable must be true or false"),
                        ({"held_out": {"stable": 1}}, "data.held_out.stable must be true or false")):
         with pytest.raises(config.ConfigError, match=words):
             cfg_of(**bad)
+    assert cfg_of(held_out={"stable": "yes"}) == stable  # (quoted, as for every switch)
     assert config.DUPLICATE_RULES == (rows.KEEP, rows.DROP)
 
 
