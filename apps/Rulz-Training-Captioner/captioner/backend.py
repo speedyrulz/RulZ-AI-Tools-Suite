@@ -628,7 +628,7 @@ class CaptionEngine(QObject):
         self._cancel = threading.Event()
         self._threads = []
         self._lock = threading.Lock()
-        self._done = 0
+        self._done, self._skipped = 0, 0
         self._total = 0
         self._running = 0
         self._names = set()   # every endpoint of the job
@@ -649,7 +649,7 @@ class CaptionEngine(QObject):
         self._q = queue.Queue()
         for p in paths:
             self._q.put(p)
-        self._done, self._total = 0, len(paths)
+        self._done, self._total, self._skipped = 0, len(paths), 0
         self._names, self._down, self._dropped = {ep["name"] for ep in endpoints}, set(), set()
         self._held = 0
         self.active = True
@@ -690,6 +690,13 @@ class CaptionEngine(QObject):
         the image was added again since)."""
         return path in self._dropped
 
+    def skips(self):
+        """(images counted as done that were skipped because they were removed, removed ones still waiting): the
+        window's time left counts neither."""
+        with self._lock:
+            waiting = sum(1 for p in list(self._q.queue) if p in self._dropped) if self._dropped else 0
+            return self._skipped, waiting
+
     def _take(self, pool, max_side, s=None):
         """Next queued path and a future encoding it (a base64 string, or for a clip a list of them), or None
         when done/cancelled."""
@@ -702,6 +709,7 @@ class CaptionEngine(QObject):
                 dropped = path in self._dropped
                 if dropped:
                     self._done += 1
+                    self._skipped += 1
                     done = self._done
                 else:
                     self._held += 1
