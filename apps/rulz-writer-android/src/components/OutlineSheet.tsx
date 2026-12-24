@@ -50,6 +50,16 @@ export function afterEdit(now: Ask, sent: FieldAsk, saved: string, result: 'ok' 
   return now.value === sent.value ? null : { ...now, before: saved, conflict: false }
 }
 
+/**
+ * What the sheet shows after a request with typed text (a new title, a note for the AI) did not go through: the text
+ * again, so it need not be typed twice. Only where it was typed: in the same project, with the outline still open, no
+ * other sheet opened meanwhile, and its chapter still there.
+ */
+export function askAgain(now: Ask, sent: NonNullable<Ask>, here: { sameProject: boolean; outlineOpen: boolean; hasChapter: (id: string) => boolean }): Ask {
+  if (now || !here.sameProject || !here.outlineOpen) return now
+  return 'chapterId' in sent && !here.hasChapter(sent.chapterId) ? now : sent
+}
+
 /** A mark on a scene whose text is on this phone and not on the computer yet. */
 function UnsentMark({ folder, path }: { folder: string; path: string }) {
   const unsent = useHasUnsent(folder, path)
@@ -259,15 +269,24 @@ export function OutlineSheet() {
   const submitAsk = async (a: NonNullable<Ask>): Promise<void> => {
     if ('key' in a) return sendEdit(a, editOf(a))
     setAsk(null)
+    const giveBack = (): void => {
+      const now = useProject.getState().state
+      const here = { sameProject: now?.folder === state.folder, outlineOpen: useUi.getState().outlineOpen, hasChapter: (id: string) => !!now && !!findChapter(now.outline, id) }
+      setAsk((shown) => askAgain(shown, a, here))
+    }
     if (a.kind === 'new-chapter') {
       const made = addChapterOps(a.value)
       if (await patch(made.ops)) pick(made.sceneId)
+      else giveBack()
     } else if (a.kind === 'new-scene') {
       const made = addSceneOps(a.chapterId, a.value)
       if (await patch(made.ops)) pick(made.sceneId)
-    } else if (a.kind === 'plan-chapters') await startPlanChapters(a.count, a.note)
-    else if (a.kind === 'plan-scenes') await startPlanScenes(a.chapterId, a.count, a.note)
-    else if (a.kind === 'delete-scene') {
+      else giveBack()
+    } else if (a.kind === 'plan-chapters') {
+      if (!(await startPlanChapters(a.count, a.note))) giveBack()
+    } else if (a.kind === 'plan-scenes') {
+      if (!(await startPlanScenes(a.chapterId, a.count, a.note))) giveBack()
+    } else if (a.kind === 'delete-scene') {
       if (await useProject.getState().deleteScene(a.id)) toast.success('Moved to the trash.')
     } else if (a.kind === 'delete-chapter') {
       if (await useProject.getState().deleteChapter(a.id)) toast.success('Moved to the trash.')
@@ -504,24 +523,52 @@ function AskSheet({
   )
 }
 
+type TrashStatus = 'loading' | 'failed' | 'ready'
+
+/** The line in the trash sheet; null when the list speaks for itself. "Empty" is only said when the computer said so. */
+export function trashLine(status: TrashStatus, count: number): string | null {
+  if (status === 'failed') return count > 0 ? 'The trash could not be read again. This is the list from before.' : 'The trash could not be read.'
+  if (count > 0) return null
+  return status === 'loading' ? 'Loading…' : 'The trash is empty.'
+}
+
 function TrashSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const trash = useProject((s) => s.trash)
   const load = useProject((s) => s.loadTrash)
   const restore = useProject((s) => s.restore)
+  const [status, setStatus] = useState<TrashStatus>('loading')
+  const [tries, setTries] = useState(0)
   useEffect(() => {
-    if (open) void load()
-  }, [open, load])
+    if (!open) return
+    let current = true
+    setStatus('loading')
+    void load().then((ok) => current && setStatus(ok ? 'ready' : 'failed'))
+    return () => {
+      current = false
+    }
+  }, [open, load, tries])
+  const line = trashLine(status, trash.length)
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="Trash" description="Deleted scenes and chapters. The computer keeps them until the trash is emptied there.">
       <div className="space-y-2 px-4 pb-5">
-        {trash.length === 0 && <p className="py-6 text-center text-[14px] text-faint">The trash is empty.</p>}
+        {line && <p className="py-6 text-center text-[14px] text-faint">{line}</p>}
+        {status === 'failed' && (
+          <Button className="w-full" onClick={() => setTries((n) => n + 1)}>
+            Try again
+          </Button>
+        )}
         {trash.map((item) => (
           <div key={item.id} className="flex items-center gap-2 rounded-xl border border-border bg-panel-2 p-3">
             <div className="min-w-0 flex-1">
               <div className="truncate text-[15px]">{item.label}</div>
               <div className="text-[12px] text-faint">{new Date(item.deletedAt).toLocaleString()}</div>
             </div>
-            <Button size="sm" onClick={() => void restore(item.id).then((ok) => ok && toast.success('Restored.'))}>
+            <Button size="sm" onClick={() => void restore(item.id).then((ok) => {
+              if (!ok) return
+              toast.success('Restored.')
+              // Read again here too, so a line about an earlier failed read goes away.
+              setTries((n) => n + 1)
+            })}>
               <Undo2 size={15} /> Restore
             </Button>
           </div>

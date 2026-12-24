@@ -3,7 +3,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Toaster } from 'sonner'
 import { LinkBanner } from './components/LinkStatus'
 import { Button, Sheet } from './components/ui'
-import { parsePairingLink, type Computer } from './lib/computers'
+import { parsePairingLink, sameComputer, type Computer } from './lib/computers'
 import { link } from './lib/remote'
 import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
 import { CaptureOverlay, requestCaptureBack } from './pages/Capture'
@@ -15,7 +15,7 @@ import { listenForAdventureChanges, useAdventure } from './stores/adventure'
 import { Settings } from './pages/Settings'
 import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
-import { openCapture, useCapture } from './stores/capture'
+import { keepUnaddedNow, openCapture, useCapture } from './stores/capture'
 import { isDarkTheme, useApp } from './stores/app'
 import { afterConnect, initDraftSync } from './stores/draftSync'
 import { keepDraftsNow, listenForFileChanges, useEntry, useScene } from './stores/editor'
@@ -85,12 +85,12 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     active = now
     updateBackoff()
     // The phone may close the app in the background: what was typed is written before that.
-    if (!now) {
-      void keepDraftsNow()
-      void useResume.getState().flush()
-      void useResultPicks.getState().flush()
-      void useSavedNotes.getState().flush()
-    }
+    if (now) return
+    void keepDraftsNow()
+    void keepUnaddedNow()
+    void useResume.getState().flush()
+    void useResultPicks.getState().flush()
+    void useSavedNotes.getState().flush()
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
   else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
@@ -155,6 +155,7 @@ export function App() {
   const project = useProject((s) => s.state)
   const [pairing, setPairing] = useState<Omit<Computer, 'id'> | null>(null)
   const add = useLink((s) => s.add)
+  const replaces = useLink((s) => (pairing ? s.computers.find((c) => sameComputer(c, pairing))?.name : undefined))
 
   useEffect(() => start(setPairing), [])
 
@@ -165,7 +166,7 @@ export function App() {
     useEntry.getState().drop()
     useProject.getState().reset()
     useJobs.getState().clear()
-    useAdventure.getState().close()
+    useAdventure.getState().reset()
     useGuided.getState().reset()
     // The quick note layer stays open: a shared note may arrive before the computer has been found.
     useUi.setState({ view: 'projects', sceneId: null, focus: false })
@@ -211,6 +212,7 @@ export function App() {
           This phone will be able to read and change the writing projects in RulZ LLM Suite on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}). Only
           continue if you just scanned the QR code on your own computer.
         </p>
+        {replaces && <p className="px-4 pb-4 text-[15px] text-muted">This phone already knows this address as “{replaces}”. Connecting replaces its saved pairing code.</p>}
       </Sheet>
       <Toaster theme={isDarkTheme(theme) ? 'dark' : 'light'} position="top-center" richColors closeButton offset={{ top: 'calc(var(--safe-area-inset-top, 0px) + 12px)' }} toastOptions={{ style: { whiteSpace: 'pre-wrap' } }} />
     </>

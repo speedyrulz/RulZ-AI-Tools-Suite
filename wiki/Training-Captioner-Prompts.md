@@ -23,7 +23,7 @@ The drop-down at the top lists your saved prompts. Four are included:
 Buttons under the editor:
 
 - **Save**: overwrite the selected prompt with the current text
-- **Save As…**: store the current text under a new name (an existing name is replaced)
+- **Save As…**: store the current text under a new name (since 2.8.4 it asks before replacing another prompt)
 - **Delete**: remove the selected prompt (asks first)
 
 Prompts live in `%APPDATA%\RulzCaptioner\prompts.json`. You can back them up or share the file. The last prompt you used is selected on the next start.
@@ -74,7 +74,7 @@ Tick **Override** next to a field to set it for that folder; a field left untick
   vast.ai** (also when results are read after a restart), **Preview** (which says which folder's settings apply)
   and the [caption check](Training-Captioner-Using-the-Grid#needs-review-caption-check).
 - They are kept in the app's own settings, keyed by the folder's path. Nothing is written into your dataset
-  folders. Moving or renaming a folder means setting it up again.
+  folders. Moving or renaming a folder means setting it up again. **Remove settings** takes a folder's settings off.
 
 ## Compare prompts (1.13.0)
 
@@ -86,7 +86,8 @@ caption a whole dataset.
    only) or **Same prompt, several tries** (2 or 3 tries; a temperature of 0 is raised to 0.8 for this run so the
    tries differ).
 3. **Run**, then pick **Keep this** for the caption you want per image, or **Use column for all**.
-4. **Save kept captions** writes them as one undo step. Nothing is written before that.
+4. **Save kept captions** writes them as one undo step. Nothing is written before that. A caption that could not be
+   saved is in **View ▸ Log**.
 
 Compare runs on the managed server or your external endpoints (not on vast.ai). If the model is not loaded it
 offers to load it. Each image's folder prefix, suffix and trigger word still apply, so every caption shown is

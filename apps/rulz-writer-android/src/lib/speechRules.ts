@@ -41,8 +41,8 @@ export function stripMarkdown(text: string): string {
     .replace(/^[ \t]*[-*+][ \t]+/gm, '')
     .replace(/[*`~]+/g, '')
     // An underscore only counts as a marker at the edge of a word: snake_case stays as it is.
-    .replace(/(^|[\s([{"'])_+/g, '$1')
-    .replace(/_+(?=$|[\s)\]}.,;:!?"'])/g, '')
+    .replace(/(^|[\s([{"'“”‘’«»„—–…])_+/g, '$1')
+    .replace(/_+(?=$|[\s)\]}.,;:!?"'“”‘’«»—–…])/g, '')
     .replace(/[ \t]+/g, ' ')
     .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
