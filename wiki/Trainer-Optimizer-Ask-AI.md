@@ -70,7 +70,7 @@ Open **Context that will be sent** to read it before you ask. It is plain Markdo
 - your question
 
 Your images and captions are not sent. Folder paths are not sent either: a count such as "1 folder" stands in, and where a
-warning names a file, only the file name is kept. Since 0.40.1 `<trigger>` also replaces your trigger word and the names of
+warning names a file, only the file name is kept. Since 0.40.2 `<trigger>` also replaces your trigger word and the names of
 your dataset folders, in prompts and job names too. Your question is sent as you type it, so leave names out of it.
 
 The text goes to the AI service behind the tool you chose, the same as anything else you type into that tool. Don't
