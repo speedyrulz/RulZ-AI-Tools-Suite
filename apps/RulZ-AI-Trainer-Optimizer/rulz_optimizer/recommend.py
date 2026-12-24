@@ -13,6 +13,8 @@ from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TUR
 JSON_CAPTION_MODELS = ('ideogram4', 'ideogram46', 'fibo2')
 # Models whose recipe trains video clips; the others train with train_frames 1, where the trainer leaves clips out.
 CLIP_MODELS = ('minimax_h3',)
+NO_VRAM_WARNING = ('GPU memory is empty, so the settings are not fitted to your card. Enter it and press Recommend '
+                   'settings again.')
 
 
 @dataclass
@@ -291,6 +293,8 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if pins:
         apply(pins, 'race_side')
         pinned = {key: choices[key] for key in pins}
+    if goals.vram_gb is None:  # the resolution (and on most models the memory settings) goes by it
+        warnings.append(NO_VRAM_WARNING)
     spec = model.steps
     crop = choices.get('crop_augment').value if 'crop_augment' in choices else 'none'
     factor = 1 if model_id == 'ideogram4' else {'face': 1.6, 'face+bust': 2.2}.get(crop, 1)

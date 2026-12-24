@@ -194,7 +194,7 @@ namespace RulZImageGrid
             removeButton = ActionButton("image-minus", "Remove", "Remove the selected image (Del)", "GhostButton", (s, e) => W.RemoveSelected());
             clearButton = ActionButton("trash-2", "Clear all", "Remove every image from the grid", "GhostButton", (s, e) => W.ClearAll());
             arrangeButton = ActionButton("move", "Arrange", "Make a grid from folders, swap rows and columns, or sort by file name", "GhostButton", (s, e) => W.ShowArrangeMenu(arrangeButton));
-            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
+            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo, save the grid and open it again", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
             exportButton = ActionButton("download", "Export image", "Save the grid as one image (Ctrl+E)", "PrimaryButton", (s, e) => W.ShowExport());
             headerButtons = new[] { addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton };
             foreach (var b in headerButtons) actions.Children.Add(b);
@@ -634,6 +634,7 @@ namespace RulZImageGrid
             Group("Mouse",
                 "Drop files or a folder", "Adds them. Dropped on the grid, they go in at the slot marked in red.",
                 "Drop two or more folders", "Asks whether each one becomes a row or a column. So does one folder that holds only folders with images.",
+                "Drop a grid file", "Opens that saved grid in place of this one.",
                 "Drag a tile", "Moves it to another slot. On an empty slot it fills it and leaves its old place empty.",
                 "Right-click a tile", "Edit its text, remove it, remove it and leave a gap, or show it in File Explorer.",
                 "Right-click an empty slot", "Remove the gap. The dashed outline is not in the saved image.",
@@ -647,13 +648,17 @@ namespace RulZImageGrid
                 "Keep rows and columns", "In the Layout panel, and on for a grid from folders. Removing leaves a gap, dragging swaps two images, and dropped files fill the empty slots or start a new row.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
+                "Ctrl+S", "Save the grid, to go on with it later.",
                 "Ctrl+E", "Export the grid as one image.",
                 "Delete", "Remove the selected image or gap.",
                 "Ctrl+Z", "Undo the last change to the grid, up to 50 of them. In a box you type in, it undoes the typing.",
                 "Ctrl+Y or Ctrl+Shift+Z", "Redo what was undone.",
                 "Esc", "Cancel a tile drag, or close this panel.");
             Group("Saving",
-                "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.");
+                "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.",
+                "Save grid", "In the Grid menu. Keeps the layout, labels, texts and gaps in a .rulzgrid file, with where the images are and not the images themselves. Move the file together with the images' folder and it still finds them.",
+                "Open grid…", "Brings a saved grid back. Undo returns to the one before it. A * after the file name in the title bar means there are changes that aren't saved.",
+                "Find missing images…", "For images that were moved: looks for them by file name in a folder you pick and its subfolders.");
             return p;
         }
 
