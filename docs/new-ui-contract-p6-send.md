@@ -1,20 +1,22 @@
 # New UI, phase 6, slice S4: Send to vast.ai from Train (API contract)
 
 Routes under `/api/v1/sends` (`rulztrainer/app/sendroutes.py`), over the classic `SendManager`
-(`scripts/vast/rulz_send.py`, `docs/vast-send-contract.md` sections 7 and 10) that the classic send dialog uses. The API
-re-presents it: the plan is `SendManager.preview`, the send is `SendManager.create`, progress is `sends()` / `get()`,
-and cancel / retry / keep / set_after / dismiss are the manager's own. Not mounted on a vast.ai instance
-(`VAST_INSTANCE`): those requests fall to the API's 404. Without the services (`Hooks.send` None) the list answers
-`{"available": false, "why"}` and every other route 503 `unavailable` (local-only routes still refuse a remote browser
-first).
+(`scripts/vast/rulz_send.py`, `docs/vast-send-contract.md` sections 7 and 10) that the classic send dialog uses. The
+API re-presents it: the plan is `SendManager.preview`, the send is `SendManager.create`, progress is `sends()` /
+`get()`, and cancel / retry / keep / set_after / dismiss are the manager's own.
 
-Wiring (still TO DO in `webui.new_ui_hooks`, not done by S4: until then every route answers 503 in the real app):
+Not mounted on a vast.ai instance (`VAST_INSTANCE`): those requests fall to the API's 404. Without the services
+(`Hooks.send` None) the list answers `{"available": false, "why"}` and every other route 503 `unavailable` (local-only
+routes still refuse a remote browser first).
+
+Wiring (done, in `webui.new_ui_hooks`; without it every route answers 503):
 `send=(_sendroutes.from_services(vastui.SERVICES, vastui.WATCH, __version__, warnings=start_warnings) if vastui is not
 None and VAST_INSTANCE is None else None)` beside `vast=`; the demo needs a fake. `api.mount` registers the routes
-after `vastroutes` (a rent-and-send takes its offer from vastroutes' offer
-cache, `ui.vast_state["offers"]`). The sends loop (`vastui.sends_loop`, every 3 s) and the Fleet ticker start in
-webui's startup whichever page is open, and the SendManager gets the process's one Fleet at import
-(`vastui.SERVICES.install(fleet=fleet)`, webui.py near line 18193), so a send moves on with only `/app/` open.
+after `vastroutes` (a rent-and-send takes its offer from vastroutes' offer cache, `ui.vast_state["offers"]`).
+
+The sends loop (`vastui.sends_loop`, every 3 s) and the Fleet ticker start in webui's startup whichever page is open,
+and the SendManager gets the process's one Fleet at import (`vastui.SERVICES.install(fleet=fleet)` in webui.py), so a
+send moves on with only `/app/` open.
 
 ## Rules
 
@@ -53,11 +55,12 @@ webui's startup whichever page is open, and the SendManager gets the process's o
   - A repeat, also after a restart, gets the first answer, with `repeat: true`.
   - The same key with another body is 409 `start_key_reused`. A repeat while the first press is still on its way is
     409 `in_progress`.
-  - Each press stores a press id on its send (`SendManager.create(press=...)`, `"app:"` and the first 32 characters
-    of the key hash; also in the key record). A press that began and never answered is looked up by that id only,
-    never by job name or time. If no send carries it, the answer is 502 `unknown`, the send is never made again, and
-    no send gets this press's origin: a send of the same job made by the classic page or another device keeps origin
-    `unknown`. The pending (202) and `uncertain` (409) answers find their send the same way.
+  - Each press stores a press id on its send (`SendManager.create(press=...)`, `"app:"` and the first 32 characters of
+    the key hash; also in the key record).
+    - A press that began and never answered is looked up by that id only, never by job name or time.
+    - If no send carries it, the answer is 502 `unknown`, the send is never made again, and no send gets this press's
+      origin: a send of the same job made by the classic page or another device keeps origin `unknown`. The pending
+      (202) and `uncertain` (409) answers find their send the same way.
   - A clean refusal drops the key, so the same press may try again: a SendError, or a definite MarketError such as
     a price rise, a gone offer or a busy rent. A SendError raised after the send was saved (it may have rented or
     started) is never answered as "nothing sent": 409 `uncertain` with the send, the key kept.
@@ -100,7 +103,7 @@ A **send** has these fields:
 - `step`
 - `steps`: a list of `{"key", "label", "state": waiting|going|done|failed|skipped, "text", "frac", "started",
   "ended"}`. The keys are `rent`, `boot`, `reach`, `setup`, `update`, `files`, `datasets`, `check`, `queue`, `run`,
-  `download` and `after`.
+  `download` and `after`, plus `cache` only when a Hugging Face zip dataset of the run saves its cache.
 - `error`, `warnings`, `per_hour`, `rented`, `started`
 - `run_id`: `"fleet:<record key>"` once the run exists on the instance. It opens the run page through S1's relay.
 - `entry`
@@ -152,7 +155,10 @@ The answer has:
 - `target`: an instance target as in `/targets`, or `{"kind": "rent", "offer", "bid", "price_per_hour", "disk_gb",
   "can_send", "why", "route"}`.
 - `upload_text`, `assumed_mbps` (a rent target also has `warnings`: vastui.rent_warnings with the plan's disk need)
-- `after`: `{"options": [{"key", "label", "available", "why"}], "default", "idle_minutes", "note"}`
+- `after`: `{"options": [{"key", "label", "available", "why"}], "default", "idle_minutes", "timer", "note"}`.
+  `timer` is what to say about the machine's own start-up timer, or null: `{"floor", "leave", "armed": {"text", "warn",
+  "follows_idle"} | null}` (`docs/vast-send-contract.md`, section 14). A text with `{minutes}` in it follows the idle
+  minutes: the page puts the larger of `floor` and the idle minutes there.
 - `cost`: `{"per_hour", "disk_per_hour", "adds_per_hour", "credit", "burn_per_hour", "hours_now", "hours_after",
   "run_hours", "run_cost", "note"}`
 - `bucket`: `{"default", "signed_in"}`

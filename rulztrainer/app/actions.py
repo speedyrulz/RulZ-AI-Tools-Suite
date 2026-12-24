@@ -173,8 +173,12 @@ def remove(res: Resolver, ids) -> dict:
     root = _history_root(res)
     if (rids or folders) and not H._can_write(root):
         raise state_error("The save folder is missing or being moved: nothing was removed.")
-    H.hide_folders(folders, root)  # first: an import that runs at this moment makes no record of them again
-    n = H.delete_runs(list(dict.fromkeys(rids)), root)
+    try:
+        H.check_hidden_lists(root)
+        H.hide_folders(folders, root)  # first: an import that runs at this moment makes no record of them again
+        n = H.delete_runs(list(dict.fromkeys(rids)), root)
+    except H.HiddenHeld as e:
+        raise state_error(str(e)) from None
     return {"ok": True, "removed": n + plain, "skipped": skipped}
 
 

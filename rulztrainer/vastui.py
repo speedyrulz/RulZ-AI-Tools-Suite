@@ -13,6 +13,7 @@ and the send dialog rent or start anything; a search, Enter in a field and a res
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import importlib
 import sys
@@ -135,11 +136,13 @@ def market_module():
     return SERVICES.module("rulz_market")
 
 
-def notify_page(text: str, **kw) -> None:
+def notify_page(text: str, client=None, **kw) -> None:
     """A notification on the page, when the page is still there (a dialog that was closed, or a browser that went
-    away, must not make the finishing task raise)."""
+    away, must not make the finishing task raise). client: the page, for a task whose own dialog may be deleted by now
+    (NiceGUI cannot find the page from a deleted button, so the text would be lost)."""
     try:
-        ui.notify(text, **kw)
+        with client or contextlib.nullcontext():
+            ui.notify(text, **kw)
     except Exception:  # noqa: BLE001
         pass
 
@@ -2766,11 +2769,13 @@ class SendDialog:
         self.send_id = None
         self.timer = None
         self.closed = False
+        self.client = None  # the page: it outlives the dialog
 
     # -- building
 
     async def run(self) -> None:
         self.build()
+        self.client = self.dlg.client
         self.dlg.open()
         background_tasks.create(self.load(), name="vast send dialog")
         await self.dlg
@@ -3406,9 +3411,6 @@ class SendDialog:
         self.busy = True
         self.spin.visible = True
         self.error.visible = False
-        self.cancel_btn.text = "Close"  # once it is on its way, Close does not stop it
-        self.bg_note.text = "The send goes on in the background when you close this."
-        self.bg_note.visible = True
         self.refresh()
         shown = None
         if starts:  # what bills is what was shown: read the instance again right before the start
@@ -3418,7 +3420,9 @@ class SendDialog:
                 fresh, why = None, sentence(e, "The instance could not be read again.")
             else:
                 why = ""
-            if not self.live():
+            if not self.live():  # the price check needs the open dialog, so the send stops here
+                notify_page(f"{self.job}: the dialog was closed before the instance was checked, so nothing was "
+                            "started or sent.", self.client, type="warning", multi_line=True)
                 return
             row = next((r for r in fresh or [] if r.get("id") == t["row"]["id"]), None)
             change = why or instance_changed(t["row"], row)
@@ -3433,11 +3437,12 @@ class SendDialog:
                 self.error.visible = True
                 self.busy = False
                 self.spin.visible = False
-                self.cancel_btn.text = "Cancel"
-                self.bg_note.visible = False
                 self.refresh()
                 return
             shown = num(row.get("dph_total"))
+        self.cancel_btn.text = "Close"  # from here on it is on its way: Close does not stop it
+        self.bg_note.text = "The send goes on in the background when you close this."
+        self.bg_note.visible = True
         kw = {"choices": choices_for(self.plan, self.picks, self.bucket), "after": self.after,
               "idle_minutes": self.idle, "update": bool(self.update_sw.value) if self.update_sw else False}
         if t["kind"] == "rent":
@@ -3463,7 +3468,7 @@ class SendDialog:
             else:
                 text = sentence(e, "The send could not be made.")
                 if not self.live():  # closed meanwhile: the result goes to the page
-                    notify_page(f"{self.job}: {text}", type="warning", multi_line=True)
+                    notify_page(f"{self.job}: {text}", self.client, type="warning", multi_line=True)
                     return
                 self.error.text = text
                 self.error.visible = True
@@ -3476,7 +3481,7 @@ class SendDialog:
         self.vast.watch.request()
         if not self.live():
             notify_page(pending or f"{self.job} was sent to vast.ai. It goes on in the background: see the Fleet tab.",
-                        type="warning" if pending else "positive", multi_line=True)
+                        self.client, type="warning" if pending else "positive", multi_line=True)
             return
         self.show_progress(send, pending)
 
