@@ -8,6 +8,7 @@ import threading
 import time
 import weakref
 from collections import Counter
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from rulz import checks, config, scanner, xmp
 from rulz import import_names as core
-from rulz.ui import dialogs, import_names, worker
+from rulz.ui import dialogs, import_names, library_page, worker
 from rulz.ui.import_names import DetailsDialog, NamesDialog, NothingDialog
 from test_import_names import A, B, C, Lib, mwg, packet
 from test_undo import dump
@@ -165,6 +166,28 @@ def test_the_card_fits_a_small_window(qapp, window):
     card = lib.names_btn.parentWidget()
     assert lib.names_btn.geometry().right() <= card.width()
     assert card.width() <= lib.scroll_area.viewport().width()
+
+
+@pytest.mark.parametrize("n", [1, 60])
+def test_a_long_library_path_doesnt_widen_the_page(qapp, window, monkeypatch, n):
+    path = "C:\\" + "A folder\\" * n + "library"
+    with monkeypatch.context() as m:
+        m.setattr(config, "data_dir", lambda: Path(path))
+        page = library_page.LibraryPage(window)
+    try:
+        page.resize(740, 600)
+        page.show()
+        qapp.processEvents()
+        assert page.data_path.width() < page.scroll_area.viewport().width() <= 740
+        whole = f"Library data: {path}"
+        assert page.data_path.accessibleName() == whole
+        if n == 1:
+            assert page.data_path.text() == whole and not page.data_path.toolTip()
+        else:
+            assert "…" in page.data_path.text() and path in page.data_path.toolTip()
+    finally:
+        page.close()
+        page.deleteLater()
 
 
 # ---- from the button to the library ----------------------------------------------------------------------------------

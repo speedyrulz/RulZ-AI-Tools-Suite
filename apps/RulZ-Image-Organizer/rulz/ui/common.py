@@ -1,13 +1,14 @@
 """Small shared widgets and helpers."""
 from __future__ import annotations
 
+import html
 import os
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
                            QShortcut)
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
@@ -64,6 +65,34 @@ def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
         lb.setObjectName(name)
     lb.setWordWrap(wrap)
     return lb
+
+
+class ElidedLabel(QLabel):
+    """One line that never makes its window wider: what doesn't fit is cut in the middle, and the tooltip has it all."""
+
+    def __init__(self, text: str, name: str | None = None):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        if name:
+            self.setObjectName(name)
+        self.full = text
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._cut()
+
+    def _cut(self) -> None:
+        shown = self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(0, self.contentsRect().width()))
+        self.setText(shown)
+        self.setToolTip(f"<qt>{html.escape(self.full)}</qt>" if shown != self.full else "")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._cut()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._cut()
 
 
 class _Flow(QLayout):

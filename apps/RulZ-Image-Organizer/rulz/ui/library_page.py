@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLin
 from .. import config, scanner, transfer
 from . import dialogs, theme
 from .ai_panel import AICard
-from .common import Segmented, button, ctx_items, label, media_count, plural
+from .common import ElidedLabel, Segmented, button, ctx_items, label, media_count, plural
 
 
 # Backup settings are about this PC, so they live in settings.ini and not in the library: a restore leaves them alone.
@@ -269,7 +269,8 @@ class LibraryPage(QWidget):
                                   "or faces ever leave your computer, except photos you send to an AI server on "
                                   "another computer (AI tagging and search above).", "Muted", wrap=True))
         data_row = QHBoxLayout()
-        data_row.addWidget(label(f"Library data: {config.data_dir()}", "Muted"), 1)
+        self.data_path = ElidedLabel(f"Library data: {config.data_dir()}", "Muted")
+        data_row.addWidget(self.data_path, 1)
         ob = button("Open", "open_folder", flat=True)
         ob.clicked.connect(lambda: os.startfile(config.data_dir()))
         data_row.addWidget(ob)
