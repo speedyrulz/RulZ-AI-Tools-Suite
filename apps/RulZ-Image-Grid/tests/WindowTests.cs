@@ -23,8 +23,6 @@ static partial class WindowTests
     public static void Run(string dir, List<string> files, Action<bool, string> check)
     {
         Check = check;
-        // Keep the tests away from the user's real settings.
-        Environment.SetEnvironmentVariable("RULZ_IMAGEGRID_DATA", Path.Combine(dir, "settings"));
         // Without this the window's awaits resume on the thread pool and fail with "a different thread owns it".
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
