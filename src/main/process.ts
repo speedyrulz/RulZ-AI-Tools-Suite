@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
@@ -135,16 +135,30 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
   })
 }
 
+/** Why a command gave no answer: how it ended and the end of what it wrote. Not err.message, which holds the whole script. */
+function failureText(err: ExecFileException, timeoutMs: number, stdout: string, stderr: string): string {
+  // (a crash of a Windows program is a number such as 0xC0000142, which nobody knows in decimal)
+  const code = typeof err.code === 'number' && err.code > 0xffff ? `0x${err.code.toString(16).toUpperCase()}` : err.code
+  const how = err.killed ? `ended after its limit of ${timeoutMs} ms` : typeof err.code === 'number' ? `exit code ${code}` : `${code ?? err.signal ?? 'unknown error'}`
+  const tail = (name: string, text: string): string => `${name}: ${text.trim().slice(-2000) || '(empty)'}`
+  return `${how}; ${tail('stderr', stderr)}; ${tail('stdout', stdout)}`
+}
+
 /**
  * Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. A command that wrote nothing
  * there gives its stderr instead (some print their version to it); `stdoutOnly` when an empty answer means something.
+ * `failed` is told why there is no answer.
  */
-export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false): Promise<string | null> {
+export function capture(
+  file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false, failed?: (why: string) => void
+): Promise<string | null> {
   return new Promise((resolve) => {
     const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
     execFile(file, args, options, (err, stdout, stderr) => {
-      if (err) resolve(null)
-      else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
+      if (err) {
+        failed?.(failureText(err, timeoutMs, String(stdout), String(stderr)))
+        resolve(null)
+      } else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
     })
   })
 }
@@ -310,13 +324,16 @@ export function launchDetached(target: string, args: string[], cwd: string, env?
 /**
  * Runs a PowerShell script and returns its trimmed output (null when it fails). The output is UTF-8: by default
  * PowerShell writes the console's code page, which turns "C:\Users\José" into "C:\Users\Jos?" (reg.exe does too).
+ * `failed` is told why it failed.
  */
-export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>): Promise<string | null> {
+export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>, failed?: (why: string) => void): Promise<string | null> {
   return capture(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`],
     timeoutMs,
-    env
+    env,
+    false,
+    failed
   )
 }
 
@@ -481,11 +498,13 @@ export const ACT_SCRIPT =
  * Ends programs, or asks them to close, by identity: one PowerShell run for the round. Each program is acted on only
  * if the process with that id still has the program file and start time it was listed with, and the action is made on
  * that same process object, so a program that took over a freed id is never touched. Null when the run itself failed
- * (then nothing is known to have happened).
+ * (then nothing is known to have happened); `log` is told why.
  */
-export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | null> {
+export async function actOnProcesses(items: ActItem[], log: (line: string) => void = (line) => console.warn(line)): Promise<ActOutcome[] | null> {
   if (process.platform !== 'win32' || !items.length) return []
-  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) })
+  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) }, (why) =>
+    log(`PowerShell failed while ending programs: ${why}`)
+  )
   if (out === null) return null
   // A program the script said nothing about was not acted on: an error, never a success.
   const said = parseActLines(out)
