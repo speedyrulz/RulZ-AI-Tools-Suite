@@ -77,7 +77,9 @@ ACE-Step's sidecar files next to it:
 | `song.json` | Optional: `caption`, `bpm`, `keyscale`, `timesignature`, `language`, `custom_tag` (a caption or lyrics file wins over the same field here) |
 
 Files and folders whose names start with a dot are skipped. The trainer keeps its encoded copy of the songs in
-`.rulz_cache` inside the folder, and encodes a song again when the song or its sidecars change.
+`.rulz_cache` inside the folder, and encodes a song again when the song or its sidecars change. When a cache is out of
+date, only the files the cache itself names are deleted, so a `cache_dir` you set by hand may hold other files. (The
+cache still writes its own `manifest.json` there.)
 
 ## Preparing a dataset
 
@@ -134,8 +136,16 @@ would train badly, on the CPU, without changing anything:
 | Severity | What it finds |
 | --- | --- |
 | Problem | A file that does not decode or holds samples that are not numbers, a song under 5 s, a song that is silent all through, a JSON sidecar that does not parse |
-| Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs |
+| Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs, a caption or lyrics too long for the chosen family |
 | Note | Mono or fake stereo, a song longer than ACE-Step 1.5 encodes (240 s: the rest is not used), no lyrics (trains as an instrumental) |
+
+**Text that is too long.** ACE-Step 1.5 reads 256 tokens of the prompt (the caption inside its template, then BPM,
+key, time signature and length) and 512 of the lyrics; Stable Audio 3 reads 256 of the caption. The rest is cut off.
+The check follows the family and settings on the Train page (with **Section crops** and lyric timings, the lines of each
+crop are what counts). It counts with the model's tokenizer when that is already in the Hugging Face cache (it never
+downloads it), and otherwise estimates from the number of characters and says so. The trainer also logs a warning when
+it encodes a text that is cut. YuE2 and HeartMuLa are not checked. From the command line: `--family stableaudio3`
+(the default is `acestep15`, without section crops).
 
 The results are kept in `.rulz_health.json` in the folder, so a second check only reads songs that changed. The wizard
 says what the last check found, or that the folder was never checked.
@@ -339,10 +349,18 @@ The **Try it** page renders a run's LoRA from your own prompts without a trainin
 (the latest by default), write up to four prompts (caption and lyrics), and press **Render**. Every prompt is rendered
 without the LoRA first (strength 0, the base model) and then at each strength, all with the same seed, so the only
 difference is the LoRA. **Strength sweep** fills in 0.5, 0.75, 1 and 1.25: a LoRA that sounds best below 1 was
-trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder, and
-**ComfyUI workflow at X** writes a workflow with that strength next to the LoRA. A checkpoint with a weight average
-(EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has not yet been run
-with real models.
+trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder. A checkpoint
+with a weight average (EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has
+not yet been run with real models.
+
+**ComfyUI workflow at X** (one button per prompt and strength, for ACE-Step 1.5 and Stable Audio 3) writes a workflow
+for what you heard: that checkpoint at that strength, with that prompt, seed, length, sampler steps and guidance. When
+the checkpoint is not the run's final one, it is exported first, next to the run's other files, as
+`<name>-step000150.safetensors` (**Keep this one**'s `-chosen` files and the final export are left alone). Copy the LoRA
+the message names into `ComfyUI/models/loras`. It is refused like **Keep this one**: while the run trains, without the
+checkpoint on this PC, or for Stable Audio 3 without its base model. ComfyUI runs its own sampler, so its song is close,
+not identical; ACE-Step's node also needs a BPM, key and time signature, which the render did not have, so the first
+training song's are filled in. These workflows have so far only been checked on the CPU, not loaded into ComfyUI.
 
 ### Publish to Hugging Face
 
@@ -465,6 +483,10 @@ then be the one on the account.
   race counts as finished only when every one of its runs is downloaded, so an after-run stop or destroy never comes
   between runs.
 - One send runs per instance at a time.
+- **An interrupted instance** (a lost bid or a host reboot) is watched until it is back. When it comes back with no run
+  going, the send fails and says what **Retry** on it does: before the run started, it goes on from the step that
+  failed; after it, it never starts the training again. Saved checkpoints stay on the instance's disk until you destroy
+  it: get them with **Download files** on the Fleet tab.
 - **Spend** (Rent GPUs page) keeps a record of what vast.ai costs, from the account reads the page already makes once a
   minute (plus vast.ai's own billed charges, read at most every 15 minutes; Refresh at most once a minute). It shows
   today, 7 and 30 days for the whole account, and tables per instance (7 days) and per run (30 days) for this app's

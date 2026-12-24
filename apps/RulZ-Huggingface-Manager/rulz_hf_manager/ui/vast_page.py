@@ -18,7 +18,7 @@ from .. import config, hub, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
 from .common import (OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden, fmt_date, fmt_duration, frame,
-                     masked_hint, notify_error, notify_ok, on_switch_busy, prompt, run_job)
+                     log, masked_hint, notify_error, notify_ok, on_switch_busy, prompt, run_job, save_settings)
 
 # What the user collected to send together (lives as long as the app runs).
 BASKET: list[vast.Source] = []
@@ -688,8 +688,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         update_warning()
 
     def on_layout() -> None:
-        settings.vast_layout = layout.value
-        config.save()
+        save_settings(undo=False, vast_layout=layout.value)
         if layout.value == 'cache':
             if use_hf_home():
                 ui.timer(0.01, check_space, once=True)
@@ -733,7 +732,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             if mode == 'cache':
                 # Only a folder of the user's own is kept for the next time: the next instance has its own HF_HOME.
                 settings.vast_cache_dest = '' if path in ((state['info'] or {}).get('hf_home') or []) else path
-            vast.remember_destination(path)
+            try:
+                vast.remember_destination(path)
+            except OSError:  # the transfer runs: a settings file that cannot be written must not stop here
+                log.warning('Could not save the last destination', exc_info=True)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
             if not client.is_deleted:
                 with client:
@@ -903,7 +905,15 @@ async def vast_page() -> None:
                    'jobs_at': float('-inf'), 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
     once = OnceGuard()  # a double click on Connect, Test or Attach must connect (and ask) once
 
+    async def on_page(make) -> None:
+        """Await ``make()`` in the page's own column. A button's handler runs in the card or row that holds the button,
+        and those are drawn again while it waits: after that every message fails ("parent element deleted") and an
+        open question closes by itself. (Not in a card: in the new look those of the other views are not shown.)"""
+        with page_column:
+            await make()
+
     with frame('vast') as look:
+        page_column = ui.context.slot.parent
         new = look.new
         intro = ('Send models and whole repos from Hugging Face straight to your vast.ai instance. The instance '
                  'downloads them itself, at datacenter speed: nothing passes through this computer, and transfers '
@@ -1035,8 +1045,9 @@ async def vast_page() -> None:
             # Every card acts on the instance its list was loaded from (state['jobs_conn']), not on whatever is
             # attached when a button is pressed.
             cards = TransferCards(jobs_box, lambda job_id, title: follow_job(job_id, title, state.get('jobs_conn')),
-                                  lambda st: cancel(st), lambda st, with_token=None: retry(st, with_token),
-                                  lambda st: forget(st))
+                                  lambda st: on_page(lambda: cancel(st)),
+                                  lambda st, with_token=None: on_page(lambda: retry(st, with_token)),
+                                  lambda st: on_page(lambda: forget(st)))
 
         if new:  # the new look: the instance in the header, and three view tabs instead of one long page
             attached_box.move(head_line)
@@ -1088,10 +1099,12 @@ async def vast_page() -> None:
                     if error:
                         ui.label(error).classes('text-xs rz-err whitespace-pre-line')
                 if host_key_changed:
-                    ui.button("Forget this host's key", icon='key_off', on_click=lambda: forget_host_key(conn)) \
+                    ui.button("Forget this host's key", icon='key_off',
+                              on_click=lambda: on_page(lambda: forget_host_key(conn))) \
                         .props('flat no-caps color=negative') \
                         .tooltip('Delete the host key saved for this instance, so ssh accepts the one it shows now')
-                ui.button('Test', icon='network_check', on_click=lambda: once.run('test', test_attached, grace=0)) \
+                ui.button('Test', icon='network_check', on_click=lambda: once.run(
+                    'test', lambda: on_page(test_attached), grace=0)) \
                     .props('flat no-caps')
                 ui.button('Browse files', icon='folder_open', on_click=lambda: pick_vast_folder(
                     '/workspace', 'Files on the instance', conn=conn)).props('flat no-caps')
@@ -1220,7 +1233,8 @@ async def vast_page() -> None:
                         ui.badge('attached', color='positive')
                     else:
                         b = ui.button('Attach', icon='link',
-                                      on_click=lambda i=inst: once.run(('attach', i.id), lambda: attach(i), grace=0)) \
+                                      on_click=lambda i=inst: once.run(
+                                          ('attach', i.id), lambda: on_page(lambda: attach(i)), grace=0)) \
                             .props('no-caps')
                         b.set_enabled(inst.running)
 
@@ -1298,18 +1312,17 @@ async def vast_page() -> None:
         forget_key_btn.set_visibility(bool(settings.vast_api_key))
 
     async def save_keys() -> None:
-        if new_key := (key_input.value or '').strip():  # an empty box keeps the saved key
-            settings.vast_api_key = new_key
-        settings.ssh_key = (ssh_key_input.value or '').strip()
-        config.save()
+        new_key = (key_input.value or '').strip() or settings.vast_api_key  # an empty box keeps the saved key
+        if not save_settings(vast_api_key=new_key, ssh_key=(ssh_key_input.value or '').strip()):
+            return
         key_input.value = ''
         render_key_box()
         notify_ok('Saved')
         await load_instances()
 
     async def forget_key() -> None:
-        settings.vast_api_key = ''
-        config.save()
+        if not save_settings(vast_api_key=''):
+            return
         render_key_box()
         notify_ok('Forgot the saved vast.ai key')
         await load_instances()

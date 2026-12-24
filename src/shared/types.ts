@@ -173,13 +173,14 @@ export interface LatestInfo {
   downloadSize: number | null
   url: string | null
   /**
-   * Release apps: one line per release from the one after the installed version to the newest, newest first, at most
-   * five (see releaseNotes.ts). Omitted when no release has any notes, and in entries saved by older launchers.
+   * One line per release from the one after the installed version to the newest, newest first, at most five (see
+   * releaseNotes.ts). A source install counts from the release its commit was built from, and has none when that isn't
+   * known. Omitted when no release has any notes, and in entries saved by older launchers.
    */
   notes?: { version: string; line: string }[]
   /** How many more releases than `notes` lists lie between the installed version and the newest. */
   moreNotes?: number
-  /** The installed version (`''` for none) the notes were picked for; they are shown only while it is still installed. */
+  /** The installed version (`''` for none; the commit of a source install) the notes were picked for; they are shown only while it is still installed. */
   notesFor?: string
 }
 
@@ -238,6 +239,14 @@ export interface AppView {
   isNew: boolean
   /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
   lastUsed: number | null
+  /** The launcher's last start ended with an error right away (see isEarlyFailure); kept in memory only. Absent reads as null. */
+  closedEarly?: ClosedEarly | null
+}
+
+/** How an app that closed right after starting ended: its exit code, and how long it had run. */
+export interface ClosedEarly {
+  code: number
+  seconds: number
 }
 
 /** One row of an app's "Other versions" list: a release the user may install. */

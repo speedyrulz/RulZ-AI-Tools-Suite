@@ -42,7 +42,8 @@ Press **Start**. The first run caches VAE latents and text embeddings. The text 
 In the classic UI these are buttons in the Queue section. In the new UI they are under **Settings** (the gear).
 
 - **Notifications** sends a message (ntfy, Discord or a webhook) when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue is empty. Only job names, steps and instance numbers leave this PC, and nothing is sent until you add a channel. The channel URLs are secrets kept in `.rulz_settings.json`.
-- **When the queue is empty** can sleep, hibernate or shut down the PC, or run a command. It happens once, after a 60 s countdown you can cancel. It does not happen while anything still runs.
+- **When the queue is empty** can sleep, hibernate or shut down the PC, or run a command. It happens once, after a 60 s countdown you can cancel. It does not happen while anything still runs. A download from vast.ai is waited for: a new countdown starts when it has finished.
+- **Keep this PC awake while it works** (Windows only, on by default; **Settings** > **This PC**) stops the PC going to sleep by itself during a training run, a queue that is not paused (this PC's or the Fleet's), a LoRA test, vast.ai runs, sends and downloads, and while **Render on this PC** is switched on for an instance, also between its rounds. The screen can still turn off. A training run that is already going keeps the PC awake until it ends, even if you switch this off.
 
 ## 4. Find the LoRA
 

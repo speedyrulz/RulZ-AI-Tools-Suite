@@ -149,6 +149,9 @@ describe('mayRequest', () => {
     expect(may('rulz-preview://app/a.js', 'script', own)).toBe(true)
     expect(may('rulz-preview://app/a.js', 'script', { ...own, strangers: true })).toBe(false)
     expect(may('rulz-preview://app/a.js', 'script', { initiatorOrigin: 'rulz-preview://app', frames: ['rulz-preview://app/'], strangers: true })).toBe(true)
+    // A worker has no frames, only the origin of its page; without either nothing says who asks.
+    expect(may('rulz-preview://app/a.js', 'script', { initiatorOrigin: 'rulz-preview://app', frames: [], strangers: true })).toBe(true)
+    expect(may('rulz-preview://app/a.js', 'script', { frames: [], strangers: true })).toBe(false)
     for (const u of ['https://example.com/', 'HTTP://localhost:9/']) expect(isStranger(u, FILE), u).toBe(true)
     for (const u of ['rulz-preview://app/x', 'data:text/html,x', 'about:srcdoc']) expect(isStranger(u, FILE), u).toBe(false)
     expect([isStranger('http://localhost:5173/x', SERVER), isStranger('http://localhost:5174/', SERVER)]).toEqual([false, true])

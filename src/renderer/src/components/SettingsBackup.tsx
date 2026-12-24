@@ -16,6 +16,7 @@ import {
   isCut,
   keepPicks,
   keepUndoClosed,
+  listOnlyText,
   NEWER_TICK,
   NEWER_WARN,
   pickable,
@@ -198,6 +199,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
   const locked = phase === 'working'
   const groups = groupApps(preview)
   const choices = buildChoices(preview, picks)
+  const listOnly = listOnlyText(preview)
   const needsCheck = preview.apps.some((a) => a.state === 'running' || a.state === 'cantTell')
 
   useEffect(() => {
@@ -240,7 +242,8 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
   }
 
   let footer
-  if (phase === 'done') {
+  // A backup with only the list of apps has nothing to restore, so there is only Close.
+  if (phase === 'done' || listOnly) {
     footer = (
       <Button ref={first} onClick={close}>
         Close
@@ -299,7 +302,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
               <Loader2 className="size-4 animate-spin text-accent" /> Restoring… this can take a moment. Please keep this window open.
             </p>
           )}
-          {groups.main.length === 0 && <p>Nothing in this file can be restored on this PC.</p>}
+          {listOnly ? <p>{listOnly}</p> : groups.main.length === 0 && <p>Nothing in this file can be restored on this PC.</p>}
           {groups.main.map((v) => (
             <AppBlock key={v.appId} view={v} pick={picks[v.appId]} locked={locked} onPick={(next) => setPicks((cur) => ({ ...cur, [v.appId]: next }))} />
           ))}
@@ -570,6 +573,7 @@ export function SettingsBackup() {
             <ToneStatus tone="ok" word="Saved" className="mr-2" />
             {saved.headline}
           </p>
+          {saved.noted && <p className="text-muted">{saved.noted}</p>}
           <p className="text-muted">
             Saved in <span className="font-mono text-[12px] break-all text-text">{saved.file}</span>
           </p>

@@ -1,15 +1,16 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type Workflow } from '@shared/flow/run'
 import {
   FLOW_CHANNELS, type Draft, type Facts, type FlowSettings, type FolderPick, type FolderPurpose, type GpuFact, type ItemView, type Options, type Overview,
-  type Result, type RunId, type RunView, type StepResult
+  type Result, type RunId, type RunView, type StepReport, type StepResult
 } from '@shared/flow/window'
 import { sendPathOk } from '@shared/sendTo'
 import type { InstalledInfo } from '@shared/types'
 import type { RunnerInfo } from '../runner/lock'
-import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, RunCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepResult } from './flowFiles'
+import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, RunCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepReportOf, stepResult } from './flowFiles'
 import type { JobCommand } from './flowOptions'
 import type { FlowSettingsStore } from './flowSettings'
 
@@ -60,6 +61,8 @@ export interface FlowServiceDeps {
   /** The launcher's own Launch of an app. */
   launch(appId: string): Promise<void>
   onSettings?(s: FlowSettings): void
+  /** The user's folder, hidden in reports; this PC's own unless a test says otherwise. */
+  home?: string
   log(line: string): void
   /** Tests only. */
   now?(): number
@@ -194,6 +197,16 @@ export class FlowService {
     if (!run) return { error: 'The files of this workflow cannot be read.' }
     const items = await itemsOf(run, step, this.d.token, this.results)
     return typeof items === 'string' ? { error: items } : { ok: items }
+  }
+
+  async stepReport(id: unknown, step: unknown): Promise<Result<StepReport>> {
+    const folder = await this.folder(id)
+    if (!folder) return { error: UNKNOWN_RUN }
+    if (typeof step !== 'string' || !STEP_ID.test(step)) return { error: NO_STEP }
+    const run = await this.loaded.get(folder)
+    if (!run) return { error: 'The files of this workflow cannot be read.' }
+    const report = await stepReportOf(run, step, this.d.home ?? homedir())
+    return typeof report === 'string' ? { error: report } : { ok: report }
   }
 
   // ---------- setting up ----------
@@ -452,6 +465,7 @@ export function flowHandlers(s: FlowService, isFlow: (event: FlowEvent) => boole
     [C.overview, () => s.overview()],
     [C.run, (id) => s.run(id)],
     [C.items, (id, step) => s.items(id, step)],
+    [C.stepReport, (id, step) => s.stepReport(id, step)],
     [C.facts, () => s.facts()],
     [C.options, (app, kind) => s.options(app, kind)],
     [C.chooseFolder, (purpose) => s.chooseFolder(purpose)],

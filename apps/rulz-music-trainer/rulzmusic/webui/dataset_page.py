@@ -121,8 +121,8 @@ def build() -> None:
 
         with card("Health check", "health_and_safety",
                   "Looks for songs that would train badly: clipping, long silences, very quiet or low-rate files, songs "
-                  "that do not decode, and captions or lyrics that are missing or shared by many songs. Runs on the CPU "
-                  "and changes nothing."):
+                  "that do not decode, and captions or lyrics that are missing, too long for the chosen family, or "
+                  "shared by many songs. Runs on the CPU and changes nothing."):
             with ui.row().classes("items-center gap-3"):
                 health_btn = button("Check songs", icon="health_and_safety").mark("health-check")
                 health_stop_btn = button("Stop", icon="stop", on_click=lambda: health_state.update(stop=True))
@@ -578,8 +578,9 @@ def build() -> None:
             timer = ui.timer(0.5, lambda: health_info.set_text(progress["text"]))
             try:
                 long_seconds = dataset.health_long_seconds(st.form)
+                text = dataset.health_text_check(st.form, st.settings.hf_cache_dir)
                 report = await run.io_bound(health.check_folder, path, long_seconds, on_progress,
-                                            lambda: health_state["stop"])
+                                            lambda: health_state["stop"], text=text)
             except Exception as e:  # noqa: BLE001
                 notify_error(e)
                 report = None

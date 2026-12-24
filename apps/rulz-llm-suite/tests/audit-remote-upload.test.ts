@@ -90,6 +90,24 @@ describe('uploadFile', () => {
     expect(box.received).toBe(DATA.length)
   })
 
+  it('says so at once when the disk of the instance is full, and keeps what has arrived', async () => {
+    const box = new Instance()
+    box.room = 600
+    let appends = 0
+    const full: ScriptRunner = {
+      run: async (id, script, opts) => {
+        const res = await box.run(id, script, opts)
+        if (!script.includes('cat >>')) return res
+        appends++
+        return { ...res, stderr: 'cat: write error: No space left on device\n' }
+      }
+    }
+    await expect(upload(full)).rejects.toThrow(/disk of the instance is full, so m\.gguf does not fit/)
+    expect(appends).toBe(1)
+    expect(box.discards).toBe(0)
+    expect(box.part?.length).toBe(600)
+  })
+
   it('gives up after its retries', async () => {
     const box = new Instance()
     let tries = 0

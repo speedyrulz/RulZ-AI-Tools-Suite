@@ -112,7 +112,7 @@ export const FROM_COPY_LINE = 'From the copy on this phone'
 
 export const NOT_ON_PHONE = 'Not on this phone yet'
 
-export type NeedsFeature = 'guided' | 'state' | 'check' | 'interview' | 'search' | 'history'
+export type NeedsFeature = 'guided' | 'state' | 'check' | 'interview' | 'history'
 export type NeedsAction = 'ai' | 'outline' | 'entries' | 'interview' | 'model' | 'create'
 
 /** The tabs that are replaced by a calm panel while the project is open from the copy (and only then). */
@@ -127,7 +127,6 @@ const PANEL: Record<NeedsFeature, string> = {
   state: 'The story state is kept and changed by your computer.',
   check: 'Checks read the whole project on your computer.',
   interview: 'Interviews talk to the AI on your computer.',
-  search: 'Searching and replacing goes through your computer.',
   history: 'Earlier versions of a scene are kept on your computer.'
 }
 
@@ -151,6 +150,13 @@ export const entrySheetLine = (character: boolean): string => (character ? 'Inte
 
 /** Under New project and Adventures: why they are off. Nothing while the computer is connected. */
 export const newThingsHint = (connected: boolean): string => (connected ? '' : needsComputerLine('create'))
+
+// ---- search without the computer ------------------------------------------------------------------------------------------
+
+/** Over the search fields while the project can't be read on the computer. */
+export const SEARCH_COPIES_LINE = 'Searching the copies on this phone. Replace and Undo need your computer.'
+/** Over results that came from the copies, once the computer is there again. */
+export const OLD_RESULTS_LINE = 'These results are from the copies on this phone. Search again to search your computer.'
 
 // ---- Settings --------------------------------------------------------------------------------------------------------------
 

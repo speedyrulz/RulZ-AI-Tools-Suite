@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .model import Profile
+from .pipename import ORPHAN_SUFFIX
 
 # Reply codes; rcl uses them as its exit code.
 OK = 0
@@ -49,6 +50,8 @@ class ControlTarget(Protocol):
     def control_available(self) -> bool: ...
 
     def control_profiles(self) -> list[Profile]: ...
+
+    def control_orphans(self) -> list[Profile]: ...   # running, configuration deleted: stop only
 
     def start_unattended(self, profiles: list[Profile], source: str) -> StartResult: ...
 
@@ -88,6 +91,16 @@ def find_profiles(profiles: list[Profile], name: str) -> list[Profile]:
     for profile in profiles:
         if profile.id.casefold() == folded or profile.name.strip().casefold() == folded:
             found.append(profile)
+    return found
+
+
+def find_orphans(orphans: list[Profile], name: str) -> list[Profile]:
+    """Like ``find_profiles``, for running servers whose configuration was deleted; the name may also be
+    given as the status lists it, with ORPHAN_SUFFIX."""
+    found = find_profiles(orphans, name)
+    key = name.strip()
+    if not found and key.casefold().endswith(ORPHAN_SUFFIX.casefold()):
+        found = find_profiles(orphans, key[:-len(ORPHAN_SUFFIX)])
     return found
 
 
@@ -136,6 +149,8 @@ def _handle(target: ControlTarget, request: Any, source: str) -> dict:
         return reply(OK, "Stopping every configuration.")
 
     found = find_profiles(target.control_profiles(), name)
+    if not found and cmd == "stop":   # a deleted configuration can be stopped, never started
+        found = find_orphans(target.control_orphans(), name)
     if not found:
         return reply(UNKNOWN_NAME, f"No configuration is called '{name.strip()}'.")
     if len(found) > 1:

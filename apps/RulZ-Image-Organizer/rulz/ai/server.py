@@ -14,7 +14,7 @@ from __future__ import annotations
 import atexit
 import http.client
 import os
-import shlex
+import re
 import socket
 import subprocess
 import threading
@@ -78,6 +78,60 @@ def build_plan(cap: dict, first_port: int) -> list[tuple[int, dict, list[str]]]:
     return [(base + i, {"CUDA_VISIBLE_DEVICES": g}, []) for i, g in enumerate(gpus)]
 
 
+# The Captioner's own rules (captioner/backend.py): arguments that work there must work here.
+def _closing_quote(text, start, quote):
+    """Where the argument opened by `quote` just before `start` ends, or -1. In "..." a \\" is a quote inside the
+    argument, except in "C:\\models\\" (a folder), where it ends it: a space or the end follows, and the next quote
+    opens another argument (or there is none)."""
+    n = len(text)
+
+    def ends(k):
+        return k + 1 >= n or text[k + 1].isspace()
+
+    i = text.find(quote, start)
+    while i >= 0:
+        if quote == "'" or i == start or text[i - 1] != "\\":
+            return i
+        if ends(i):
+            j = text.find('"', i + 1)
+            while j >= 0 and text[j - 1] == "\\":
+                j = text.find('"', j + 1)
+            if j < 0 or (text[j - 1].isspace() and not ends(j)):
+                return i
+        i = text.find(quote, i + 1)
+    return -1
+
+
+def split_args(text):
+    """'Extra llama-server args' as a list. An argument in "..." or '...' may hold spaces and loses those quotes;
+    other backslashes (paths) and quotes inside an unquoted argument ({"a":1}) stay as typed. shlex did
+    one or the other: it broke "{\\"enable_thinking\\": false}" at the space."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text[i] in "\"'":
+            quote = text[i]
+            end = _closing_quote(text, i + 1, quote)
+            if end < 0:
+                raise ServerError("The extra llama-server arguments can't be read (a quote is not closed). "
+                                  f"Fix them in {SETTINGS_HINT}.")
+            arg = text[i + 1:end]
+            out.append(arg.replace('\\"', '"') if quote == '"' else arg)
+            i = end + 1
+        else:
+            end = i
+            while end < n and not text[end].isspace():
+                end += 1
+            out.append(text[i:end])
+            i = end
+    return out
+
+
+# A key in the user's own arguments, for the log: people attach ai.log to a report.
+_SECRET = re.compile(r"((?:^|\s)(?:--(?:api[-_]key|hf[-_]token)|-hft)[ =])(\"[^\"]*\"|\S+)", re.IGNORECASE)
+
+
 def build_command(cap: dict, port: int, plan_args: list[str], disable_thinking: bool) -> list[str]:
     """llama-server's command line for one server of the plan, as the Captioner builds it."""
     slots = max(1, int(cap["slots_per_server"]))
@@ -90,14 +144,7 @@ def build_command(cap: dict, port: int, plan_args: list[str], disable_thinking: 
         cmd += ["--reasoning", "off"]
     else:
         cmd += ["--reasoning-budget", str(int(cap["thinking_budget"]))]
-    extra = cap["extra_args"]
-    try:
-        # posix=False keeps Windows paths' backslashes; the quotes it leaves around a word go
-        extra_args = [a.strip('"') for a in shlex.split(extra, posix=False)] if extra.strip() else []
-    except ValueError as e:  # an unclosed quote
-        raise ServerError(f"The extra llama-server arguments can't be read ({e}). "
-                          f"Fix them in {SETTINGS_HINT}.") from e
-    return cmd + list(plan_args) + extra_args
+    return cmd + list(plan_args) + split_args(cap["extra_args"])
 
 
 def server_env(env_over: dict) -> dict:
@@ -395,7 +442,7 @@ class LlamaServers:
         try:
             for port, over, cmd in launches:
                 name = server_name(port, over)
-                log(f"[{name}] launching: {subprocess.list2cmdline(cmd)}")
+                log(f"[{name}] launching: " + _SECRET.sub(r"\1***", subprocess.list2cmdline(cmd)))
                 check()
                 with self._lock:  # stop() can't miss a server launched while it runs
                     if self._gen != gen:

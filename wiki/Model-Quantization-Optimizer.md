@@ -8,6 +8,11 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the job
+  is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does not
+  answer), not at the time or spend cap. A model file that is damaged or whose download
+  stopped early is refused at once, with a message that names it. When a machine from an unclear rental request could not
+  be destroyed, the message says so and no longer calls it destroyed.
 - **0.4.3**: Fixes from an audit. A run loads exactly the file you chose when another one in ComfyUI's folders has the
   same name. The negative prompt is kept when ControlNet, inpaint or image-to-video nodes sit in between, and Flux, SD3
   and HiDream text nodes work. A slow upload or download on a rented machine is limited by the time and spend caps, not
