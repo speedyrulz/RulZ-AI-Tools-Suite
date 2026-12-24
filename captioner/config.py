@@ -79,7 +79,7 @@ DEFAULT_SETTINGS = {
     "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
     "prompt_folded": False,  # the new look's prompt panel is folded to a strip; False is not written
     "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
-    "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
+    "hf_token": "",      # optional: looks up a custom model's size on Hugging Face, and goes into the instance's environment
 }
 
 DEFAULT_PROMPTS = [

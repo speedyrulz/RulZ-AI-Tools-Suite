@@ -104,6 +104,8 @@ def test_a_regular_expression_leaves_an_empty_caption_empty(find):
     ("https://g.example.com/v1beta/openai/chat/completions", "https://g.example.com/v1beta/openai"),
     ("https://a.example.com/api/v3", "https://a.example.com/api/v3"),
     ("https://v2.example.com", "https://v2.example.com/v1"),
+    ("https://a.example.com/v2/abc123/openai", "https://a.example.com/v2/abc123/openai/v1"),  # not its own version
+    ("https://a.example.com/client/v4/accounts/id/ai", "https://a.example.com/client/v4/accounts/id/ai/v1"),
 ])
 def test_endpoint_addresses(typed, url):
     s = dict(config.DEFAULT_SETTINGS, external_urls=typed)
@@ -195,6 +197,50 @@ def test_quitting_with_an_open_preview_that_cannot_be_saved_asks_once(win, tmp_p
     assert win.close()
     assert [t for t, _ in answers].count("Quit") == 1
     assert not win._preview.edit.document().isModified()
+
+
+def test_quitting_saves_the_other_box_when_the_preview_cannot_be_saved(win, tmp_path, monkeypatch, answers):
+    from captioner import model
+    from captioner.gridview import CaptionEditor
+    paths = _fill(win, tmp_path / "s", [None, None])
+    win.show()
+    win._open_preview(win.proxy.index(0, 0))
+    win._preview.edit.setPlainText("in the preview")
+    win._preview.edit.document().setModified(True)
+    win.grid.edit(win.proxy.index(1, 0))
+    box = [e for e in win.grid.viewport().findChildren(CaptionEditor) if not e.isHidden()][0]
+    box.setPlainText("in the box")
+    box.document().setModified(True)
+    shown = win._preview.path
+    real = model.write_caption
+
+    def write(path, *a, **k):
+        if str(path) == shown:
+            raise PermissionError(13, "locked")
+        return real(path, *a, **k)
+    monkeypatch.setattr(model, "write_caption", write)
+    assert win.close()
+    other = [p for p in paths if p != shown][0]
+    assert Path(other).with_suffix(".txt").read_text(encoding="utf-8") == "in the box"
+    asked = [t for title, t in answers if title == "Quit"]
+    assert len(asked) == 1 and os.path.basename(shown) in asked[0] and os.path.basename(other) not in asked[0]
+
+
+def test_typed_text_stays_when_the_file_turns_out_to_hold_a_caption(win, tmp_path, monkeypatch, answers):
+    from captioner import model
+    with monkeypatch.context() as m:
+        def locked(*a, **k):
+            raise PermissionError(13, "locked")
+        m.setattr(model, "read_caption", locked)
+        paths = _fill(win, tmp_path / "s", ["on the disk"])
+        _type_and_fail(win, 0, "typed")
+    answers.reply = QMessageBox.No
+    for _ in range(2):  # it asks each time, and never writes over the caption by itself
+        assert not win.close()
+        assert win.model.items[0]["unsaved"] == "typed" and win.model.items[0]["caption"] == "on the disk"
+        assert Path(paths[0]).with_suffix(".txt").read_text(encoding="utf-8") == "on the disk"
+    answers.reply = QMessageBox.Yes
+    assert win.close()
 
 
 def test_quitting_while_the_model_loads_for_a_job_asks(win, answers):
@@ -307,6 +353,11 @@ def test_a_year_in_a_folder_name_is_no_repeat_count(tmp_path):
     assert _names(both) == [("5_2023_trip",), ("5_2024_trip",)]
     # an existing count elsewhere turns it on too
     assert _names(export.build_plan(_items(tmp_path, "5_bob", "2024_trip"))) == [("1_2024_trip",), ("5_bob",)]
+    reg = export.build_plan(_items(tmp_path, "1_reg", "20240131_trip"))
+    assert _names(reg) == [("1_20240131_trip",), ("1_reg",)] and reg.repeats_used
+    # a high count that is no year or date stays a count
+    high = export.build_plan(_items(tmp_path, "150_carl", "10_bobby"))
+    assert _names(high) == [("10_bobby",), ("150_carl",)] and high.repeats_used
 
 
 def test_the_export_window_names_a_folder_that_carries_a_count(tmp_path):

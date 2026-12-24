@@ -697,24 +697,31 @@ class MainWindow(QMainWindow):
         self.a_send.setToolTip(why or f"Opens {folder} in RulZ AI Trainer. The launcher asks first; nothing is moved "
                                       "or copied.")
 
-    def _save_open_editors(self):
+    def _save_open_editors(self, failed=None):
         """Save what is typed in the open caption boxes and the preview, as an export does. False when a save failed:
-        nothing is sent then, and the box that failed stays open with its text."""
+        nothing is sent then, and the box that failed stays open with its text. It stops at the first failure, or with
+        a `failed` list (quitting) tries every box and adds the images whose text could not be saved to it."""
         before = self._save_errors
         w = self._preview
         if w is not None:
             try:
                 if not w.save_typed() or self._save_errors != before:
-                    return False
+                    if failed is None:
+                        return False
+                    failed.append(w.path)
             except RuntimeError:  # the window is already deleted
                 self._preview = None
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():
+                before, path = self._save_errors, self.grid.indexAt(ed.geometry().center()).data(PathRole)
                 self.grid.commitData(ed)
                 if self._save_errors != before:
-                    return False
+                    if failed is None:
+                        return False
+                    failed.append(path)
+                    continue
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
-        return True
+        return not failed
 
     def _save_kept(self, paths=None):
         """Try again to save the typed captions whose save failed before (their box said the text is kept), of these
@@ -724,11 +731,16 @@ class MainWindow(QMainWindow):
             typed = it.get("unsaved")
             if typed is None or (paths is not None and it["path"] not in paths):
                 continue
+            if it.get("clash"):  # the file holds a caption found only after this was typed: the user decides
+                left.append(it["path"])
+                continue
             try:
                 self.model.setData(self.model.index(row), typed)
             except RuntimeError as e:
-                self._log(str(e))
+                self._log(f"{e}\nThe caption you typed for it: {typed}")
                 left.append(it["path"])
+                if "unsaved" not in it:  # the file could be read again and its caption is shown now
+                    it["unsaved"], it["clash"] = typed, True
         return left
 
     def _may_drop_typed(self, title, ask, paths=None):
@@ -736,6 +748,9 @@ class MainWindow(QMainWindow):
         left = self._save_kept(paths)
         if not left:
             return True
+        return self._ask_drop(title, ask, left)
+
+    def _ask_drop(self, title, ask, left):
         names = "\n".join(os.path.basename(p) for p in left[:5]) + ("\n…" if len(left) > 5 else "")
         return QMessageBox.question(self, title, f"{len(left)} caption(s) you typed could not be saved:\n\n{names}"
                                     f"\n\n{ask}") == QMessageBox.Yes
@@ -1800,12 +1815,13 @@ class MainWindow(QMainWindow):
 
     def _typed_done(self):
         """Before quitting: save every typed caption. False when one can't be saved and the user wants to stay."""
-        saved = self._save_open_editors()  # says which one failed
+        failed = []
+        self._save_open_editors(failed)
         left = self._save_kept()
-        if saved and not left:
+        left += [p for p in dict.fromkeys(failed) if p and p not in left]
+        if not failed and not left:
             return True
-        if QMessageBox.question(self, "Quit", "A caption you typed could not be saved (see the log). Quit without "
-                                "it?") != QMessageBox.Yes:
+        if not self._ask_drop("Quit", "Quit without that text?", left):
             return False
         for path in left:
             self.model.forget_unsaved(path)
