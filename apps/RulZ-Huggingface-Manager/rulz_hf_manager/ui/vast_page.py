@@ -56,6 +56,16 @@ async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
     return added, bad
 
 
+def in_page(action):
+    """``action`` of a transfer's card, run in the page's own slot and not in the card's. The cards are drawn anew when
+    any transfer changes state, also while an action waits for the instance or for an answer: a question asked in the
+    card would then close by itself (nothing happens, without a word), and what comes after the wait would fail."""
+    async def run_it(*args, **kwargs) -> None:
+        with ui.context.client.content:
+            await action(*args, **kwargs)
+    return run_it
+
+
 async def gather_in(element: ui.element, *coros) -> list:
     """asyncio.gather for UI code: each coroutine runs in a task of its own, which starts without the page's
     context, so enter ``element`` in each (otherwise ui.notify and friends fail with "slot stack is empty")."""
@@ -77,11 +87,22 @@ def transfer_shape(st: dict) -> tuple:
     # token_was_sent too: a card's Retry keeps the ``st`` it was built with, so a new run that changed only whether the
     # token went (cancelled, then cancelled again) must rebuild it.
     return (st.get('id'), s, st.get('title'), bool(total and s != 'done'), shows_message(st), st.get('error') or '',
-            tuple((f['file'], f['error']) for f in (st.get('failed') or [])[:3]), len(st.get('failed') or []),
+            tuple((f['file'], f['error']) for f in (st.get('failed') or [])[:3]),
             vast.offers_token_retry(st), vast.token_was_sent(st),
             # A save: its Retry asks about the token and the target its ``st`` names.
-            (st.get('token_kind'), str(st.get('target')), vast.verified_note(st), vast.not_saved(st))
+            (st.get('token_kind'), str(st.get('target')), vast.verified_note(st), vast.not_saved(st), more_failed(st))
             if vast.is_upload(st) else None)
+
+
+def more_failed(st: dict) -> int:
+    """How many files of a save are not saved beside the three its card names. The instance lists only the first 50, so
+    they are counted from the totals; that takes in the files it did not come to."""
+    failed = len(st.get('failed') or [])
+    if failed <= 3 and st.get('state') in ACTIVE_STATES or not failed:
+        return 0
+    if st.get('state') in ACTIVE_STATES:  # the rest may still be saved: only what failed so far
+        return max(failed, int(st.get('failed_count') or 0)) - 3
+    return max(0, max((st.get('files_total') or 0) - (st.get('files_done') or 0), failed) - min(failed, 3))
 
 
 def shows_message(st: dict) -> bool:
@@ -206,6 +227,8 @@ class TransferCards:
         unproven = upload and s == 'done' and not vast.upload_proven(st)
         if unproven:
             icon, color = 'error', 'negative'
+        elif upload and s == 'done' and vast.not_saved(st):  # not the plain green tick: something is not there
+            icon, color = 'warning', 'warning'
         total = st.get('bytes_total') or 0
         ref = self.refs[st.get('id')] = {}
         with ui.column().classes('w-full gap-1 rz-box p-3'):
@@ -255,12 +278,12 @@ class TransferCards:
                 # A save's reason is what the user has to act on: whole, not cut at the end of the line.
                 ui.label(f'{f["file"]}: {f["error"]}').classes(
                     'text-xs rz-err rulz-mono ' + ('break-words w-full' if upload else 'ellipsis'))
-            if upload and len(failed) > 3:
-                ui.label(f'... and {len(failed) - 3} more files that are not saved').classes('text-xs rz-err')
+            if upload and (more := more_failed(st)):
+                ui.label(f'... and {more:,} more file{"" if more == 1 else "s"} not saved').classes('text-xs rz-err')
             if upload and s not in ACTIVE_STATES and (note := vast.not_saved(st)):
                 with ui.row().classes('w-full items-start gap-2 no-wrap rz-warn'):
                     ui.icon('warning')
-                    ui.label(note).classes('text-sm break-words min-w-0')
+                    ui.label(note).classes('text-sm break-words min-w-0 whitespace-pre-line')
 
 
 def add_to_basket(sources: list[vast.Source]) -> None:
@@ -934,12 +957,13 @@ def follow_job(job_id: str, title: str, conn: vast.Conn | None = None) -> Job:
     def work(job: Job) -> str:
         job.set(message='Starting on the instance...')
         outcome = follow_outcome(job_id, job, conn)
-        if saves:  # stays on the finished job in the Activity panel: what was checked, or what was left out
-            job.set(message=outcome.splitlines()[-1], detail='')
+        if saves:  # stays on the finished job in the Activity panel: what was checked, or what is NOT saved
+            job.warning = ' '.join(outcome.splitlines()[1:])  # for the Windows alert: every tab may be closed
+            job.set(message=job.warning or outcome, detail='')
         return outcome
 
     def left_out(job: Job) -> None:
-        for text in job.result.splitlines()[1:]:  # "NOT saved: ...": not inside the green message
+        for text in job.result.splitlines()[1:]:  # "NOT saved: ...", newer files or left out: not in the green message
             ui.notify(text, type='warning', multi_line=True, close_button=True, timeout=20000)
 
     job = run_job(title, work, icon='cloud_upload', limited=False, after=left_out if saves else None,
@@ -1032,15 +1056,11 @@ async def pick_vast_items(conn: vast.Conn) -> tuple[list[str], bool] | None:
                 ui.label('A ticked folder is saved with everything in it.').classes('text-xs rulz-muted')
             note = ui.label().classes('text-xs rz-warn')
             note.set_visibility(False)
-            # No hover colour on these cells: the theme paints it over the text, and the name of the row under the mouse
-            # (the one just ticked) must stay readable.
             columns = [
-                {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True,
-                 'classes': 'q-td--no-hover'},
+                {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True},
                 {'name': 'size', 'label': 'Size', 'field': 'size', 'align': 'right', 'sortable': True,
-                 ':format': SIZE_FORMAT_JS, 'classes': 'q-td--no-hover'},
-                {'name': 'modified', 'label': 'Modified', 'field': 'modified', 'align': 'left', 'sortable': True,
-                 'classes': 'q-td--no-hover'},
+                 ':format': SIZE_FORMAT_JS},
+                {'name': 'modified', 'label': 'Modified', 'field': 'modified', 'align': 'left', 'sortable': True},
             ]
             table = KeySelectTable(columns=columns, rows=[], row_key='path', selection='multiple',
                                    pagination={'rowsPerPage': 0}) \
@@ -1222,9 +1242,13 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
     last = config.get().vast_upload_target
     # files / left: what the scan found; plan: {'items', 'existing', 'folder'} for the target and folder shown now
     # private: 'asking' until the lookup ends; token: the kind the dialog names, None until it was checked
-    state: dict = {'files': None, 'left': {}, 'scan_ticket': 0, 'target': None, 'private': 'asking', 'target_ticket': 0,
+    # listed_at, hidden: when the files were listed, and whether with the hidden ones
+    # folder_of: (target, folder) of a folder the dialog itself filled in: it goes when another target is chosen
+    state: dict = {'files': None, 'left': {}, 'listed_at': None, 'hidden': False, 'scan_ticket': 0,
+                   'folder_of': ((last.get('kind'), last.get('repo')), str(last.get('folder') or '')),
+                   'target': None, 'private': 'asking', 'target_ticket': 0,
                    'plan': None, 'plan_ticket': 0, 'plan_error': '', 'token': None, 'token_problem': '',
-                   'token_ticket': 0, 'starting': False, 'start_done': None, 'name': ''}
+                   'token_ticket': 0, 'starting': False, 'checking': False, 'start_done': None, 'name': ''}
     once = OnceGuard()
 
     with ui.dialog() as dialog, \
@@ -1292,12 +1316,21 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
                 token_label = ui.label('Checking your token...').classes('text-sm flex-1')
                 ui.button('Settings', icon='open_in_new', on_click=lambda: ui.navigate.to('/settings', new_tab=True)) \
                     .props('flat dense no-caps size=sm')
+            bucket_note = ui.label('A bucket keeps no earlier version, and a file that arrives there while this is '
+                                   'uploading can be replaced: do not save the same names into it from two places at once.') \
+                .classes('text-xs rz-warn')
+            bucket_note.set_visibility(False)
             ui.label('The instance uploads the files itself and keeps going when you close this app. Its card then '
                      'says when every file was compared with its copy on the Hub: wait for that before you end the '
-                     'rental. Files made or changed after this are not included.').classes('text-xs rulz-muted')
+                     'rental. Only the files listed above are saved. For ticked folders the card says which '
+                     'newer files are not; next to files you ticked one by one it does not look.') \
+                .classes('text-xs rulz-muted')
         ui.separator()
         with ui.row().classes('w-full items-center justify-end px-4 py-3 gap-2 no-wrap'):
             hint = ui.label().classes('text-xs rulz-muted flex-1')
+            again_btn = ui.button('Check again', icon='refresh', on_click=lambda: once.run('again', check_again)) \
+                .props('flat no-caps').tooltip('Read the files, the place and your token again, for example after a '
+                                               'change in Settings. The picked files and the place stay chosen.')
             ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
             save_btn = ui.button('Save', icon='upload', on_click=lambda: start())
 
@@ -1329,6 +1362,8 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
         missing = waits_for()
         hint.text = missing
         save_btn.set_enabled(not missing and not state['plan_error'] and not state['token_problem'])
+        again_btn.set_enabled(not state['starting'] and not state['checking'])
+        bucket_note.set_visibility(bool(state['target']) and state['target'][0] == 'bucket')
         draw_example()
 
     def draw_example() -> None:
@@ -1351,16 +1386,17 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
         summary.text = 'Reading the files on the instance...'
         left_box.clear()
         update()
+        with_hidden = hidden_box.value is True
         try:
-            found = await run.io_bound(vast.scan_instance, conn, paths, hidden_box.value is True)
+            found = await run.io_bound(vast.scan_instance, conn, paths, with_hidden)
         except Exception as e:  # noqa: BLE001
             if ticket == state['scan_ticket'] and not dialog.is_deleted:
-                summary.text = f'Could not read the files: {error_text(e, vast.attached())}'
+                summary.text = f'Could not read the files: {error_text(e, vast.attached())} Press Check again.'
             return
         if ticket != state['scan_ticket'] or dialog.is_deleted:
             return
         files = one_of_each(found.get('files') or [])
-        state.update(files=files, left=found.get('left_out') or {})
+        state.update(files=files, left=found.get('left_out') or {}, listed_at=found.get('at'), hidden=with_hidden)
         summary.text = f'{len(files):,} file(s), {hub.human_size(sum(f["size"] for f in files))}'
         show_left_out(found.get('blocked') or [])
         await replan()
@@ -1401,10 +1437,18 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
             ui.button(icon='refresh', on_click=lambda: choose(kind, repo_id)).props('flat round dense size=sm') \
                 .tooltip('Look it up again')
 
+    def typed_folder() -> str:
+        return (folder.value or '').strip().strip('/')
+
     async def choose(kind: str, repo_id: str) -> None:
         state['target_ticket'] += 1
         ticket = state['target_ticket']
         state.update(target=(kind, repo_id), private='asking')
+        owner, filled_in = state['folder_of']
+        if owner != (kind, repo_id) and typed_folder() == filled_in.strip(' /'):
+            # The folder of the last save (or of a pasted link) belongs to that place, not to this one.
+            folder.value = ''
+            state['folder_of'] = ((kind, repo_id), '')  # what is typed from here on is for this place
         public.value = False  # a yes was for the place it was given for
         public_box.set_visibility(False)
         key = f'{kind}:{repo_id}'
@@ -1443,6 +1487,7 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
             return
         paste.value = ''
         if path:
+            state['folder_of'] = ((kind, repo_id), path)
             folder.value = path
         await choose(kind, repo_id)
 
@@ -1470,9 +1515,10 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
             ui.notify('Choose where to save first', type='warning')
             return
         target = state['target']
-        start = (folder.value or '').strip().strip('/')
+        start = typed_folder()
         found = await pick_remote_folder(hub.open_fs(*target), start, 'Choose the folder to save into')
         if found is not None and not dialog.is_deleted and state['target'] == target:
+            state['folder_of'] = (target, found)
             folder.value = found
 
     # ---- names there
@@ -1486,7 +1532,7 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
         update()
         if not state['files'] or state['target'] is None:
             return
-        files, (kind, repo_id), inside = state['files'], state['target'], (folder.value or '').strip().strip('/')
+        files, (kind, repo_id), inside = state['files'], state['target'], typed_folder()
 
         def look() -> tuple[list[dict], dict[str, str]]:
             items = vast.upload_items(files, kind, inside)
@@ -1512,10 +1558,10 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
     folder.on_value_change(replan)
 
     # ---- the token
-    async def check_token() -> None:
+    async def check_token(force: bool = False) -> None:
         state['token_ticket'] += 1
         ticket = state['token_ticket']
-        kind, problem = await run.io_bound(vast.upload_token_problem)
+        kind, problem = await run.io_bound(vast.upload_token_problem, force)
         if ticket != state['token_ticket'] or dialog.is_deleted:
             return
         state.update(token=kind, token_problem=problem)
@@ -1543,16 +1589,34 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
         targets_note.text = problem
         targets_note.set_visibility(bool(problem))
 
+    async def check_again() -> None:
+        """Everything the dialog looked up, once more: a token added in Settings, or an ssh connection that is back,
+        must not cost the user the ticks of the picker."""
+        if state['starting'] or dialog.is_deleted:
+            return
+        state.update(checking=True, token=None, token_problem='')
+        token_label.text = 'Checking your token...'
+        token_label.classes(remove='rz-err rz-warn')
+        token_icon.name = 'hourglass_top'
+        target_select.props('loading')
+        update()
+        try:
+            await gather_in(target_box.parent_slot.parent, scan(), targets(), check_token(True),
+                            choose(*state['target']) if state['target'] else asyncio.sleep(0))
+        finally:
+            state['checking'] = False
+            update()
+
     # ---- start
     async def start() -> None:
         plan, target = state['plan'], state['target']
         if waits_for() or state['plan_error'] or state['token_problem'] or not plan or not target:
             return  # also the second click of a double click
-        if plan['folder'] != (folder.value or '').strip().strip('/'):
+        if plan['folder'] != typed_folder():
             return  # typed on: the new folder is being looked up
         kind, repo_id = target
         title, public_ok, replacing = save_title(paths), public.value is True, replace.value is True
-        left_out = state['left']
+        left_out, listed_at, with_hidden = state['left'], state['listed_at'], state['hidden']
         state['starting'] = True
         done = state['start_done'] = asyncio.Event()
         update()
@@ -1568,7 +1632,8 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
                     # To the instance and the place this dialog shows, never to whatever is attached or chosen later.
                     st = await run.io_bound(lambda: vast.start_upload(
                         plan['items'], kind, repo_id, title, conn, folder=plan['folder'], left_out=left_out,
-                        replace=replacing, public_ok=public_ok, existing=plan['existing']))
+                        replace=replacing, public_ok=public_ok, existing=plan['existing'], paths=paths,
+                        hidden=with_hidden, listed_at=listed_at))
                     break
                 except vast.UploadNeedsOk as e:  # it was private a moment ago, when the dialog looked
                     if dialog.is_deleted or public_ok or not e.public:
@@ -1789,8 +1854,9 @@ async def vast_page() -> None:
             # Every card acts on the instance its list was loaded from (state['jobs_conn']), not on whatever is
             # attached when a button is pressed.
             cards = TransferCards(jobs_box, lambda job_id, title: follow_job(job_id, title, state.get('jobs_conn')),
-                                  lambda st: cancel(st), lambda st, with_token=None: retry(st, with_token),
-                                  lambda st: forget(st))
+                                  in_page(lambda st: cancel(st)),
+                                  in_page(lambda st, with_token=None: retry(st, with_token)),
+                                  in_page(lambda st: forget(st)))
 
         if new:  # the new look: the instance in the header, and three view tabs instead of one long page
             attached_box.move(head_line)
@@ -2282,12 +2348,13 @@ async def vast_page() -> None:
         await load_jobs()
 
     async def retry_the_save(st: dict, conn: vast.Conn) -> None:
+        client = ui.context.client
         try:
             started = await retry_save(st, conn)
         except Exception as e:  # noqa: BLE001
             notify_vast_error(e, card=state['shown'])
             return
-        if started:
+        if started and not client.is_deleted:
             follow_job(st['id'], follow_title(st), conn)
             await load_jobs()
 
