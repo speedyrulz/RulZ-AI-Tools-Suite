@@ -27,7 +27,7 @@ static class WindowTests
         try
         {
             foreach (Action test in new Action[] { Layout, Scrolling, KeysOnTiles, Marks, OnlyVisibleDecoded, ScrolledAway, AfterDispose, LeastUsedGoes, OneLarge,
-                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CullByHand, CullAnswers, NamesHidden, CopyFromWindow, CloseWhileCopying, Csv })
+                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CullByHand, CullAnswers, NamesHidden, CopyFromWindow, CloseWhileCopying, OwnerClosesWhileCopying, Csv })
             {
                 ThumbLoader.Decode = decode;
                 Theme.Current = theme;
@@ -274,8 +274,10 @@ static class WindowTests
             Key(grid, Keys.End);
             form.Update();
             slots.Release(2);
-            Check(WaitFor(() => { lock (asked) return asked.Contains("0999.png"); }) && asked.All(p => string.CompareOrdinal(p, "0900") > 0),
-                "what was scrolled away before its turn is never decoded: " + asked.FirstOrDefault());
+            bool there = WaitFor(() => { lock (asked) return asked.Contains("0999.png"); });
+            List<string> so; // the workers may still be adding
+            lock (asked) so = asked.ToList();
+            Check(there && so.All(p => string.CompareOrdinal(p, "0900") > 0), "what was scrolled away before its turn is never decoded: " + so.FirstOrDefault());
         }
     }
 
@@ -616,6 +618,28 @@ static class WindowTests
             }), "copied from the window");
             Check(told != null && told.Title == "Copied 3 images" && told.Body.Contains("pic-4.png: In the Recycle Bin") && Directory.GetFiles(folder).Length == 3, "and told: " + (told == null ? "nothing" : told.Text));
             Check(cancelShown, "the button was Cancel meanwhile");
+        }
+    }
+
+    // The app itself closes while files are copied: it isn't held up.
+    static void OwnerClosesWhileCopying()
+    {
+        string folder = Path.Combine(_temp, "owner closed");
+        Directory.CreateDirectory(folder);
+        string big = Path.Combine(_temp, "owner big.png");
+        File.WriteAllBytes(big, new byte[2000000]);
+        var s = new Standings();
+        s.Groups.Add(Group("Champion", 300, Enumerable.Range(0, 300).Select(i => Entry(big, 1, LoserFate.Kept)).ToArray()));
+        using (var w = new StandingsWindow(null, true, s, null, (n, owner) => DialogResult.OK))
+        {
+            w.PickFolder = () => folder;
+            w.Show();
+            w.CopyButton.PerformClick();
+            var e = new FormClosingEventArgs(CloseReason.FormOwnerClosing, false);
+            Call(w, "OnFormClosing", e);
+            int copied = Directory.GetFiles(folder).Length;
+            Check(!e.Cancel && copied < 300 && Directory.GetFiles(folder).All(f => new FileInfo(f).Length == 2000000), "the app can close, and no half file is left, of " + copied);
+            Check(WaitFor(() => w.IsDisposed) && Directory.GetFiles(folder).Length == copied, "the window closes by itself then");
         }
     }
 

@@ -300,12 +300,14 @@ namespace RulZ.ImageTournament
             base.OnFormClosing(e);
             if (_copying == null || e.Cancel) return;
             _copying.Cancel();
-            if (e.CloseReason == CloseReason.WindowsShutDown) // Windows doesn't wait for a window that says no
+            _closeWhenDone = true;
+            // The whole app is closing, or Windows is, which doesn't wait for a window that says no.
+            if (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.FormOwnerClosing || e.CloseReason == CloseReason.TaskManagerClosing
+                || e.CloseReason == CloseReason.ApplicationExitCall)
             {
                 _copyTask.Wait(3000);
                 return;
             }
-            _closeWhenDone = true;
             e.Cancel = true;
             CloseButton.Enabled = false;
             SetCount("Finishing the current file");

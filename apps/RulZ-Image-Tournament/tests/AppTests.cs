@@ -1070,6 +1070,7 @@ static class AppTests
                 Check(!Painted(view).SequenceEqual(without), "the boxes are drawn");
                 List<string> left = BoxTexts(view, 0), right = BoxTexts(view, 1);
                 Check(left.Count == right.Count && left.Count(t => t == "≠") == 1 && left[left.IndexOf("≠") + 1] == "Seed", "only the line that differs is marked");
+                Check(left.Contains("a red apple"), "a short prompt is shown whole: " + string.Join(" / ", left));
                 object boxes = Get(view, "_infoBoxes");
                 view.ZoomBy(2f);
                 Set(view, "_center", new PointF(0.3f, 0.6f));

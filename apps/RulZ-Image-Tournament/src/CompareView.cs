@@ -797,7 +797,10 @@ namespace RulZ.ImageTournament
 
             // The room above the margin, or above the champion's banner where the box would reach under it.
             int bottom = ClientSize.Height - margin;
-            if (bannerTop != int.MaxValue && margin + Math.Min(maxW, valueX + valueW + pad) > bannerLeft && margin < bannerRight)
+            int widest = rows.Count > 0 ? valueX + valueW + pad : 0;
+            foreach (var image in images)
+                if (!HasSettings(image)) widest = Math.Max(widest, TextWidth(NoSettingsText(image), _small) + 2 * pad);
+            if (bannerTop != int.MaxValue && margin + Math.Min(maxW, widest) > bannerLeft && margin < bannerRight)
                 bottom = bannerTop - margin;
             int maxH = Math.Min((int)(ClientSize.Height * MaxInfoHeight), bottom - labelBottom - margin);
 
@@ -874,6 +877,9 @@ namespace RulZ.ImageTournament
         {
             if (mine.Length == 0) return "–";
             mine = OneLine(mine);
+            bool fits = mine.Length <= MaxShownChars && (lines == 1 ? TextWidth(mine, _small) <= width
+                : TextRenderer.MeasureText(mine, _small, new Size(width, int.MaxValue), InfoWrap).Height <= lines * TextRenderer.MeasureText("Ag", _small, Size.Empty, InfoLine).Height);
+            if (fits) return mine;
             int perLine = Math.Max(8, width / Math.Max(1, TextWidth("abcdefghij", _small) / 10));
             int length = Math.Min(MaxShownChars, lines > 1 ? perLine * lines * 4 / 5 : perLine * 3 / 4);
             return GenerationInfo.FirstDifference(mine, OneLine(other), length);
