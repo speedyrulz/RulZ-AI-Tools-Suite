@@ -802,6 +802,74 @@ describe('what the manager is told', () => {
     expect(b.scheduler.rentalJobs('rental:rulz-studio-ffffffff')).toEqual({ open: 0, done: 0, missing: 0 })
   })
 
+  it('a job that is retried stays counted for its rental: once, over a cleared list and a restart', async () => {
+    const r = rig()
+    r.plug()
+    await r.scheduler.start()
+    await rendered(r)
+    const lost = async (h: Rig): Promise<string> => {
+      const id = await running(h)
+      h.rented.cut = 5
+      h.rented.finishRunning()
+      await settled(h, 6)
+      await waitFor(() => h.job(id).state === 'failed')
+      return id
+    }
+    const ids = [await lost(r), await lost(r)]
+    const counts = (h: Rig): unknown => {
+      const { done, missing } = h.scheduler.rentalJobs(ID)
+      return { done, missing }
+    }
+    expect(counts(r)).toEqual({ done: 3, missing: 2 })
+    // refused: nothing is counted twice
+    expect(() => r.scheduler.retry({ jobIds: [ids[0], 'gone'], gpu: 'both' })).toThrow()
+    expect(counts(r)).toEqual({ done: 3, missing: 2 })
+    // to the own card, in the same write as the new job
+    const [near] = r.scheduler.retry({ jobIds: [ids[0]], gpu: 'test:own' }).jobIds
+    expect(r.scheduler.rentalJobs(ID)).toEqual({ open: 0, done: 3, missing: 2 })
+    const file = JSON.parse(readFileSync(join(r.appData, 'jobs.json'), 'utf8')) as { jobs: { id: string }[]; rental: unknown }
+    expect(file.jobs.map((j) => j.id)).toContain(near)
+    expect(file.rental).toEqual({ missing: [ids[1]], cleared: { [ID]: { done: 1, missing: 1 } } })
+
+    const b = restart(r, 'up')
+    b.plug()
+    await b.scheduler.start()
+    expect(counts(b)).toEqual({ done: 3, missing: 2 })
+    // on the rental again: the new job is open there, the old one still counts
+    const [far] = b.scheduler.retry({ jobIds: [ids[1]], gpu: ID }).jobIds
+    expect(b.scheduler.rentalJobs(ID)).toEqual({ open: 1, done: 3, missing: 2 })
+    b.scheduler.clearFinished()
+    expect(b.scheduler.rentalJobs(ID)).toEqual({ open: 1, done: 3, missing: 2 })
+    b.rented.cut = 0
+    await waitFor(() => b.job(far).state === 'queued' && b.rented.pending.length === 1)
+    b.rented.startNext()
+    b.rented.finishRunning()
+    await waitFor(() => b.job(far).state === 'done')
+    expect(b.scheduler.rentalJobs(ID)).toEqual({ open: 0, done: 4, missing: 2 })
+    b.scheduler.clearFinished()
+    b.scheduler.clearFinished()
+    expect(b.scheduler.rentalJobs(ID)).toEqual({ open: 0, done: 4, missing: 2 })
+  })
+
+  it('a retry goes to a rental that is there or on its way, not to one that is gone', async () => {
+    const r = rig()
+    await r.scheduler.start()
+    const id = r.submit({}).jobIds[0]
+    await waitFor(() => r.job(id).state === 'queued')
+    await r.scheduler.cancel(id)
+    r.rental.state = 'gone'
+    expect(() => r.scheduler.retry({ jobIds: [id], gpu: ID })).toThrow(`${GONE} You can run it again on your own card.`)
+    expect(() => r.scheduler.retry({ jobIds: [id], gpu: 'rental:rulz-studio-ffffffff' })).toThrow('That rental is gone.')
+    expect(r.scheduler.list().map((j) => j.id)).toEqual([id])
+    r.rental.state = 'wait'
+    r.rental.reason = 'The connection to the rental is being made again.'
+    const [again] = r.scheduler.retry({ jobIds: [id], gpu: ID }).jobIds
+    await waitFor(() => r.job(again).waitReason === 'The connection to the rental is being made again.')
+    expect(r.rented.log.queued).toEqual([])
+    // it counts for the rental, and the old job (of the own card) does not
+    expect(r.scheduler.rentalJobs(ID)).toEqual({ open: 1, done: 0, missing: 0 })
+  })
+
   it('every change, and an error there does not stop the queue', async () => {
     const r = rig()
     r.plug()

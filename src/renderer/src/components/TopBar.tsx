@@ -48,7 +48,8 @@ export function TopBar({
   const theme = useApps((s) => s.theme)
   const setTheme = useApps((s) => s.setTheme)
   const updates = useApps((s) => s.apps.filter(updatable).length)
-  const updatingAll = useApps((s) => s.updatingAll)
+  const updatingAll = useApps((s) => s.updatingAll || s.batchRunning)
+  const checkingAll = useApps((s) => s.checkingAll)
   const updateAll = useApps((s) => s.updateAll)
   const unread = useJobNews((s) => s.state?.unread ?? 0)
   // "Workflows (preview)" in Settings: off by default.
@@ -103,11 +104,14 @@ export function TopBar({
             size="sm"
             className="mr-1"
             disabled={updatingAll}
-            title={updatingAll ? 'Updating apps one at a time' : 'Update every installed app that has a newer release'}
+            // Not disabled while it looks: the keyboard focus stays here for when the dialog is closed. (A second click does nothing.)
+            aria-disabled={checkingAll || undefined}
+            aria-busy={checkingAll || undefined}
+            title={updatingAll ? 'Updating apps one at a time' : checkingAll ? 'Looking at which apps are open' : 'Update every installed app that has a newer release'}
             onClick={() => void updateAll()}
           >
-            {updatingAll ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUpCircle className="size-3.5" />}
-            {updatingAll ? 'Updating…' : `Update all (${updates})`}
+            {updatingAll || checkingAll ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUpCircle className="size-3.5" />}
+            {updatingAll ? 'Updating…' : checkingAll ? 'Checking…' : `Update all (${updates})`}
           </Button>
         )}
         {workflows && (

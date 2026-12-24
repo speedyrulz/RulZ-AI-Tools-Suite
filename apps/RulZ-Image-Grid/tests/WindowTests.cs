@@ -23,12 +23,13 @@ static partial class WindowTests
     public static void Run(string dir, List<string> files, Action<bool, string> check)
     {
         Check = check;
-        // Keep the tests away from the user's real settings.
-        Environment.SetEnvironmentVariable("RULZ_IMAGEGRID_DATA", Path.Combine(dir, "settings"));
         // Without this the window's awaits resume on the thread pool and fail with "a different thread owns it".
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Theme.Init(app, Palette.Dark);
+        // Many tests close a window with labels, texts or gaps on it: nobody is there to answer the question about saving.
+        usualAsk = MainWindow.AskSave;
+        MainWindow.AskSave = (o, title, text) => MessageBoxResult.No;
 
         var w = ShowWindow();
         Check(w.IsVisible, "the main window opens (off screen)");
@@ -57,6 +58,12 @@ static partial class WindowTests
         LockedSettings();
         UndoTests(dir, files);
         SlotTests(dir, files);
+        FitWindowTests(dir);
+        DetailWindowTests(dir);
+        NumbersTests(dir);
+        SettingsTextTests(dir);
+        FileTests(dir, files);
+        ClipboardWindowTests(dir);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.

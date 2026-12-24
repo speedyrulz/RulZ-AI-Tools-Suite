@@ -358,6 +358,7 @@ def test_keep_both_names_a_new_complete_pair_with_the_counter_in_the_stem(tmp_pa
     asyncio.run(webui.JobFiles.finish_copy_pair(panel, Dlg(), pairs, "wan22_14b", "both"))
     assert sorted(p.name for p in dst.iterdir()) == [
         "uitest_best_2_low_noise.safetensors",  # the pre-existing one, untouched
+        "uitest_best_3.rulz.json",  # the pair's one info card (comfycard.py), under its stem
         "uitest_best_3_high_noise.safetensors", "uitest_best_3_low_noise.safetensors",
         "uitest_best_high_noise.safetensors", "uitest_best_low_noise.safetensors"]
     assert (dst / "uitest_best_high_noise.safetensors").read_bytes() == b"old-hi"  # the old files are kept

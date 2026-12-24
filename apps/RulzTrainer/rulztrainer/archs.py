@@ -101,6 +101,7 @@ class Arch:
     audio_in_latent_file = True  # a clip's audio latents sit in its latent file (LTX); False: a side file beside it (H3)
     audio_read_rate = 16000  # the sampling rate a clip's sound is read at for encode_audio
     audio_rate = 48000  # what decode_audio returns
+    text_parts: tuple[int, ...] | None = None  # the widths of separate text features joined in one cached row (cep.py)
 
     def audio_sigma(self, sigma: torch.Tensor) -> torch.Tensor:
         """The noise level a batch's audio latents are noised to, from the video's sigma [B]: the same one (LTX), unless the
@@ -2248,6 +2249,7 @@ class LtxArch(Arch):
     attention, video and audio. Saved as Lightricks' (and ComfyUI's) diffusion_model.<module>.lora_A / lora_B."""
     name = modelspec = "ltx2"
     label = "LTX-2.3"
+    text_parts = (4096, 2048)  # the video's and the audio's text features (ltx2.loading.split_embeds)
     lora_format = "comfy_ab"
     n_blocks = 48
     VIDEO_ATTN = ("attn1", "attn2")

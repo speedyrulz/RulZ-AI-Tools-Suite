@@ -140,9 +140,19 @@ their SHA-256; those files are not checked.
 Shows where your disk space goes: the total, then size and file count by source, by kind and by base model, the 20
 biggest files, the space duplicates waste and what **Empty all** in **Holding** would free.
 
+Since 0.15.0, with WSL folders, a **WSL disk** card shows how much room the Windows drive under WSL really has.
+
 <details>
 <summary>More details</summary>
 
+- **WSL disk:** WSL keeps its files in one disk file (`ext4.vhdx`) on a Windows drive, and can report far more free
+  space than that drive has. The card shows the size of the disk file, the space used inside WSL, the free space on the
+  Windows drive, and about how much Windows still holds for files deleted inside WSL (an estimate).
+- Deleting files or emptying Holding inside WSL does not make the disk file smaller. The app never shrinks it and never
+  stops WSL.
+- A move from Windows into WSL (also from the **Downloads inbox**) warns when that drive has less free than the files
+  plus 1 GiB. It does not refuse, because WSL can reuse space already inside the disk file.
+- In the new look, the WSL meter in the left rail also shows the free space of that Windows drive.
 - Each list has a bar for its share of the total. Files with no base model are under *Unknown*.
 - Click one of the 20 biggest files to open it in the Library. The duplicates line shows the 10 groups that waste the
   most and links to **Duplicates**; the Holding line links to **Holding**.
@@ -553,6 +563,9 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.15.0:** **True free space for WSL.** The **Space** tab has a **WSL disk** card and the new look's WSL meter shows
+  the free space of the Windows drive holding WSL's disk file. A move into WSL warns when that drive is too full.
+  The **Space** page also fits narrow windows now, and a drive scanned only through `/mnt/` in WSL has its own meter.
 - **0.14.0:** **Missing models.** The new **Missing** tab lists the models your saved workflows name that ComfyUI may not
   find, says where each one is (Holding, Downloads, another folder, the other side, or not found) and offers the next
   step. The **Inbox** now shows **Needed by** on a download that a workflow is missing, and suggests that workflow's

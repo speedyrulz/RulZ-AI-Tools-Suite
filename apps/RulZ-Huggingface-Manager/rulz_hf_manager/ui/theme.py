@@ -129,7 +129,10 @@ body {
 }
 .q-table thead tr th, .q-table tbody td, .q-table__bottom, .q-table thead tr:last-child th { border-color: var(--rz-border); }
 .q-table__bottom { color: var(--rz-muted); }
-.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before { background: var(--rz-hover); }
+/* Quasar draws the row under the mouse with a layer over the cell, see-through in its own colours. Ours are not and
+   hid the text: colour the cell itself, below the text, and switch the layer off. */
+.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover) { background: var(--rz-hover); }
+.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before { background: transparent; }
 .q-table tbody tr.selected > td:after, .q-table--dark tbody tr.selected > td:after { background: var(--rz-red-soft); }
 .rulz-table tbody tr { cursor: default; }
 /* a table that fills a flex column and scrolls inside it (the local file picker) */

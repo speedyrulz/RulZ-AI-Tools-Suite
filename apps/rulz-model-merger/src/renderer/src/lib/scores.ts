@@ -1,6 +1,6 @@
 // Pure helpers for the scores on the Results page (no React, no IPC): what can be compared with, the numbers under a cell,
 // the texts, and the geometry of the small charts.
-import { axisLabel, gridPageCount, gridRowParts, type GridCellRef, type GridJob } from '@shared/grid'
+import { axisLabel, gridPageCount, gridRowParts, isFileAxis, type GridAxisKind, type GridCellRef, type GridJob } from '@shared/grid'
 import { isReferenceCell, referenceKey, referenceProblem, referenceRenderProblem, type GridScores, type LpipsAbsent, type PureARender, type ScoreEntry, type ScoreJobState, type ScoreReference } from '@shared/scores'
 import { columnLabel, pageRows } from './results'
 
@@ -124,6 +124,8 @@ export interface ScoreActionInput {
   busy: boolean
   /** A sweep is running. */
   sweepRunning: boolean
+  /** A grid is being scored for likeness. */
+  likenessRunning?: boolean
   /** ComfyUI is reachable and this app may queue on it. */
   connected: boolean
 }
@@ -138,6 +140,7 @@ export function scoreAction(i: ScoreActionInput): ScoreAction {
   else if (i.scores.blocked) disabled = i.scores.blocked
   else if (i.scores.setupProblem) disabled = i.scores.setupProblem
   else if (i.busy) disabled = 'Scores are being made for a grid. Wait for them to finish or cancel them first.'
+  else if (i.likenessRunning) disabled = 'The likeness of a grid is being scored. Wait for it to finish or cancel it first.'
   else if (render && referenceRenderProblem(i.job.request)) disabled = referenceRenderProblem(i.job.request)
   else if (render && i.sweepRunning) disabled = 'A sweep is running. Wait for it to finish first.'
   else if (render && !i.connected) disabled = 'Model A alone needs a connected ComfyUI server (and its shared queue accepted, for a server the app did not start).'
@@ -157,22 +160,22 @@ export function jobText(s: ScoreJobState): string {
 
 export interface ChartPoint {
   col: number
-  /** The swept value (a column number for a Model file sweep). */
+  /** The swept value (a column number for a sweep over files). */
   x: number
   value: number | null
   label: string
 }
 
-/** The points of one row, in the order of x (values may be unsorted or unevenly spaced). Model file sweeps keep column order. */
+/** The points of one row, in the order of x (values may be unsorted or unevenly spaced). Sweeps over files keep column order. */
 export function seriesForRow(job: GridJob, entry: ScoreEntry, map: Map<string, number>, row: number, measure: Measure): ChartPoint[] {
   const axis = job.request.axis
   const pts = axis.values.map<ChartPoint>((x, col) => ({
     col,
-    x: axis.kind === 'modelFile' ? col : x,
+    x: isFileAxis(axis.kind) ? col : x,
     value: scoreAt(entry, map, { col, row }, measure),
     label: axisLabel(axis, job.request.recipe, x)
   }))
-  return axis.kind === 'modelFile' ? pts : pts.sort((a, b) => a.x - b.x || a.col - b.col)
+  return isFileAxis(axis.kind) ? pts : pts.sort((a, b) => a.x - b.x || a.col - b.col)
 }
 
 /** One y range for all charts of a page: the smallest and largest score, widened a little but never past identical (SSIM 1,
@@ -255,7 +258,9 @@ export function tickIndexes(points: PlotPoint[], minGap = 34): number[] {
   return out
 }
 
-export function tickText(axisKind: string, p: ChartPoint): string {
+export function tickText(axisKind: GridAxisKind, p: ChartPoint): string {
+  // There is no room for the file's name, and a number alone would read as its epoch.
+  if (axisKind === 'loraFile') return `Col ${p.col + 1}`
   return axisKind === 'modelFile' ? String(p.col + 1) : String(Math.round(p.x * 10000) / 10000)
 }
 
@@ -270,5 +275,7 @@ export function pageSeries(job: GridJob, entry: ScoreEntry, page: number, measur
 /** "Row 2" within the page (a chart's name needs the row's place). */
 export function chartName(job: GridJob, row: number, measure: Measure): string {
   const { yi } = gridRowParts(job.request, row)
-  return `${measure === 'ssim' ? 'SSIM' : 'LPIPS'} against ${job.request.axis.kind === 'modelFile' ? 'the model file' : 'the swept value'}, ${job.request.axisY ? `row ${yi + 1}` : `row ${row + 1}`}`
+  const kind = job.request.axis.kind
+  const against = kind === 'modelFile' ? 'the model file' : kind === 'loraFile' ? 'the LoRA file' : 'the swept value'
+  return `${measure === 'ssim' ? 'SSIM' : 'LPIPS'} against ${against}, ${job.request.axisY ? `row ${yi + 1}` : `row ${row + 1}`}`
 }

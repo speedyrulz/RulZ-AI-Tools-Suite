@@ -33,7 +33,8 @@ export function pageCountOf(req: unknown): number {
   return Number.isInteger(n) ? n : 0
 }
 
-/** The files the second server loads: the models the merge reads (or every file of a Model file sweep) and the LoRAs. */
+/** The files the second server loads: the models the merge reads (or every file of a Model file sweep) and the LoRAs. The slot
+ *  of a sweep over LoRA files stands for those files, not for the one the merge has there. */
 export function filesOf(req: unknown): SecondServerFiles {
   const r = recOf(req)
   const axis = recOf(r.axis)
@@ -44,9 +45,17 @@ export function filesOf(req: unknown): SecondServerFiles {
   const recipe = recOf(r.recipe)
   const kind = recipe.kind === 'checkpoint' ? ('checkpoint' as const) : ('diffusion' as const)
   const used = [recipe.a, ...(recipe.mode === 'bake' ? [] : [recipe.b]), ...(recipe.mode === 'addDifference' ? [recipe.c] : [])]
-  const loras = Array.isArray(recipe.loras) ? recipe.loras.map((l) => recOf(l).name) : []
-  return { models: used.filter(name).map((n) => ({ kind, name: n })), loras: loras.filter(name) }
+  const loraFile = axis.kind === 'loraFile'
+  const loras = (Array.isArray(recipe.loras) ? recipe.loras : []).filter((_, i) => !(loraFile && i === axis.loraIndex)).map((l) => recOf(l).name)
+  return {
+    models: used.filter(name).map((n) => ({ kind, name: n })),
+    loras: loras.filter(name),
+    ...(loraFile ? { oneLoraOf: (Array.isArray(axis.loraFiles) ? axis.loraFiles : []).filter(name) } : {})
+  }
 }
+
+/** Every LoRA file a sweep reads. */
+export const loraNamesOf = (files: SecondServerFiles): string[] => [...files.loras, ...(files.oneLoraOf ?? [])]
 
 /** A combo input's list in /object_info, or null when that input has none. Slashes are compared alike. */
 function listOf(info: Record<string, unknown>, classType: string, input: string): Set<string> | null {

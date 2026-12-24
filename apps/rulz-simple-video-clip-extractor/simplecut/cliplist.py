@@ -12,9 +12,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import textwrap
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from operator import is_
 
 import numpy as np
@@ -41,6 +43,7 @@ except ImportError:  # OpenCV missing: clips that need the repair fail with a me
 
 LIST_KIND = "rulz-clip-list"
 LIST_VERSION = 1
+NOTE_SHOWN = 240         # characters of a note in a clip's tooltip
 STALE_DAYS = 90          # a stored list whose video has been gone this long is deleted
 MISSING = ".missing"     # added to a list's name: a marker dated when its video was first found gone
 
@@ -76,6 +79,7 @@ class ClipEntry:
     # `end` is then start + out_frames / out_fps.
     out_fps: str | None = None
     out_frames: int | None = None
+    note: str = ""               # what the user wrote about it, for its caption in a dataset (dataset.py)
 
     @property
     def needs_reencode(self) -> bool:
@@ -89,12 +93,19 @@ class ClipEntry:
                     "base_flip": s.base_flip}
         return self.repair_data
 
-    def same_clip(self, other: "ClipEntry") -> bool:
-        """The same frames with the same picture settings (whatever the status)."""
-        if abs(self.start - other.start) > 1e-4 or abs(self.end - other.end) > 1e-4:
+    def same_frames(self, other: "ClipEntry", near: float = 1e-4) -> bool:
+        """The same range, to `near` seconds, and the same exact frame count and rate, if any."""
+        if abs(self.start - other.start) > near or abs(self.end - other.end) > near:
             return False
-        if (self.rotation, self.hflip, self.crop, self.out_size, self.out_fps, self.out_frames) != (
-                other.rotation, other.hflip, other.crop, other.out_size, other.out_fps, other.out_frames):
+        a, b = (Fraction(e.out_fps) if e.out_fps else None for e in (self, other))   # ("24/1" is "24")
+        return a == b and self.out_frames == other.out_frames
+
+    def same_clip(self, other: "ClipEntry", near: float = 1e-4) -> bool:
+        """The same frames with the same picture settings (whatever the status)."""
+        if not self.same_frames(other, near):
+            return False
+        if (self.rotation, self.hflip, self.crop, self.out_size) != (
+                other.rotation, other.hflip, other.crop, other.out_size):
             return False
         a, b = self.color_tables, other.color_tables
         if (a is None) != (b is None) or (a is not None and not np.array_equal(a, b)):
@@ -112,7 +123,7 @@ class ClipEntry:
             # a clip that was waiting or being written when the app closed is simply not exported yet
             "status": self.status if self.status in (DONE, FAILED) else PENDING,
             "out_path": self.out_path, "error": self.error,
-            "out_fps": self.out_fps, "out_frames": self.out_frames,
+            "out_fps": self.out_fps, "out_frames": self.out_frames, "note": self.note,
         }
 
     @classmethod
@@ -177,6 +188,8 @@ class ClipEntry:
         e.status = status if status in (DONE, FAILED) else PENDING
         e.out_path = str(d.get("out_path", "") or "")
         e.error = str(d.get("error", "") or "")
+        note = d.get("note")                    # (not in lists from before 1.18)
+        e.note = note if isinstance(note, str) else ""
         return e
 
     def describe(self) -> str:
@@ -215,6 +228,8 @@ class ClipEntry:
             t.append("colour")
         if self.repair is not None or self.repair_data is not None:
             t.append("repair")
+        if self.note:
+            t.append("note")
         return ", ".join(t)
 
 
@@ -359,9 +374,9 @@ class ClipList:
     def busy(self) -> bool:
         return any(e.status in (QUEUED, RUNNING) for e in self.entries)
 
-    def find(self, entry: ClipEntry) -> ClipEntry | None:
+    def find(self, entry: ClipEntry, near: float = 1e-4) -> ClipEntry | None:
         for e in self.entries:
-            if e.same_clip(entry):
+            if e.same_clip(entry, near):
                 return e
         return None
 
@@ -637,7 +652,7 @@ class BatchExport(QObject):
             e.status = PENDING
         else:
             _remove(self._out)
-            self._fail(it, f"ffmpeg failed.\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}")
+            self._fail(it, f"{getattr(job, 'reason', '') or 'ffmpeg failed.'}\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}")
         job.deleteLater()   # (a repair job holds the full-size remap tables)
         if cancelled:
             self._finish_run(True)
@@ -650,11 +665,16 @@ class ClipListPanel(QFrame):
     """The list beside the video. It never takes keyboard focus, so the single-key shortcuts
     keep working; everything is done with the mouse and the buttons."""
     goRequested = Signal(object)        # entry: show this clip
+    loadRequested = Signal(object)      # entry: bring its settings back into the window
+    replaceRequested = Signal(object)   # entry: put the window's selection in its place
     removeRequested = Signal(object)    # list of entries
     resetRequested = Signal(object)     # list of entries: export them again
     exportRequested = Signal()
     clearRequested = Signal()
     framesRequested = Signal(object)    # list of entries: write every frame as PNG (status untouched)
+    noteRequested = Signal(object)      # list of entries: edit their note
+    datasetRequested = Signal(object)   # list of entries: write them as a dataset (status untouched)
+    soundRequested = Signal(object)     # list of entries: save their sound as WAV (status untouched)
 
     COLUMNS = ("#", "In", "Out", "Length", "Applied", "Status")
 
@@ -664,7 +684,8 @@ class ClipListPanel(QFrame):
         self.setFixedWidth(380)
         self._entries: list[ClipEntry] = []
         self._t0 = 0.0
-        self._shown: list[tuple] = []   # _state() of each row as its status column shows it
+        self._shown: list[tuple] = []   # _state() of each row as it is shown
+        self.has_sound = True           # the open video has an audio track
 
         self.title = QLabel("Clip list")
         self.title.setObjectName("accent")
@@ -711,6 +732,15 @@ class ClipListPanel(QFrame):
     def selected(self) -> list[ClipEntry]:
         return [self._entries[self.tree.indexOfTopLevelItem(i)] for i in self.tree.selectedItems()]
 
+    def select(self, entry: ClipEntry):
+        """Select this clip alone (one that took another's place is a row of its own)."""
+        self.tree.clearSelection()
+        for i, e in enumerate(self._entries):
+            if e is entry:
+                item = self.tree.topLevelItem(i)
+                item.setSelected(True)
+                self.tree.scrollToItem(item)
+
     def set_clips(self, entries: list[ClipEntry], t0: float = 0.0):
         """Show these entries; times are listed from t0, the video's first frame."""
         if t0 == self._t0 and len(entries) == len(self._entries) and all(map(is_, entries, self._entries)):
@@ -727,7 +757,6 @@ class ClipListPanel(QFrame):
             item.setText(1, short_time(e.start - t0))
             item.setText(2, short_time(e.end - t0))
             item.setText(3, f"{e.end - e.start:.2f} s")
-            item.setText(4, e.tags())
             self._show_status(item, e)
             if id(e) in keep:
                 item.setSelected(True)
@@ -742,7 +771,7 @@ class ClipListPanel(QFrame):
                            + (f", {waiting} to export" if waiting else ", all saved"))
 
     def update_status(self):
-        """Refresh the status column only (an export moved on); the rows stay as they are."""
+        """Refresh what can change in a row (an export moved on, a note was written); the rows stay."""
         for i, e in enumerate(self._entries):
             state = self._state(e)
             if self._shown[i] != state:
@@ -753,9 +782,11 @@ class ClipListPanel(QFrame):
     @staticmethod
     def _state(e: ClipEntry) -> tuple:
         """Everything _show_status() draws from."""
-        return e.status, int(e.progress * 100) if e.status == RUNNING else 0, e.out_path, e.error, theme.mode()
+        return (e.status, int(e.progress * 100) if e.status == RUNNING else 0, e.out_path, e.error, e.note,
+                theme.mode())
 
     def _show_status(self, item: QTreeWidgetItem, e: ClipEntry):
+        item.setText(4, e.tags())
         text = STATUS_TEXT.get(e.status, e.status)
         if e.status == RUNNING:
             text = f"{int(e.progress * 100)} %"
@@ -765,6 +796,9 @@ class ClipListPanel(QFrame):
         item.setText(5, text)
         item.setForeground(5, QBrush(colour) if colour is not None else QBrush())
         tip = e.describe() or "Plain cut"
+        if e.note:
+            note = " ".join(e.note.split())
+            tip += "\n\n" + textwrap.fill("Note: " + note[:NOTE_SHOWN] + ("…" if len(note) > NOTE_SHOWN else ""), 80)
         if e.status == DONE and e.out_path:
             tip += f"\n\nSaved: {e.out_path}" + (f"\n{e.error}" if e.error else "")
         elif e.status == FAILED and e.error:
@@ -796,12 +830,32 @@ class ClipListPanel(QFrame):
         # `item` is then a deleted object)
         clicked = self._entries[i] if 0 <= i < len(self._entries) else None
         m = QMenu(self)
+        theme.show_own_tooltips(m)
         a_go = m.addAction("Go to clip")
+        # (these two are about one clip: with several selected it would not be clear which)
+        one = clicked is not None and len(sel) == 1
+        a_load = m.addAction("Load this clip's settings")
+        a_load.setToolTip("Bring this clip back into the window to change it: its range, and its rotation, flip, "
+                          "crop, colour match, distortion repair and length in place of the window's")
+        a_load.setEnabled(one)
+        a_replace = m.addAction("Replace with current selection")
+        a_replace.setToolTip("Put the window's selection, with the picture settings as they are now, in this "
+                             "clip's place in the list. A file exported earlier is kept")
+        a_replace.setEnabled(one and clicked.status not in (QUEUED, RUNNING))
+        a_note = m.addAction("Note…")
+        a_note.setToolTip("What is seen or heard in the selected clips: their caption in a dataset export")
         a_again = m.addAction("Export again")
         a_again.setEnabled(any(e.status in (DONE, FAILED) for e in sel))
         a_frames = m.addAction("Export frames as PNG")
         a_frames.setToolTip("Every frame of the selected clips as PNGs, a folder each, with each clip's own "
                             "picture settings; the clips' export status stays as it is")
+        a_dataset = m.addAction("Export as dataset…")
+        a_dataset.setToolTip("The selected clips as numbered MP4s, each with its note in a caption file, for training "
+                             "a video model; the clips' export status stays as it is")
+        a_sound = m.addAction("Save sound as WAV")
+        a_sound.setToolTip("The sound of each selected clip as a WAV file in the output folder" if self.has_sound
+                           else "This video has no sound")
+        a_sound.setEnabled(self.has_sound)
         a_remove = m.addAction("Remove")
         a_remove.setEnabled(any(e.status != RUNNING for e in sel))
         chosen = m.exec(self.tree.viewport().mapToGlobal(pos))
@@ -809,9 +863,19 @@ class ClipListPanel(QFrame):
         if chosen is a_go:
             if clicked is not None:
                 self.goRequested.emit(clicked)
+        elif chosen is a_load:
+            self.loadRequested.emit(clicked)
+        elif chosen is a_replace:
+            self.replaceRequested.emit(clicked)
         elif chosen is a_again:
             self.resetRequested.emit(sel)
         elif chosen is a_frames:
             self.framesRequested.emit(sel)
+        elif chosen is a_note:
+            self.noteRequested.emit(sel)
+        elif chosen is a_dataset:
+            self.datasetRequested.emit(sel)
+        elif chosen is a_sound:
+            self.soundRequested.emit(sel)
         elif chosen is a_remove:
             self.removeRequested.emit(sel)

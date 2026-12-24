@@ -1,4 +1,4 @@
-import { Wand2 } from 'lucide-react'
+import { Grid2x2Plus, Wand2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { splitFile } from '../../lib/format'
 import { findVariant } from '../../lib/create'
@@ -11,6 +11,27 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="grid grid-cols-[110px_1fr] gap-3 py-1 text-[13px]">
       <dt className="text-faint">{label}</dt>
       <dd className="min-w-0 break-words text-body">{children}</dd>
+    </div>
+  )
+}
+
+/** Says that the next test takes over the pictures of an old one, and how to end that. */
+export function ExtendNote() {
+  const extending = useTests((s) => s.extending)
+  const stop = useTests((s) => s.stopExtending)
+  if (!extending) return null
+  return (
+    <div role="status" className="mb-3 flex items-start gap-2 rounded-lg border border-border bg-panel-2 p-3 text-[13px] text-body">
+      <Grid2x2Plus size={14} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-1 break-words">
+        <p className="font-medium">Extending &quot;{extending.name}&quot;</p>
+        <p className="text-xs text-muted">
+          The next test reuses its finished pictures and renders what is missing. Add a seed, a prompt or a column below, or run it as it is to fill gaps. The old test stays as it is.
+        </p>
+      </div>
+      <Button size="sm" variant="ghost" onClick={stop}>
+        Stop extending
+      </Button>
     </div>
   )
 }
@@ -46,6 +67,7 @@ export function BasePanel() {
           </Button>
         }
       >
+        <ExtendNote />
         {!base ? (
           <p className="text-[13px] text-muted">
             No settings yet. Set up a picture on the Create page and press Take settings from Create, or open a picture in the Gallery and press Test these

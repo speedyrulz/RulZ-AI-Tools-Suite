@@ -8,7 +8,7 @@ from typing import Any
 
 from ...core.config import setting
 from ...core.stage import Family
-from .stage import YuE2Files, YuE2Settings, YuE2Stage
+from .stage import MERT_REVISION, YuE2Files, YuE2Settings, YuE2Stage
 
 CHECKPOINT_REPO = "Comfy-Org/YuE2"
 CHECKPOINT_FILE = "checkpoints/yue2_3b_bf16.safetensors"
@@ -60,7 +60,7 @@ class YuE2Family(Family):
         from huggingface_hub import hf_hub_download, snapshot_download
 
         head = Path(hf_hub_download(HEAD_REPO, head_name, cache_dir=cache, local_files_only=local_only))
-        mert = snapshot_download(MERT_REPO, cache_dir=cache, local_files_only=local_only)
+        mert = snapshot_download(MERT_REPO, revision=MERT_REVISION, cache_dir=cache, local_files_only=local_only)
         return YuE2Files(Path(ckpt), head, mert)
 
     def configure(self, cfg: Any) -> YuE2Files:

@@ -20,7 +20,7 @@ vi.mock('node:path', async (original) => {
 
 import { ChildPids } from '../src/main/agent/childPids'
 import { startShell } from '../src/main/agent/commands'
-import { classifyCommand, classifyStartCommand } from '../src/main/agent/safety'
+import { classifyCommand, laterInLine, classifyStartCommand } from '../src/main/agent/safety'
 import { packageScripts, parseSaveCheck, startScriptKey } from '../src/main/agent/savedChecks'
 
 const ROOT = 'C:\\Users\\me\\App'
@@ -298,6 +298,29 @@ describe('100,000 characters', () => {
     const start = performance.now()
     classifyCommand(cmd, ROOT)
     // Far above what it takes here, for a slow computer.
+    expect(performance.now() - start).toBeLessThan(5000)
+  })
+
+  it('a program and its option are looked for on one line, in one pass', () => {
+    const later = (c: string): boolean => laterInLine(c, /\bcurl\b/, /\s-d\b/)
+    for (const c of ['curl -d', 'curl x -d', 'a\ncurl x -d y', 'curl a\ncurl -d', 'curl\n-d', 'CURL.exe -D', '-d; curl a -d']) expect(later(c), c).toBe(true)
+    // Only a line break itself may stand between them.
+    for (const c of ['', 'curl', '-d', 'x -d; curl a', 'curl a\nx -d', 'curl a\n\n-d', 'curls -d', 'curl -data', 'curl a\nx -d\ncurl b']) expect(later(c), c).toBe(false)
+  })
+
+  it('still asks about a download that sends something', () => {
+    for (const c of ['curl a; curl -d x http://a', 'curl.exe -X POST http://a', 'irm http://a -Method Post', 'irm a\niwr b -Body $x', 'curl http://a/http://b/$(x)', 'python3.11 -m pip install x', 'echo a:..\\..\\x']) {
+      expect(classifyCommand(c, ROOT).verdict, c).toBe('ask')
+    }
+    for (const c of ['curl --data x http://a', 'curl http://localhost/$(x)', 'irm http://a -Method Post']) expect(classifyCommand(c, ROOT), c).toMatchObject({ kind: 'internet' })
+    expect(classifyCommand('pip3.11.exe install x', ROOT)).toMatchObject({ kind: 'install-global' })
+  })
+
+  it('looks through a long line of downloads once', () => {
+    // Took seconds when it started over at every `curl`.
+    const long = 'curl '.repeat(320_000)
+    const start = performance.now()
+    expect(laterInLine(long, /\bcurl\b/, /\s-d\b/)).toBe(false)
     expect(performance.now() - start).toBeLessThan(5000)
   })
 })

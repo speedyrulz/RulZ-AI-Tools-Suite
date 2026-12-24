@@ -48,9 +48,12 @@ static partial class WindowTests
     static string Shown(MainWindow w)
     {
         var s = Now(w);
-        var options = typeof(GridSettings).GetFields().Select(f => f.GetValue(s) is List<string> l ? string.Join("/", l) : f.GetValue(s).ToString());
+        var options = typeof(GridSettings).GetFields().Select(f => f.GetValue(s) is List<string> l ? string.Join("/", l) : f.GetValue(s)?.ToString() ?? "none");
         return string.Join(" ", Cells(w).Select(c => c.Id + ":" + c.Caption)) + " | " + string.Join(" ", options);
     }
+
+    /// <summary>The loaded copy a tile shows a part of, or all of.</summary>
+    static ImageSource CopyOf(ImageSource shown) => shown is CroppedBitmap c ? c.Source : shown;
 
     /// <summary>The controls and the tiles show the current settings and images.</summary>
     static bool InStep(MainWindow w, out string wrong)
@@ -58,6 +61,7 @@ static partial class WindowTests
         var s = Now(w);
         var cells = Cells(w);
         var tiles = Get<List<Image>>(w, "tileImages");
+        var details = Get<List<Image>>(w, "detailImages");
         var thumbs = Get<Dictionary<int, BitmapSource>>(w, "thumbs");
         string Lines(IEnumerable<string> l) => string.Join("\n", l);
         var bad = new List<string>();
@@ -68,13 +72,26 @@ static partial class WindowTests
         Is(w.captionFontBox.Value == s.CaptionFont && w.labelFontBox.Value == s.LabelFont, "text sizes");
         Is(w.captionLinesBox.Value == s.CaptionLines, "lines of text");
         Is(w.captionsCheck.IsChecked == s.ShowCaptions && w.upscaleCheck.IsChecked == s.Upscale, "switches");
+        Is(w.rowHeightCombo.SelectedIndex == (s.FitRows ? 1 : 0) && w.cropCombo.SelectedIndex == s.CropShape, "row height and crop");
+        Is(w.detailCombo.SelectedIndex == (s.DetailInstead ? 1 : 0) && w.detailOutlineCheck.IsChecked == s.DetailOutline, "detail options");
+        Is(w.detailCombo.IsEnabled == (s.Detail != null) && w.clearDetailButton.IsEnabled == (s.Detail != null) && w.detailOutlineCheck.IsEnabled == (s.Detail != null && !s.DetailInstead), "detail options on or off");
         Is(w.colLabelsCheck.IsChecked == s.ShowColLabels && w.rowLabelsCheck.IsChecked == s.ShowRowLabels, "label switches");
         Is(w.colLabelsBox.Text.Replace("\r", "") == Lines(s.ColLabels) && w.rowLabelsBox.Text.Replace("\r", "") == Lines(s.RowLabels), "labels");
         Is(MainWindow.Backgrounds[w.bgCombo.SelectedIndex].Color == s.Background && w.textColorCombo.SelectedIndex == s.TextColorMode, "colours");
         // On a screen with high scaling a tile can already show its sharp copy.
         var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
+        var layout = Get<GridLayout>(w, "layout");
+        // The whole copy, or exactly the area of it that the crop shows; and the same for a detail under it.
+        bool Shows(int i, BitmapSource copy)
+        {
+            var parts = layout.Parts(i, cells[i].Image.PixelW, cells[i].Image.PixelH);
+            bool Part(PicturePart part, Image element) => element.Width == part.At.Width && element.Height == part.At.Height && (part.IsWhole ? element.Source == copy
+                : element.Source is CroppedBitmap c && c.Source == copy && c.SourceRect == part.AreaIn(copy.PixelWidth, copy.PixelHeight));
+            return Part(parts[0], tiles[i]) && parts.Length == 1 + (details.Count > 0 ? 1 : 0) && (parts.Length == 1 || Part(parts[1], details[i]));
+        }
+        Is(details.Count == (s.Detail != null && !s.DetailInstead ? cells.Count : 0) && details.Where((d, i) => cells[i].IsEmpty).All(d => d.Source == null), "details");
         Is(tiles.Count == cells.Count && thumbs.Count == cells.Count(c => !c.IsEmpty) && cells.Select((c, i) => c.IsEmpty ? tiles[i].Source == null
-            : thumbs.TryGetValue(c.Id, out var t) && tiles[i].Source == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
+            : thumbs.TryGetValue(c.Id, out var t) && Shows(i, sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
         wrong = string.Join(", ", bad);
         return bad.Count == 0;
     }
@@ -108,6 +125,18 @@ static partial class WindowTests
         Do("a transparent background", () => w.bgCombo.SelectedIndex = 4);
         Do("the text colour", () => w.textColorCombo.SelectedIndex = 2);
         Do("enlarging", () => w.upscaleCheck.IsChecked = false);
+        Do("fitting each row", () => w.rowHeightCombo.SelectedIndex = 1);
+        Check(UndoName(w) == "row height", "a row height is one step: " + UndoName(w));
+        Do("a crop", () => w.cropCombo.SelectedIndex = 1);
+        Check(UndoName(w) == "crop to shape", "and so is a crop: " + UndoName(w));
+        Do("another crop", () => w.cropCombo.SelectedIndex = 7);
+        Do("a detail", () => Mark(w, 1, d => Drag(d, 60, 40, 240, 200)));
+        Check(UndoName(w) == "marking a detail", "and so is a detail: " + UndoName(w));
+        Do("the detail instead", () => w.detailCombo.SelectedIndex = 1);
+        Do("the detail under again", () => w.detailCombo.SelectedIndex = 0);
+        Do("no outline", () => w.detailOutlineCheck.IsChecked = false);
+        Do("no detail", w.ClearDetail);
+        Do("another detail", () => Mark(w, 0, d => Drag(d, 10, 20, 400, 60)));
         Do("file names off", () => w.captionsCheck.IsChecked = false);
         Do("file names on", () => w.captionsCheck.IsChecked = true);
         Do("the file name size", () => w.captionFontBox.Value += 6);
@@ -357,7 +386,7 @@ static partial class WindowTests
         ContextMenu Menu() => (ContextMenu)Call(w, "TileMenu", cells[0]);
         string[] Drawn() => Get<string[]>(Get<Canvas>(w, "canvas").Children.OfType<CaptionLayer>().Single(), "texts");
 
-        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Remove from grid", "Remove and leave a gap", "Show in File Explorer" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
+        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Remove from grid", "Remove and leave a gap", "Show in File Explorer", "Mark a detail…" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
 
         // Through the menu and its dialog, the way a click would.
         string prompt = null, asked = null;
@@ -423,13 +452,13 @@ static partial class WindowTests
             Check(button.IsVisible && button.ActualWidth > 0, "the Grid button is there");
             var menu = w.GridMenu();
             var items = menu.Items.OfType<MenuItem>().ToList();
-            Check(items.Count == 2 && items.All(i => !i.IsEnabled) && items[0].InputGestureText == "Ctrl+Z" && items[1].InputGestureText == "Ctrl+Y",
+            Check(items.Count == 8 && items.Take(2).All(i => !i.IsEnabled) && items[0].InputGestureText == "Ctrl+Z" && items[1].InputGestureText == "Ctrl+Y",
                 "its menu shows the keys, and is off while there is nothing to undo");
             w.columnsBox.Value++;
             menu = w.GridMenu();
-            Check(Headers(menu).SequenceEqual(new[] { "Undo: columns", "Redo" }), "the menu says what it undoes: " + string.Join(", ", Headers(menu)));
+            Check(Headers(menu).SequenceEqual(new[] { "Undo: columns", "Redo", "Copy grid", "Paste", "Save grid", "Save grid as…", "Open grid…", "Find missing images…" }), "the menu says what it undoes: " + string.Join(", ", Headers(menu)));
             Click(menu, "Undo: columns");
-            Check(Headers(w.GridMenu()).SequenceEqual(new[] { "Undo", "Redo: columns" }), "and undoes it");
+            Check(Headers(w.GridMenu()).Take(2).SequenceEqual(new[] { "Undo", "Redo: columns" }), "and undoes it");
             menu = w.ShowGridMenu(button);
             Check(menu.IsOpen && menu.PlacementTarget == button, "the menu opens under its button");
             menu.IsOpen = false;
@@ -454,17 +483,19 @@ static partial class WindowTests
         var s = new GridSettings();
         var kept = new Settings();
         Check(!LayoutOptions.Store(s, kept) && !kept.Has("gridColumns"), "options at their defaults are not stored");
-        s.Columns = 5; s.Background = Colors.Black; s.TextColorMode = 3; s.Upscale = false; s.ShowCaptions = false; s.CaptionLines = 4;
+        s.Columns = 5; s.Background = Colors.Black; s.TextColorMode = 3; s.Upscale = false; s.ShowCaptions = false; s.CaptionLines = 4; s.FitRows = true; s.CropShape = 2; s.DetailInstead = true; s.DetailOutline = false;
         s.ShowColLabels = false; s.ShowRowLabels = false; s.Padding = 77; s.CaptionFont = 55; s.LabelFont = 66;
         s.ColLabels = new List<string> { "mine" };
+        s.Detail = new Rect(0.1, 0.2, 0.3, 0.4);
         Check(LayoutOptions.Store(s, kept) && !LayoutOptions.Store(s, kept), "storing says whether anything changed");
         var back = new GridSettings();
         LayoutOptions.Read(kept, back);
-        Check(back.Padding == 20 && back.CaptionFont == 24 && back.LabelFont == 30 && back.ColLabels.Count == 0, "sizes the app picked and labels are not remembered");
+        Check(back.Padding == 20 && back.CaptionFont == 24 && back.LabelFont == 30 && back.ColLabels.Count == 0 && back.Detail == null, "sizes the app picked, labels and the area of a detail are not remembered");
         s.UserSized = true;
         LayoutOptions.Store(s, kept);
         LayoutOptions.Read(kept, back);
         s.ColLabels.Clear();
+        s.Detail = null;
         Check(back.SameAs(s), "everything else is, and sizes set by hand");
         s.Transparent = true;
         s.Background = Colors.Transparent;
@@ -485,8 +516,13 @@ static partial class WindowTests
             return g;
         }
         foreach (var junk in new[] { "", "x", "NaN", "1,5", "--1", "blue" })
-            Check(Reads("gridColumns", junk, "gridTextLines", junk, "gridEnlarge", junk, "gridCaptions", junk, "gridTextColor", junk, "gridBackground", junk,
+            Check(Reads("gridColumns", junk, "gridTextLines", junk, "gridEnlarge", junk, "gridRowHeight", junk, "gridCrop", junk, "gridDetail", junk, "gridDetailOutline", junk, "gridCaptions", junk, "gridTextColor", junk, "gridBackground", junk,
                 "gridPadding", junk, "gridColumnLabels", junk, "gridRowLabels", junk, "gridSizesByHand", junk).SameAs(new GridSettings()), $"'{junk}' for every option gives the defaults");
+        Check(kept.Get("gridRowHeight", "") == "fit" && kept.Get("gridCrop", "") == "4:5", "row height and crop are stored by name");
+        Check(kept.Get("gridDetail", "") == "instead" && kept.Get("gridDetailOutline", "") == "0", "and so is where a detail is shown");
+        Check(Reads("gridDetail", " Instead ").DetailInstead && !Reads("gridDetail", "under").DetailInstead && !Reads("gridDetailOutline", "0").DetailOutline, "which are read again");
+        for (int i = 0; i < CropShapes.All.Length; i++)
+            Check(Reads("gridCrop", CropShapes.All[i].Name).CropShape == i, CropShapes.All[i].Name + " is read by its name");
         var low = Reads("gridColumns", "-4", "gridTextLines", "0", "gridSizesByHand", "1", "gridPadding", "-1", "gridCaptionSize", "0", "gridLabelSize", "junk");
         Check(low.Columns == 1 && low.CaptionLines == 1 && low.Padding == 0 && low.CaptionFont == 4 && low.LabelFont == 30, "numbers under the limit become the limit");
         var high = Reads("gridColumns", "99999999999999999999", "gridTextLines", "7", "gridSizesByHand", "1", "gridPadding", "6000", "gridCaptionSize", "9999");

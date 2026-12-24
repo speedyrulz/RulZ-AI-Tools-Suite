@@ -702,6 +702,7 @@ class FakePoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    jobs = Signal(str, object)
 
     def __init__(self, interval_ms=5000, timeout_ms=3000, fail_limit=3, parent=None):
         super().__init__(parent)
@@ -709,6 +710,9 @@ class FakePoller(QObject):
 
     def watch(self, profile_id, url):
         self.urls[profile_id] = url
+
+    def read_jobs(self, profile_id):
+        return False
 
     def unwatch(self, profile_id):
         self.urls.pop(profile_id, None)

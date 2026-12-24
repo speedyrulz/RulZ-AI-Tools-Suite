@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import type { JobNewsState } from '@shared/jobNews'
 import { invoke, on } from '../lib/api'
-import { acceptNews, detailParts, EMPTY_TEXT, itemTitle, resultInfo, type ResultInfo } from '../lib/jobNews'
+import { acceptNews, detailParts, EMPTY_TEXT, entryInfo, itemTitle } from '../lib/jobNews'
 import { cn } from '../lib/format'
 import { useApps } from '../stores/apps'
 import { Badge, Button, Dialog } from './ui'
@@ -31,14 +31,27 @@ export const useJobNews = create<NewsStore>((set) => ({
   }
 }))
 
-const RESULT_ICON = { done: CheckCircle2, failed: AlertTriangle, ended: CircleDashed } as const
-const TONE: Record<ResultInfo['tone'], string> = { ok: 'text-ok', danger: 'text-danger-text', muted: 'text-muted' }
+const RESULT_ICON = { done: CheckCircle2, failed: AlertTriangle, ended: CircleDashed, billed: AlertTriangle } as const
+const TONE: Record<ReturnType<typeof entryInfo>['tone'], string> = {
+  ok: 'text-ok',
+  danger: 'text-danger-text',
+  muted: 'text-muted',
+  warn: 'text-warn-text'
+}
 
 /**
  * The finished jobs of the last 7 days, newest first. Opening it marks everything read; the items that were new when it
  * opened (or arrived while it is open) keep their "New" word until it closes.
  */
-export function JobNewsPanel({ onClose, onOpenApp }: { onClose: () => void; onOpenApp: (appId: string) => void }) {
+export function JobNewsPanel({
+  onClose,
+  onOpenApp,
+  onOpenRentals
+}: {
+  onClose: () => void
+  onOpenApp: (appId: string) => void
+  onOpenRentals: () => void
+}) {
   const state = useJobNews((s) => s.state)
   const apps = useApps((s) => s.apps)
   const [now, setNow] = useState(() => Date.now())
@@ -61,7 +74,7 @@ export function JobNewsPanel({ onClose, onOpenApp }: { onClose: () => void; onOp
       open
       onOpenChange={(o) => !o && onClose()}
       title="Finished jobs"
-      description="Jobs that ended in your apps in the last 7 days. Click one to open its app."
+      description="Jobs that ended in your apps in the last 7 days. Click one to open its app, or Rentals for one that is still billed."
       className="w-[600px]"
       footer={
         <>
@@ -81,13 +94,13 @@ export function JobNewsPanel({ onClose, onOpenApp }: { onClose: () => void; onOp
           {items.map((i) => {
             const view = apps.find((a) => a.app.id === i.app)
             const name = view?.app.name ?? i.app
-            const result = resultInfo(i.result)
+            const result = entryInfo(i)
             const Icon = RESULT_ICON[result.icon]
             return (
               <li key={i.id}>
                 <button
                   type="button"
-                  onClick={() => onOpenApp(i.app)}
+                  onClick={() => (i.kind === 'billed' ? onOpenRentals() : onOpenApp(i.app))}
                   className="flex w-full cursor-pointer items-start gap-3 rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-hover"
                 >
                   {view ? (

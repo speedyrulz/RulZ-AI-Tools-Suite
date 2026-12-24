@@ -232,22 +232,35 @@ def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter]
     return path
 
 
+def _readable(file: Path, read: Callable[[], Any]) -> Any:
+    """read(), with the checkpoint file named when it is damaged or missing."""
+    try:
+        return read()
+    except Exception as e:
+        raise ValueError(f"{file} cannot be read ({e}): resume from another checkpoint") from e
+
+
 def load_checkpoint(path: Path, params: dict[str, torch.nn.Parameter], optimizer: torch.optim.Optimizer,
                     gen: torch.Generator, data_rng: np.random.Generator) -> int:
     """Restore a checkpoint written by save_checkpoint; returns the step it was taken at."""
     path = Path(path)
-    meta = json.loads((path / "state.json").read_text(encoding="utf-8"))
+    state = path / "state.json"
+    meta = _readable(state, lambda: json.loads(state.read_text(encoding="utf-8")))
     if meta.get("format") != CHECKPOINT_FORMAT:
         raise ValueError(f"unsupported checkpoint format {meta.get('format')!r}")
-    saved = load_file(str(path / "trainable.safetensors"))
+    saved, opt_tensors, rng = (_readable(path / f, lambda f=f: load_file(str(path / f)))
+                               for f in ("trainable.safetensors", "optimizer.safetensors", "rng.safetensors"))
     if set(saved) != set(params):
         missing, extra = sorted(set(params) - set(saved)), sorted(set(saved) - set(params))
         raise ValueError(f"checkpoint parameters differ from the model (missing {missing[:3]}, unexpected {extra[:3]})")
+    for name, p in params.items():  # copy_ would spread a rank-1 weight over a larger one without a word
+        if saved[name].shape != p.shape:
+            raise ValueError(f"the checkpoint's {name} has shape {tuple(saved[name].shape)}, this run's "
+                             f"{tuple(p.shape)}: it was trained with another rank or adapter (use the same settings)")
     with torch.no_grad():
         for name, p in params.items():
             p.copy_(saved[name].to(p.device, p.dtype))
-    optimizer.load_state_dict(_unpack(meta["optimizer"], load_file(str(path / "optimizer.safetensors"))))
-    rng = load_file(str(path / "rng.safetensors"))
+    optimizer.load_state_dict(_unpack(meta["optimizer"], opt_tensors))
     gen.set_state(rng["torch_generator"])
     if "torch_global" in rng:  # absent from checkpoints written before the global state was kept
         torch.set_rng_state(rng["torch_global"])
@@ -315,7 +328,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     `result.stopped` is True. `every_steps` is a list of `(n, fn)`: `fn(step)` runs after every n-th step
     (including the last one), with the nets in eval mode under no_grad (see `eval_mode`); training then goes on in
     train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
-    with the restored step when `resume_from` is given, before the first new step.
+    with the restored step when `resume_from` is given, before the first new step, in the same mode as `every_steps`.
 
     A step whose loss or gradient norm is not finite is left out (the gradient norm as RulZ AI Trainer's
     step_grad_norm: clipped when max_grad_norm > 0, else only measured): no optimizer step, its gradients dropped. It
@@ -353,8 +366,6 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     start = 0
     if resume_from is not None:
         start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
-        if on_resume is not None:
-            on_resume(start)
         if start >= cfg.steps:
             log.warning("The checkpoint is already at step %d and train.steps is %d: nothing is left to train, and "
                         "its weights are exported again. To train on, set steps to the total you want, above %d",
@@ -373,6 +384,10 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
 
     def averaged():
         return ema.applied() if ema is not None else nullcontext()
+
+    if resume_from is not None and on_resume is not None:
+        with eval_mode(nets), averaged():
+            on_resume(start)
 
     out_dir = Path(cfg.output_dir) if cfg.output_dir else None
     result = TrainResult(step=start)

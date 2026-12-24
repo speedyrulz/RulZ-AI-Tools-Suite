@@ -186,6 +186,19 @@ describe('undo', () => {
     expect(s.useGrid.getState()).toMatchObject({ axisKey: 'ratio', from: 0.1, to: 0.9, steps: 3, valuesText: '0.1, 0.9', axisYKey: 'multiplier', prompts: ['typed after'] })
   })
 
+  it('LoRA files find their slot again after Undo, and need none of the old merge after the setup', async () => {
+    const s = await stores()
+    const loras = ['cat', 'style'].map((n) => ({ name: `${n}.safetensors`, strength: 1, clipStrength: 1 }))
+    s.useMerge.getState().setRecipe({ loras })
+    s.useGrid.getState().setAxisKey('loraFile:1')
+    s.useGrid.getState().setAxisKey('ratio')
+    await s.setUp()
+    expect(s.useGrid.getState().loraFileKey).toBe('loraFile')
+    s.undo()
+    s.useGrid.getState().setAxisKey('loraFile')
+    expect(s.useGrid.getState().axisKey).toBe('loraFile:1')
+  })
+
   it('leaves a half of the Merge page opened since', async () => {
     const s = await stores()
     await s.setUp()

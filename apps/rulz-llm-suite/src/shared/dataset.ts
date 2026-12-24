@@ -2,6 +2,7 @@
 // or reject (and edit) each output, and exports the kept ones as training data for RulZ LLM Trainer (train.jsonl,
 // pairs.jsonl, manifest.json, the shapes the chat export writes). Pure functions shared by main and the window.
 
+import { GRADE_REASON_MAX } from './judge'
 import { cutAt } from './tools'
 
 export const DATASET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -40,6 +41,19 @@ export interface DatasetConfig {
 export type DatasetItemState = 'pending' | 'running' | 'done' | 'error' | 'stopped'
 export type DatasetVerdict = 'keep' | 'reject' | null
 
+/** What the judge model suggests for an output. Never a verdict: only the user sets those. */
+export interface DatasetJudged {
+  pick: 'keep' | 'reject'
+  /** One line, may be ''. */
+  reason: string
+  /** The judge's model id. */
+  model: string
+  /** Hash of the criteria it was judged by (datasetJudge.ts); it is out of date when the run's criteria are others. */
+  criteria: string
+  /** ISO time. */
+  at: string
+}
+
 export interface DatasetItem {
   id: string
   /** Index into `inputs`. */
@@ -59,6 +73,8 @@ export interface DatasetItem {
   stopReason: string | null
   tokens: number | null
   tokensPerSecond: number | null
+  /** Absent: not judged. */
+  judged?: DatasetJudged
 }
 
 export type DatasetRunStatus = 'idle' | 'running' | 'waiting' | 'done'
@@ -75,6 +91,29 @@ export interface DatasetRun {
   status: DatasetRunStatus
   /** Why it waits or why it stopped; null otherwise. */
   note: string | null
+  /** The judge used last; its criteria decide which suggestions are out of date. */
+  judge?: { modelId: string; criteria: string }
+  /** The judge at work, or how its last job ended. Not kept when the app closes. */
+  judging?: DatasetJudging
+}
+
+export interface DatasetJudging {
+  modelId: string
+  done: number
+  total: number
+  /** Null while it works. */
+  ended: 'done' | 'stopped' | 'error' | null
+  /** What it waits for, or what went wrong. */
+  note: string | null
+}
+
+export interface DatasetJudgeRequest {
+  modelId: string
+  criteria: string
+  /** Also outputs with an up-to-date suggestion from another model. */
+  again?: boolean
+  /** An OpenRouter judge only: how many outputs the user agreed to send. */
+  agreed?: number
 }
 
 /** The list entry of a run (without the items). */
@@ -392,6 +431,13 @@ export function droppedText(dropped: Record<string, number>): string {
   return out.join(' ')
 }
 
+/** A stored suggestion checked; undefined when it is not one. */
+function cleanJudged(v: unknown): DatasetJudged | undefined {
+  const j = (v ?? {}) as Record<string, unknown>
+  if ((j.pick !== 'keep' && j.pick !== 'reject') || typeof j.reason !== 'string' || typeof j.model !== 'string' || !j.model || typeof j.criteria !== 'string' || !j.criteria || typeof j.at !== 'string') return undefined
+  return { pick: j.pick, reason: j.reason.slice(0, cutAt(j.reason, GRADE_REASON_MAX)), model: j.model, criteria: j.criteria, at: j.at }
+}
+
 /** A run read from disk, or null when it does not look like one. */
 export function cleanRun(raw: unknown): DatasetRun | null {
   const r = (raw ?? {}) as Record<string, unknown>
@@ -419,6 +465,7 @@ export function cleanRun(raw: unknown): DatasetRun | null {
   for (const x of r.items as Record<string, unknown>[]) {
     if (!x || typeof x.id !== 'string' || typeof x.modelId !== 'string' || typeof x.input !== 'number' || x.input < 0 || x.input >= inputs.length) continue
     const state = states.includes(x.state as DatasetItemState) ? (x.state as DatasetItemState) : 'pending'
+    const judged = state === 'done' ? cleanJudged(x.judged) : undefined
     items.push({
       id: x.id,
       input: x.input,
@@ -433,11 +480,14 @@ export function cleanRun(raw: unknown): DatasetRun | null {
       error: typeof x.error === 'string' ? x.error : null,
       stopReason: typeof x.stopReason === 'string' ? x.stopReason : null,
       tokens: num(x.tokens),
-      tokensPerSecond: num(x.tokensPerSecond)
+      tokensPerSecond: num(x.tokensPerSecond),
+      ...(judged ? { judged } : {})
     })
   }
   const at = num(r.createdAt) ?? 0
-  return { id: r.id, title: r.title, createdAt: at, updatedAt: num(r.updatedAt) ?? at, config, inputs, items, status: r.status === 'done' ? 'done' : 'idle', note: null }
+  const j = (r.judge ?? {}) as Record<string, unknown>
+  const judge = typeof j.modelId === 'string' && typeof j.criteria === 'string' ? { modelId: j.modelId, criteria: j.criteria } : null
+  return { id: r.id, title: r.title, createdAt: at, updatedAt: num(r.updatedAt) ?? at, config, inputs, items, status: r.status === 'done' ? 'done' : 'idle', note: null, ...(judge ? { judge } : {}) }
 }
 
 export interface DatasetIpcInvoke {
@@ -452,9 +502,11 @@ export interface DatasetIpcInvoke {
   'dataset:mark': (id: string, itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }) => DatasetItem
   /** Gives the finished items among `itemIds` whose verdict is `from` the verdict `to`; the ids of those it changed. */
   'dataset:markMany': (id: string, itemIds: string[], from: DatasetVerdict, to: DatasetVerdict) => string[]
-  /** Writes the item again (new seed), keeping nothing of the old output. */
+  /** Writes the item again (new seed), keeping nothing of the old output. A judge at work on the run is stopped first. */
   'dataset:retry': (id: string, itemIds: string[]) => DatasetRun
   'dataset:delete': (id: string) => void
+  /** A model suggests Keep or Reject for the undecided outputs that have no up-to-date suggestion. dataset:stop ends it. */
+  'dataset:judge': (id: string, req: DatasetJudgeRequest) => DatasetRun
   /** Asks for a new folder and writes train.jsonl, pairs.jsonl and manifest.json. Null when cancelled. */
   'dataset:export': (id: string, opts: { undecided: boolean }) => { outDir: string; train: number; pairs: number; dropped: Record<string, number> } | null
   /** Asks for a .jsonl, .csv or .txt file and reads its rows. Null when cancelled. */
@@ -465,6 +517,8 @@ export interface DatasetIpcInvoke {
 export interface DatasetItemEvent {
   item: DatasetItem
   summary: DatasetSummary
+  /** The judge's progress, when it is or was at work on the run. */
+  judging?: DatasetJudging
 }
 
 export interface DatasetIpcEvents {

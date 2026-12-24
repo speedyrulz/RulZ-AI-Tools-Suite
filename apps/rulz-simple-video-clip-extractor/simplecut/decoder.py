@@ -66,7 +66,7 @@ def decoded_frames(container, stream):
     for packet in container.demux(stream):
         try:
             frames = packet.decode()
-        except av.error.InvalidDataError:
+        except av.error.FFmpegError:   # (not only InvalidDataError: MS-MPEG4, H.263, CineForm... have codes of their own)
             continue
         yield from frames
 
@@ -77,6 +77,7 @@ class Decoder:
         self.stream = self.container.streams.video[0]
         self.stream.codec_context.thread_type = "AUTO"
         self._gen = None
+        self.failed = False   # reading broke off (drive gone): not the end of the video. A seek starts afresh.
         self.current: VideoFrame | None = None
         self._first: float | None = None   # the first frame's time, once step_back ran into it
         # Sorted keyframe pts in seconds (from probe). Optional: only used to decide whether
@@ -114,9 +115,10 @@ class Decoder:
 
     def _restart(self, t: float):
         ts = int(t / self.stream.time_base)
+        self._gen, self.failed = None, True   # (until the seek has worked)
         self.container.seek(ts, stream=self.stream, backward=True, any_frame=False)
         self.restarts += 1
-        self._gen = self._timed_frames()
+        self._gen, self.failed = self._timed_frames(), False
         self._back.clear()
         self._ahead.clear()
 
@@ -160,11 +162,17 @@ class Decoder:
         if self._ahead:
             return self._ahead.popleft()
         if self._gen is None:
+            if self.failed:
+                raise OSError("reading the video failed")
             self._restart(self._floor)
         try:
             f = next(self._gen)
         except StopIteration:
             return None
+        except Exception:
+            # (a generator that raised is over, which looked like the end of the video)
+            self._gen, self.failed = None, True
+            raise
         return f
 
     def _remember(self, f: VideoFrame | None):

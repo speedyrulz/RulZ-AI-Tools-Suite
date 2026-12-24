@@ -125,6 +125,12 @@ export interface LoadOptions {
    */
   refuseReloadInUse?: boolean
   /**
+   * As refuseReloadInUse, and stricter: the load is also refused (nothing unloaded) while a model it would unload, for VRAM
+   * or as the previous one, is still loading, is marked busy by the app (an API lease, a practice run; see the deps' `busy`) or
+   * is held according to this function. For loads nobody asked for by name (the API server's model rules).
+   */
+  refuseUnloadHeld?: (instance: LoadedInstance) => boolean
+  /**
    * Do not keep this load's prompts on disk (a benchmark's only fill the drive), and neither read nor write which experts
    * the GPU cache holds: every benchmark run starts with an empty cache, and its prompts are not what the model is used for.
    */
@@ -640,14 +646,16 @@ export class InstanceManager {
    * unloading makes it fit. Null: load as always (it fits, it can't be told, or no set of idle models is enough). 'ask'
    * throws LoadNeedsUnloadError; 'auto' returns the set; a confirmed set is returned when it is still idle and still
    * enough, asked about again (LoadNeedsUnloadError with `changed`) when another set would do, and refused with a
-   * sentence otherwise.
+   * sentence otherwise. `held` (refuseUnloadHeld): such models are picked only when the others are not enough, so the load
+   * is refused only when it really needs one of them.
    */
   private async planRoom(
     model: ModelEntry,
     cfg: LoadConfig,
     existing: Running | undefined,
     kept: readonly string[],
-    mode: NonNullable<LoadOptions['autoUnload']>
+    mode: NonNullable<LoadOptions['autoUnload']>,
+    held: LoadOptions['refuseUnloadHeld']
   ): Promise<Running[] | null> {
     const fitEstimate = this.deps.fitEstimate!
     if (!(await this.otherLoadsSettled(existing?.info.instanceId))) return null
@@ -666,7 +674,7 @@ export class InstanceManager {
     const needed = cfg.splitMode === 'auto' || cfg.splitMode === 'fill' ? null : new Set(now!.perGpu.filter((g) => g.share > 0).map((g) => g.index))
     const candidates = [...this.running.values()]
       .filter((r) => this.idleCandidate(r, model.id, kept) && (r.info.estimate?.perGpu ?? []).some((g) => g.bytes > 0 && (!needed || needed.has(g.index))))
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt || a.info.startedAt - b.info.startedAt)
+      .sort((a, b) => (held ? Number(held({ ...a.info })) - Number(held({ ...b.info })) : 0) || a.lastUsedAt - b.lastUsedAt || a.info.startedAt - b.info.startedAt)
     const picked = pickUnloadSet(
       candidates.map((r) => r.info.instanceId),
       fitsWithout
@@ -802,7 +810,7 @@ export class InstanceManager {
       // The estimate below must be the one of what will really be launched, so the build is asked about the cache first.
       await this.askEngineOptions(cfg, model)
       this.checkDisposed()
-      room = await this.planRoom(model, cfg, existing, kept, autoUnload!)
+      room = await this.planRoom(model, cfg, existing, kept, autoUnload!, opts?.refuseUnloadHeld)
     }
     // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
     // at once, not one after another. From here to the first stop nothing is awaited.
@@ -814,17 +822,24 @@ export class InstanceManager {
       throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
     }
     if (room) this.recheckRoom(model, room, kept)
-    // refuseReloadInUse: the in-use check of the model's own instance and of every instance "unload the previous model" will
-    // evict, and the start of all their stops, are ONE synchronous step (nothing awaited between), so a request cannot
-    // acquire one of them after the check: what is checked is what is marked stopping.
+    // refuseReloadInUse, refuseUnloadHeld: the in-use check of the model's own instance and of every instance "unload the
+    // previous model" will evict, and the start of all their stops, are ONE synchronous step (nothing awaited between), so a
+    // request cannot acquire one of them after the check: what is checked is what is marked stopping.
     let guarded: Promise<void> | null = null
-    if (opts?.refuseReloadInUse) {
+    const heldFor = opts?.refuseUnloadHeld
+    if (opts?.refuseReloadInUse || heldFor) {
       // The setting is read once: this one value decides both the victims checked here and what is evicted.
       const unloadPrevious = this.deps.unloadPreviousOnLoad()
       const victims = [...this.running.values()].filter((r) => r.info.status !== 'stopping' && (r === existing || (unloadPrevious && goes(r))))
       const busy = victims.find((r) => r.users > 0)
       if (busy) {
         throw new Error(busy === existing ? `${model.name} is in use now, so it was not reloaded. Nothing was unloaded.` : `${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
+      }
+      if (heldFor) {
+        const loading = victims.find((r) => r.info.status === 'loading')
+        if (loading) throw new Error(`${loading.info.modelName} is still loading, so ${model.name} was not loaded. Nothing was unloaded.`)
+        const held = [...victims, ...(room ?? [])].find((r) => this.deps.busy?.({ ...r.info }) || heldFor({ ...r.info }))
+        if (held) throw new Error(`${held.info.modelName} is reserved by another app, a practice run or a waiting request, so ${model.name} was not loaded. Nothing was unloaded.`)
       }
       guarded = this.unloadWhere((r) => victims.includes(r))
       // Awaited below; a failure must not count as unhandled meanwhile.
@@ -833,7 +848,7 @@ export class InstanceManager {
     const making = room ? this.unloadForRoom(model, room) : null
     // Awaited below; a failure must not count as unhandled while the old instance is being unloaded.
     making?.catch(() => undefined)
-    // A guarded load (refuseReloadInUse) has already started every stop it checked; nothing else is evicted after the await.
+    // A guarded load (either option) has already started every stop it checked; nothing else is evicted after the await.
     if (guarded) await guarded
     else if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.

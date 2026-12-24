@@ -13,7 +13,7 @@ export interface PageTarget {
   allowedPrefix: string
   /**
    * A coding practice task's folder: the page may then load nothing but files whose real path is inside it (no
-   * address of any kind, not even on this computer, and no file outside). Unset for ordinary checks.
+   * address of any kind, not even on this computer, and no file outside), and runs no workers. Unset for ordinary checks.
    */
   practiceFolder?: string
 }
