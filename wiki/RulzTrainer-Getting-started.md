@@ -205,8 +205,13 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
 - **Notifications** in the *Queue* section sends a message to ntfy, a Discord webhook or a webhook of your own when a run
   finishes, fails or is stopped, when the queue is empty, or when a vast.ai run needs you (lost, failed, a watch went
   off).
-  - Job names, steps and instance numbers are sent, nothing else, and nothing is sent until you add a channel.
+  - Job names, steps and instance numbers are sent, and nothing is sent until you add a channel.
   - **Send a test** checks it.
+  - Each channel can also tick **Send pictures** (a small copy, without metadata, of the best probe or else the newest
+    sample) and **Link to the run** (opens the run over Tailscale; start the WebUI with `--tailscale`). Both are off and
+    apply to the finished, failed and stopped messages.
+  - A picture leaves your PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it for a few hours and
+    Discord keeps it. If a picture cannot be sent, the text still arrives.
   - The URLs are kept in `.rulz_settings.json` in the app folder: keep them to yourself.
 - **When the queue is empty** can put the PC to sleep, hibernate it, shut it down or run a command of yours, once, after a
   60 s countdown you can cancel. When the countdown ends it looks again and does nothing while a run, a queued run, a LoRA

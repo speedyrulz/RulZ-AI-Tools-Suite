@@ -290,6 +290,12 @@
    "identity-training"
   ]
  },
+ "cep_gamma": {
+  "long": "**Caption embedding noise** (`cep_gamma`), Conditional Embedding Perturbation, adds a little random noise to the encoded captions at every training step. The model then never sees exactly the same caption twice, which is meant to make it memorise its pictures less. Default 0 (off), up to 15.\n\nThe value is a percentage of each token's own size, so it means the same for every model. OneTrainer, where this version comes from, suggests 2. It is not yet measured here: compare a run at 0 with one at 2 on the same seed, or race the two. Samples, probes and region sweeps use the clean captions, and the caption cache stays as it is.",
+  "topics": [
+   "datasets"
+  ]
+ },
  "caption_ext": {
   "long": "**Caption file ending** (`caption_ext`) is the file ending of the caption files. Default `.txt`. FIBO and Ideogram prefer a `.json` caption with the same name; for other families, set this to `.json` to use one.\n\nThe classic UI has no control for it; it is a config-file setting. Caption files sit beside their pictures with the same name, for example `photo.png` and `photo.txt`. A plain `.txt` caption gets the trigger word in front.",
   "topics": [

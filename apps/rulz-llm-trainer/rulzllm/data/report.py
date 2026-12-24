@@ -7,8 +7,35 @@ Per source: rows read; refused by reason; kept (rows that became samples); sampl
 for text); cut at a turn, middle dropped, dropped for length; train / held out; assistant turns (total, trained, not
 prefix-stable, cut off); trained tokens; length statistics of the kept samples; and a histogram of every rendered
 row's whole length (before any cut) with bucket edges up to and past the limit, so the Data page can draw the limit
-line. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
+line. `first_task_row` is there only when `kind: auto` saw no task id in a file's first rows but a later row has one:
+with kind `re` the search (data.detect: all) found it, with kind `chat` (data.detect: head) the file's task ids are not
+used. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
 turns total == trained + not prefix-stable + cut off.
+
+`long_sessions: parts` adds `parts` to every conversation source and to the total (no other report has it): sessions
+that got later parts, the later parts trained, their trained turns, tokens and trained tokens, held-out sessions whose
+later parts are not used, and later parts left out as exact repeats. A row is still one `kept` and one `cut`, while
+`samples`, the tokens and the sample lengths take in the later parts. Its "cut off" turns are those in no training
+sample: too long for any part, in a repeat, in a held-out session after its cut, or an earlier answer of a chat-export
+row (which has a row of its own when it was rated).
+
+`duplicates` (rows.Ledger) counts what stands in the data more than once, over all sources. A sample repeats an earlier
+one when it has the same tokens and labels; one whose row brings a task id the earlier ones lack is not counted.
+- rule: data.duplicates, "keep" (they are used as well) or "drop" (they were left out);
+- samples: how many samples repeat an earlier one, which is how many "drop" leaves out (the same under either rule; a
+  later part of a long session is never counted, repeated ones are left out anyway), and trained_tokens in them;
+- copies: rows that are exact copies of an earlier row (same messages and tools, or the same document text), of
+  rows_copied different rows, across_sources of them in another source than the first one;
+- same: samples that repeat one although their rows differ, mostly long chats cut to the same start. A text window
+  counts by itself, so samples == copies + same when there is no text source;
+- versions: rows with the id of an earlier row and another content (a session that went on). Never left out;
+- split_chats: chats and sessions with rows both in training and held out, which data.held_out.stable prevents. When
+  there are any without it, all_linked says that every row belongs to one chat or shares text, so it would hold out none;
+- examples: up to 20 [[source, at], [source, at]] each of copies, same and versions, the earlier row first; source is a
+  position in `sources`, at a line number (an element of a JSON array) or a document's name.
+Under "drop" a row that gives no sample any more is refused (REFUSE_COPY, REFUSE_SAME). A long conversation whose later
+parts are used although its first repeats another's is kept: one `kept`, one `cut`, no sample for its first part, whose
+turns count as cut off. `held_out` has `by_chat` when data.held_out.stable made the split.
 """
 from __future__ import annotations
 
@@ -20,6 +47,7 @@ from .cutting import CUT_AT_TURN, LENGTH_REASONS, MIDDLE_DROPPED
 COUNTS = ("read", "kept", "samples", "cut", "middle_dropped", "dropped", "train", "held_out")
 TURNS = ("total", "trained", "not_prefix_stable", "cut_off")
 TOKENS = ("total", "trained", "train_trained", "held_out_trained")
+PARTS = ("sessions", "samples", "turns", "tokens", "trained_tokens", "held_out_sessions", "repeats")
 
 
 def histogram_edges(limit: int) -> list[int]:
@@ -63,6 +91,8 @@ class SourceReport:
         self.full_lengths: list[int] = []      # every rendered row (or text document), before any cut
         self.sample_lengths: list[int] = []    # every kept sample (or window)
         self.extra: dict = {}
+        self.first_task_row: int | None = None  # the first task id is past the rows that decide the format
+        self.parts: Counter | None = None       # PARTS, only with long_sessions: parts
 
     def refuse(self, reason: str, full_length: int | None = None) -> None:
         """A row (or document) that gives no sample; its whole length still goes into the histogram when known."""
@@ -89,6 +119,15 @@ class SourceReport:
         self.tokens["total"] += len(enc.input_ids)
         self.tokens["trained"] += enc.n_trained
 
+    def keep_rest(self, turns: int, full_length: int) -> None:
+        """A long conversation of which only later parts are used (keep_part follows): its first part repeats another
+        row's and is left out, so its turns count as cut off until a part takes them."""
+        self.counts["kept"] += 1
+        self.counts["cut"] += 1
+        self.turns["total"] += turns
+        self.turns["cut_off"] += turns
+        self.full_lengths.append(full_length)
+
     def keep_document(self, n_tokens: int, windows: list[tuple[int, int]]) -> None:
         """A text document of `n_tokens` that became windows, given as (length, n_trained) each."""
         self.counts["kept"] += 1
@@ -98,6 +137,22 @@ class SourceReport:
             self.sample_lengths.append(length)
             self.tokens["total"] += length
             self.tokens["trained"] += trained
+
+    def keep_part(self, length: int, n_trained: int, trained: int, unstable: int) -> None:
+        """A later part of a training session: `trained` and `unstable` of its turns were cut off until now."""
+        self.counts["samples"] += 1
+        self.sample_lengths.append(length)
+        self.tokens["total"] += length
+        self.tokens["trained"] += n_trained
+        self.parts.update(samples=1, turns=trained, tokens=length, trained_tokens=n_trained)
+        self.take_turns(trained, unstable)
+        self.split(False, n_trained)
+
+    def take_turns(self, trained: int, unstable: int) -> None:
+        """Turns counted as cut off that a later part took after all."""
+        self.turns["trained"] += trained
+        self.turns["not_prefix_stable"] += unstable
+        self.turns["cut_off"] -= trained + unstable
 
     def split(self, held_out: bool, n_trained: int) -> None:
         """One of this source's samples went to the train or the held-out set."""
@@ -112,6 +167,10 @@ class SourceReport:
                "tokens": {k: int(self.tokens[k]) for k in TOKENS},
                "lengths": length_stats(self.sample_lengths),
                "histogram": histogram(self.full_lengths, max_tokens)}
+        if self.first_task_row is not None:
+            out["first_task_row"] = int(self.first_task_row)
+        if self.parts is not None:
+            out["parts"] = {k: int(self.parts[k]) for k in PARTS}
         if self.extra:
             out[self.kind] = dict(self.extra)
         return out
@@ -132,5 +191,8 @@ def assemble(sources: list[SourceReport], *, settings: dict, held_out: dict, max
     total = {**{k: int(counts[k]) for k in COUNTS}, "refused": dict(sorted(refused.items())),
              "turns": {k: int(turns[k]) for k in TURNS}, "tokens": {k: int(tokens[k]) for k in TOKENS},
              "lengths": length_stats(kept), "histogram": histogram(full, max_tokens)}
+    parts = [s.parts for s in sources if s.parts is not None]
+    if parts:
+        total["parts"] = {k: int(sum(p[k] for p in parts)) for k in PARTS}
     return {"settings": dict(settings), "sources": [s.to_dict(max_tokens) for s in sources], "total": total,
             "held_out": dict(held_out)}

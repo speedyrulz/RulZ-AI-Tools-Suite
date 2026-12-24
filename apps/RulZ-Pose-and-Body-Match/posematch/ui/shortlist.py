@@ -211,6 +211,8 @@ def _add(menu: QMenu, text: str, slot: Callable[[], None], key: str = "") -> Non
 class Shortlist(QObject):
     """What the main window's results and menus can do with marks, and "Save N copies"."""
 
+    save_flipped_changed = Signal(bool)  # "Save mirrored ones flipped" was switched
+
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
         self._window = window
@@ -227,6 +229,17 @@ class Shortlist(QObject):
     @property
     def saving(self) -> bool:
         return self._stop is not None
+
+    def claim_saving(self) -> threading.Event | None:
+        """Take the app's one "save several" for a job (also the Batch window's): the event that
+        stops it, or None while one is running. ``release_saving`` when the job has ended."""
+        if self._stop is not None:
+            return None
+        self._stop = threading.Event()
+        return self._stop
+
+    def release_saving(self) -> None:
+        self._stop = None
 
     def window_activated(self) -> None:
         self.store.reload_if_changed()
@@ -310,7 +323,7 @@ class Shortlist(QObject):
             action = menu.addAction(SAVE_FLIPPED_TEXT)
             action.setCheckable(True)
             action.setChecked(flip)
-            action.toggled.connect(self._set_save_flipped)
+            action.toggled.connect(self.set_save_flipped)
         if self.saving:
             _add(menu, STOP_TEXT, self.stop_saving)
         menu.addSeparator()
@@ -326,9 +339,11 @@ class Shortlist(QObject):
             _add(menu, "Clear all used marks", self.clear_all_used)
 
     # -- save several ---------------------------------------------------------------------
-    def _set_save_flipped(self, on: bool) -> None:
+    def set_save_flipped(self, on: bool) -> None:
+        """"Save mirrored ones flipped" was switched, here or in the Batch window."""
         self._window.settings.save_flipped = on
         self._window._save_settings()
+        self.save_flipped_changed.emit(on)
 
     def _ask_and_save(self, items: list, keys: list[str]) -> None:
         if self.saving:
@@ -340,16 +355,16 @@ class Shortlist(QObject):
 
     def save(self, items: list, keys: list[str], folder: str) -> None:
         """One job for all ``items`` (``handover.SaveItem``); ``keys`` are their pictures."""
-        if self.saving:
+        stop = self.claim_saving()
+        if stop is None:
             self._window.show_note("error", ALREADY_SAVING)
             return
-        stop = self._stop = threading.Event()
         self._window.results.stop_button.setVisible(True)
         self._window.results.stop_button.setEnabled(True)
         self._show_progress(0, len(items))
 
         def done(result: handover.SeveralResult) -> None:
-            self._stop = None
+            self.release_saving()
             self._window.results.stop_button.setVisible(False)
             self._window.show_note("muted" if result.ok else "error", result.text)
             self.mark_used([keys[index] for index, _path in result.saved])

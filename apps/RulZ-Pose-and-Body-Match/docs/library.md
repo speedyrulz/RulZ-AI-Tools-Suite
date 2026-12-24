@@ -584,3 +584,53 @@ more than `DERIVE_AT_ONCE` (2,000) tiles the answer is first given 100 ms, to re
 current or selected picture that was folded passes that to its group's tile. With Ctrl or Shift a
 click on the badge selects like any other click. If the comparison fails, the plain list is shown and
 a note says why.
+
+## 15. Batch matching
+
+Many input images, each matched against one library. `posematch/batch.py` (no Qt) has the records
+and the matching, `EngineHost.start_batch` runs it, `posematch/ui/batch.py` names the files to save.
+Nothing is written and no image is changed.
+
+- **Settings.** `BatchSettings` is frozen: the weights, the mirror switch, everyone, the query
+  options, the view filters, `top_n` (3, at least 1), and `group` with `group_limit`. It is taken
+  when the batch starts, so a slider moved later changes nothing in it.
+- **One input** (`match_input`) is matched as a search is: its most prominent person, changed by the
+  query options, `rank_references`, then `visible_entries` on `result.people`. With `group` on,
+  everything that passes the filters is grouped (section 14) and each group's best is kept, so
+  `top_n` counts groups. Only the top of the list is grouped, more of it while that gives fewer than
+  `top_n` groups; the result is the same as grouping it all.
+- **Running.** `start_batch(token, library, paths, settings)` loads the reference set once, then
+  takes the images one by one on the engine thread. A search is answered between two images.
+  Ranking runs there too, so the scoring thread stays free for the window's sliders. `stop_batch`
+  and `unload_now` end it (`unload_now` at once when the runner is a worker). It returns False while
+  a batch or an analysis runs, and `start_index` returns False while a batch runs.
+- **Signals.** `batch_row(token, index, BatchRow)` and `batch_progress(token, done, total)` for each
+  image, then `batch_finished(token, BatchSummary)` or `batch_failed(token, HostError)`. After
+  `set_engine` the rows still on their way are dropped, and the batch ends as finished and stopped.
+  `shutdown` emits that end itself.
+- **Rows.** `status` is `ok`, `no_person`, `not_enough_body`, `unreadable` or `engine_error`. A row
+  keeps its people and its `top_n` entries, no image and no full ranking. An `ok` row with no entries
+  has a sentence saying that nothing passes the filters.
+- **Failures** are those of an analysis (section 6). A library that is missing or has nothing that
+  can be scored, a model that cannot load and a full card fail the batch; nothing is noted on a row
+  for them. A bad image stays on its own row. The fifth engine error in a row fails the batch, after
+  its row. An image that reading ahead may have broken is tried once more on its own.
+- **Another person** of a row: `rank_batch_row(token, row, person)` matches it on the scoring thread
+  with the batch's own reference set and settings, without the engine, and emits
+  `batch_ranked(token, index, BatchRow)` or `batch_rank_failed`. Only the latest request of each row
+  is answered. The window's own scoring goes first. The reference set is kept for this until the
+  next batch or `forget_batch`.
+- **Names.** `pick_items(rows, picks, dest_dir, flip=False)` gives the items for `save_several`:
+  `<input name>__<rank>__<reference name>`, the rank being the match's number in its row. A long
+  name is shortened in the reference's part, and in the input's only when the input alone is too
+  long, so the rank always stays. With `flip`, the mirrored matches are saved flipped.
+- **The window** (`posematch/ui/batch_window.py`, its rows in `batch_list.py`) opens with the input
+  panel's Batch button or with several dropped images; files that are not images are left out and
+  counted. It is not modal, and closing it leaves the batch running while the main window shows how
+  far it is. While a batch runs the main window searches as usual, but analysing, clearing saved
+  results and changing libraries are off. The settings are those of the moment Start is pressed
+  (`batch_settings`), grouping too, so "Matches per image" then counts groups. Every match starts picked. Changing the library or the
+  engine, or clearing the list, calls `forget_batch`, so no row can be matched again. Save picks
+  saves the picked matches with `pick_items` and `save_several` (one save of several at a time in
+  the whole app) once the batch has ended and no row is being matched again, and marks what was saved
+  as used.
