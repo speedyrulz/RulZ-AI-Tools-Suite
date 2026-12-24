@@ -186,7 +186,7 @@ namespace RulZImageGrid
             return null;
         }
 
-        static ClipboardException TooBig(string size = null) => new ClipboardException($"the picture on the clipboard is too big{size}. A picture can have at most {MaxPixels / 1_000_000:N0} megapixels.");
+        static ClipboardException TooBig(string size = null) => new ClipboardException($"the picture on the clipboard is too big{size}. A picture can have at most {MaxPixels / 1_000_000:N0} megapixels, and {MaxSide:N0} pixels on a side.");
 
         static byte[] OfMemory(IntPtr handle)
         {

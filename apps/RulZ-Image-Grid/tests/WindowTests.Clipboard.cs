@@ -261,7 +261,11 @@ static partial class WindowTests
         px.CopyPixels(bytes, px.PixelWidth * 4, 0);
         // Text edges are see-through: unmultiplied for the PNG and back, those can differ by one.
         Check(bytes.Length == before.Length && bytes.Zip(before, (a, b) => Math.Abs(a - b)).Max() <= 1, "what is copied is the grid as it was when the key was pressed");
-        Check(Status(w) == $"Copied the grid as a {png.PixelWidth:N0} × {png.PixelHeight:N0} px image.", "the status says the size: " + Status(w));
+        Check(Status(w).StartsWith($"Copied the grid as a {png.PixelWidth:N0} × {png.PixelHeight:N0} px image.") && Status(w).Contains("press Ctrl+C again"),
+            "the status says the size, and that the grid was copied as it was: " + Status(w));
+        w.CopyGrid();
+        PumpUntil(() => !Get<bool>(w, "copying"), 20000);
+        Check(Status(w).StartsWith("Copied the grid as a ") && Status(w).EndsWith(" px image."), "a copy by itself says only the size: " + Status(w));
 
         // A grid of more than 40 megapixels.
         string big = GridFileTests.Picture(Path.Combine(dir, "big.png"), 9000, 5000);
@@ -578,13 +582,23 @@ static partial class WindowTests
         // While it runs, and stopped.
         got = null;
         slow.Reset();
-        PressCopy();
-        PumpUntil(() => Get<bool>(ex, "busy"), 10000);
-        Check(!Copy().IsEnabled && !Save().IsEnabled && (string)Get<Button>(ex, "cancelBtn").Content == "Stop", "during a copy both are off, and it can be stopped");
-        ex.Close();
-        Check(ex.IsVisible, "closing the window stops the copy first");
-        slow.Set();
-        Check(Ended() && (Says() == "Copy stopped." || Says().StartsWith("Copied as")) && ex.IsVisible, "and says how it ended: " + Says());
+        var encoding = new ManualResetEventSlim(false);
+        Renderer.EncodeWriteHook = () => { encoding.Set(); slow.Wait(20000); };
+        try
+        {
+            PressCopy();
+            Check(PumpUntil(() => encoding.IsSet, 20000), "the copy is under way");
+            Check(!Copy().IsEnabled && !Save().IsEnabled && (string)Get<Button>(ex, "cancelBtn").Content == "Stop", "during a copy both are off, and it can be stopped");
+            ex.Close();
+            Check(ex.IsVisible, "closing the window stops the copy first");
+            slow.Set();
+            Check(Ended() && Says() == "Copy stopped." && got == null && ex.IsVisible, "a stopped copy leaves the clipboard alone, and the window says so: " + Says());
+        }
+        finally
+        {
+            slow.Set();
+            Renderer.EncodeWriteHook = null;
+        }
 
         ClipboardImages.RetryMs = 100;
         ClipboardImages.Write = d => throw new COMException("held", unchecked((int)0x800401D0));

@@ -595,7 +595,7 @@ namespace RulZImageGrid
             };
 
             p.Children.Add(Ui.Section("Pasted pictures"));
-            var kept = Hint("A picture you paste is kept as a file in the app's own folder. Saving the grid puts a copy beside the grid file.", 0);
+            var kept = Hint("A picture you paste is kept as a file in the app's own folder. Saving the grid copies it to a folder beside the grid file, and saving under another name later keeps using that folder.", 0);
             kept.Margin = new Thickness(0, 0, 0, 14); // as above the button of the next section
             p.Children.Add(kept);
             var clear = Ui.Button("Clear pasted pictures…", (s, e) => W.ClearPastedPictures());

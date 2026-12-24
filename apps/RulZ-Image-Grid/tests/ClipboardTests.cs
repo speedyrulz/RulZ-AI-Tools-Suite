@@ -294,7 +294,7 @@ static class ClipboardTests
         })
         {
             string said = Taken(huge);
-            Check(said.StartsWith("error: ") && said.Contains("too big") && said.Contains("100 megapixels"), "a huge picture is refused, with the limit: " + said);
+            Check(said.StartsWith("error: ") && said.Contains("too big") && said.Contains("100 megapixels") && said.Contains("on a side"), "a huge picture is refused, with the limit: " + said);
         }
         long more = Process.GetCurrentProcess().PeakWorkingSet64 - before;
         Check(more < 200L << 20, $"and takes no memory ({more >> 20} MB)");

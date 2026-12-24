@@ -84,6 +84,18 @@ The preview shows the result and its real size; **Save…** (or Enter) writes it
 
 </details>
 
+## Copying instead of saving
+
+**Copy** puts the grid on the clipboard as one picture at the scale you set, so you can paste it into another app. The
+window stays open. The format and JPG quality are for files only.
+
+- **Copy** works up to **40 megapixels**. Above that it's greyed out: lower the scale.
+- A transparent background stays transparent in apps that can read it; others get it on white.
+- While it copies, **Stop** (or **Esc**, or the window's close button) ends it.
+
+To copy the whole grid without opening this window, press **Ctrl+C** in the main window (see
+[Copy and paste](Image-Grid-Building-a-Grid#copy-and-paste)).
+
 ## Warnings
 
 The Export window warns you before you save when:
@@ -92,7 +104,8 @@ The Export window warns you before you save when:
 - it's **very large** (over 150 million pixels), so saving may take a while, or saving needs a lot of memory (over
   1 GB);
 - a **JPG** would be too wide or tall, or would lose the **transparent** background;
-- the scale is **above 100%**, so the pictures will look softer.
+- the scale is **above 100%**, so the pictures will look softer;
+- the image is over **40 megapixels**, so **Copy** is greyed out.
 
 For an image that's too large, or a JPG that's too wide or tall, **Save…** is greyed out until you lower the scale
 (or switch to PNG).

@@ -16,6 +16,7 @@ namespace RulZImageGrid
     {
         Task lastPaste = Task.CompletedTask; // ends when what it brought is on the grid
         bool copying;
+        bool copyAsked; // again, while a copy was running
         CancellationTokenSource copyCancel;
         bool clearingPasted; // the pasted pictures are being looked through, or the question about them is open
 
@@ -91,7 +92,12 @@ namespace RulZImageGrid
         /// <summary>Puts the finished grid on the clipboard as one image, as it is now. The window can be used meanwhile.</summary>
         internal async void CopyGrid()
         {
-            if (dragIndex >= 0 || copying) return;
+            if (dragIndex >= 0) return;
+            if (copying)
+            {
+                copyAsked = true;
+                return;
+            }
             if (cells.Count == 0)
             {
                 statusText.Text = "There is nothing to copy yet: add some images first.";
@@ -101,6 +107,7 @@ namespace RulZImageGrid
             var items = ItemsToDraw();
             var cts = copyCancel = new CancellationTokenSource();
             copying = true;
+            copyAsked = false;
             try
             {
                 statusText.Text = "Copying the grid…";
@@ -118,6 +125,7 @@ namespace RulZImageGrid
                 double fullWidth = Math.Max(1, Math.Round(full.Width)), fullHeight = Math.Max(1, Math.Round(full.Height));
                 statusText.Text = width == fullWidth && height == fullHeight ? $"Copied the grid as a {width:N0} × {height:N0} px image."
                     : $"Copied the grid, scaled down to {width:N0} × {height:N0} px: a copy has at most {ClipboardImages.MaxCopyPixels / 1_000_000:N0} megapixels, and the full size is {fullWidth:N0} × {fullHeight:N0} px.";
+                if (copyAsked) statusText.Text += " It is the grid as it was when that copy started: press Ctrl+C again for the grid as it is now.";
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { } // the window was closed
             catch (ClipboardException ex) { if (!closed) statusText.Text = "The grid was not copied: " + ex.Message; }
@@ -194,8 +202,8 @@ namespace RulZImageGrid
                     return;
                 }
                 string text = $"There {(free.Count + used.Count == 1 ? "is" : "are")} {Pictures(free.Count + used.Count)}, {Size(free.Concat(used))} in all." +
-                    (used.Count == 0 ? "" : $" {used.Count:N0} {(used.Count == 1 ? "is" : "are")} kept, because the grid or an undo uses {(used.Count == 1 ? "it" : "them")}. The others take {Size(free)}.") +
-                    "\n\nA grid that isn't saved to a file may still need them, also one in another window of this app. A saved grid has copies of its own." +
+                    (used.Count == 0 ? "" : $" {used.Count:N0} {(used.Count == 1 ? "is" : "are")} kept, because the grid or an undo uses {(used.Count == 1 ? "it" : "them")}. {(free.Count == 1 ? "The other one takes" : "The others take")} {Size(free)}.") +
+                    "\n\nA grid that isn't saved to a file may still need them, also one in another window of this app. A saved grid uses copies, so it doesn't need them." +
                     $"\n\nDelete {FolderWindow.Count(free.Count, "picture")}? This can't be undone.";
                 if (Dialogs.Show(this, "Delete the pasted pictures?", text, MessageBoxButton.YesNo, MessageBoxImage.Warning, "Delete", danger: true, noText: "Keep them", noFirst: true) != MessageBoxResult.Yes)
                 {
