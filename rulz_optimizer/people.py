@@ -1,8 +1,9 @@
 """people.json: the people you pressed Recommend for, so the page can be filled for them again.
 
 An entry: {"name", "folders", "trigger", "model", "variant", "goal", "focus", "target", "vram_gb", "base_config",
-"time"}. The same person is the same trigger word and the same dataset folders. The job name is not kept. Nothing here
-goes to Ask AI, and removing an entry removes no photo.
+"time"}. The same person is the same trigger word and the same dataset folders; an entry saved with no trigger word is
+filled in by the next one with its folders. The job name is not kept. Nothing here goes to Ask AI, and removing an entry
+removes no photo.
 """
 from __future__ import annotations
 
@@ -94,8 +95,11 @@ def remember(entry: dict) -> str:
     found: list[str] = []
 
     def edit(data: dict) -> None:
-        key = find(data, entry["folders"], entry["trigger"])
+        # saved with no trigger word and recommended again (the scan fills it from the folder): the same person
+        key = find(data, entry["folders"], entry["trigger"]) or find(data, entry["folders"], "")
         name = data[key]["name"] if key else ""
+        if key and not data[key]["trigger"] and name == default_name("", data[key]["folders"]):
+            name = ""  # never renamed: named after the trigger word it has now
         key = key or uuid.uuid4().hex
         data[key] = _parse_entry({**entry, "name": name, "time": time.time()})
         if data[key] is None:

@@ -1250,13 +1250,15 @@ def build(state: AppState) -> None:
 
     async def export_one(kind: str, job: str, write: Callable[[Path, bool], Path], still: Callable[[], bool] | None = None,
                          vast_folders: list[Path] | None = None, validate_vast: bool = False,
-                         approved: set[str] | None = None) -> tuple[str, bool | None, str, bool]:
+                         approved: set[str] | None = None,
+                         own: dict[str, tuple[int, int] | None] | None = None) -> tuple[str, bool | None, str, bool]:
         """Write one config the way Save does (never replacing a file without asking) and, for validate / local / vast,
         hand it to the trainer. Returns (the text to show, ok); never raises. still(): false once the page changed (it
         is asked after the write and before each trainer call: then nothing more is done). vast_folders: the datasets
         to copy for the vast.ai queue (default: the page's). validate_vast: validate the file before the vast.ai queue.
-        approved: see common.queue_vast. The third item is the job name (the queue's, when it renamed the run), the fourth
-        is True when queueing failed but the run may be queued all the same."""
+        approved: see common.queue_vast. own: used instead of the page's record of the files it wrote. The third item is
+        the job name (the queue's, when it renamed the run), the fourth is True when queueing failed but the run may be
+        queued all the same."""
         class _PageChanged(Exception):
             pass
 
@@ -1271,7 +1273,7 @@ def build(state: AppState) -> None:
         try:
             path = await common.io(export_path, job)
             try:
-                path = await common.write_config(guarded, path, written)
+                path = await common.write_config(guarded, path, written if own is None else own)
             except _PageChanged:
                 return PAGE_CHANGED_LINE, None, job, False
             if path is None:
@@ -1603,7 +1605,9 @@ def build(state: AppState) -> None:
             config2, problem = None, ""
             if queued:
                 # this race is queued anew: older second seeds of it are no longer offered
-                for old in [i for i, item in pending.items() if item["name"] == plan["job"]]:
+                folders = entry["folders"]
+                for old in [i for i, item in pending.items()
+                            if races.same_race(plan["job"], folders, item["name"], item["raced"])]:
                     del pending[old]
                 draw_pending()
                 if with_second:
@@ -1612,7 +1616,7 @@ def build(state: AppState) -> None:
                                  config2_sha=races.fingerprint(second))
                 # recorded before the second seed: a restart in between must not lead to queueing the first again
                 try:
-                    await common.io(races.dismiss_job, plan["job"])
+                    await common.io(races.dismiss_job, plan["job"], folders)
                     entry_key = await common.io(races.record, entry)
                     _busy_seeds.add(entry_key)
                 except Exception as e:  # noqa: BLE001 - the race itself is queued
@@ -1652,8 +1656,11 @@ def build(state: AppState) -> None:
                 pending[entry_key or uuid.uuid4().hex] = {
                     "name": plan["job"], "key": entry_key, "kind": kind, "seeds": plan["seeds"], "second": second,
                     "config2": config2, "header": plan["header"], "folders": plan["folders"],
+                    "raced": entry["folders"],  # as the config has them: resolved, without a folder inside another
                     "sent_ok": plan["sent_ok"], "unclear": unclear2}
                 draw_pending()
+            if picked != person["pick"] or not still():
+                written.clear()  # as act() does: the second seed was saved after the page was reset
             if picked != person["pick"]:
                 say_switched(ok)
                 return
@@ -1689,12 +1696,15 @@ def build(state: AppState) -> None:
             hidden = sum(not may_show(item) for item in pending.values())
             if hidden:
                 ui.label(HIDDEN_SEEDS_LINE.format(n=hidden)).classes("text-sm rulz-muted")
-            for ident, item in pending.items():
-                if not may_show(item):
-                    continue
+            shown = {ident: item for ident, item in pending.items() if may_show(item)}
+            names = [item["name"] for item in shown.values()]
+            for ident, item in shown.items():
                 seed1, seed2 = item["seeds"]
+                which = item["name"]
+                if names.count(which) > 1:  # two people with one trigger word
+                    which += f" ({', '.join(map(str, item['folders']))})"
                 with ui.card().classes("rulz-card w-full gap-2 p-3.5"):
-                    ui.label(f"Race {item['name']}: seed {seed1} is queued, seed {seed2} is not.").classes("text-sm")
+                    ui.label(f"Race {which}: seed {seed1} is queued, seed {seed2} is not.").classes("text-sm")
                     with ui.row().classes("gap-2"):
                         common.secondary_button(QUEUE_SECOND_BUTTON, "playlist_add",
                                                 lambda ident=ident: queue_second(ident), small=True)
@@ -1706,15 +1716,16 @@ def build(state: AppState) -> None:
             found = await common.io(races.pending_seconds)
         except Exception:  # noqa: BLE001 - the page works without it
             return
-        names = {item["name"] for item in pending.values()}
         added = False
         for key, (e, seed1, seed2, cfg) in found.items():
-            if key in _busy_seeds or key in pending or e["race_job"] in names:
+            if key in _busy_seeds or key in pending or any(
+                    races.same_race(e["race_job"], e["folders"], item["name"], item["raced"])
+                    for item in pending.values()):
                 continue
             pending[key] = {"name": e["race_job"], "key": key, "kind": e["queue"], "seeds": [seed1, seed2],
                             "second": cfg, "config2": e["config2"], "header": None,
                             "sha": e["config2_sha"],
-                            "folders": [Path(f) for f in e["folders"]], "sent_ok": set(),
+                            "folders": [Path(f) for f in e["folders"]], "raced": e["folders"], "sent_ok": set(),
                             "unclear": bool(e["seeds"][str(seed2)].get("unclear"))}
             added = True
         if added:
@@ -1768,7 +1779,8 @@ def build(state: AppState) -> None:
             if kept is not None:
                 saved_cfg = races.seed_config(kept, second["model_arch"], second["race_configs"], seed2,
                                               race.dataset_folders(second), item.get("sha"))
-                if saved_cfg is not None and (item["header"] is None or saved_cfg == second):
+                if saved_cfg is not None and (item["header"] is None
+                                              or races.fingerprint(saved_cfg) == races.fingerprint(second)):
                     return kept
             if item["header"] is None:
                 raise ValueError(SEED_FILE_LINE)
@@ -1781,7 +1793,7 @@ def build(state: AppState) -> None:
             problem = await note_seed(key, seed2, second["job_name"], False, True) if key else ""
             text, ok, job2, unclear = await export_one(item["kind"], second["job_name"], write,
                                                        vast_folders=item["folders"], validate_vast=True,
-                                                       approved=item["sent_ok"])
+                                                       approved=item["sent_ok"], own={})
             text = f"Seed {seed2}: {text}"
             if unclear:
                 text += "\n" + MAYBE_QUEUED_LINE

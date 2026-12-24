@@ -14,8 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 import yaml
 from nicegui import ui
+from PIL import Image
 
-from rulz_optimizer import advisor, bridge, race, races, runs, settings, yourruns
+from rulz_optimizer import advisor, bridge, people, race, races, runs, settings, yourruns
 from rulz_optimizer.knowledge import load
 from rulz_optimizer.ui import common, recommend_page, runs_page
 from test_audit_2026_12_ui import env, find_runs, settle, wait_for, with_trainer  # noqa: F401 (env is a fixture)
@@ -814,4 +815,211 @@ def test_the_second_seed_of_a_queued_race_is_read_back_from_its_own_file(env):
         await queue_both(h)
         await wait_for(lambda: pending_buttons(h), what='the button')
         assert len(races.pending_seconds()) == 1, 'the fingerprint fits the file as written'
+    env(scenario)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# two people with the same trigger word and model, so the same race job name
+# ---------------------------------------------------------------------------------------------------------------------
+
+def dataset(tmp, name):
+    folder = tmp / name
+    folder.mkdir()
+    Image.new('RGB', (32, 40), 'blue').save(folder / 'one.png')
+    (folder / 'one.txt').write_text('myphotos, portrait', encoding='utf-8')
+    return folder
+
+
+def saved_person(folder):
+    people.remember({'folders': [str(folder)], 'trigger': 'myphotos', 'model': MODEL, 'variant': '',
+                     'goal': 'balanced', 'focus': 'face_body', 'target': 'local', 'vram_gb': 24.0, 'base_config': ''})
+
+
+async def pick(h, folder):
+    def box():
+        return h.field('Person', ui.select, 'recommend')
+
+    def key():
+        return next((k for k, e in people.read()[0].items() if e['folders'] == [str(folder)]), None)
+
+    await wait_for(lambda: key() in box().options, what='the list')
+    box().set_value(None)
+    box().set_value(key())
+    await wait_for(lambda: h.state.folders == [folder], what='the scan of the picked person')
+    await settle()
+
+
+async def recommend_again(h):
+    h.click(h.button('Recommend settings', 'recommend'))
+    await wait_for(lambda: h.state.rec is not None, what='the recommendation')
+    await settle()
+
+
+async def race_with_second(h, button):
+    await open_race(h)
+    dialog_boxes(h)[recommend_page.RACE_SECOND_LINE].set_value(True)
+    h.click(h.dialog_button(button))
+
+
+async def answer_replace(h, name, button):
+    await wait_for(lambda: f'Replace {name}.yaml?' in h.dialog_labels(), what=f'the question about {name}')
+    h.click(h.dialog_button(button))
+    await wait_for(lambda: f'Replace {name}.yaml?' not in h.dialog_labels(), what='the question to close')
+
+
+def test_another_person_picked_while_seed_one_is_queueing_leaves_no_silent_replace(env):
+    with_trainer(env, env.tmp)
+    hold = threading.Event()
+    q = Queue((True, 'Queued.'))
+    q.on_call = lambda: hold.wait(10) if len(q.calls) == 1 else None
+    env.monkeypatch.setattr(bridge, 'queue_local', q)
+    b = dataset(env.tmp, 'bea')
+    saved_person(b)
+
+    async def scenario(h):
+        await queue_both(h)
+        await wait_for(lambda: len(q.calls) == 1, what='seed 1 on its way')
+        await pick(h, b)
+        hold.set()
+        await wait_for(lambda: recommend_page.SWITCHED_FAILED_LINE in h.notices(), what='the export to end')
+        first = export_file(h, JOB + '_s2').read_text(encoding='utf-8')
+        await recommend_again(h)
+        await race_with_second(h, 'Save race config')
+        await answer_replace(h, JOB, 'Replace')
+        await answer_replace(h, JOB + '_s2', 'Cancel')
+        assert export_file(h, JOB + '_s2').read_text(encoding='utf-8') == first
+    env(scenario)
+
+
+def test_the_same_job_name_for_other_datasets_keeps_the_waiting_seed(env):
+    with_trainer(env, env.tmp)
+    q = Queue((True, 'Queued.'), (False, 'The queue said no.'), (True, 'Queued.'))
+    env.monkeypatch.setattr(bridge, 'queue_local', q)
+    b = dataset(env.tmp, 'bea')
+    saved_person(b)
+
+    async def scenario(h):
+        await queue_both(h)
+        await wait_for(lambda: pending_buttons(h), what='the button')
+        ((key_a, saved),) = races.load().items()
+        a = Path(saved['folders'][0])
+        first = export_file(h, JOB + '_s2').read_text(encoding='utf-8')
+        await pick(h, b)
+        await recommend_again(h)
+        await race_with_second(h, 'Queue locally')
+        await answer_replace(h, JOB, 'Replace')
+        await answer_replace(h, JOB + '_s2', 'Cancel')
+        await wait_for(lambda: len(races.load()) == 2 and pending_buttons(h), what="bea's record")
+        assert not races.load()[key_a].get('dismissed') and key_a in races.pending_seconds()
+        await pick(h, a)
+        (btn,) = pending_buttons(h)
+        h.click(btn)
+        await wait_for(lambda: races.load()[key_a]['seeds']['1234']['queued'], what='the record')
+        assert q.calls == [JOB, JOB + '_s2', JOB, JOB + '_s2']
+        assert export_file(h, JOB + '_s2').read_text(encoding='utf-8') == first
+    env(scenario)
+
+
+def test_queueing_a_waiting_seed_from_its_file_leaves_no_silent_replace(env):
+    with_trainer(env, env.tmp)
+    q = Queue((True, 'Queued.'), (False, 'The queue said no.'))
+    env.monkeypatch.setattr(bridge, 'queue_local', q)
+    b = dataset(env.tmp, 'bea')
+
+    async def scenario(h):
+        await queue_both(h)
+        await wait_for(lambda: pending_buttons(h), what='the button')
+        first = export_file(h, JOB + '_s2').read_text(encoding='utf-8')
+        h.field('Dataset folders', ui.textarea, 'recommend').set_value(str(b))  # by hand: the waiting seed stays on view
+        h.click(h.button('Scan folders', 'recommend'))
+        await wait_for(lambda: h.state.folders == [b], what='the scan')
+        h.click(pending_buttons(h)[0])
+        await wait_for(lambda: len(q.calls) == 3, what='the try')
+        await settle()
+        await recommend_again(h)
+        await race_with_second(h, 'Save race config')
+        await answer_replace(h, JOB, 'Replace')
+        await answer_replace(h, JOB + '_s2', 'Cancel')
+        assert export_file(h, JOB + '_s2').read_text(encoding='utf-8') == first
+    env(scenario)
+
+
+def test_waiting_seeds_of_one_job_name_and_other_datasets_are_told_apart(home):
+    key_a, _ = held(SimpleNamespace(tmp=home))
+    folder = str(home / 'bea')
+    config = cfg(seed=1234, job='held_s2', folder=folder)
+    path = home / 'export' / 'bea_s2.yaml'
+    path.write_text(yaml.safe_dump(config), encoding='utf-8')
+    key_b = races.record(entry(folders=[folder], race_job='held', queue='local', config2=str(path),
+                               config2_sha=races.fingerprint(config),
+                               seeds={'42': {'job': 'held', 'queued': True},
+                                      '1234': {'job': 'held_s2', 'queued': False}}))
+    assert set(races.pending_seconds()) == {key_a, key_b}
+    races.dismiss_job('held', [folder])
+    assert list(races.pending_seconds()) == [key_a]
+
+
+def test_two_waiting_cards_of_one_job_name_say_their_dataset(env):
+    with_trainer(env, env.tmp)
+    q = Queue((True, 'Queued.'), (False, 'No.'), (True, 'Queued.'), (False, 'No.'))
+    env.monkeypatch.setattr(bridge, 'queue_local', q)
+    b = dataset(env.tmp, 'bea')
+
+    async def scenario(h):
+        await queue_both(h)
+        await wait_for(lambda: pending_buttons(h), what='the button')
+        h.field('Dataset folders', ui.textarea, 'recommend').set_value(str(b))
+        h.click(h.button('Scan folders', 'recommend'))
+        await wait_for(lambda: h.state.folders == [b], what='the scan')
+        await recommend_again(h)
+        await race_with_second(h, 'Queue locally')
+        await answer_replace(h, JOB, 'Replace')
+        await answer_replace(h, JOB + '_s2', 'Replace')
+        await wait_for(lambda: len(pending_buttons(h)) == 2, what='both waiting')
+        for folder in (env.tmp / 'myphotos', b):
+            line = f'Race {JOB} ({folder}): seed 42 is queued, seed 1234 is not.'
+            assert line in h.labels('recommend')
+    env(scenario)
+
+
+@pytest.mark.parametrize('kind', ['symlink', 'nested', 'relative'])
+def test_racing_again_removes_the_waiting_card_however_the_folder_is_typed(env, kind):
+    with_trainer(env, env.tmp)
+    q = Queue((True, 'Queued.'), (False, 'The queue said no.'), (True, 'Queued.'))
+    env.monkeypatch.setattr(bridge, 'queue_local', q)
+
+    async def scenario(h):
+        await recommend_klein(h)
+        real = h.state.folders[0]
+        if kind == 'symlink':
+            link = env.tmp / 'link'
+            try:
+                link.symlink_to(real, target_is_directory=True)
+            except OSError:
+                pytest.skip('links need a right this account lacks')
+            typed = [str(link)]
+        elif kind == 'nested':
+            (real / 'sub').mkdir()
+            Image.new('RGB', (32, 40)).save(real / 'sub' / 'a.png')
+            typed = [str(real), str(real / 'sub')]
+        else:
+            env.monkeypatch.chdir(real.parent)
+            typed = [real.name]
+        h.field('Dataset folders', ui.textarea, 'recommend').set_value('\n'.join(typed))
+        h.click(h.button('Scan folders', 'recommend'))
+        await wait_for(lambda: [str(f) for f in h.state.folders] == typed, what='the scan')
+        await settle()
+        h.click(h.button('Recommend settings', 'recommend'))
+        await wait_for(lambda: h.state.rec is not None, what='the recommendation')
+        await settle()
+        await open_race(h)
+        dialog_boxes(h)[recommend_page.RACE_SECOND_LINE].set_value(True)
+        h.click(h.dialog_button('Queue locally'))
+        await wait_for(lambda: pending_buttons(h), what='the waiting card')
+        await settle()
+        await open_race(h)
+        h.click(h.dialog_button('Queue locally'))
+        await wait_for(lambda: len(q.calls) == 3, what='the second race')
+        await settle()
+        assert not pending_buttons(h)
     env(scenario)
