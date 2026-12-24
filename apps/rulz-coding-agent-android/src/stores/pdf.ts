@@ -4,8 +4,11 @@ import { create } from 'zustand'
 import { invoke } from '../lib/api'
 import { isUnknownChannel } from '../lib/modeLogic'
 import { createPdfStore, TOO_OLD_FOR_PDFS, type PdfSource } from '../lib/pdfUpload'
+import { shrinkPicture } from '../lib/pictureShrink'
 import { link } from '../lib/remote'
-import { checkShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
+import { computerAtLeast, PICTURES_MIN_VERSION } from '../lib/version'
+import { readableShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
+import { draftOf, useComposer } from './composer'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -14,28 +17,41 @@ export const usePdf = createPdfStore({
   chunk: (id, index, base64) => invoke('pdf:uploadChunk', id, index, base64),
   end: (id) => invoke('pdf:uploadEnd', id),
   remove: (project, id) => invoke('pdf:remove', project, id),
-  onOlder: () => void toast.error(TOO_OLD_FOR_PDFS)
+  onOlder: () => void toast.error(TOO_OLD_FOR_PDFS),
+  // The same question as usePicturesSupported, but "not connected" is not an answer.
+  pictures: () => {
+    const { state } = useLink.getState()
+    return state.kind === 'connected' ? computerAtLeast(state.version, PICTURES_MIN_VERSION) : null
+  },
+  shrink: shrinkPicture,
+  onProblem: (text) => void toast.error(text)
 })
 
-/** A picked File, read one slice at a time (never the whole file in memory). */
+/** A picked File, read one slice at a time (only a picture is ever read whole, to make it small). */
 export const sourceOf = (f: File): PdfSource => ({
   name: f.name,
   size: f.size,
   type: f.type,
-  slice: async (start, end) => new Uint8Array(await f.slice(start, end).arrayBuffer())
+  slice: async (start, end) => {
+    try {
+      return new Uint8Array(await f.slice(start, end).arrayBuffer())
+    } catch {
+      // The browser's own words for this are no help to anyone.
+      throw new Error(`${f.name} could not be read from this phone.`)
+    }
+  }
 })
 
 /**
- * Attaches PDFs shared from another app: the same limits and sentences as the picker. Each file is read
- * from the phone in pieces when its upload asks for the next one. Returns the sentences for files left out.
+ * Attaches files shared from another app: the same limits and sentences as the picker. Each file is read from the
+ * phone in pieces when it is its turn; the queue lets go of it once it is done with it or doesn't take it. Returns
+ * the sentences for files left out at once.
  */
-export function addSharedPdfs(files: SharedPdf[]): string[] {
-  const { accepted, problems } = checkShared(files, usePdf.getState().chips.length)
-  const left = files.filter((f) => !accepted.includes(f))
-  if (accepted.length) usePdf.getState().add(sharedSources(accepted))
-  // Native keeps a shared file's address only until it is not needed: the ones left out are forgotten now.
-  releaseShared(left)
-  return problems
+export function addSharedFiles(files: SharedPdf[]): string[] {
+  const { readable, problems } = readableShared(files)
+  // Native keeps a shared file's address only until it is not needed.
+  releaseShared(files.filter((f) => f.unreadable))
+  return [...problems, ...(readable.length ? usePdf.getState().add(sharedSources(readable)) : [])]
 }
 
 /** Keeps the scope current whatever tab is showing (a project or computer switch stops uploads for the old one). */
@@ -47,6 +63,20 @@ const syncScope = (): void => {
 useLink.subscribe(syncScope)
 useWorkspace.subscribe(syncScope)
 syncScope()
+
+/**
+ * A message whose answer was lost (the connection dropped) may have started its task all the same. It shows in the chat
+ * then, and what it was made of goes from the message box: sending it again would do the task twice.
+ */
+useWorkspace.subscribe((s, before) => {
+  const { chips, clearSent } = usePdf.getState()
+  if (s.timeline === before.timeline || !s.project || !chips.length) return
+  const mine = new Set(chips.flatMap((c) => (c.attachment ? [c.attachment.id] : [])))
+  const sent = s.timeline.find((i) => i.kind === 'user' && !!i.attachments?.some((a) => mine.has(a.id)))
+  if (sent?.kind !== 'user') return
+  clearSent((sent.attachments ?? []).map((a) => a.id))
+  if (draftOf(s.project.path).trim() === sent.text.trim()) useComposer.getState().setDraft(s.project.path, '')
+})
 
 /**
  * Whether the project on screen is the computer's open one now. After a drop (or another computer) the store still

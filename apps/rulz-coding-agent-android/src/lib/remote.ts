@@ -22,9 +22,9 @@ export class UnconfirmedError extends Error {}
 
 const OPEN_TIMEOUT_MS = 8000
 const REQUEST_TIMEOUT_MS = 120_000
-/** Channels that load or restart a model, or finish a big upload: they can take minutes on the computer. */
+/** Channels that load or restart a model (task:start waits for one that is loading), or finish a big upload: they can take minutes on the computer. */
 const SLOW_REQUEST_TIMEOUT_MS = 600_000
-const SLOW_CHANNELS: ReadonlySet<string> = new Set(['models:reloadMode', 'models:setLoadSettings', 'pdf:uploadEnd'])
+const SLOW_CHANNELS: ReadonlySet<string> = new Set(['models:reloadMode', 'models:setLoadSettings', 'pdf:uploadEnd', 'task:start'])
 
 /** How long to wait for the computer's answer to a channel. */
 export function requestTimeoutFor(channel: string): number {
@@ -35,11 +35,16 @@ const MAX_BACKOFF_MS = 15_000
 const CHECK_TIMEOUT_MS = 10_000
 /** The same while a big request (a piece of a PDF) is still going out: over a slow connection the check waits behind it. */
 const BUSY_CHECK_TIMEOUT_MS = 60_000
-/** Channels that answer with a whole project, which can be megabytes: the check's own answer waits behind it. */
-const BIG_ANSWER_CHANNELS: ReadonlySet<string> = new Set(['projects:current', 'projects:open', 'projects:create'])
+/**
+ * Channels whose answer can be megabytes (a whole project, a picture of the app's page): the check's own answer waits
+ * behind it.
+ */
+const BIG_ANSWER_CHANNELS: ReadonlySet<string> = new Set(['projects:current', 'projects:open', 'projects:create', 'run:screenshot'])
 /** How long after such a request the connection may stay silent, and how long when the owner has just come back to the app. */
 const BIG_ANSWER_MS = 30_000
 const BIG_ANSWER_RESUME_MS = 15_000
+/** A picture of the page takes the computer up to 30 seconds before its answer even starts, so it gets that much more. */
+const SHOT_TAKING_MS = 30_000
 /** The check when the app comes back to the front: the owner is looking at it. */
 export const RESUME_CHECK_TIMEOUT_MS = 5000
 /** A socket that has not opened after this long is given up when the owner comes back or presses Try again. */
@@ -171,8 +176,12 @@ export class RemoteLink implements RulzApi {
     const pending = [...this.pending.values()].filter((p) => !p.check)
     if (pending.some((p) => p.big)) return BUSY_CHECK_TIMEOUT_MS
     const since = pending.flatMap((p) => p.bigAnswerSince ?? [])
-    // Counted from the request: one sent before the phone slept gets no more time.
-    if (since.length) return Math.max(CHECK_TIMEOUT_MS, (limitMs < CHECK_TIMEOUT_MS ? BIG_ANSWER_RESUME_MS : BIG_ANSWER_MS) - (Date.now() - Math.max(...since)))
+    if (since.length) {
+      // Counted from the request (a picture of the page: from when it can be ready), so one sent before the phone slept gets no more time.
+      const age = Date.now() - Math.max(...since)
+      // The owner is looking: no extra wait for a picture still being taken, which holds up no other answer.
+      return Math.max(CHECK_TIMEOUT_MS, limitMs < CHECK_TIMEOUT_MS ? BIG_ANSWER_RESUME_MS - Math.max(0, age) : BIG_ANSWER_MS - age)
+    }
     return pending.length ? Math.max(CHECK_TIMEOUT_MS, limitMs) : limitMs
   }
 
@@ -222,7 +231,7 @@ export class RemoteLink implements RulzApi {
         this.pending.delete(id)
         reject(new UnconfirmedError('Your computer took too long to answer.'))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS, bigAnswerSince: BIG_ANSWER_CHANNELS.has(channel) ? Date.now() : null, check })
+      this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS, bigAnswerSince: BIG_ANSWER_CHANNELS.has(channel) ? Date.now() + (channel === 'run:screenshot' ? SHOT_TAKING_MS : 0) : null, check })
       try {
         ws.send(data)
       } catch (e) {

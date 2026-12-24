@@ -28,7 +28,7 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 ## A picture of your app on the phone
 
-*New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first. The phone app needs a version that can ask for it: see [Android App](Coding-Agent-Android-App).
+*New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first, then **See my app** on the phone's **App** tab. This needs the [Android app](Coding-Agent-Android-App) 0.26.0 or later.
 
 <details>
 <summary>More details</summary>
