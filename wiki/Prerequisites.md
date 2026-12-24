@@ -21,7 +21,8 @@ Some apps need a newer Python than 3.10, and the launcher says so on their page:
 | App | Python it needs |
 | --- | --- |
 | RulZ Image Crawler, RulZ Model Library, RulZ AI Trainer Optimizer | 3.11 or newer |
-| RulZ LLM Trainer, RulZ Pose and Body Match | 3.12 or newer |
+| RulZ LLM Trainer | 3.12 or newer |
+| RulZ Pose and Body Match | 3.12, 3.13 or 3.14 |
 
 The Microsoft Store's `python` stand-in does not count. When no usable `python` is on PATH, a per-user python.org
 install that is not on PATH is found too.

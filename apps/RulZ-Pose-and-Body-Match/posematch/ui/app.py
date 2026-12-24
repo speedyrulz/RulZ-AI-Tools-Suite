@@ -7,19 +7,33 @@ import os
 import sys
 import threading
 import traceback
-from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import settings as settings_module
 from . import theme
 from .main_window import WINDOW_TITLE, MainWindow
+from .startup import (  # noqa: F401 - the log's names are also used from here
+    ERROR_LOG_MAX_BYTES,
+    ERROR_LOG_NAME,
+    _append_error_log,
+    background_mode,
+    error_log_path,
+    log_failed_start,
+)
+
+
+def _folder_arg(text: str) -> Path:
+    """A folder on the command line. Path("") is the current folder, so blank text is refused."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError("the folder is empty")
+    return Path(text)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m posematch.ui", description="RulZ Pose and Body Match")
-    parser.add_argument("--data-dir", type=Path, default=None, help="data folder (default: the app's folder under LOCALAPPDATA)")
+    parser.add_argument("--data-dir", type=_folder_arg, default=None, help="data folder (default: the app's folder under LOCALAPPDATA)")
     parser.add_argument("--engine", default=None, help="engine for this run, for example nlf-l (not saved)")
     parser.add_argument("--device", default=None, help="a card name or cpu, for this run (not saved)")
     parser.add_argument("--theme", choices=theme.MODES, default=None, help="theme for this run (not saved)")
@@ -69,34 +83,6 @@ def show_startup_warnings(window: MainWindow) -> None:
         window.show_note("error", " ".join(window.warnings))
 
 
-ERROR_LOG_NAME = "errors.log"
-ERROR_LOG_MAX_BYTES = 1_000_000  # above this the log moves to errors.log.1 (one old copy is kept)
-
-
-def error_log_path(data_dir: Path) -> Path:
-    return Path(data_dir) / "logs" / ERROR_LOG_NAME
-
-
-_error_log_lock = threading.Lock()  # two failing threads must not rotate or append at the same time
-
-
-def _append_error_log(data_dir: Path, header: str, text: str) -> Path:
-    path = error_log_path(data_dir)
-    with _error_log_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if path.stat().st_size > ERROR_LOG_MAX_BYTES:
-                os.replace(path, path.with_name(ERROR_LOG_NAME + ".1"))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass  # the old log cannot be moved now: keep appending to it, the error is not lost
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(f"[{stamp}] {header}\n{text}\n")
-    return path
-
-
 def install_error_hooks(data_dir: Path, window=None) -> None:
     """Under pythonw (start-windows.bat) an unhandled error leaves no trace. Install
     ``sys.excepthook`` and ``threading.excepthook``: each appends the traceback to
@@ -142,15 +128,31 @@ def install_error_hooks(data_dir: Path, window=None) -> None:
     threading.excepthook = thread_hook
 
 
-def background_mode() -> bool:
-    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
-    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
-    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+def _show_failed_start(message: str) -> None:
+    ensure_app()  # the failure can come before there is one
+    QMessageBox.critical(None, WINDOW_TITLE, message)
+
+
+def _report_failed_start(args: list[str], exc: Exception) -> None:
+    """No window could be made: log it, print it and show it (pythonw has no console)."""
+    try:
+        data_dir = resolve_data_dir(build_parser().parse_args(args).data_dir)
+    except Exception:  # noqa: BLE001 - this may be what failed
+        data_dir = None
+    message = log_failed_start(exc, data_dir)
+    if sys.stderr is not None:
+        traceback.print_exception(type(exc), exc, exc.__traceback__)
+    if not background_mode():
+        _show_failed_start(message)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    window = create_window(args)
+    try:
+        window = create_window(args)
+    except Exception as exc:  # noqa: BLE001 - the error hooks are not there yet
+        _report_failed_start(args, exc)
+        return 1
     install_error_hooks(window.data_dir, window)
     for line in window.warnings:
         print(f"settings: {line}", file=sys.stderr)

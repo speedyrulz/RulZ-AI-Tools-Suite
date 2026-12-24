@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, promises as fs, readSync } from 'node:fs'
+import { MAX_LAYERS } from '@shared/loopSplit'
 import type { GgufInfo } from '@shared/types'
 
 // GGUF value types (https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
@@ -158,12 +159,23 @@ export interface GgufHeader {
  */
 export type TensorSizes = Record<string, number | number[]>
 
+/** Most per-layer sizes kept for one file; a real model needs a few ten thousand. */
+const MAX_LAYER_SIZES = 1 << 18
+
+/** The layer number in a tensor name. A damaged or hostile file must not make the lists grow until the app runs out of memory. */
+function layerNumber(text: string): number {
+  const layer = Number(text)
+  if (layer >= MAX_LAYERS) throw new Error(`Layer number ${text} is out of range`)
+  return layer
+}
+
 const BLOCK_TENSOR = /^blk\.(\d+)\.(.+)$/
 
 /** Each tensor runs up to the next one's offset in the data section; the last one to the end of the file. */
 function tensorSizes(tensors: { name: string; offset: number }[], dataBytes: number): TensorSizes {
   const sorted = [...tensors].sort((a, b) => a.offset - b.offset)
   const out: TensorSizes = {}
+  let kept = 0
   sorted.forEach((t, i) => {
     const bytes = Math.max(0, (i + 1 < sorted.length ? sorted[i + 1].offset : dataBytes) - t.offset)
     const m = BLOCK_TENSOR.exec(t.name)
@@ -173,7 +185,9 @@ function tensorSizes(tensors: { name: string; offset: number }[], dataBytes: num
     }
     const key = `blk.#.${m[2]}`
     const layers = Array.isArray(out[key]) ? (out[key] as number[]) : (out[key] = [])
-    const layer = Number(m[1])
+    const layer = layerNumber(m[1])
+    kept += Math.max(0, layer + 1 - layers.length)
+    if (kept > MAX_LAYER_SIZES) throw new Error('Too many layer tensors')
     while (layers.length <= layer) layers.push(0)
     layers[layer] += bytes
   })
@@ -212,7 +226,7 @@ function expertBytesByLayer(tensors: { name: string; offset: number }[], dataByt
     const m = EXPERT_TENSOR.exec(t.name)
     if (!m) return
     const end = i + 1 < sorted.length ? sorted[i + 1].offset : dataBytes
-    const layer = Number(m[1])
+    const layer = layerNumber(m[1])
     while (out.length <= layer) out.push(0)
     out[layer] += Math.max(0, end - t.offset)
   })
@@ -250,7 +264,7 @@ function parseHeader(r: Reader): GgufHeader {
     sizes = tensorSizes(tensors, r.size - dataStart)
   } catch (err) {
     if (err instanceof NeedMoreBytes) throw err
-    // A truncated tensor table only costs the MTP check and the expert sizes.
+    // A truncated tensor table or an impossible layer number only costs the MTP check and the expert sizes.
   }
   return { version, tensorCount, kv, hasNextn, expertBytes, tensorSizes: sizes }
 }
@@ -448,6 +462,12 @@ function swaWindow(arch: string, window: number | undefined, blocks: number | un
   }
 }
 
+/** The number of layers; undefined when it cannot be right, because lists with one entry per layer are made from it. */
+function layerCount(v: unknown): number | undefined {
+  const n = num(v)
+  return n !== undefined && Number.isInteger(n) && n >= 0 && n <= MAX_LAYERS ? n : undefined
+}
+
 /** The loop keys of an inkling2_loop file; undefined when any of them is missing. */
 function loopInfo(a: (k: string) => unknown): GgufInfo['loop'] {
   const start = num(a('loop.start'))
@@ -485,7 +505,7 @@ export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNex
   const str = (k: string): string | undefined => (typeof kv[k] === 'string' ? (kv[k] as string) : undefined)
   const headCount = num(a('attention.head_count'))
   const embeddingLength = num(a('embedding_length'))
-  const blockCount = num(a('block_count'))
+  const blockCount = layerCount(a('block_count'))
   const recurrent = recurrentLayers(arch, a, blockCount)
   // With the linear-attention layers known, the mean is taken over the others only.
   const kvHeads = a('attention.head_count_kv')

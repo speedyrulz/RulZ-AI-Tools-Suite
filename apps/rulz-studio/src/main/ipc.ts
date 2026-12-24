@@ -236,6 +236,8 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'handoff.targets': (): HandoffTargets => d.handoff.targets(),
     'handoff.imageTournament': (ids) => d.handoff.imageTournament(idList(ids, 'The pictures', 500)),
+    'handoff.tournamentFolder': () => d.handoff.tournamentFolder(),
+    'handoff.openTournamentFolder': () => d.handoff.openTournamentFolder(),
     'handoff.imageGrid': (ids) => d.handoff.imageGrid(idList(ids, 'The pictures', 500)),
     'handoff.openInComfy': async (itemId) => {
       const item = needItem(id(itemId, 'The picture id'))

@@ -1,4 +1,5 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import type { TournamentFolder } from '@shared/gallery'
 import { isThisPcUrl } from '@shared/modelsCheck'
 import type { PromptHelperStatus, ServerConfig } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
@@ -6,6 +7,7 @@ import { ModelsCheckSection } from '../components/settings/ModelsCheckSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
+import { formatBytes } from '../lib/modelsCheck'
 import { modelOptions } from '../lib/promptHelper'
 import { gpuOptions, serverLabel } from '../lib/create'
 import { guard, notifyInfo } from '../lib/notify'
@@ -181,6 +183,45 @@ function ServersCard() {
   )
 }
 
+/** How much the copies sent to Image Tournament take. `info` is undefined while counting, false when that failed. */
+export function TournamentCopiesRow({ info, onOpen }: { info: TournamentFolder | false | undefined; onOpen: () => void }) {
+  const size = info ? `${info.files} ${info.files === 1 ? 'file' : 'files'}, ${info.bytes > 0 ? formatBytes(info.bytes) : '0 MiB'}` : info === false ? 'size not known' : 'counting'
+  return (
+    <div className="mt-4 space-y-1">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="min-w-0 flex-1 text-[13px] tabular-nums" title={info ? info.path : undefined}>
+          Copies for Image Tournament: {size}
+        </span>
+        <Button size="sm" onClick={onOpen}>
+          <FolderOpen size={14} />
+          Open folder
+        </Button>
+      </div>
+      <p className="text-xs text-faint">
+        RulZ Render sends copies so that a tournament cannot move pictures out of your gallery, and never deletes them; clear
+        the folder yourself when no tournament needs them.
+      </p>
+    </div>
+  )
+}
+
+/** Counted after the page is up, since a large folder takes a while, and again when the library moves. */
+function TournamentCopies({ libraryDir }: { libraryDir: string }) {
+  // undefined, not null: not counted yet
+  const [info, setInfo] = useState<TournamentFolder | false | undefined>(undefined)
+  useEffect(() => {
+    let stale = false
+    setInfo(undefined)
+    void guard(() => api().handoff.tournamentFolder()).then((r) => {
+      if (!stale) setInfo(r ?? false)
+    })
+    return () => {
+      stale = true
+    }
+  }, [libraryDir])
+  return <TournamentCopiesRow info={info} onOpen={() => void guard(() => api().handoff.openTournamentFolder())} />
+}
+
 function LibraryCard() {
   const dir = useApp((s) => s.settings?.libraryDir ?? '')
   const choose = useApp((s) => s.chooseLibraryDir)
@@ -211,6 +252,7 @@ function LibraryCard() {
         </Button>
       </div>
       {result && <p className="mt-3 text-[13px] text-muted">{result}</p>}
+      <TournamentCopies libraryDir={dir} />
     </Card>
   )
 }
