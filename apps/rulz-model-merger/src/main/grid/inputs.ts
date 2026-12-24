@@ -4,7 +4,7 @@
 // and input files a sweep read.
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants, createReadStream, type Stats } from 'node:fs'
-import { copyFile, lstat, mkdir, realpath, stat, unlink } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, realpath, stat, unlink } from 'node:fs/promises'
 import { win32, type PlatformPath } from 'node:path'
 import type { GridFileRecord } from '@shared/grid'
 import type { OwnServerSettings } from '@shared/types'
@@ -90,6 +90,16 @@ function wantedFiles(prompts: Array<Record<string, unknown>>): Wanted[] {
     }
   }
   return [...out.values()]
+}
+
+/** The name a copy has until it is complete. */
+const PART_NAME = /^\.rulz-input-[0-9a-f]{16}\.tmp$/
+
+/** Removes what a copy left behind when the app was closed in the middle of it. Only one copy runs at a time: a sweep does
+ *  not start while a reference image renders, and the other way round. */
+async function removeOldParts(dir: string, path: PlatformPath): Promise<void> {
+  const names = await readdir(dir).catch(() => [] as string[])
+  for (const name of names) if (PART_NAME.test(name)) await unlink(path.join(dir, name)).catch(() => undefined)
 }
 
 /** The name a record has: the one the workflow uses. */
@@ -191,6 +201,7 @@ export async function stageInputs(prompts: Array<Record<string, unknown>>, folde
     throw new Error(`The workflow reads files that were not found: ${list}. Put each file in one of those folders, or change the workflow.`)
   }
 
+  if (toCopy.length) await removeOldParts(inputDir, path)
   const renames: InputRename[] = []
   for (const { wanted: w, source } of toCopy) {
     let name: string
