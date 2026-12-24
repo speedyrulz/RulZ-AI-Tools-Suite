@@ -628,7 +628,7 @@ class MainWindow(QMainWindow):
         self._job_failures = FailureLimiter()
         self.phone = PhoneAlerts(store.path, self)     # alerts to the phone, apart from the tray messages
         self.phone.problem.connect(self._on_alert_problem)
-        # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
+        # profile id -> the starts of ComfyUI seen in this run: a second one is a restart
         self._ready_lines: dict[str, StartWatch] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
