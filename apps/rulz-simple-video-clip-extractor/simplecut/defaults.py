@@ -245,6 +245,19 @@ def save_loop(on: bool):
     settings().setValue("loop", bool(on))
 
 
+def load_dataset() -> tuple[str, str, str]:
+    """What Export as dataset was last used with: (folder, name prefix, trigger text), "" for what isn't set."""
+    st = settings()
+    return tuple(st.value(f"dataset/{key}", "", type=str) for key in ("folder", "prefix", "trigger"))
+
+
+def save_dataset(folder: str, prefix: str, trigger: str):
+    st = settings()
+    st.setValue("dataset/folder", folder)
+    st.setValue("dataset/prefix", prefix)
+    st.setValue("dataset/trigger", trigger)
+
+
 # ------------------------------------------------------------------ widgets
 class EncodeForm(QWidget):
     """Codec / CQ / preset / audio / frame rate editor, shared by both export tabs."""

@@ -79,6 +79,19 @@ def apply_loss_mask(sq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return sq * mask.reshape(mask.shape[0], 1, *([1] * (sq.ndim - 4)), *mask.shape[-2:])
 
 
+def signal_correction(noise: torch.Tensor, latents: torch.Tensor, sigma: torch.Tensor, scale: float) -> torch.Tensor:
+    """signal_correction_noise (after AI-Toolkit's do_signal_correction_noise): the noise minus a little of the clean
+    latent, noise - k x0 with k = scale (1 - sigma) / (1 - sigma + scale sigma). Used for both the noised input and the
+    velocity target, so the model learns to push a little harder toward the picture. k falls to 0 at pure noise, which
+    keeps the picture's share of the input, (1 - sigma) - sigma k, from ever turning negative. sigma: one level per
+    row [B]. A scale of 0 returns the noise itself."""
+    if scale <= 0:
+        return noise
+    s = sigma.to(noise.device, torch.float32).view(-1, *([1] * (noise.ndim - 1)))
+    k = scale * (1 - s) / (1 - s + scale * s)
+    return noise - (k * latents.to(noise.device, torch.float32)).to(noise.dtype)
+
+
 def elementwise_loss(loss_type: str, pred: torch.Tensor, target: torch.Tensor, latents: torch.Tensor,
                      noise: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
     """The training loss per latent element for loss_type ("mse" or "band")."""

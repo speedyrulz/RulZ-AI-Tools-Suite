@@ -4668,7 +4668,7 @@ class Form:
             ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
-            loss_type=v("loss_type") or "mse",
+            loss_type=v("loss_type") or "mse", signal_correction_noise=num("signal_correction_noise", float),
             run_report=bool(v("run_report")),
             **{unit: v(unit) or "steps" for unit in EVERY_KEYS.values() if unit in self.w},
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
@@ -12314,7 +12314,7 @@ RACE_LABELS = {
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
-    "loss_type": "Loss type",
+    "loss_type": "Loss type", "signal_correction_noise": "Signal correction noise",
     "region_weights": "Region-weighted loss", "face_loss_weight": "Face loss weight",
     "body_loss_weight": "Body loss weight", "background_loss_weight": "Background loss weight",
     "background_kept": "Reduce the background sent through the model",
@@ -25170,6 +25170,13 @@ def build_page(local: bool = True):
                                              "nobody could see. Near no noise it is the same as mse. Its loss value "
                                              "runs lower than mse (most at high noise): compare runs by samples and "
                                              "probes, not by the loss. A race can try both.")
+                                w["signal_correction_noise"] = ui.number("Signal correction noise (0 = off)",
+                                                                         value=d.signal_correction_noise, min=0, max=1,
+                                                                         step=0.05).classes("w-56") \
+                                    .tooltip("Experimental, from AI-Toolkit: mixes a little of the inverted picture "
+                                             "into the training noise, fading to none at pure noise, so the model "
+                                             "learns to push harder toward the picture. Try 0.1. Too high can "
+                                             "oversaturate or make training unstable.")
                             with fields():
                                 w["timestep_sampling"] = ui.select(["logit_normal", "sigmoid", "uniform", "identity",
                                                                     "content", "style", "logsnr", "reference"],
