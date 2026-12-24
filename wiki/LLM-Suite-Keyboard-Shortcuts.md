@@ -25,9 +25,9 @@
 | **Enter** | Send the message; while a reply is being written, stop it and send your note now |
 | **Ctrl+Enter** | While a reply is being written, send your note after the reply finishes |
 | **Shift+Enter** | New line in the message box |
-| **Esc** | Stop the reply in the chat on screen (also cancels a running tool call and skips pending ones). Since 0.70.0, on the Writing page it stops the running Writing action (also from the scene editor), and on the Adventure page it stops the passage being written. An open dialog or menu, or a field you are editing, takes Esc first; in the tool approval question, Esc denies that call. |
+| **Esc** | Stop the reply in the chat on screen (also cancels a running tool call and skips pending ones). Since 0.70.0, on the Writing page it stops the running Writing action (also from the scene editor), and on the Adventure page it stops the passage being written. An open dialog or menu, or a field you are editing, takes Esc first, and so does the chat's find bar (0.99.0+); in the tool approval question, Esc denies that call. |
 | **Ctrl+S** | Save, while editing `mcp.json` on the MCP Tools page |
-| **Ctrl+F** | Search in the scene editor on the Writing page |
+| **Ctrl+F** | On the Chat page: find in the open chat; **Enter** and **Shift+Enter** go to the next and previous match, **Esc** closes the bar (0.99.0+). On the Writing page: search in the scene editor |
 | **Ctrl+Enter** | In the question box of a Writing [character interview](LLM-Suite-Writing-Mode#character-interview): send the question |
 | **1**, **2**, **3**, **S**, then **N** | In the blind [Writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark): vote for output A (1), output B (2), a tie (3) or skip the pair (S); after a vote, **N** shows the next pair when there is one. Not while typing in a field |
 | **F12** or **Ctrl+Shift+I** | Open or close the developer tools (for debugging the app itself) |

@@ -5,6 +5,7 @@ import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
+import type { SearchField } from '@shared/chatSearch'
 import { cn } from '../../lib/format'
 import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
 
@@ -129,14 +130,14 @@ const LiveBlock = memo(function LiveBlock({ text }: { text: string }) {
   )
 })
 
-/** `live`: the text is still streaming in; unlabelled code blocks get highlighted once it is done. */
-export const Markdown = memo(function Markdown({ text, className, live = false }: { text: string; className?: string; live?: boolean }) {
+/** `live`: the text is still streaming in; unlabelled code blocks get highlighted once it is done. `find`: the search field it shows (lib/highlight.ts). */
+export const Markdown = memo(function Markdown({ text, className, live = false, find }: { text: string; className?: string; live?: boolean; find?: SearchField }) {
   const source = useMemo(() => normalizeMath(text), [text])
   // While streaming, parse block by block: re-parsing the whole reply (with math) on every update
   // costs more the longer it gets. The finished text is rendered in one piece.
   const blocks = useMemo(() => (live ? liveBlocks(source) : null), [live, source])
   return (
-    <div className={cn('md', className)}>
+    <div className={cn('md', className)} data-find={find}>
       {blocks ? (
         blocks.map((b, i) => <LiveBlock key={i} text={b} />)
       ) : (

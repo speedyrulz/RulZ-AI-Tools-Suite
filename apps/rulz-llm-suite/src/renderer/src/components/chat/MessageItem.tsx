@@ -1,5 +1,6 @@
 import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
 import { memo, useEffect, useRef, useState, type ComponentProps } from 'react'
+import type { PlaceRef } from '@shared/chatSearch'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
 import { cn, formatBytes, formatDuration, formatNumber } from '../../lib/format'
@@ -77,12 +78,15 @@ export const MessageItem = memo(function MessageItem({
   message,
   isLast,
   streaming,
-  promptProgress
+  promptProgress,
+  reveal
 }: {
   message: ChatMessage
   isLast: boolean
   streaming: boolean
   promptProgress: number | null
+  /** The part of this message a search jumped to, a new object per jump (stores/find.ts, show). */
+  reveal?: PlaceRef | null
 }) {
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -177,9 +181,9 @@ export const MessageItem = memo(function MessageItem({
               a.kind === 'image' && a.dataUrl ? (
                 <img key={a.id} src={a.dataUrl} alt={a.name} className="max-h-48 max-w-64 rounded-lg border border-border object-cover" />
               ) : (
-                <div key={a.id} className="flex items-center gap-1.5 rounded-lg border border-border bg-panel-2 px-2.5 py-1.5 text-xs">
+                <div key={a.id} data-block={a.id} className="flex items-center gap-1.5 rounded-lg border border-border bg-panel-2 px-2.5 py-1.5 text-xs">
                   <FileText size={13} className="text-muted" />
-                  {a.name}
+                  <span data-find="attachment">{a.name}</span>
                   <span className="text-faint">{formatBytes(a.sizeBytes)}</span>
                 </div>
               )
@@ -187,7 +191,7 @@ export const MessageItem = memo(function MessageItem({
           </div>
         ) : null}
         {message.content && (
-          <div className="max-w-[85%] rounded-2xl rounded-br-md bg-panel-2 px-4 py-2.5 whitespace-pre-wrap">{message.content}</div>
+          <div data-find="content" className="max-w-[85%] rounded-2xl rounded-br-md bg-panel-2 px-4 py-2.5 whitespace-pre-wrap">{message.content}</div>
         )}
         {actions}
       </div>
@@ -204,6 +208,7 @@ export const MessageItem = memo(function MessageItem({
           durationMs={message.reasoningMs}
           defaultOpen={expandThinking}
           keepOpen={keepThinkingOpen}
+          reveal={reveal?.field === 'thinking' ? reveal : null}
         />
       )}
       {waiting &&
@@ -219,8 +224,8 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </div>
         ))}
-      {showProbs && !streaming && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} />}
-      {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} />)}
+      {showProbs && !streaming && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} find="content" />}
+      {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} reveal={reveal?.block === c.id ? reveal : null} />)}
       {message.interrupted && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-faint">
           <CornerDownRight size={13} />

@@ -184,6 +184,15 @@ export function cutAt(text: string, at: number): number {
   return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? at - 1 : at
 }
 
+/** Tool arguments as they are shown: indented when they are JSON. */
+export function prettyJson(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
+}
+
 // ---------- Compacting old tool results ----------
 
 /** Results at or below this size are always sent in full. */
