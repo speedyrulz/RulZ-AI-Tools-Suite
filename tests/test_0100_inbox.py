@@ -3,6 +3,7 @@ scan of ready files only, suggestions, and the batch move (Windows for real on t
 agent). The real Downloads folder, real WSL and the network are never touched."""
 import json
 import os
+import sqlite3
 import shutil
 import sys
 import time
@@ -1695,3 +1696,55 @@ def test_fixH_a_same_stem_pair_to_wsl_compares_side_files_by_the_windows_look(ws
     last = wait_action(lib)['last']
     assert last['ok'], last
     assert sorted(os.listdir(tmp_path / 'wslfs' / 'loras')) == ['x.gguf', 'x.json', 'x.safetensors']
+
+
+# ---------------------------------------------------------------- 0.13.7: a list that cannot be written
+
+def _locked(*a, **k):
+    raise sqlite3.OperationalError('database is locked')
+
+
+@pytest.mark.parametrize('fail_at', [1, 2])
+def test_a_moved_file_whose_list_write_failed_is_not_counted_as_one_before_it(libs, tree, monkeypatch, fail_at):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    lib = libs()
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real, calls = lib._index.move_row, []
+
+    def move_row(*a, **k):
+        calls.append(1)
+        return (_locked if len(calls) == fail_at else real)(*a, **k)
+
+    monkeypatch.setattr(lib._index, 'move_row', move_row)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and last['code'] == 'index' and len(last['done']) == fail_at, last
+    assert 'library list could not be updated' in last['message']
+    assert ('1 file moved before this stay moved' in last['message']) == (fail_at == 2)
+
+
+def test_an_original_that_stayed_in_downloads_is_never_listed_as_moved(libs, tree, monkeypatch):
+    monkeypatch.setattr(fsops, 'same_fs', lambda a, b: False)
+    lora(tree['dl'] / 'a.safetensors')
+    lib = libs()
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real = Library._op
+
+    def op(self, side, req, *a, **k):
+        if req.get('op') == 'hold':
+            raise OpFailed('busy', 'a file is in use')
+        return real(self, side, req, *a, **k)
+
+    monkeypatch.setattr(Library, '_op', op)
+    monkeypatch.setattr(lib._index, 'move_row', _locked)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert (tree['dl'] / 'a.safetensors').exists()
+    assert last['code'] == 'busy' and last['done'] == [] and len(last['not_done']) == 1, last
+    assert 'Both copies are there now, but the library list could not be updated' in last['message']
