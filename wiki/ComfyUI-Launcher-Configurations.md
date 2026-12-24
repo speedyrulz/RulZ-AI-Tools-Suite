@@ -30,6 +30,13 @@ says so under the name.
 
 The **Command** box shows what will run (inside WSL, or on Windows), with a **Copy** button.
 
+## Open folder
+
+**Open folder**, beside the tabs, opens the **Output**, **Input**, **Models** or **Custom nodes** folder of the
+selected configuration, running or not. It follows ComfyUI's rules: `--output-directory`, `--input-directory` and
+`--models-directory` first, then `--base-directory`, then the ComfyUI folder. Custom nodes follow `--base-directory`
+only. **Extra arguments** count too, and the last one wins. A running server's folders are those it was started with.
+
 ## When a server restarts
 
 With **Restart if it crashes**, a restart uses the settings the server was started with. It never happens after:

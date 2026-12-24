@@ -39,13 +39,16 @@ from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, Conf
                      default_config_dir)
 from ..notify import Notifier, autostart_refused_text
 from ..options import Catalog, builtin_catalog, parse_introspection_output
+from ..startreport import SeenStore, seen_path
 from ..winmem import WinMemoryMonitor
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
+from .folder_menu import FolderOpener
 from .profile_editor import ProfileEditor
 from .page_opener import PageOpener
 from .ram_bar import RamBar
 from .render_guard import RenderGuard
+from .report_ui import StartReports
 from .stop_dialogs import PendingLine
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
                       NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button, plain)
@@ -887,6 +890,10 @@ class MainWindow(QMainWindow):
                 header.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
         header.setContentsMargins(0, 0, 10, 0)
         column.addLayout(header)
+        self.reports = StartReports(SeenStore(seen_path(self.store.path)), self._profile_name,
+                                    lambda profile_id: self.store.find(profile_id) is not None,
+                                    self._on_report_changed, self)
+        column.addWidget(self.reports.line)   # "2 custom nodes failed to load"
         # Under the header, over the whole width: beside the buttons there is no room for them in a small window.
         column.addWidget(self.notice)
         column.addWidget(self.server_line)
@@ -896,6 +903,15 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         column.addWidget(self.tabs, 1)
+        # Beside the tabs, so they are there on both pages and take no room from the header.
+        self.folders = FolderOpener(self._folder_context, self.statusBar().showMessage, self)
+        corner = QWidget()
+        corner_row = QHBoxLayout(corner)
+        corner_row.setContentsMargins(0, 0, 10, 2)
+        corner_row.setSpacing(8)
+        corner_row.addWidget(self.reports.button)
+        corner_row.addWidget(self.folders.button)
+        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self.editor = ProfileEditor()
         self.editor.changed.connect(self._on_profile_edited)
         self.editor.refresh_catalog_requested.connect(lambda: self._request_catalog(self._current, True))
@@ -1409,6 +1425,7 @@ class MainWindow(QMainWindow):
         self.guard.forget(profile.id)
         self.store.remove(profile)
         self.manager.forget(profile.id)
+        self.reports.forget(profile.id)
         log = self._logs.pop(profile.id, None)
         if log is not None:
             self.log_stack.removeWidget(log)
@@ -1513,6 +1530,23 @@ class MainWindow(QMainWindow):
         self._refresh_server_line()
         url = inst.url if inst is not None and inst.active else instance_url(profile)
         self.url_label.setText(page_url(url, profile.open_rulzflow))
+        self.reports.show_for(profile.id)
+
+    def _on_report_changed(self, profile_id: str):
+        if self._current is not None and self._current.id == profile_id:
+            self.reports.show_for(profile_id)
+
+    def _folder_context(self):
+        """What "Open folder" looks in: a running server's own settings, else what the form says."""
+        profile = self._current
+        if profile is None:
+            return None
+        inst = self.manager.instance(profile.id)
+        running = inst is not None and inst.active and inst.profile is not None
+        used = inst.profile if running else profile.snapshot()
+        catalog = (inst.catalog if running else None) or self.catalog_for(used)
+        distro_of = getattr(inst, "wsl_distro", None) if running else None
+        return profile.id, used, catalog, distro_of() if distro_of else used.distro
 
     def _refresh_server_line(self):
         """Under the title of a running server: its GPU memory, and what is left on each card.
@@ -2056,6 +2090,7 @@ class MainWindow(QMainWindow):
         self._watch_ready_line(profile_id, text)
         log = self._ensure_log(profile_id)
         log.feed(text)
+        self.reports.feed(profile_id, text)
         writer = self._writers.get(profile_id)
         if writer is not None:
             writer.write(text)
@@ -2137,6 +2172,12 @@ class MainWindow(QMainWindow):
         was_active = profile_id in self._was_active
         is_active = inst is not None and inst.active
         (self._was_active.add if is_active else self._was_active.discard)(profile_id)
+        if is_active and not was_active:
+            self.reports.start_run(profile_id, bool(getattr(inst, "checking", False)))
+        elif was_active and not is_active:
+            self.reports.end_run(profile_id)
+        if is_active and inst.state == State.RUNNING:
+            self.reports.server_ready(profile_id)
         if (was_active and not is_active and inst is not None and inst.stop_requested
                 and self.manager.state(profile_id) == State.STOPPED
                 and not (self._quitting or self._closing_for_real or self._session_ending)):
@@ -3065,6 +3106,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Retry:
                 break
         self._closing_for_real = True
+        self.folders.close()
         # What still runs and keeps running when the launcher closes is left running, with its record.
         self.manager.release_detached()
         self.control_http.stop()

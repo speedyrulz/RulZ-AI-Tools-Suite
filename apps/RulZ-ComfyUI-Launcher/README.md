@@ -24,6 +24,8 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 | **ComfyUI options** | Every command line option of your own ComfyUI, with its help text, grouped and searchable. |
 | **Environment** | Variables and bash commands that run before ComfyUI starts, with an import from `~/.bashrc`. |
 | **Logs** | One per server, shown the way a terminal shows it, with search, and a file for each run if you want. |
+| **Start-up report** | Which custom nodes [failed to load](#start-up-report), and why. |
+| **Open folder** | [Opens](#open-folder) the Output, Input, Models or Custom nodes folder. |
 | **Status** | What each server is doing, for example "1 running · 5 waiting · 14.2 GB", and **Not responding** when it stops answering. |
 | **Looks after servers** | [Restart after a crash](#settings-of-a-configuration), stop when idle, tray notifications, low-RAM warnings. |
 | **Protects renders** | **Stop** and **Restart** ask first, or [wait for the queue](#stopping-when-the-queue-is-done). Keeps the PC awake. |
@@ -41,8 +43,13 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 - **Import from ~/.bashrc** finds the variables your terminal sets (CUDA paths and the like) and adds them, because a
   server started from the launcher does not read `~/.bashrc`. A variable that is already in the table gets the new
   value where it is; new ones are added at the end. The import and the bash commands are for WSL only.
-- **Log:** progress bars update in place and error lines are red. **Ctrl+F** searches (Enter and Shift+Enter move to the
+- **Log:** progress bars update in place. Error lines, and the lines about a custom node
+  that failed to load, are red. **Ctrl+F** searches (Enter and Shift+Enter move to the
   next and previous match), **Save log...** writes what it shows to a text file.
+- **Custom node start-up report.** After a start, the launcher reads ComfyUI's list of custom nodes. When some
+  failed, "2 custom nodes failed to load" stands under the server's name; click it. See "Start-up report" below.
+- **Open folder.** The button beside the tabs opens the Output, Input, Models or Custom nodes folder of the
+  selected configuration in Explorer. See "Open folder" below.
 - **Restart if it crashes** never restarts after a Stop you pressed, after a clean exit, or when a start check failed
   (folder, Python, port, GPU). A restart uses the settings the server was started with. It is refused (with the reason in
   the log) when a normal start would have asked a question: a conflict on a port or GPU, an option error, or low RAM.
@@ -314,6 +321,33 @@ No CORS header is ever sent, so a web page you have open cannot drive your serve
 
 </details>
 
+## Start-up report
+
+ComfyUI ends loading its custom nodes with a table of import times. The launcher reads it from the server's output
+and keeps the report until the configuration's next start, also after the server has stopped.
+
+- When nodes failed, a line under the server's name says how many. **Start-up report**, beside the tabs, is there
+  also when nothing failed.
+- The report lists the failed nodes with the first line of ComfyUI's reason, the 10 slowest, what is new since the
+  last start, and the number of nodes with their total import time. **Copy** puts it on the clipboard.
+- "New since the last start" compares names with the last table that was read to its end. There is no such list the
+  first time.
+- There is no report when ComfyUI prints no table (custom nodes switched off, or none), and none for a server that
+  kept running and is found again when the launcher starts.
+- When ComfyUI restarts itself inside a run (ComfyUI-Manager's Restart), the report stays the one of the start.
+
+## Open folder
+
+**Open folder** follows ComfyUI's own rules. `--output-directory`, `--input-directory` and `--models-directory` name
+their folder; without them it is inside `--base-directory`, and without that inside the ComfyUI folder. Custom nodes
+follow `--base-directory` only. Ticked options and **Extra arguments** both count, and the last one wins. A relative
+path starts at the ComfyUI folder. A running server's folders are those of the settings it was started with.
+
+For a configuration in WSL, WSL finds the folder and translates it for Windows (`wslpath -w`), so `~`, mounted
+drives and links work. Only a drive path or a share (`\\wsl.localhost\`, or a network share mounted in WSL) is
+opened. Nothing is created: a folder that does not exist is named in the status bar. Extra model folders from
+`extra_model_paths.yaml` are not opened.
+
 ## How GPU selection works
 
 Cards are identified by their UUID, so "GPU 1" is the card `nvidia-smi` calls GPU 1. With **Selected GPUs** or
@@ -512,6 +546,7 @@ RAM reading, no status, no log file).
 | Path | Content |
 | --- | --- |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. A damaged file is kept as `config.unreadable-<time>.json`. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start (named after the config file). |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
@@ -546,10 +581,11 @@ RAM reading, no status, no log file).
 | `rulz_comfy_launcher/comfyapi.py`, `idle.py` | Reads a running server's queue and GPU memory over its HTTP API and notices a server that stops answering; the idle-time logic. |
 | `rulz_comfy_launcher/jobs.py` | The finished jobs: reading ComfyUI's two answer formats, what is new, when a queue has finished, how often a failure is told. |
 | `rulz_comfy_launcher/afterqueue.py`, `awake.py` | Which servers are rendering, what waits for their queue and when the queue counts as done; keeping the PC awake. |
+| `rulz_comfy_launcher/startreport.py`, `folders.py` | Reads the custom node table and keeps the names of the last one; where ComfyUI's folders are. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
-| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions. |
+| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions, `ui/report_ui.py` shows the start-up report, `ui/folder_menu.py` is the **Open folder** menu. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
 | `rulz_comfy_launcher/scripts/introspect_args.py` | Runs in ComfyUI's own Python (in WSL or on Windows) and lists its options. |
 | `tests/` | Unit tests: `python -m pytest -q`. |
