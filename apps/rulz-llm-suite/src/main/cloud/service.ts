@@ -51,7 +51,16 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
 
   const keys = new CloudKeyStore({ path: join(deps.userData, 'cloud-secrets.json'), safeStorage: deps.safeStorage })
   const scrubText = (s: string): string => keys.scrub(s)
-  const store = new CloudModelStore({ path: join(deps.userData, 'cloud.json'), now })
+  const store = new CloudModelStore({
+    path: join(deps.userData, 'cloud.json'),
+    now,
+    onLateLoad: () => {
+      if (lastError === listError) lastError = null
+      deps.onModels()
+      // Shown even when the change itself is then refused, for example because the model turns out to be in the list.
+      push()
+    }
+  })
   const catalog = new CatalogStore({ path: join(deps.userData, 'cloud-catalog.json'), fetch: doFetch, now, scrub: scrubText })
   const ledger = new CloudLedger({
     path: join(deps.userData, 'cloud-spend.json'),
@@ -78,6 +87,8 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
   let rev = 0
   let keyInfo: CloudKeyInfo | null = null
   let lastError: string | null = null
+  /** What load() said when it could not read the model list; gone from the state once the list was read after all. */
+  let listError: string | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const errText = (err: unknown): string => scrubText(err instanceof Error ? err.message : String(err))
@@ -256,7 +267,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
       try {
         await store.load()
       } catch (err) {
-        lastError = `The model list could not be read: ${errText(err)}`
+        lastError = listError = `The model list could not be read: ${errText(err)}`
       }
       await ledger.load()
       await catalog.cached()

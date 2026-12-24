@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Iterable
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -19,9 +19,11 @@ from .urls import (
     css_urls,
     is_svg_url,
     looks_like_image_file,
+    looks_like_page,
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    page_key,
     parse_srcset,
     remove_dot_segments,
     resolve_url,
@@ -75,6 +77,11 @@ EXTRACT_JS = r"""() => {
     try { return typeof a.href === 'string' ? a.href : new URL(a.getAttribute('href'), document.baseURI).href; }
     catch { return null; }
   };
+  // Attributes a gallery keeps the address of the full-size picture in, best first. (Not data-large: often a copy of
+  // middle size, smaller than the largest one in srcset.)
+  const FULL = ['data-orig-file', 'data-full', 'data-full-src', 'data-hires', 'data-high-res-src', 'data-zoom-image',
+    'data-large_image'];
+  const full = (...els) => els.filter(Boolean).flatMap(e => FULL.map(n => e.getAttribute(n))).filter(Boolean);
   const imgs = [...document.querySelectorAll('img')].map(i => {
     const sources = i.parentElement && i.parentElement.tagName === 'PICTURE'
       ? [...i.parentElement.querySelectorAll('source')] : [];
@@ -90,17 +97,50 @@ EXTRACT_JS = r"""() => {
       nw: i.naturalWidth, nh: i.naturalHeight, pic, wider,
       lazypic: sources.some(s => !s.getAttribute('srcset') && s.getAttribute('data-srcset')),
       link: i.closest('a[href]') ? href(i.closest('a[href]')) : null,
+      full: full(i, i.closest('a[href]')),
     };
   });
   const bgs = new Set();  // each once: a page's icons can all share one long inline picture
+  const tiles = [];  // background pictures that lead somewhere: a link around them, or a full-size attribute
   for (const el of document.querySelectorAll('body *')) {
     const bg = getComputedStyle(el).backgroundImage;
-    if (bg && bg !== 'none') bgs.add(bg);
+    if (!bg || bg === 'none') continue;
+    bgs.add(bg);
+    if ((bg.match(/url\(/g) || []).length !== 1) continue;  // several layers: which one would the link be for?
+    const a = el.closest('a[href]');
+    const more = full(el, a);
+    if (a || more.length) tiles.push({bg, link: a ? href(a) : null, full: more});
   }
   const og = [...document.querySelectorAll('meta[property="og:image"], meta[name="og:image"]')]
     .map(m => m.getAttribute('content')).filter(Boolean);
   const links = [...document.querySelectorAll('a[href]')].map(href).filter(Boolean);
-  return {base: document.baseURI, imgs, bgs: [...bgs], og, links: [...new Set(links)]};
+  // Links that may lead to the next page of a listing; next_page_link picks one.
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const short = s => clean(s).length <= 40 ? clean(s) : '';
+  // Inside a calendar or slideshow. <body> and an element around the whole <main> don't count: their classes describe
+  // the page. Nor does a class that only says whether there is one (has-slider, slider-disabled).
+  const widgetName = s => clean(s).split(' ').some(c => /calendar|carousel|slider|datepicker/i.test(c)
+    && !/^(?:has|no|with|without)[-_]|[-_](?:disabled|enabled|off|on)$/i.test(c));
+  const widget = el => {
+    for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      if (e.querySelector('main, [role="main"]')) return false;
+      if (widgetName(e.getAttribute('class')) || widgetName(e.getAttribute('id'))) return true;
+    }
+    return false;
+  };
+  const nexts = [];
+  for (const el of document.querySelectorAll('a[href], link[rel~="next" i]')) {
+    const rel = clean(el.getAttribute('rel')).toLowerCase();
+    const text = el.tagName.toLowerCase() === 'a' ? short(el.textContent) : '';
+    const label = short(el.getAttribute('aria-label')), title = short(el.getAttribute('title'));
+    const up = el.parentElement;
+    const cls = clean([el, up === document.body ? null : up].filter(Boolean)
+      .map(e => e.getAttribute('class') || '').join(' '));
+    const hint = rel.split(' ').includes('next') || /next/i.test(cls)
+      || [text, label, title].some(s => /next|older|load more|show more|[\u203a\u00bb\u2192>]/i.test(s));
+    if (hint) nexts.push({href: href(el), rel, text, label, title, cls, widget: widget(el)});
+  }
+  return {base: document.baseURI, imgs, bgs: [...bgs], tiles, og, links: [...new Set(links)], nexts};
 }"""
 
 
@@ -199,8 +239,9 @@ class ImageCandidate:
     short_edge: int | None = None  # rendered natural size if known, for skipping tiny images early
     fallbacks: tuple[str, ...] = ()  # tried in order if `url` fails
     guesses: int = 0  # how many of `urls`, from the front, are guessed originals the page never used
-    # The picture file the page links the image to, when that is one of its guesses; `url` itself on a linked file
-    # that is a candidate alone (`link_alone`: its image is an icon other links share).
+    # The picture file the page points to for the image, when that is one of its guesses: what it links to, else its
+    # first full-size attribute (data-full, data-zoom-image, ...). `url` itself on such a file that is a candidate
+    # alone (`link_alone`: a plain text link, or an image that is an icon or placeholder other links share).
     linked: str | None = None
 
     @property
@@ -223,6 +264,7 @@ class PageResult:
     url: str  # final URL after redirects
     images: list[ImageCandidate]
     links: list[str]  # normalized absolute page URLs, not yet filtered for site/robots
+    next: str | None = None  # the page's "next page" link (next_page_link), not yet filtered either
 
 
 # A lazy-load attribute that is only a switch (data-lazy="true", data-original="1"), not an address.
@@ -230,6 +272,12 @@ _FLAG = re.compile(
     r"\s*(?:true|false|yes|no|on|off|lazy|lazyload|lazyloaded|loaded|auto|none|null|undefined|\d+)?\s*", re.IGNORECASE
 )
 _W_SET = re.compile(r"\s\d+w\s*(?:,|$)", re.IGNORECASE)  # a srcset with widths
+# A WIDTHxHEIGHT in a file name (photo-1024x768.jpg, wall_1920x1080.jpg), with the separator in front of it. Three
+# digits at least: episode-10x12 and bolt-12x30 are not picture sizes.
+_NAME_SIZE = re.compile(r"[-_ .]?(?<![0-9a-z])(\d{3,5})x(\d{3,5})(?![0-9a-z])", re.IGNORECASE)
+# Nothing says that such a link is a resized copy, so no original is guessed for it from its name alone.
+_SMALL_NUMBERS = re.compile(r"(?<![0-9])\d{1,2}x\d{1,2}\.\w+$", re.IGNORECASE)
+_WIKI_FILE_PAGE = re.compile(r"/(?:file|image):", re.IGNORECASE)  # /wiki/File:Cat.jpg is a page about a picture
 
 
 def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str | None:
@@ -255,6 +303,8 @@ def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str |
     best = max(((s, u) for o in own for u, s in parse_srcset(o) if not is_svg_url(u)), default=(0.0, shown))
     if best[0] <= density:
         best = (density, shown)
+    if density <= 0:  # the page says "0x": it tells nothing about the size
+        return best[1]
     pixels = i["nw"] * best[0] / density  # naturalWidth is already divided by the shown entry's density
     if any(score > pixels for s in wide for _, score in parse_srcset(s)):
         return best_from_srcsets(wide)
@@ -294,65 +344,129 @@ def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
     return url, None, backup
 
 
+def _picture_links(hrefs: Iterable[str], base: str) -> list[str]:
+    """The links that lead straight to a picture file, in page order. Links that differ only in a size in the file
+    name are one picture: the largest is kept (a name without a size counts as the original)."""
+    best: dict[str, tuple[float, str]] = {}
+    for href in hrefs:
+        u = normalize_image_url(href, base)  # not normalize_page_url: that strips query parameters
+        if not u or u[:5].lower() == "data:" or not looks_like_image_file(u) or is_svg_url(u):
+            continue
+        p = urlsplit(u)
+        if p.path.lower().endswith((".tif", ".tiff")) or _WIKI_FILE_PAGE.search(unquote(p.path)):
+            continue
+        folder, _, name = p.path.rpartition("/")
+        sizes = [int(w) * int(h) for w, h in _NAME_SIZE.findall(name)]
+        size = float(max(sizes)) if sizes else float("inf")
+        key = urlunsplit((p.scheme, p.netloc, f"{folder}/{_NAME_SIZE.sub('', name)}", p.query, ""))
+        if key not in best or size > best[key][0]:
+            best[key] = (size, u)
+    return [u for _, u in best.values()]
+
+
 def extract_candidates(
     raw: dict, page_url: str, prefer_originals: bool = True
 ) -> tuple[list[ImageCandidate], list[str]]:
     """With prefer_originals, each image is first tried at its full-size original: the image file its
-    <a> links to, or the URL with the site's resize markers removed (see urls.original_candidates)."""
+    <a> links to, the address in a full-size attribute, or the URL with the site's resize markers removed (see
+    urls.original_candidates). Plain links to picture files are candidates too."""
     base = raw.get("base") or page_url
     seen: set[str] = set()
     images: list[ImageCandidate] = []
-    # Links of images that share an address already taken (an icon, a spacer): each still leads to its own picture.
-    # Added last: a thumbnail further down with the same link is the better candidate (it has a copy to fall back on).
-    shared_links: dict[str, None] = {}
+    # Links (or full-size attributes) of images that share an address already taken (an icon, a spacer): each still
+    # leads to its own picture. Added last: a thumbnail further down with the same link is the better candidate (it has
+    # a copy to fall back on). {the address: the image's other full-size addresses}
+    shared_links: dict[str, tuple[str, ...]] = {}
 
-    def add(url: str | None, hint: int | None = None, link: str | None = None, backup: str | None = None) -> None:
+    def picture_link(link: str | None) -> str | None:
+        if not prefer_originals or is_svg_url(link) or (link and not looks_like_image_file(link)):
+            return None
+        return link
+
+    def full_addresses(values: Iterable[str]) -> tuple[str, ...]:
+        out: dict[str, None] = {}
+        for v in values if prefer_originals else ():
+            u = None if _FLAG.fullmatch(v) else normalize_image_url(v, base)
+            if u and looks_like_image_file(u) and not is_svg_url(u):
+                out[u] = None
+        return tuple(out)
+
+    def add(
+        url: str | None, hint: int | None = None, link: str | None = None, backup: str | None = None,
+        extras: tuple[str, ...] = (),
+    ) -> None:
         if backup and is_svg_url(url) and not is_svg_url(backup):
             url, backup = backup, None  # the picked copy is a vector image: use the raster one the browser showed
         if not url or is_svg_url(url):
             return
         if is_svg_url(backup):
             backup = None
-        if not prefer_originals or is_svg_url(link) or (link and not looks_like_image_file(link)):
-            link = None
+        link = picture_link(link)
+        own = tuple(dict.fromkeys(([link] if link else []) + list(extras)))  # what the page points to, best first
+
+        def keep_for_later() -> None:
+            if own:
+                shared_links.setdefault(own[0], own[1:])
 
         if url in seen:
-            if link:
-                shared_links[link] = None
+            keep_for_later()
             return
+        # A full-size attribute another picture already has (two pictures in one <a data-full>, a "no picture" file)
+        # must not make this one a copy of that: it keeps its own address.
+        extras = tuple(u for u in extras if u not in seen)
+        own = tuple(dict.fromkeys(([link] if link else []) + list(extras)))
         guesses: list[str] = []
         if prefer_originals:
             # Known resize patterns first: a linked ".jpg" can also be a page (e.g. Wikipedia's File: pages).
             guesses = original_candidates(url)
-            if link and link != url and link not in guesses:
-                guesses.append(link)
+            guesses += [u for u in own if u != url and u not in guesses]
         backups = (backup,) if backup and backup != url and backup not in guesses else ()
         if guesses:
             # The displayed size says nothing about the original's, so don't skip on it.
             cand = ImageCandidate(guesses[0], page_url, None, (*guesses[1:], url, *backups), len(guesses),
-                                  link if link in guesses else None)
+                                  next((u for u in own if u in guesses), None))
         else:
             cand = ImageCandidate(url, page_url, hint, backups)
         if cand.url in seen:
-            if link:
-                shared_links[link] = None
+            keep_for_later()
             return
         seen.update(cand.ids)
         images.append(cand)
 
     for i in raw.get("imgs", []):
         url, hint, backup = _pick_img(i, base)
-        add(url, hint, normalize_image_url(i["link"], base) if i.get("link") else None, backup)
+        add(url, hint, normalize_image_url(i["link"], base) if i.get("link") else None, backup,
+            full_addresses(i.get("full", [])))
+    # Before the plain backgrounds, or their `url in seen` check would lose the link. A tile that points to no picture
+    # file is left to that loop, so the order there stays as it was.
+    for t in raw.get("tiles", []) if prefer_originals else []:
+        found = css_urls(t["bg"])
+        link = picture_link(normalize_image_url(t["link"], base) if t.get("link") else None)
+        extras = full_addresses(t.get("full", []))
+        if len(found) == 1 and (link or extras):
+            add(normalize_image_url(found[0], base), None, link, None, extras)
     for bg in raw.get("bgs", []):
         for u in css_urls(bg):
             add(normalize_image_url(u, base))
     for u in raw.get("og", []):
         add(normalize_image_url(u, base))
 
-    for link in shared_links:
+    for link, others in shared_links.items():
         if link not in seen:
             seen.add(link)
-            images.append(ImageCandidate(link, page_url, linked=link))
+            images.append(ImageCandidate(link, page_url, fallbacks=others, linked=link))
+
+    # Plain (text) links to picture files, last so they can't crowd the page's own pictures out of Max images.
+    for u in _picture_links(raw.get("links", []), base) if prefer_originals else []:
+        guesses = [] if _SMALL_NUMBERS.search(urlsplit(u).path) else original_candidates(u)
+        if u in seen or any(g in seen for g in guesses):
+            continue  # a picture on the page, or another size of one, already has it
+        if guesses:
+            cand = ImageCandidate(guesses[0], page_url, None, (*guesses[1:], u), len(guesses))
+        else:
+            cand = ImageCandidate(u, page_url, linked=u)
+        seen.update(cand.ids)
+        images.append(cand)
 
     links: list[str] = []
     seen_links: set[str] = set()
@@ -362,6 +476,52 @@ def extract_candidates(
             seen_links.add(u)
             links.append(u)
     return images, links
+
+
+# Link texts (or aria-label, title) that mean "the next page", once any arrow around them is taken off.
+_NEXT_LABELS = frozenset({
+    "next", "next page", "go to next page", "older posts", "older entries", "older",
+    "load more", "load more images", "load more photos", "load more results", "show more results",
+})
+_NEXT_CLASSES = frozenset({"next", "next-page", "pagination-next"})
+_TRAILING_ARROWS = re.compile(r"(?:\s*(?:->|[>\u203a\u00bb\u2192\u276f\u25b8\u25b6\u27e9]))+$")
+_LEADING_ARROWS = re.compile(r"^(?:(?:<-|[<\u2039\u00ab\u2190])\s*)+")  # WordPress: "\u00ab Older posts"
+_LAST = re.compile(r"\blast\b", re.IGNORECASE)  # "Last page" often carries the same arrows and classes
+
+
+def next_page_link(raw: dict, base: str, page_url: str) -> str | None:
+    """The link to the next page of a listing, or None. From the surest sign to the weakest: rel=next; the link's
+    text, aria-label or title says so; rel=next on a link with other words ("Next article"); a single right angle; a
+    "next" class; a double angle or an arrow (which on some sites means "last page"). Except for rel=next, links in
+    calendars and slideshows are not looked at."""
+    current = page_key(page_url)
+    found: tuple[int, str] | None = None
+    for n in raw.get("nexts", []):
+        words = [" ".join((n.get(k) or "").split()).lower() for k in ("text", "label", "title")]
+        says_next = any(_LEADING_ARROWS.sub("", _TRAILING_ARROWS.sub("", w)) in _NEXT_LABELS for w in words)
+        classes = set((n.get("cls") or "").lower().split())
+        if "next" in (n.get("rel") or "").lower().split():
+            # Without letters (<link rel=next>, an arrow, a page number) there is nothing that says otherwise.
+            rank = 1 if says_next or not any(c.isalpha() for c in words[0]) else 3
+        elif n.get("widget") or any(_LAST.search(w) for w in words):
+            continue
+        elif says_next:
+            rank = 2
+        elif words[0] in (">", "\u203a"):
+            rank = 4
+        elif _NEXT_CLASSES & classes:
+            rank = 5
+        elif words[0] in ("\u00bb", "\u2192") and "last" not in classes:
+            rank = 6
+        else:
+            continue
+        u = normalize_page_url(n.get("href") or "", base)
+        # The same page is a "#" link: a slideshow's button, or a disabled control on the last page.
+        if not u or not looks_like_page(u) or page_key(u) == current:
+            continue
+        if found is None or rank < found[0]:
+            found = (rank, u)
+    return found[1] if found else None
 
 
 _MOVED_ON = "context was destroyed"  # in Playwright's error when the page navigates while a script runs in it
@@ -440,8 +600,13 @@ async def load_page(
         except PlaywrightError as e:
             raise PageError(f"page script failed: {str(e).splitlines()[0]}") from e
         final = normalize_page_url(page.url) or url  # scripts can change the address (history.pushState)
-        images, links = extract_candidates(raw, final, prefer_originals)
-        return PageResult(final, images, links)
+        try:
+            images, links = extract_candidates(raw, final, prefer_originals)
+            next_page = next_page_link(raw, raw.get("base") or final, final)
+        except Exception as e:  # noqa: BLE001 - markup nobody thought of: it costs this page, never the whole search
+            log.exception("could not read the pictures and links of %s", final[:200])
+            raise PageError(f"could not read the page's pictures and links ({type(e).__name__})") from e
+        return PageResult(final, images, links, next_page)
     finally:
         # Bounded like the context and browser closes (runs.close_quietly): a hung renderer must not hang the run.
         try:

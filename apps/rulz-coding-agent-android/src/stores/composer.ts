@@ -1,8 +1,12 @@
 import { create } from 'zustand'
+import { loadPrefKept, savePref } from '../lib/native'
+import { fromSaved, toSaved, withoutComputers, type Drafts } from '../lib/savedDrafts'
 import { mergeSharedText, type SharedItem } from '../lib/share'
+import { withFilePath } from '../lib/uiLogic'
 import { useLink } from './link'
 
-// The composer's typed text, kept per project so it survives a tab switch (the Composer unmounts off the Chat tab).
+// The composer's typed text, kept per project so it survives a tab switch (the Composer unmounts off the Chat tab),
+// and saved on the phone so it survives the app being closed.
 
 interface ComposerState {
   drafts: Record<string, string>
@@ -20,7 +24,15 @@ interface ComposerState {
   setPendingShare: (item: SharedItem | null) => void
   /** Puts shared text on a new line at the end of a project's draft. Never sends. */
   appendShared: (projectPath: string, text: string) => void
+  /** "Ask about this file": puts a file's path at the end of a project's draft. Never sends. */
+  addPath: (projectPath: string, path: string, questionId?: string) => void
+  /** Reads the drafts saved last time. Nothing is saved before this has finished, or at all when they can't be read. */
+  load: () => Promise<void>
 }
+
+const PREF = 'composerDrafts'
+/** How long after the last key press a draft is saved. */
+const SAVE_MS = 400
 
 const keyOf = (projectPath: string): string => {
   const computer = useLink.getState().currentId
@@ -34,7 +46,7 @@ const withDraftFor = (all: Record<string, string>, key: string, questionId: stri
   return next
 }
 
-export const useComposer = create<ComposerState>((set) => ({
+export const useComposer = create<ComposerState>((set, get) => ({
   drafts: {},
   draftFor: {},
   tryOther: null,
@@ -65,8 +77,62 @@ export const useComposer = create<ComposerState>((set) => ({
       const merged = mergeSharedText(s.drafts[key] ?? '', text)
       // Shared text must not go away with an old answer, so the draft no longer counts as one.
       return merged ? { drafts: { ...s.drafts, [key]: merged }, draftFor: withDraftFor(s.draftFor, key, undefined) } : {}
+    }),
+  addPath: (projectPath, path, questionId) => {
+    // The Composer may not be on the page to do this: an answer typed for an earlier question goes first.
+    if (questionId) get().dropOldAnswer(projectPath, questionId)
+    get().setDraft(projectPath, withFilePath(get().drafts[keyOf(projectPath)] ?? '', path), questionId)
+  },
+  load: async () => {
+    let saved: Drafts
+    try {
+      saved = fromSaved(await loadPrefKept<unknown>(PREF, null))
+    } catch {
+      // Still there, perhaps: saving stays off until the next start, so they are not written over.
+      return
+    }
+    loaded = true
+    set((s) => {
+      // What was typed meanwhile is newer, and keeps its own note of whether it is an answer.
+      const drafts = { ...saved.drafts, ...s.drafts }
+      const draftFor = { ...s.draftFor }
+      for (const [key, question] of Object.entries(saved.draftFor)) if (!(key in s.drafts)) draftFor[key] = question
+      return { drafts, draftFor }
     })
+  }
 }))
+
+let loaded = false
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function save(): void {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+  void savePref(PREF, toSaved(useComposer.getState()))
+}
+
+/** Saves what is still waiting to be saved (the app is leaving the front). */
+export function flushDrafts(): void {
+  if (saveTimer) save()
+}
+
+useComposer.subscribe((s, before) => {
+  if (!loaded || (s.drafts === before.drafts && s.draftFor === before.draftFor)) return
+  // A draft that was sent or cleared must not come back: saved at once.
+  if (Object.keys(before.drafts).some((key) => !(key in s.drafts))) return save()
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(save, SAVE_MS)
+})
+
+// A forgotten computer takes its drafts with it. Only one that was in the loaded list and then left it.
+useLink.subscribe((s, before) => {
+  if (!before.loaded || s.computers === before.computers) return
+  const gone = before.computers.filter((c) => !s.computers.some((x) => x.id === c.id)).map((c) => c.id)
+  if (!gone.length) return
+  const all = useComposer.getState()
+  const kept = withoutComputers(all, gone)
+  if (kept.drafts !== all.drafts) useComposer.setState({ drafts: kept.drafts, draftFor: kept.draftFor })
+})
 
 export const draftOf = (projectPath: string): string => useComposer.getState().drafts[keyOf(projectPath)] ?? ''
 

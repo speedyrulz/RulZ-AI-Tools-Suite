@@ -640,7 +640,9 @@ current job (the canonical row, never twice). `Row`:
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
 "job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `After` (only to a browser on this PC,
 null otherwise, as the classic page shows it only there): `{"action": "nothing|sleep|hibernate|shutdown|command",
-"counting": bool, "seconds_left": int|null, "notice": "<last notice>"}`. `Autostop` (vast.ai instance only, else null):
+"counting": bool, "held": bool, "seconds_left": int|null, "notice": "<last notice>"}` (`counting`: a countdown runs or
+waits; `held`: it waits for a download from vast.ai, `seconds_left` is null then, and a full countdown starts when the
+download ends). `Autostop` (vast.ai instance only, else null):
 the Monitor's autostop box (`armed`, `seconds_left`, `can_stop`, the box's text).
 
 `rev` changes when anything in the answer except the live job's progress changes; the live job's progress comes from
@@ -746,12 +748,37 @@ Model card are phase 4.
 ### Settings (`/app/settings`)
 
 - `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
-  "channels": n} , "after": After | null, "autostop": Autostop | null}`. No notification address is in it.
+  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}}`.
+  No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
+  vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
   only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
+  - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
+    starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
+    action off.
+- This PC (`rulztrainer/awake.py` and `gpubusy.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue
+  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number}`, one or both →
+  `{"ok": true, "keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}`. Neither, or a value of the wrong
+  type or range, answers 400 `bad_request` and saves nothing. `windows`: whether `keep_awake` does anything here (the
+  new UI shows its box only then; the card and the GPU warning are always there).
+  - `{"pc": {"keep_awake": true, "gpu_busy_warn_gb": 2.5}}` is the default, also for a missing or broken value; other
+    keys of the file, and under `pc`, are kept.
+  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` answers 409 `state` there.
+  - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
+    1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
+    entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with
+    none, the summary waits at most 1 s for the reading it starts), and `" Warning: <text>"` after the message of a start (direct or queued, not an
+    out-of-memory restart), whose `train.log` begins with `[gpu] Warning: <text>`. Left out: GPUs the app is using (its
+    run, a LoRA test (every GPU), scoring, an intruder run, Render on this PC) and for 30 s after; the WebUI process's
+    own torch memory is taken off. A send to vast.ai never carries it. No new route, event or run setting.
+  - While `keep_awake` is on, the WebUI asks Windows not to go to sleep by itself (the display may) while a run is
+    going, a queue that is not paused has waiting runs, a LoRA test or scoring runs, a Render on this PC helper is switched on (idle or
+    not), the Fleet has active runs, or waiting runs in a queue that is not paused, a send is going, waiting or running
+    (not an interrupted one), a download from vast.ai is going, or the after-queue countdown is on (running or held). `rulztrainer.train` holds a request of its own for its run, so a
+    run that outlives the WebUI is covered. The request is dropped before the after-queue action.
 - The save folder of the Previous Runs (`history.plan_save_folder` / `apply_save_folder`): `PUT
   /api/v1/settings/history` `{"folder", "mode"}`, answered with the plan first as the classic does. Only the native
   folder dialog is local-only; a typed path is not.
@@ -810,8 +837,8 @@ Where the server differs from or adds to the text above:
   null, no files); `trim`, `report` and `comfyui` answer 409 for it.
 - **Local-only routes** (registered in `security.LOCAL_ONLY_ROUTES`, a proxied request gets 403 `local_only`):
   `GET|PUT /settings/notify`, `POST /settings/notify/test`, `PUT /settings/after`, `POST /settings/after/cancel`,
-  `POST /settings/pick-folder`. A notification address is never sent back: `GET` shows `url_masked` and `has_url`, and
-  a save with an empty `url` keeps the saved one.
+  `PUT /settings/pc`, `POST /settings/pick-folder`. A notification address is never sent back: `GET` shows
+  `url_masked` and `has_url`, and a save with an empty `url` keeps the saved one.
 - **Queue move**: `POST /queue/{entry}/move {"to": n}` (position, 0 first) uses the new `TrainQueue.move_to`.
 - **Per-run cache**: the server keeps the last 8 run ids' topic values (`live.RUN_CACHE_KEEP`); a ninth drops the
   oldest.
@@ -2154,8 +2181,15 @@ No GPU and nothing written. `draft`:
 ```
 {target: "pc" | "<instance>", name, picks: [{key}] (order = c1, c2 ...), soups: [[pick index, ...]],
  prompts: [{text, kind: "face" | "body" | "both"}], seeds: [1, 2] or "1, 2", strengths: [0.8, 1.0] or "0.8 1",
- devices: ["cuda:0", ...]}
+ devices: ["cuda:0", ...], base: true | false, companions: [{path, strength}]}
 ```
+
+`companions` ("Also load"; optional, left out when there are none): other LoRAs on at a fixed strength in every picture
+(`docs/lora-test-contract.md`, section 2). A row with an empty `path` is skipped; 400 when it is not a list of
+`{path: text, strength: number or text}`. An instance target and two or more GPUs are refused in `refusal`.
+
+`base` ("Also render without the LoRA"; the page ticks it, a draft without the key means false; 400 when it is not a
+boolean) adds strength 0, rendered once for the whole test (`without_once`), and `pictures` counts it once.
 
 400 for an unknown or repeated key, a soup index out of range, a bad device or prompt kind. Answer:
 
@@ -2212,14 +2246,30 @@ asks an instance.
              retry_in (s), pull_error, note (null, or "The instance does not have this test yet; its start may still
              be on its way." / "The instance does not have this test any more.")},
  spec: {contestants: [{id, label, kind: "file" | "soup", of (soups), run_id}], prompts: [{index, text, kind}], seeds,
-        strengths, devices, pictures},
+        strengths, devices, pictures, companions: [{name, strength}] (file names only)},
+ notes (only when there are some): [warnings the test runs with, redacted],
  results: null | {complete, scale ("run" | "references" | null), scale_note, best_strength: {cid: strength | null},
                   winner: null | {contestant, strength, combined, label}, render: {width, height, steps, cfg, seconds,
-                  gpus}},
+                  gpus}, measures: null | {clarity, framing: {ok, note}, copy: {ok, note, limit, baseline}},
+                  suggested: null | {contestant, strength, label (null when nothing is suggested), why,
+                  not_checked: [..]},
+                  companions: [{name, strength, matched, missed, unread, warning}] (empty without any)},
  grid: {columns: [{contestant, label, kind, strength, face, body, gold, combined, n, winner, best}],
         rows: [{prompt_index, prompt, kind, seed, cells: [null | {face, body, gold, combined, img}]}]},
  exports: {grid: ["grid.jpg" | "grid_01.jpg" ...], scores: bool, report: bool}}
 ```
+
+- A test with the extra measures (`docs/lora-test-contract.md`, section 4) also has, on each column, `clarity, soft,
+  framing: {kept, counted, base_miss} | null, copy, copied, copy_limit` and, on each cell, `clarity, frame, kept, copy,
+  copy_of` (a file name, never a folder). `measures` and `suggested` are null for a test of an older Trainer, and the
+  page then shows none of it. A suggestion naming an unknown contestant or strength 0 is shown as none.
+- The strength 0 column is shown as "No LoRA" with no Pick button; a winner at strength 0 reads "Winner: no LoRA
+  (strength 0) ... No save scored higher." (the last sentence only on a complete test). The suggestion is shown under the winner, labelled as advice, with what was
+  not checked. A pick's strength is null when the file's best strength is 0.
+- With companions the page lists them with how many layers matched (a warning with its icon and the word), says they
+  are on in every picture, names strength 0 "No tested LoRA" (and in the winner and best strength lines) and shows
+  `notes` while the test runs. Before there are results (running, failed, lost) the names and strengths come from
+  `spec.companions`.
 
 - States: `queued`, `loading`, `rendering`, `scoring` (active), and `done`, `stopped`, `refused`, `failed`, `lost`
   ("Lost on the instance": the instance no longer has a test it had; not active, nothing to stop), `unknown`. A dead
@@ -3041,8 +3091,8 @@ classic refusals (the dataset itself or a folder inside it, not a folder) come b
 
 ### Pictures, thumbnails, full-size pictures
 
-- `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24` (limit 1 to 96; 400 `bad_request` otherwise) ->
-  `{"total", "offset", "pictures": [{"name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"},
+- `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
+  `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"},
   "refs": {"face", "body"}, "look": {...} | null}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
   "json_captions", "family", "control_note"?}`. A caption that is a link out of the dataset (its resolved file is
   elsewhere) or cannot be read (locked, no right) is not read: that picture's `caption` has `"error"` (a sentence),
@@ -3051,9 +3101,16 @@ classic refusals (the dataset itself or a folder inside it, not a folder) come b
   the sha256 of the caption file's bytes, or `"none"` when there is none. `refs` says whether the picture is one of the
   draft's face or body likeness references. `look` is `{"score", "marked", "baseline"}` from the saved look scan and marks (slice 2), or null. A first page (offset 0) also cleans
   upload parts left over 6 hours, as the classic tab does.
+- The filter covers the whole list before the page is cut. `q`: pictures whose caption text holds it, any case.
+  `show`: `all`, `no_caption` (no caption file, or only blank text), `flagged` (in a finding of the saved check report,
+  near-identical groups included) or `moved` (the pictures in `excluded_by_look`); anything else is 400 `bad_request`.
+  With both, a picture must pass both. `total` stays the dataset's picture count, `matching` is how many pass (the pages
+  are of these). `flags` are the finding kinds of the picture (`near_duplicate` for a group), `[]` with no report.
+  With `show=moved` each picture has `"moved": true` and `name` is its path inside `excluded_by_look`.
 - `GET /api/v1/datasets/{id}/thumb/{name}` -> a JPEG thumbnail (`make_thumbs`, kept in the dataset's
   `.rulz_cache/thumbs`). `GET /api/v1/datasets/{id}/image/{name}` -> the picture. Both: `nosniff`, ETag / 304 as the
-  other file routes; 400 `name`, 404 `name` (no such picture, not a picture type).
+  other file routes; 400 `name`, 404 `name` (no such picture, not a picture type). With `?moved=1` the name is inside
+  `excluded_by_look` (a set aside picture); without it a name in that folder stays 400. No write route takes one.
 
 ### Caption save
 
@@ -3206,7 +3263,8 @@ scan now takes the same claim and lets it go in a `finally` (it says "Look scan 
   `mode`: the kind last scanned or marked, else the one with a saved scan (face first). `device` is `cpu` for faces,
   the draft's Body score device for bodies. A picture replaced since its score scores null; `suggested` is
   `lookfilter.suggest` (under the fence: 4 scored pictures at least, median - 1.5 x IQR, floor 0.25 for faces; never a
-  baseline). The pictures route fills each picture's `look` `{"score", "marked", "baseline"}` from the same kind.
+  baseline). `baselines` leaves out pictures no longer there (set aside, deleted); the saved scan keeps them, so they
+  are answered again once they are back. The pictures route fills each picture's `look` `{"score", "marked", "baseline"}` from the same kind.
 - `POST /api/v1/datasets/{id}/look/scan` `{"mode": "face" | "body", "baselines": [names]}` -> `{"job"}` (kind
   `look`). Faces on the CPU; bodies on the draft's Body score device, claimed as above when it is asked for: 409
   `gpu_busy` with the classic refusal text while training, a LoRA test, intruder reduction or a scoring holds it. The
@@ -3261,8 +3319,35 @@ scan now takes the same claim and lets it go in a `finally` (it says "Look scan 
   job's locals; on a failure the error's traceback too, `lookfilter.shed_frames`), then `drop_body` collects and
   empties the CUDA cache, then the claim goes.
 
+**Setting single pictures aside** (`dsscan.pictures_move_out` / `pictures_move_back`).
+- `POST /api/v1/datasets/{id}/pictures/move-out` `{"names": [names], "apply": false}` -> the plan (as near-dups);
+  `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
+  "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
+  409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
+  cleared. A picture whose caption cannot follow is moved back and reported in `errors`, so a pair is never split.
+- `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
+  [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
+  others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,
+  `refused`. Nothing is overwritten: a name taken meanwhile gets a numbered one. References are not ticked again.
+- A picture that had to be numbered inside `excluded_by_look` has its own name kept in
+  `<dataset>/.rulz_cache/set_aside.json` (`{"from": {place: original}}`), so bringing it back (here or Move all back)
+  restores that name when it is free. The file is not trusted: an entry that is not the numbered form of the original,
+  in the same folder, is ignored.
+- A caption shared with another picture, clip or recording of the same stem is copied, not moved.
+
+`GET /api/v1/datasets/{id}/check` also answers `"captions": {"limit", "repeated": [{"text", "pictures"}],
+"too_long": [{"name", "tokens"}], "common": [{"word", "count", "of", "pictures"}]}` (`rulztrainer/captioncheck.py`).
+It is worked out from the caption files at every read, with or without a saved report, and is not stored in
+`check.json` (its version stays). `limit` is how many tokens of a caption the draft's model reads (null when the model
+is not known); token counts are estimates. JSON captions are only compared for repeats. `common` needs at least 10
+captions and lists words in 90% or more, without the trigger word, class words and everyday words.
+
+The pictures route's `flags` come from the saved report alone and are kept until `check.json` changes: they do not
+work out whether the report is stale, which stats the whole dataset.
+
 Moves take the `move` mark (refused while anything runs on the dataset); a move out takes the write guard per
-picture, Move all back one guard for the classic `move_back` (a few file renames). The demo
+picture, Move all back one guard for the classic `move_back` (a few file renames). The page sends single-picture moves
+one after another, so a second click never answers 409 `busy`. The demo
 (`scripts/demo_datasets.py`): the check's copy detector is `DemoChecker` (pixels; its face and pose models are
 refused, which the report says), the look embedders are `demo_embed` (mean colour) and the Body scan claim is a no-op.
 `seed()` saves a check of `demo-pairs` (one near-identical group, 7 pictures) and a face scan of `demo-anna`.

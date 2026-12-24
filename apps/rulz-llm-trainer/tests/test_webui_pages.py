@@ -298,6 +298,7 @@ async def test_monitor_stop_and_resume_through_the_buttons(env):
             await user.should_see("Stopped", retries=100)
             await user.should_see("Stopped: STOP file")
             assert not st.jobs.is_running() or await wait_until(lambda: not st.jobs.is_running())
+            await user.should_see(kind=ui.button, content="Resume", retries=100)  # (drawn at the page's next look)
             user.find(kind=ui.button, content="Resume").click()
             await user.should_see("resumed from step 4", retries=100)
             assert (st.jobs.record() or {}).get("mode") == "resume"

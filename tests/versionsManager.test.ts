@@ -142,10 +142,14 @@ describe('Hold', () => {
     await store.setInstalled('image-organizer', installed(join(dir, 'a'), { managed: false, method: 'external' }))
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/wasn't installed by the launcher/)
     await store.setInstalled('image-organizer', installed(join(dir, 'a')))
+    serve([release('image-organizer-v1.3.0')])
     // A job running (here: held from its first check) would write the record back as it was.
     const reserved = m.update('image-organizer')
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/Wait for/)
     await reserved.catch(() => undefined)
+    // The update has begun by now: left alone, its download would go on into the tests after this one.
+    await m.cancelAll()
+    expect(m.hasActiveJobs()).toBe(false)
   })
 })
 
@@ -287,5 +291,91 @@ describe('the App branches workflow', () => {
       const src = `${app.tagPrefix.slice(0, -1)}src-v1.0.0`
       for (const glob of filters) expect(matches(glob, src), `${src} vs ${glob}`).toBe(false)
     }
+  })
+})
+
+describe('The release notes of an update to a source app', () => {
+  const APP = CATALOG.find((a) => a.install.kind === 'source' && a.id === 'rulz-trainer')!
+  const OLD = 'a'.repeat(40)
+  const HEAD = 'b'.repeat(40)
+  const tag = (v: string): string => `${APP.tagPrefix}${v}`
+
+  /** Answers the release pages, the branch heads and the commit lists, and keeps the requested addresses. */
+  function serveSource(list: object[], tags: string[] = []): string[] {
+    const calls: string[] = []
+    setFetch(async (url) => {
+      calls.push(url)
+      let body: unknown = []
+      if (url.includes('/releases/tags/')) body = release(decodeURIComponent(url.split('/releases/tags/')[1]), false)
+      else if (url.includes('/releases?')) body = list
+      else if (url.includes('/matching-refs/heads/')) body = [{ ref: `refs/heads/${APP.branch}`, object: { sha: HEAD } }]
+      else if (url.includes('/matching-refs/tags/')) body = tags.map((t) => ({ ref: `refs/tags/${t}` }))
+      else if (url.includes('/commits?') && !url.includes('since=')) body = [{ sha: HEAD, commit: { message: 'x', committer: { date: '2026-12-02T00:00:00Z' } } }]
+      return new Response(JSON.stringify(body), { status: 200 })
+    })
+    return calls
+  }
+
+  async function check(versionLabel: string | undefined, list: object[], tags?: string[]) {
+    const calls = serveSource(list, tags)
+    const { m, store } = await manager()
+    const copy = installed(join(dir, 'src'), { version: OLD, versionLabel, method: 'git' })
+    await store.setInstalled(APP.id, copy)
+    await m.refreshLatest(true)
+    return { calls, store, copy, view: () => m.views().find((v) => v.app.id === APP.id)! }
+  }
+  const upTo = (n: number): object[] => Array.from({ length: n + 1 }, (_, i) => release(tag(`1.${n - i}.0`), false))
+
+  it('lists the releases after the one the copy was built from, kept for the installed commit', async () => {
+    const { view } = await check('v1.0.0 + 2 commits', upTo(2))
+    expect(view().updateAvailable).toBe(true)
+    expect(view().latest).toMatchObject({
+      version: HEAD,
+      notesFor: OLD,
+      notes: [
+        { version: 'v1.2.0', line: 'Something new in 1.2.0' },
+        { version: 'v1.1.0', line: 'Something new in 1.1.0' }
+      ]
+    })
+    expect(view().latest?.moreNotes).toBeUndefined()
+  })
+
+  it('lists five and counts the rest', async () => {
+    const { view } = await check('v1.0.0', upTo(7))
+    expect(view().latest?.notes?.map((n) => n.version)).toEqual(['v1.7.0', 'v1.6.0', 'v1.5.0', 'v1.4.0', 'v1.3.0'])
+    expect(view().latest?.moreNotes).toBe(2)
+  })
+
+  it.each([
+    ['the release of the copy is not known', `${APP.branch} @ aaaaaaa`],
+    ['the copy has no label', undefined],
+    ['only commits after the newest release are new', 'v1.2.0 + 1 commit']
+  ])('has no notes when %s', async (_why, label) => {
+    const { view } = await check(label, upTo(2))
+    expect(view().updateAvailable).toBe(true)
+    expect(view().latest).not.toHaveProperty('notes')
+    expect(view().latest).not.toHaveProperty('notesFor')
+  })
+
+  it('drops the notes once another commit is installed', async () => {
+    const { view, store, copy } = await check('v1.0.0', upTo(2))
+    expect(view().latest?.notes).toHaveLength(2)
+    await store.setInstalled(APP.id, { ...copy, version: 'c'.repeat(40), versionLabel: 'v1.1.0' })
+    expect(view().latest?.notes).toBeUndefined()
+  })
+
+  it('shows the newest and counts the others when the app was found by its tags', async () => {
+    // A full first page of other apps' releases makes the lookup go on to the tags.
+    const others = Array.from({ length: 100 }, (_, i) => release(`other-v1.${i}.0`, false))
+    const { view } = await check('v1.0.0', others, ['1.0.0', '1.1.0', '1.2.0', '1.3.0'].map(tag))
+    expect(view().latest).toMatchObject({ notes: [{ version: 'v1.3.0', line: 'Something new in 1.3.0' }], moreNotes: 2, notesFor: OLD })
+  })
+
+  it('asks GitHub for nothing more than a check without notes', async () => {
+    const withNotes = (await check('v1.0.0', upTo(2))).calls
+    clearEtags()
+    dropSharedLists()
+    const without = (await check(undefined, upTo(2))).calls
+    expect([...withNotes].sort()).toEqual([...without].sort())
   })
 })

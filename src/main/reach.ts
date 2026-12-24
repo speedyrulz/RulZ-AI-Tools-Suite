@@ -1,4 +1,5 @@
-import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { realpath as fsRealpath, stat as fsStat, statfs as fsStatfs } from 'node:fs/promises'
+import { win32 } from 'node:path'
 
 /**
  * Asking the disk about a path on a network share whose server is off blocks for about 21 seconds (measured on Windows:
@@ -23,11 +24,13 @@ export const REACH_BACKOFF_MS = 60_000
 export interface ReachFs {
   stat(path: string): Promise<unknown>
   realpath(path: string): Promise<string>
+  statfs(path: string): Promise<{ bavail: number; bsize: number }>
 }
 
 export interface ReachOptions {
   stat?: ReachFs['stat']
   realpath?: ReachFs['realpath']
+  statfs?: ReachFs['statfs']
   /** The clock for the freshness and the back-off, in ms. */
   now?: () => number
   limitMs?: number
@@ -49,6 +52,11 @@ export function rootOf(path: string): string {
   const drive = /^([a-z]):/i.exec(p)
   return drive ? `${drive[1].toLowerCase()}:` : ''
 }
+
+/** How many folders free() goes up to find one that exists. */
+const FREE_STEPS = 64
+/** The drive answered that it can't tell its free space: not a drive that is off, so the looks go on asking it. */
+const NO_FREE_SPACE = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL'])
 
 /** What an error code says about the path: not there, there (but not for us to read), or nothing (the drive did not answer properly). */
 function sort(code: unknown): Look {
@@ -77,6 +85,7 @@ interface Root {
 export class Reach {
   private readonly stat: ReachFs['stat']
   private readonly realpath: ReachFs['realpath']
+  private readonly statfs: ReachFs['statfs']
   private readonly now: () => number
   private readonly limit: number
   private readonly userLimit: number
@@ -86,6 +95,7 @@ export class Reach {
   constructor(o: ReachOptions = {}) {
     this.stat = o.stat ?? ((p) => fsStat(p))
     this.realpath = o.realpath ?? ((p) => fsRealpath(p))
+    this.statfs = o.statfs ?? ((p) => fsStatfs(p))
     // A clock that never goes back: a corrected system time must not stretch a hold.
     this.now = o.now ?? (() => performance.now())
     this.limit = o.limitMs ?? REACH_LIMIT_MS
@@ -107,6 +117,32 @@ export class Reach {
   async real(path: string, user = false): Promise<string | null> {
     const a = await this.ask(path, () => this.realpath(path), user)
     return a?.ok ? a.value : null
+  }
+
+  /**
+   * The bytes free for this user where the path is, or would be: the nearest folder that exists is asked. Null when the
+   * drive is not there or did not answer, and for a network share or a relative path, which are not asked at all.
+   */
+  async free(path: string, user = false): Promise<number | null> {
+    if (!win32.isAbsolute(path) || rootOf(path).startsWith('\\\\')) return null
+    const a = await this.ask(path, () => this.freeAt(path), user)
+    return a?.ok ? a.value : null
+  }
+
+  private async freeAt(path: string): Promise<number | null> {
+    let at = path
+    for (let step = 0; ; step++) {
+      try {
+        const s = await this.statfs(at)
+        return s.bavail * s.bsize
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException | null)?.code
+        if (typeof code === 'string' && NO_FREE_SPACE.has(code)) return null
+        const parent = win32.dirname(at)
+        if ((code !== 'ENOENT' && code !== 'ENOTDIR') || parent === at || step >= FREE_STEPS) throw e
+        at = parent
+      }
+    }
   }
 
   private rootFor(path: string): Root {

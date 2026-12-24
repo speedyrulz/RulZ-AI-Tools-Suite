@@ -93,6 +93,11 @@ describe('MCP arguments and results', () => {
     expect(parseToolArgs(' {a')).toEqual({ error: { text: 'The tool arguments were not valid JSON:  {a', isError: true } })
   })
 
+  it('takes null as no arguments, and says that other values are not arguments', () => {
+    expect(parseToolArgs('null')).toEqual({ args: {} })
+    for (const t of ['[1]', '"x"', '5', 'true']) expect(parseToolArgs(t), t).toEqual({ error: { text: expect.stringContaining(`must be a JSON object such as {"name": "value"}, not: ${t}`), isError: true } })
+  })
+
   it('cuts a long result without splitting a character, and falls back to structured content', () => {
     expect(truncateResult('x'.repeat(24000))).toHaveLength(24000)
     expect(truncateResult(`${'x'.repeat(23999)}\u{1F600}yy`)).toBe(`${'x'.repeat(23999)}\n…[truncated 3 characters]`)

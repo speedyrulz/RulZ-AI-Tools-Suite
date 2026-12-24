@@ -46,14 +46,24 @@ def win(boxes):
     from captioner import main_window
     w = main_window.MainWindow()
     yield w
+    w.engine.active = w.vast.active = False  # a test that failed half way: closing the window must not ask
+    w.pending_job = None
     w.servers.stop()
     w.deleteLater()
+
+
+@pytest.fixture(autouse=True)
+def _ssh_is_there(monkeypatch):
+    """The vast.ai window asks for ssh and scp first; the tests use fakes and must not depend on the PC having them."""
+    from captioner import vast
+    monkeypatch.setattr(vast, "missing_ssh", lambda: "")
 
 
 @pytest.fixture(autouse=True)
 def _not_background(monkeypatch):
     """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
     monkeypatch.delenv("RULZ_BACKGROUND", raising=False)
+
 
 def pytest_sessionfinish(session, exitstatus):
     """Windows the tests left behind are closed and deleted while Qt still runs. Left to Python's own exit, their
@@ -63,6 +73,8 @@ def pytest_sessionfinish(session, exitstatus):
 
     from PySide6.QtCore import QCoreApplication, QEvent
 
+    # a real question here would wait for a click that never comes, or crash with the window it belongs to
+    QMessageBox.question = QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Yes)
     for w in QApplication.topLevelWidgets():
         w.close()
         w.deleteLater()

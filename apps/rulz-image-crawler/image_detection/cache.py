@@ -42,6 +42,8 @@ class ResultCache:
             path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._rest_until = {"read": 0.0, "write": 0.0}
+        self._path = path
+        self._checked = False  # _repair looks at a damaged file once per start
         self._warned: set[tuple[str, str]] = set()  # each problem is logged once, not for every picture
         try:
             self._db = self._open(path)
@@ -139,6 +141,9 @@ class ResultCache:
                         log.info("cache: pruned %d old rows from %s", count - max_rows, table)
             except Exception as e:  # noqa: BLE001
                 log.warning("cache: could not prune %s: %s: %s", table, type(e).__name__, e)
+                if isinstance(e, sqlite3.DatabaseError) and _is_corruption(e):
+                    with self._lock:
+                        self._repair(e)
 
     def _try(self, kind: str, work: Callable[[], Any]) -> Any:
         """work()'s result, or None when the cache cannot be read or written (a full disk, a lock, damage): a cache
@@ -157,8 +162,36 @@ class ResultCache:
                     self._rest_until[kind] = time.monotonic() + LOCKED_REST_S
                 if (kind, str(e)) not in self._warned:
                     self._warned.add((kind, str(e)))
-                    log.warning("cache: %s failed, going on without it: %s: %s", kind, type(e).__name__, e)
+                    log.warning("cache: %s of %s failed, going on without it: %s: %s", kind, self._path,
+                                type(e).__name__, e)
+                if isinstance(e, sqlite3.DatabaseError) and _is_corruption(e):
+                    self._repair(e)
                 return None
+
+    def _repair(self, err: sqlite3.DatabaseError) -> None:
+        """Damage inside the file, which opening it does not notice, would otherwise stay for good. Once per start,
+        with the lock held, never raises. The file is opened and checked again first: another process (the job command)
+        may have put a new one in its place already, which must not be moved aside too."""
+        if self._checked or str(self._path) == ":memory:":
+            return
+        self._checked = True
+        try:
+            self._db.close()  # Windows refuses to rename an open file
+            try:
+                self._db = self._open(self._path)
+                if self._db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",):
+                    return
+            except sqlite3.DatabaseError as e:
+                if not _is_corruption(e):  # locked, a full disk: nothing is known about damage
+                    raise
+            self._db.close()
+            try:
+                self._set_aside(self._path, err)
+            finally:  # not moved (another program has it open): the old one still holds what can be read
+                self._db = self._open(self._path)
+        except (OSError, sqlite3.Error) as e:
+            log.warning("cache: %s is damaged and could not be replaced (%s); delete it while the app is closed",
+                        self._path, e)
 
     def _write(self, sql: str, rows: list[tuple]) -> None:
         def work() -> None:

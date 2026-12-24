@@ -219,7 +219,7 @@ stack_people(people) -> (joints, conf)
 `posematch/scoring/batch.py` is a second implementation of sections 2 to 10 for many references
 at once, on numpy arrays (`ref_joints` (N, 17, 3), `ref_conf` (N, 17)). The ranking uses it
 (`rank_library`), and so does `score_many`. `score_pair` and `facing_of` remain the reference:
-this document describes them, and the bake-off harness (and later the compare view) uses them.
+this document describes them, and the bake-off harness and the compare view use them.
 `BatchScores.pair_score(i)` and `FacingBatch.facing(i)` build the `PairScore` and `Facing` of
 one reference.
 
