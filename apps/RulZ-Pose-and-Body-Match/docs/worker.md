@@ -186,6 +186,9 @@ starting is an `EngineLoadError`; after `loaded` it is `WorkerCrashed` or `Worke
 - After a crash, timeout or protocol error during an image, and after not enough VRAM during an
   image, the worker is ended; the next call starts a fresh worker and loads again.
 - After `unreadable` or `engine_error` the worker stays up with its model loaded.
+- Except after an `engine_error` from the engine that says CUDA itself failed (`errors.is_cuda_failure`:
+  a driver reset, a failed kernel). Every later call in that process would fail too, so the worker is
+  ended and the next call starts a fresh one. The image keeps its `engine_error`.
 
 ## 6. Not enough VRAM
 

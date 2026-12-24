@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
+  PileWatch,
   ClickGate,
   externalUrl,
   FILE_PAGE_POLICY,
@@ -149,6 +150,9 @@ describe('mayRequest', () => {
     expect(may('rulz-preview://app/a.js', 'script', own)).toBe(true)
     expect(may('rulz-preview://app/a.js', 'script', { ...own, strangers: true })).toBe(false)
     expect(may('rulz-preview://app/a.js', 'script', { initiatorOrigin: 'rulz-preview://app', frames: ['rulz-preview://app/'], strangers: true })).toBe(true)
+    // A worker has no frames, only the origin of its page; without either nothing says who asks.
+    expect(may('rulz-preview://app/a.js', 'script', { initiatorOrigin: 'rulz-preview://app', frames: [], strangers: true })).toBe(true)
+    expect(may('rulz-preview://app/a.js', 'script', { frames: [], strangers: true })).toBe(false)
     for (const u of ['https://example.com/', 'HTTP://localhost:9/']) expect(isStranger(u, FILE), u).toBe(true)
     for (const u of ['rulz-preview://app/x', 'data:text/html,x', 'about:srcdoc']) expect(isStranger(u, FILE), u).toBe(false)
     expect([isStranger('http://localhost:5173/x', SERVER), isStranger('http://localhost:5174/', SERVER)]).toEqual([false, true])
@@ -335,5 +339,28 @@ describe('errors', () => {
     expect(list.list()).toHaveLength(50)
     expect(list.add({ kind: 'script', message: 'one more' })).toBe(false)
     expect(list.add({ kind: 'script', message: 'e1' })).toBe(true)
+  })
+})
+
+describe('memory that fills up', () => {
+  /** Beats four times a second: growth in MB, and the share of a processor the page uses. Gives the second it was ended in. */
+  const run = (grow: (second: number) => number, busy = 1, seconds = 60): number | null => {
+    const w = new PileWatch()
+    let memory = 200e6
+    for (let i = 0; i < seconds * 4; i++) {
+      memory += (grow(i / 4) * 1e6) / 4
+      if (w.endless(i * 250, memory, () => (i / 4) * busy)) return i / 4
+    }
+    return null
+  }
+  it('ends a page only when it goes on and on while the page is busy', () => {
+    expect(run(() => 50)).toBeGreaterThan(15)
+    expect(run(() => 50)).toBeLessThan(30)
+    expect(run(() => 400)).toBeLessThan(5)
+    // Not busy, a big file made once, the same again and again with the memory given back, and slow growth.
+    expect(run(() => 50, 0.1)).toBeNull()
+    expect(run((s) => (s < 3 ? 300 : 0))).toBeNull()
+    expect(run((s) => (s % 6 < 3 ? 300 : -300))).toBeNull()
+    expect(run(() => 5)).toBeNull()
   })
 })

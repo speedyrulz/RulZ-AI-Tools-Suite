@@ -13,8 +13,8 @@ from .. import clustering
 from ..db import Companion
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, Segmented, button, circle_pixmap, ctx_items, face_image, h_scroll, label,
-                     menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu,
+from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
+                     label, menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu,
                      year_sections)
 from .tilegrid import Section, Tile, TileGrid
 
@@ -242,6 +242,7 @@ class _CompanionCard(QFrame):
         lay.addWidget(av)
         fm = QFontMetrics(self.font())
         nm = QLabel(fm.elidedText(c.name, Qt.ElideRight, self.WIDTH - 12))
+        nm.setTextFormat(Qt.PlainText)
         nm.setAlignment(Qt.AlignHCenter)
         nm.setStyleSheet("font-weight: 600;")
         lay.addWidget(nm)
@@ -482,7 +483,7 @@ class PersonPage(QWidget):
         p = self._p()
         if p is None or p.face_count == 0:
             return False
-        self.name.setText(p.name or "Add a name")
+        self.name.setText(button_text(p.name) if p.name else "Add a name")
         self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
                                 + ("" if p.name else f"color: {theme.C['muted']};"))
         self.sub.setText(f"{ctx_items(self.ctx, p.photo_count)} · {plural(p.face_count, 'face')}"
@@ -491,8 +492,8 @@ class PersonPage(QWidget):
         self.hide_btn.setText("Unhide" if p.hidden else "Hide")
         self.family_action.setEnabled(bool(p.name))  # a family tree needs a name
         who = p.name or "this person"
-        self.not_btn.setText(f"Not {p.name}" if p.name else "Not this person")
-        self.yes_btn.setText(f"Yes, it's {p.name}" if p.name else "Yes, same person")
+        self.not_btn.setText(f"Not {button_text(p.name)}" if p.name else "Not this person")
+        self.yes_btn.setText(f"Yes, it's {button_text(p.name)}" if p.name else "Yes, same person")
 
         data = self._data(p.id)
         if reset_scroll or self._shown is None or self._shown[0] != p.id:  # nothing stays selected from before

@@ -29,7 +29,9 @@ export function parsePairingLink(link: string): Omit<Computer, 'id'> | null {
   if (!host || !token || !validPort(port)) return null
   const dns = q.get('dns')?.trim() || undefined
   if (!validHost(host) || (dns && !validHost(dns))) return null
-  return { name: q.get('name')?.trim() || dns?.split('.')[0] || host, host, dns: dns !== host ? dns : undefined, port, token }
+  // A second address (dns) is not taken over from a link: the question before pairing names one address, and the phone
+  // would also connect to the other. LLM Suite's own links never have one.
+  return { name: q.get('name')?.trim() || dns?.split('.')[0] || host, host, port, token }
 }
 
 export function validPort(port: number): boolean {
@@ -50,8 +52,15 @@ export function cleanHost(input: string): string {
 
 /** A host name or IP address: letters, digits, dots, dashes and underscores, or an IPv6 address. */
 const HOST_PATTERN = /^(?:[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+)$/
-const validHost = (h: string): boolean => {
+export const validHost = (h: string): boolean => {
   if (!HOST_PATTERN.test(h)) return false
+  try {
+    // What the connection would refuse (100.88.114.322, two dots in a row) is no address either.
+    new URL(socketUrl(h, DEFAULT_PORT))
+  } catch {
+    return false
+  }
+  if (/\.\./.test(h)) return false
   if (!h.includes(':')) return true
   // IPv6: two to eight groups, at most one "::", no ":::".
   const groups = h.split(':').length

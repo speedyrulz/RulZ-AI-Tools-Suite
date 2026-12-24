@@ -74,6 +74,7 @@ nothing left in the queue, the instance stops itself.
 - The run strip counts the three minutes down. Switching it off, or starting a run, cancels. **Kill** switches it off.
 - Runs waiting in a paused queue keep the instance running. So does an instance where no run has run since you
   switched it on: it never stops one you have only just opened.
+- A LoRA test or a *Score sample folders* run also keeps it running; the three minutes start when it ends (since 5.2.3).
 - It works with the browser closed, and the switch is switched off before the stop is sent, so a restarted instance
   does not stop again.
 - **Stop the instance now** beside the switch does the same at once, after a confirmation. A running job ends without

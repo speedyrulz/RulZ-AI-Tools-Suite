@@ -1,9 +1,10 @@
 import { ChevronDown, Eye, ExternalLink, MousePointerClick, Sparkles, Square, TriangleAlert, Wrench, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { POINTED_LIMITS } from '@shared/pointed'
 import { outputLooksLikeError, pageHasProblems } from '@shared/runOutput'
 import type { RunPreview } from '@shared/types'
-import { invoke } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { usePointing } from '../stores/pointed'
 import { useBusy, useWorkspace } from '../stores/workspace'
@@ -184,7 +185,7 @@ export function RunPanel() {
                 </Button>
               )}
               {run.url && (
-                <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!)}>
+                <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!).catch((e) => toast.error(errorMessage(e)))}>
                   <ExternalLink size={13} /> Open in browser
                 </Button>
               )}

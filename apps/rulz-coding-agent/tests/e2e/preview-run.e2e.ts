@@ -1,6 +1,6 @@
 // "Run my app" with the preview window, in the built app: a plain page opens in it, its problems show in the panel with
 // "Fix this", every way that needs the project to itself closes it, and quitting leaves no window behind.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -349,7 +349,10 @@ it('"Open in browser" opens the page the preview is at, and nothing that is not 
   await go('about.html')
   await panel().getByText('about.html is open in the preview window.').waitFor()
   await panel().getByRole('button', { name: 'Open in browser' }).click()
-  await expect.poll(browser).toEqual([join(shop, 'about.html')])
+  const opened: string[] = []
+  await expect.poll(async () => opened.push(...(await browser()))).toBe(1)
+  // The page's real path (Windows may give the temporary folder a short name, such as RUNNER~1).
+  expect(opened.map((p) => realpathSync.native(p))).toEqual([realpathSync.native(join(shop, 'about.html'))])
   await go('notes.txt')
   await panel().getByText('notes.txt is open in the preview window.').waitFor()
   await panel().getByRole('button', { name: 'Open in browser' }).click()

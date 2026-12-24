@@ -1,11 +1,13 @@
 // Recent projects and per-project history (conversation, tasks, steps), kept in the app's data folder.
 import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { cleanPointedList, type PointedElement } from '@shared/pointed'
 import type { ContextUsage, GithubRepoInfo, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
 import type { CheckRun, SavedCheck } from '../agent/savedChecks'
 import type { UndoEntry } from '../agent/undos'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
+import { requestItem } from '@shared/history'
+import { JsonReadError, readJson, writeJsonAtomic } from '../util/jsonFile'
 
 export interface ProjectData {
   version: 1
@@ -71,6 +73,49 @@ export const emptyProject = (path: string): ProjectData => ({
 /** A finished step's output as it is kept: its end. (One already cut is a character longer: its `…`.) */
 export const shortStepOutput = (output: string): string => (output.length > MAX_STEP_OUTPUT + 1 ? `…${output.slice(-MAX_STEP_OUTPUT)}` : output)
 
+/** The last MAX_TIMELINE items, and the request of the task that cut falls in: "Run again" needs it. */
+function trimTimeline(timeline: TimelineItem[]): TimelineItem[] {
+  const kept = timeline.slice(-MAX_TIMELINE)
+  if (kept.length === timeline.length) return kept
+  // A notice may name an older task (an Undo), so it doesn't tell which task the cut falls in.
+  const first = kept.find((i) => i.kind !== 'notice')
+  const opening = first?.taskId ? requestItem(timeline, first.taskId) : undefined
+  return opening && !kept.includes(opening) ? [opening, ...kept] : kept
+}
+
+const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const isItem = (x: unknown): boolean =>
+  isObject(x) && typeof x.id === 'string' && typeof x.text === 'string' && (x.kind === 'notice' || ((x.kind === 'user' || x.kind === 'assistant') && typeof x.taskId === 'string'))
+
+/**
+ * Mends a project file that parses but has parts with a wrong shape (edited by hand, or damaged), so the project still opens.
+ * Returns true when something was replaced or left out. A part that is only missing (an older version's file) is no damage.
+ */
+function mendProject(data: Record<string, unknown>): boolean {
+  let mended = false
+  const list = (o: Record<string, unknown>, key: string, ok: (x: unknown) => boolean): void => {
+    const old = o[key]
+    const next = Array.isArray(old) ? old.filter(ok) : []
+    if (Array.isArray(old) ? next.length !== old.length : old !== undefined) mended = true
+    o[key] = next
+  }
+  list(data, 'tasks', (t) => isObject(t) && typeof t.id === 'string')
+  for (const t of data.tasks as Record<string, unknown>[]) {
+    list(t, 'steps', (s) => isObject(s) && typeof s.id === 'string')
+    list(t, 'files', (f) => isObject(f) && typeof f.path === 'string')
+  }
+  list(data, 'timeline', isItem)
+  list(data, 'messages', (m) => isObject(m) && typeof m.role === 'string')
+  list(data, 'notes', (n) => typeof n === 'string')
+  for (const key of ['checks', 'checkRuns', 'queue']) if (data[key] !== undefined) list(data, key, isObject)
+  for (const key of ['summary', 'memory']) {
+    if (data[key] === undefined || typeof data[key] === 'string') continue
+    data[key] = ''
+    mended = true
+  }
+  return mended
+}
+
 /** Trims what is saved: old timeline items, old tasks, long step output. */
 export function trimForSave(data: ProjectData): ProjectData {
   const tasks = data.tasks.slice(-MAX_TASKS)
@@ -88,7 +133,7 @@ export function trimForSave(data: ProjectData): ProjectData {
         }
       : {}),
     ...(data.checkRuns ? { checkRuns: data.checkRuns.slice(-MAX_CHECK_RUNS) } : {}),
-    timeline: data.timeline.slice(-MAX_TIMELINE),
+    timeline: trimTimeline(data.timeline),
     tasks: tasks.map((t) => ({
       ...t,
       steps: t.steps.map((s) => (s.output ? { ...s, output: shortStepOutput(s.output) } : s))
@@ -121,6 +166,13 @@ export class ProjectStore {
   async load(path: string): Promise<ProjectData> {
     const data = await readJson<ProjectData | null>(this.file(path), null)
     if (!data || data.version !== 1) return emptyProject(path)
+    if (mendProject(data as unknown as Record<string, unknown>)) {
+      // The file as it was is kept, as readJson does with one that can't be parsed: the next save writes over it.
+      const file = this.file(path)
+      await fs.copyFile(file, `${file}.corrupt-${Date.now()}`).catch((err: Error) => {
+        throw new JsonReadError(`Part of ${file} is damaged, and I couldn't keep a copy of it: ${err.message}`)
+      })
+    }
     // A task can't still be running after a restart.
     for (const t of data.tasks) {
       if (t.outcome === 'running') {
@@ -129,7 +181,6 @@ export class ProjectStore {
       }
     }
     // Nor can the queue: it is paused (never resumed on its own), and the request it was running counts as stopped.
-    if (!Array.isArray(data.queue)) delete data.queue
     if (data.queue) {
       for (const item of data.queue) {
         if (item.status === 'running') {
@@ -154,7 +205,7 @@ export class ProjectStore {
 
   async recent(): Promise<ProjectInfo[]> {
     const list = await readJson<ProjectInfo[]>(this.recentFile(), [])
-    return Array.isArray(list) ? list.sort((a, b) => b.lastOpened - a.lastOpened) : []
+    return Array.isArray(list) ? list.filter((p) => isObject(p) && typeof p.path === 'string').sort((a, b) => b.lastOpened - a.lastOpened) : []
   }
 
   /** The recent list's read-modify-writes, one at a time (a touch from the window and one from the phone must not lose a flag). */

@@ -118,7 +118,7 @@ export class QueueRunner {
   /** Saves the project, holds or lets go of the sleep blocker, and tells every screen. */
   private changed(s: ProjectSession): QueueState {
     this.syncSleep()
-    void s.saveNow().catch(() => undefined)
+    void s.saveNow().catch((e) => s.tellSaveFailed(e))
     const state = this.snapshot(s)
     this.deps.broadcast(state)
     return state

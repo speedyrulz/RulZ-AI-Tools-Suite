@@ -29,6 +29,7 @@ import { EARLIER_MARGIN, EARLIER_STEP, hiddenAtFirst, SHOW_ALL_EVENT, thoughtPie
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
+import { useDrafts } from '../stores/drafts'
 import { REVIEW_WAIT, undoableTask, useBusy, useWorkspace } from '../stores/workspace'
 import { FOCUS_EVENT, pointedOf, usePointed, usePointing } from '../stores/pointed'
 import { useQueue } from '../stores/queue'
@@ -88,9 +89,10 @@ export function Workspace() {
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <Conversation key={projectPath} />
+          {/* Two keys: with the same one, React leaves the old project's conversation on screen. */}
+          <Conversation key={`conversation:${projectPath}`} />
           <PromptCard />
-          <Composer />
+          <Composer key={`composer:${projectPath}`} />
           <RunPanel />
         </div>
         <SidePanel />
@@ -582,7 +584,7 @@ const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<T
     >
       <Markdown text={item.text} />
       {item.reveal && (
-        <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!)}>
+        <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!).catch((e) => toast.error(errorMessage(e)))}>
           <FolderOpen size={13} /> Show in folder
         </Button>
       )}
@@ -1013,7 +1015,9 @@ function Composer() {
   const mode = useWorkspace((s) => s.mode)
   const setMode = useWorkspace((s) => s.setMode)
   const chosen = MODES.find((m) => m.value === mode)!
-  const [text, setText] = useState('')
+  const text = useDrafts((s) => s.byProject[projectPath ?? ''] ?? '')
+  const setDraft = useDrafts((s) => s.setDraft)
+  const setText = (next: string | ((current: string) => string)): void => setDraft(projectPath ?? '', next)
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -1021,6 +1025,8 @@ function Composer() {
   const questionId = answering ? prompt.id : undefined
   /** The question the text in the box was typed to answer, if any. */
   const draftFor = useRef<string | undefined>(undefined)
+  /** The question I asked the owner to read before their text goes as its answer. The text itself may still be a note. */
+  const toldOf = useRef<string | undefined>(undefined)
   /** One send at a time: the box now keeps its text until the send went through. */
   const sending = useRef(false)
   /** While a task runs, what's typed is a note for it (unless it is answering my question). */
@@ -1037,7 +1043,9 @@ function Composer() {
 
   useEffect(() => {
     const fill = (e: Event): void => {
-      setText((e as CustomEvent<string>).detail)
+      const idea = (e as CustomEvent<string>).detail
+      // An idea never replaces what the owner typed, only another idea.
+      setText((current) => (current.trim() && !EXAMPLES.includes(current) ? `${current}\n${idea}` : idea))
       ref.current?.focus()
     }
     const focus = (): void => ref.current?.focus()
@@ -1062,6 +1070,12 @@ function Composer() {
   const submit = async (now = false): Promise<void> => {
     if (toQueue) return queueIt()
     if (!canSend || sending.current) return
+    // Typed before my question came: the owner may not have read it yet, so Enter alone does not answer it.
+    if (answering && draftFor.current !== questionId && toldOf.current !== questionId) {
+      toldOf.current = questionId
+      toast.error('I asked you something meanwhile: read my question first. Press Enter again to send this as your answer.')
+      return
+    }
     const sent = text
     // The box is emptied only once it went through (a task can't start while another one runs).
     sending.current = true

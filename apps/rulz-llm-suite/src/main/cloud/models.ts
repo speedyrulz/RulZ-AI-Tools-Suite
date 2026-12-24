@@ -79,15 +79,38 @@ export interface ModelStoreDeps {
   path: string
   now: () => number
   write?: (path: string, data: unknown) => Promise<void>
+  /** The file was read after all, when a change was made after a failed load(). */
+  onLateLoad?: () => void
 }
 
 export class CloudModelStore {
   private opts: CloudOptions = { ...DEFAULT_OPTIONS }
   private defs: CloudModelDef[] = []
+  /** The file has not been read (yet, or it was locked): nothing is written over it meanwhile. */
+  private unread = true
+  private reading: Promise<void> | null = null
 
   constructor(private readonly deps: ModelStoreDeps) {}
 
-  async load(): Promise<void> {
+  /** Reads the file once: a second read could miss a change that is being saved, and drop it. */
+  load(): Promise<void> {
+    if (!this.unread) return Promise.resolve()
+    this.reading ??= this.read().finally(() => (this.reading = null))
+    return this.reading
+  }
+
+  /** Before every change: saving the defaults over a file that could not be read would lose the user's models and limit. */
+  private async ensureRead(): Promise<void> {
+    if (!this.unread) return
+    try {
+      await this.load()
+    } catch (err) {
+      throw new Error(`The saved OpenRouter models (${this.deps.path}) could not be read, so nothing was changed: ${(err as Error).message}. Close any program that has the file open, then try again.`)
+    }
+    this.deps.onLateLoad?.()
+  }
+
+  private async read(): Promise<void> {
     const raw = await readJson<{ options?: unknown; models?: unknown }>(this.deps.path, {})
     this.opts = parseOptions(raw.options)
     this.defs = []
@@ -101,6 +124,7 @@ export class CloudModelStore {
         }
       }
     }
+    this.unread = false
   }
 
   private save(): Promise<void> {
@@ -118,6 +142,7 @@ export class CloudModelStore {
   }
 
   async setOptions(patch: Partial<CloudOptions>): Promise<CloudOptions> {
+    await this.ensureRead()
     const next = { ...this.opts }
     if ('dailyLimitUsd' in patch) {
       const v = validLimit(patch.dailyLimitUsd)
@@ -137,6 +162,7 @@ export class CloudModelStore {
   }
 
   async add(info: CloudModelInfo): Promise<CloudModelDef> {
+    await this.ensureRead()
     if (this.get(info.slug)) throw new Error(`${info.name} is already in your models.`)
     const def: CloudModelDef = {
       slug: info.slug,
@@ -158,6 +184,7 @@ export class CloudModelStore {
 
   /** Limits are clamped into range for the model. */
   async update(slug: string, patch: CloudModelPatch): Promise<CloudModelDef> {
+    await this.ensureRead()
     const d = this.get(slug)
     if (!d) throw new Error('That model is not in your list.')
     const before = { ...d }
@@ -174,6 +201,7 @@ export class CloudModelStore {
   }
 
   async remove(slug: string): Promise<void> {
+    await this.ensureRead()
     const i = this.defs.findIndex((d) => d.slug === slug)
     if (i < 0) return
     const [gone] = this.defs.splice(i, 1)
