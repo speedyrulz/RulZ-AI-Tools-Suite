@@ -321,6 +321,11 @@ export type TimelineItem =
       changedOnPurpose?: boolean
       /** Set on the notice of a "Plan first" task that ended with a plan (TaskRecord.proposal): it gets a "Review plan" button. */
       reviewPlan?: boolean
+      /**
+       * A "Second look" report: the window shows TaskRecord.review of `taskId` in its place. `text` says the same in short,
+       * for the phone app, which doesn't know the field.
+       */
+      review?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -389,6 +394,33 @@ export interface TaskRecord {
   proposal?: string
   /** The agent's checklist for this task, as it last wrote it; missing when it kept none. */
   plan?: PlanItem[]
+  /** Ran with nobody watching (a batch or coding practice run); missing in tasks saved before 0.38.0. */
+  unattended?: true
+  /** "Second look": the report on this task's work. Removed when the task is undone, run again or deleted. */
+  review?: ReviewReport
+}
+
+// ---------- "Second look" ----------
+
+/** A file the second look did not show to the model, or only in part. */
+export type LeftOut = { path: string; why: 'binary' | 'sensitive' | 'lines hidden' | 'too big' | 'no room' | 'unreadable' }
+
+export type ReviewReport = {
+  at: number
+  status: 'done' | 'incomplete'
+  text: string
+  findings: number
+  leftOut: LeftOut[]
+  /** A plain sentence saying why the review is incomplete. */
+  why?: string
+  /** Commands ran and the restore point knows only the agent's own file changes (no Git): files are missing here. */
+  unlisted?: true
+}
+
+/** The second look going on now: which task, and the status line's words. */
+export interface ReviewProgress {
+  taskId: string
+  text: string
 }
 
 /** Everything the workspace needs when a project opens. */
@@ -410,6 +442,8 @@ export interface ProjectState {
   context: ContextUsage | null
   /** Notes waiting for the agent's next step. */
   notes: PendingNote[]
+  /** The second look going on now (since 0.38.0; older phone apps ignore it). */
+  reviewing?: ReviewProgress | null
 }
 
 // ---------- Questions the agent asks the owner ----------
@@ -503,6 +537,8 @@ export type AgentEvent =
   /** What the task has cost at OpenRouter so far, in dollars (sent only for OpenRouter models; older apps ignore it). */
   | { type: 'cost'; projectPath: string; taskId: string; cost: number }
   | { type: 'notes'; projectPath: string; notes: PendingNote[] }
+  /** "Second look" started, moved on or ended (null). Sent since 0.38.0; older apps ignore it. */
+  | { type: 'review'; projectPath: string; review: ReviewProgress | null }
   /** The agent wrote or updated its checklist (sent since 0.20.0). */
   | { type: 'plan'; projectPath: string; taskId: string; plan: PlanItem[] }
 

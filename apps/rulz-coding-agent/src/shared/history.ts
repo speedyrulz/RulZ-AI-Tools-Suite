@@ -43,6 +43,39 @@ export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId
   return null
 }
 
+/** What the project is busy with while "Second look" reads a task's work (ProjectSession.busyWith). */
+export const REVIEW_BUSY = 'the second look'
+
+/** Under a report that can't name every changed file (ReviewReport.unlisted). */
+export const UNLISTED = "Commands ran too, and without Git on this computer I can't see which files they made or changed, so I didn't look at those."
+
+/** Why "Second look" can't look at this task, or null when it can. Only the latest task, and only one that changed files. */
+export function whyNotReview(tasks: TaskRecord[], taskId: string, running: boolean): string | null {
+  if (running) return 'Wait for the task to finish (or press Stop) first.'
+  const task = tasks.at(-1)
+  if (!task || task.id !== taskId) return 'I can only take a second look at your latest task.'
+  if (task.outcome !== 'done') return 'I can only take a second look at a task that finished.'
+  if (task.undone) return 'That task was undone, so there is nothing to look at.'
+  const r = task.request
+  if (task.unattended || task.re || isReadOnlyTask(task) || r?.check || r?.howToRun || r?.share || r?.savedChecks) {
+    return "A second look isn't possible for this kind of task."
+  }
+  if (!task.files.length) return 'That task changed no files, so there is nothing to look at.'
+  if (!task.snapshot) return "There is no restore point from before that task, so I can't see what it changed."
+  return null
+}
+
+/** Why "Fix these" under a second look can't start, or null when it can: its problems must still be about the files as they are. */
+export function whyNotFixReview(tasks: TaskRecord[], taskId: string, running: boolean): string | null {
+  if (running) return 'Wait for the task to finish (or press Stop) first.'
+  const i = tasks.findIndex((t) => t.id === taskId)
+  const task = tasks[i]
+  if (!task?.review || task.undone) return 'That report is gone.'
+  if (!task.review.findings) return 'This review lists nothing to fix.'
+  if (tasks.slice(i + 1).some((t) => t.files.length)) return 'Your files changed since that second look, so its report is out of date.'
+  return null
+}
+
 /** Where a task's messages are in the model's history: from the message that opens it to the next task's. */
 export function exchangeRange(messages: WireMessage[], taskId: string): { from: number; to: number } | null {
   const from = messages.findIndex((m) => m.task === taskId)

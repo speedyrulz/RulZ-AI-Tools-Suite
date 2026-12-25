@@ -18,6 +18,7 @@ import { LogoMark } from '../components/Logo'
 import { Markdown } from '../components/Markdown'
 import { ConnectionHelp } from '../components/NotConnected'
 import { RunPanel } from '../components/RunPanel'
+import { ReviewCard, SecondLookBar } from '../components/SecondLook'
 import { SidePanel } from '../components/SidePanel'
 import { modelLabel, rentalText } from '../components/common'
 import { ReloadBar } from '../components/ReloadBar'
@@ -28,7 +29,7 @@ import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
 import { useDrafts } from '../stores/drafts'
-import { undoableTask, useWorkspace } from '../stores/workspace'
+import { REVIEW_WAIT, undoableTask, useBusy, useWorkspace } from '../stores/workspace'
 import { useQueue } from '../stores/queue'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
@@ -99,6 +100,10 @@ export function Workspace() {
 function TopBar() {
   const project = useWorkspace((s) => s.project)!
   const running = useWorkspace((s) => s.running)
+  // A second look is no task, but the buttons that need an idle project wait for it too.
+  const reviewing = useWorkspace((s) => !!s.reviewing)
+  const busy = running || reviewing
+  const tip = (text: string): string => (reviewing ? REVIEW_WAIT : text)
   // Only what the bar shows: the tasks and the run change with every piece of output.
   const undoTask = useWorkspace((s) => undoableTask(s.tasks))
   const appRunning = useWorkspace((s) => !!s.run?.running)
@@ -127,11 +132,11 @@ function TopBar() {
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1100px]:gap-3 border-b border-border bg-panel px-3">
-      <Tooltip content="Back to your projects">
+      <Tooltip content={tip('Back to your projects')}>
         <button
           className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
           onClick={() => void close()}
-          disabled={running}
+          disabled={busy}
           aria-label="Back to your projects"
         >
           <ArrowLeft size={16} />
@@ -153,30 +158,30 @@ function TopBar() {
           <Play size={15} fill="currentColor" /> Run my app
         </Button>
       )}
-      <Tooltip content="Make your app into a file you can give to other people">
+      <Tooltip content={tip('Make your app into a file you can give to other people')}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={running} onClick={() => setConfirmShare(true)}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={busy} onClick={() => setConfirmShare(true)}>
             <Package size={15} /> {label('Share my app')}
           </Button>
         </span>
       </Tooltip>
-      <Tooltip content="Back up this project to a private repository in your GitHub account">
+      <Tooltip content={tip('Back up this project to a private repository in your GitHub account')}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Save to GitHub" disabled={running} onClick={() => setGithubOpen(true)}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Save to GitHub" disabled={busy} onClick={() => setGithubOpen(true)}>
             <Github size={15} /> {label('Save to GitHub')}
           </Button>
         </span>
       </Tooltip>
-      <Tooltip content="Run your app and try it out, without changing anything">
+      <Tooltip content={tip('Run your app and try it out, without changing anything')}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Check my app" disabled={running} onClick={() => void check()}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Check my app" disabled={busy} onClick={() => void check()}>
             <ScanSearch size={15} /> {label('Check my app')}
           </Button>
         </span>
       </Tooltip>
-      <Tooltip content={undoTask ? `Put the project back to how it was before “${undoTask.title}”` : 'Nothing to undo yet'}>
+      <Tooltip content={tip(undoTask ? `Put the project back to how it was before “${undoTask.title}”` : 'Nothing to undo yet')}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || running} onClick={() => undoTask && setConfirmUndo(undoTask)}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || busy} onClick={() => undoTask && setConfirmUndo(undoTask)}>
             <Undo2 size={15} /> {label('Undo last task')}
           </Button>
         </span>
@@ -251,7 +256,7 @@ function TopBar() {
             <Button onClick={() => setConfirmUndo(null)}>Cancel</Button>
             <Button
               variant="primary"
-              disabled={running || undoStale}
+              disabled={busy || undoStale}
               onClick={() => {
                 setConfirmUndo(null)
                 if (confirmUndo) void undo(confirmUndo.id)
@@ -278,7 +283,7 @@ function ModelChip() {
   const activity = useApp((s) => s.activity)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
   const update = useApp((s) => s.updateSettings)
-  const running = useWorkspace((s) => s.running)
+  const busy = useBusy()
   const id = activeModelId(settings, connection)
   const model = connection.models.find((m) => m.id === id)
   const connected = connection.status === 'connected'
@@ -327,7 +332,7 @@ function ModelChip() {
         ...sorted.map((m) => ({
           label: `${modelLabel(m.id)}${m.cloud ? `  (${cloudText(m)})` : m.rental ? `  (${rentalText(m)})` : m.loaded ? '  (ready)' : ''}`,
           icon: <Check size={13} className={m.id === id ? 'text-accent' : 'invisible'} />,
-          disabled: running,
+          disabled: busy,
           onSelect: () => void update({ model: m.id })
         })),
         ...(sorted.length ? (['sep'] as const) : []),
@@ -341,6 +346,10 @@ function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
   const status = useWorkspace((s) => s.status)
+  const reviewing = useWorkspace((s) => s.reviewing)
+  /** Its button under the conversation appears once the task has ended. */
+  const lastFiles = useWorkspace((s) => s.tasks.at(-1)?.files.length ?? 0)
+  const busy = running || !!reviewing
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [editing, setEditing] = useState<string | null>(null)
@@ -372,7 +381,7 @@ function Conversation() {
   useLayoutEffect(() => {
     const el = ref.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [timeline, status, running, hidden])
+  }, [timeline, status, running, hidden, reviewing?.taskId, lastFiles])
 
   // Too little to scroll (short messages, a tall window, some deleted): the owner could not get to the earlier ones.
   useLayoutEffect(() => {
@@ -432,7 +441,7 @@ function Conversation() {
               const streaming = running && item.id === last?.id
               return <AssistantItem key={item.id} item={item} streaming={streaming} thinking={streaming && status.phase === 'thinking'} />
             }
-            return <NoticeItem key={item.id} item={item} running={running} />
+            return <NoticeItem key={item.id} item={item} running={busy} />
           })}
           {running && status.phase !== 'idle' && !thoughtsShown && (
             <div className="flex items-center gap-2.5 pl-9 text-[13px] text-muted">
@@ -444,6 +453,7 @@ function Conversation() {
               {status.text}
             </div>
           )}
+          <SecondLookBar />
         </div>
       </div>
       <NotesDialog open={remember !== null} onOpenChange={(open) => !open && setRemember(null)} add={remember ?? ''} />
@@ -515,9 +525,13 @@ function ReviewPlan({ taskId, running }: { taskId: string; running: boolean }) {
   )
 }
 
+/** `running`: a task or a second look goes on, so the buttons wait. */
 const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<TimelineItem, { kind: 'notice' }>; running: boolean }) {
   const fixCheck = useWorkspace((s) => s.fixCheck)
   const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
+  const report = useWorkspace((s) => (item.review ? s.tasks.find((t) => t.id === item.taskId)?.review : undefined))
+  // A task too old to be kept leaves the notice's own words.
+  if (report) return <ReviewCard taskId={item.taskId!} report={report} />
   return (
     <div
       className={cn(
@@ -592,8 +606,10 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
   // Derived values, not the whole timeline: streamed text then doesn't re-render every message's actions. These run for
   // every message at every change, so the conversation is searched only for a request, and never while a task runs
   // (the answer is then the same for all, and a reply's never depends on the rest).
-  const noDelete = useWorkspace((s) => (isUser && !s.running ? whyNotDelete(s.timeline, s.tasks, item.id, false) : whyNotDelete([item], [], item.id, s.running)))
-  const canRedo = useWorkspace((s) => isUser && !s.running && s.tasks.at(-1)?.id === item.taskId && !whyNotRedo(s.timeline, s.tasks, item.id, false))
+  const noDelete = useWorkspace((s) =>
+    s.reviewing ? REVIEW_WAIT : isUser && !s.running ? whyNotDelete(s.timeline, s.tasks, item.id, false) : whyNotDelete([item], [], item.id, s.running)
+  )
+  const canRedo = useWorkspace((s) => isUser && !s.running && !s.reviewing && s.tasks.at(-1)?.id === item.taskId && !whyNotRedo(s.timeline, s.tasks, item.id, false))
   const undoesFiles = useWorkspace((s) => {
     // Only the redo buttons use it.
     if (!isUser || s.running) return false
@@ -675,7 +691,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
   const [text, setText] = useState(pdfCount && item.text === attachedLabelOf(item.attachments ?? []) ? '' : item.text)
   const ref = useRef<HTMLTextAreaElement>(null)
   const redo = useWorkspace((s) => s.redo)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const task = useWorkspace((s) => s.tasks.find((t) => t.id === item.taskId))
   const undoesFiles = !!task?.files.length && !task.undone
   const stays = item.mode === 'ask' ? ' It stays a question.' : item.mode === 'plan' ? ' It stays a request for a plan.' : item.mode === 'build' ? ' It keeps the approved plan.' : ''
@@ -919,6 +935,7 @@ function helperMarker(m: StuckHelperModel): string {
 
 function Composer() {
   const running = useWorkspace((s) => s.running)
+  const reviewing = useWorkspace((s) => !!s.reviewing)
   const prompt = useWorkspace((s) => s.prompt)
   const send = useWorkspace((s) => s.send)
   const stop = useWorkspace((s) => s.stop)
@@ -959,7 +976,7 @@ function Composer() {
   const reading = chips.some((c) => c.busy)
   const starting = !noting && !answering
   // The text may be empty when PDFs go along; a PDF still being read waits.
-  const canSend = connected && (!!text.trim() || (starting && ready.length > 0)) && !(starting && reading)
+  const canSend = connected && !reviewing && (!!text.trim() || (starting && ready.length > 0)) && !(starting && reading)
 
   useEffect(() => {
     const fill = (e: Event): void => {
@@ -1133,7 +1150,9 @@ function Composer() {
               </Tooltip>
             )}
             <span className="min-w-0 truncate text-[11px] text-faint">
-              {noting ? (
+              {reviewing ? (
+                'Send waits for the second look.'
+              ) : noting ? (
                 <>
                   <Kbd>Enter</Kbd> add note · <Kbd>Ctrl+Enter</Kbd> send now · <Kbd>Esc</Kbd> to stop
                 </>
@@ -1183,7 +1202,7 @@ function Composer() {
               </Button>
             )}
             {(!running || answering) && (
-              <Button variant="primary" className="h-10 px-5 text-sm" disabled={!canSend} onClick={() => submit()}>
+              <Button variant="primary" className="h-10 px-5 text-sm" disabled={!canSend} title={reviewing ? REVIEW_WAIT : undefined} onClick={() => submit()}>
                 <ArrowUp size={16} /> {answering ? 'Answer' : 'Send'}
               </Button>
             )}

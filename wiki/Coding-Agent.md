@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| **0.38.0** | [Second look](Coding-Agent-Projects-and-Tasks#second-look): the model checks its own change with fresh eyes. |
 | **0.37.4** | [Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first): ask about your project, or get a plan you can edit before anything is built. |
 | Android 0.27.0 | The [Android app](Coding-Agent-Android-App#notifications) reminds you when the agent still waits for you, and tells you once when a queue or practice batch ends. |
 | **0.37.3** | [Tell me when you need me](Coding-Agent-Projects-and-Tasks#tell-me-when-you-need-me), **Remember this** on your own messages, and fixes for [Undo last task](Coding-Agent-Projects-and-Tasks#undo-and-history) and [Check my app](Coding-Agent-Run-and-Share#check-my-app). |
@@ -50,6 +51,7 @@ The full text of each version is in the box.
 
 | Version | Highlights |
 | --- | --- |
+| **0.38.0** | **[Second look](Coding-Agent-Projects-and-Tasks#second-look):** the model reads what it just changed once more, with fresh eyes, and reports what is missing and likely bugs. **Fix these** starts a task for them. |
 | **0.37.4** | **[Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first):** pick what a message is for. **Just ask** reads your project and answers, and changes and runs nothing. **Plan first** writes a plan you can edit, and builds it only when you press **Build this**. |
 | Android 0.27.0 | The [Android app](Coding-Agent-Android-App#notifications) can **remind you**: a permission request, question or pause you don't react to sounds again after 5 and 15 minutes (on by default; turn it off in **Settings → Notifications**). **A queue or a practice batch** that ends, or pauses because of a problem, gives one notification with the reason or the score, and none when you stopped it yourself. The tasks of a batch no longer notify one by one. Works with any RulZ Coding Agent version; the queue needs 0.29.0 and a batch 0.22.0 on the computer. |
 | **0.37.3** | **[Tell me when you need me](Coding-Agent-Projects-and-Tasks#tell-me-when-you-need-me):** a Windows notification and a flashing taskbar button when the agent needs your OK, has a question, is stuck or is done while you are in another window. **Remember this** on your own messages adds them to the project's [Notes](Coding-Agent-Notes-and-Instructions#notes-one-project). Fixes: **[Undo last task](Coding-Agent-Projects-and-Tasks#undo-and-history)** passes over tasks that changed nothing, such as **Check my app**; an edited **[Check my app](Coding-Agent-Run-and-Share#check-my-app)** request stays a check that changes no files, and a check no longer gets your tool servers. The [phone's picture of your app](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone) is no longer cut off at the bottom when this computer has a small screen. The notifications are not yet tried on a real Windows PC. |

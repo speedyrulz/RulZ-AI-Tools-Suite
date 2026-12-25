@@ -220,6 +220,30 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 </details>
 
+## Second look
+
+*New in 0.38.0.* **Second look** appears under your latest finished task when it changed files. The model reads what it changed once more, in a fresh request without the conversation, so it isn't just agreeing with itself. The report lists what was done, what is missing and likely bugs.
+
+- **Fix these** starts a normal task for the problems it found. That task checks each one in the code first and fixes only what is real. Nothing is fixed by itself.
+- **Look again** makes a new report in place of the old one.
+
+> [!NOTE]
+> The report comes from reading the code. The app is not run, so a problem can be missed and a finding can be wrong. To have the app tried out, use [Check my app](Coding-Agent-Run-and-Share#check-my-app).
+
+<details>
+<summary>More details</summary>
+
+- It compares the changes with your request (or the plan you approved), what you added or answered during the task, and your notes for the project.
+- **Not finished** means that the model's answer was cut off or unclear, or that none of the changed files could be shown to it. That says nothing about whether the work is right. The report says why; **Look again** often helps when the answer was the problem.
+- Private files such as `.env` are never sent to the model, and lines that look like a password or key are hidden from it. Private files, pictures and other files that are not text, and files that don't fit in the model's memory are listed under the report.
+- Without Git on your computer the agent can't see which files commands made. The report then says so.
+- It uses the model you have selected at that moment, with your settings for it. That can be another model than the one that did the task. With a paid OpenRouter model, its cost counts toward the task.
+- It changes nothing and is not a task of its own, so **Edit**, **Run again** and **Undo last task** keep working. While it runs you can't start another task in the project, but you can run your app, add to the queue or press **Stop**.
+- The report goes when you undo the task or run it again.
+- It is not offered for Just ask, Plan first, Check my app, Share, reverse-engineering, practice and batch tasks, and it is on the computer only.
+
+</details>
+
 ## Tell me when you need me
 
 *New in 0.37.3.* When you are in another window, a Windows notification and a flashing taskbar button tell you that the agent needs your OK, has a question, is stuck or is done.

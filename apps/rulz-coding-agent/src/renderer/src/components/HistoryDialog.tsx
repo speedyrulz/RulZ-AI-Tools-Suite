@@ -3,13 +3,13 @@ import { useEffect, useState } from 'react'
 import { isReadOnlyTask } from '@shared/history'
 import type { TaskRecord } from '@shared/types'
 import { cn, formatWhen } from '../lib/format'
-import { tasksUndoneBy, useWorkspace } from '../stores/workspace'
+import { tasksUndoneBy, useBusy, useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog } from './ui'
 
 /** Every task in the project, newest first, with "Go back to before this" on each. */
 export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const tasks = useWorkspace((s) => s.tasks)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const undo = useWorkspace((s) => s.undo)
   const select = useWorkspace((s) => s.selectTask)
   const [confirm, setConfirm] = useState<TaskRecord | null>(null)

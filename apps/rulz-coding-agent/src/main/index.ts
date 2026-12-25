@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
+import { REVIEW_BUSY } from '@shared/history'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
@@ -235,7 +236,7 @@ async function main(): Promise<void> {
           // fail. The last working address stays; the next model poll tries again. The same when
           // idle: only a second failed attempt in a row replaces the screen the owner is typing on.
           // Failures while a task runs don't count, or the first failed poll after the task would drop it.
-          if (session?.isRunning) return connection
+          if (session?.isRunning || session?.busyWith === REVIEW_BUSY) return connection
           failedAttempts++
           if (failedAttempts < 2) return connection
         }
@@ -275,6 +276,7 @@ async function main(): Promise<void> {
   // only when the timer fires, after everything below exists.)
   const watched = (): boolean =>
     !!session?.isRunning ||
+    session?.busyWith === REVIEW_BUSY ||
     phone.status().clients.length > 0 ||
     (!!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused())
   const modelPoll = new ModelPoll(refreshModels, () => (watched() ? 5000 : 30000))
@@ -628,7 +630,7 @@ async function main(): Promise<void> {
   // these change with a broadcast, so that is when it is looked at again.
   const awake = new KeepAwake(sleep, () => {
     const s = settings.get()
-    return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
+    return !!session?.isRunning || !!session?.isReviewing || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
   })
   onBroadcast(() => awake.sync())
   handle('remote:status', () => phone.status())
@@ -644,6 +646,8 @@ async function main(): Promise<void> {
     assertIdle: (what) => {
       assertIdle()
       if (session?.isRunning) throw new Error(`A task is running. Wait for it to finish or press Stop, then ${what}.`)
+      // Loading the model again would end the second look.
+      if (session?.busyWith === REVIEW_BUSY) throw new Error(`I am taking a second look at the last task. Wait for it to finish or press Stop, then ${what}.`)
     },
     refreshModels: () => void refreshModels()
   })
@@ -774,6 +778,18 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
+  handle('review:start', (path, taskId) => {
+    assertIdle()
+    return requireSession(path).secondLook(String(taskId))
+  })
+  handle('review:stop', (path) => {
+    assertIdle()
+    requireSession(path).stopReview()
+  })
+  handle('review:fix', (path, taskId) => {
+    assertIdle()
+    requireSession(path).fixReview(String(taskId))
+  })
   handle('files:diff', async (path, taskId, rel) => {
     // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
     // Errors to the phone are plain sentences, and the answer is dropped when the project was closed or switched meanwhile.
@@ -786,6 +802,10 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
+  /** Before the owner's app is stopped for a task that could not start anyway (a second look goes on for minutes). */
+  const refuseBusy = (s: ProjectSession): void => {
+    if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+  }
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
     github.assertIdle()
@@ -810,6 +830,7 @@ async function main(): Promise<void> {
     assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    refuseBusy(s)
     const r = requireRunner(path)
     const before = r.get()
     // A running app holds its files open.
@@ -823,6 +844,7 @@ async function main(): Promise<void> {
     assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    refuseBusy(s)
     // A running app holds its files open, and packaging rebuilds them.
     const r = requireRunner(path)
     if (r.get().running) await r.stop()
@@ -834,6 +856,7 @@ async function main(): Promise<void> {
     assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    refuseBusy(s)
     // The check starts the app itself, and a running copy would hold its port and files.
     const r = requireRunner(path)
     if (r.get().running) await r.stop()

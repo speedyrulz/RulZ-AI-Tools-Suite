@@ -4,14 +4,14 @@ import { toast } from 'sonner'
 import { outputLooksLikeError } from '@shared/runOutput'
 import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
-import { useWorkspace } from '../stores/workspace'
+import { useBusy, useWorkspace } from '../stores/workspace'
 import { Button, IconButton, Input } from './ui'
 
 /** Output of "Run my app", or help when the app doesn't know how to run the project. */
 export function RunPanel() {
   const run = useWorkspace((s) => s.run)
   const runStarts = useWorkspace((s) => s.runStarts)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const stopRun = useWorkspace((s) => s.stopRun)
   const askHowToRun = useWorkspace((s) => s.askHowToRun)
   const fixRun = useWorkspace((s) => s.fixRun)
@@ -98,7 +98,7 @@ export function RunPanel() {
               size="sm"
               variant="primary"
               disabled={running}
-              title={running ? 'Wait for the current task to finish' : 'Ask the AI to find and fix the error'}
+              title={running ? 'Wait for the current work to finish' : 'Ask the AI to find and fix the error'}
               onClick={() => void fixRun()}
             >
               <Wrench size={13} /> Fix this

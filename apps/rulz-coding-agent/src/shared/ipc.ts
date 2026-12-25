@@ -130,6 +130,15 @@ export interface IpcInvoke {
   'task:deleteItem': (projectPath: string, itemId: string) => ProjectState
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
   'task:redo': (projectPath: string, taskId: string, text?: string) => ProjectState
+  /**
+   * "Second look": the model reads the latest task's changes again, without the conversation and without tools, and the
+   * report is kept with that task (this computer only). Answers when it has ended, with or without a report.
+   */
+  'review:start': (projectPath: string, taskId: string) => void
+  /** Stops the second look going on; no report is kept (this computer only). */
+  'review:stop': (projectPath: string) => void
+  /** "Fix these" under a report: a normal task built from its problem lines (this computer only). */
+  'review:fix': (projectPath: string, taskId: string) => void
   'files:diff': (projectPath: string, taskId: string, path: string) => FileDiff
   /** The open project's files, read-only (phone Files tab). `dir` is relative to the project ("" = its folder). */
   'files:list': (projectPath: string, dir: string) => ProjectFileListing
