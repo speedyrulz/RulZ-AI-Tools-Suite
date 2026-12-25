@@ -88,7 +88,7 @@ export interface Rental {
   diskPerDay: number | null
   /** The most its uploads and downloads may cost, as approved. */
   mostTraffic: number
-  /** When the rent was sent. */
+  /** Right before the rent was sent. Null only for `none`. */
   startedAt: number | null
   /** The latest the machine's own timer lets it run, with the 30 minutes for fetching. */
   timerEndsAt: number | null
@@ -208,7 +208,7 @@ function rentalOk(r: Obj): boolean {
   return (
     key(r.key) && text(r.label, 100) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&
     above0(r.pricePerHour, 100) && (r.diskPerDay === null || num(r.diskPerDay, 0, 1000)) && num(r.mostTraffic, 0, 1000) &&
-    (r.startedAt === null ? !exists : int(r.startedAt, 1e12, 1e14)) &&
+    (r.startedAt === null ? r.state === 'none' : int(r.startedAt, 1e12, 1e14)) &&
     (r.timerEndsAt === null ? r.state !== 'running' : int(r.timerEndsAt, 1e12, 1e14)) &&
     maybe(r.held, (h) => h === true && r.state === 'running')
   )
@@ -268,20 +268,22 @@ export function resultOk(r: unknown): boolean {
 }
 
 /** The step was approved to leave its machine for the next one. */
-const mayHold = (by: { kind: string; where: Obj }): boolean =>
-  by.kind === 'train' && by.where.place === 'vast' && obj(by.where.rental) && by.where.rental.then === 'hold'
+const mayHold = (by: unknown): boolean =>
+  obj(by) && by.kind === 'train' && obj(by.where) && by.where.place === 'vast' && obj(by.where.rental) && by.where.rental.then === 'hold'
 
 /**
  * `job.json`: the truth about a long job and its rentals. `by` is the request it was started with, or the step of the
- * workflow. Without it no rental may be held: such a file is refused, so the job counts as one that may still run.
+ * workflow. Without it, or with anything else, no rental may be held: such a file is refused, so the job counts as one that
+ * may still run.
  */
-export function jobOk(j: unknown, by?: { kind: string; where: Obj }): boolean {
+export function jobOk(j: unknown, by?: unknown): boolean {
   return (
     obj(j) && j.contract === 1 && key(j.key) && one(j.state, ['asked', 'started', 'ended']) &&
     list(j.programs, 0, 20, (p) => obj(p) && int(p.pid, 1, 2 ** 32) && int(p.startedAt, 1e12, 1e14) && outNameOk(p.exe)) &&
     list(j.rentals, 0, 20, (r) => obj(r) && rentalOk(r)) &&
-    // (one machine at most: the next step finds it by this file)
-    (j.rentals as Obj[]).filter((r) => r.held).length <= (by && mayHold(by) ? 1 : 0) &&
+    new Set((j.rentals as Obj[]).map((r) => r.key)).size === (j.rentals as Obj[]).length &&
+    // (only the machine of this very job, so one at most: the next step finds it by the job's key)
+    (j.rentals as Obj[]).every((r) => !r.held || (r.key === j.key && mayHold(by))) &&
     // (an ended job leaves nothing that may still be running or is not settled, but for a machine that is held)
     (j.state !== 'ended' || (j.rentals as Obj[]).every((r) => r.held || one(r.state, ['stopped', 'deleted', 'none'])))
   )

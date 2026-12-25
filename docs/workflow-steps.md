@@ -64,7 +64,8 @@ problems=..., **more)` (`file` written with `place` first), `leave_out(id, reaso
 `running()` (the programs of `job.json` that still run, by id, start time and program file), and `rentals` (every rental of the
 step). `job.rental(key, **changes)` adds a rental to `job.json` or changes the one with that key, and only then prints its line:
 the first call has every field, a later one only what changed. `held=True` leaves the machine for the next step, `held=False`
-takes that back. When it raises, nothing was printed: do not rent. On a rented machine `gpu` is `None`, `needs_card` is not
+takes that back; only the machine rented under `job.long.key` can be held. When it raises, nothing was printed: do not rent.
+`ask()` ends the command with `failed` when 20 rentals are listed already. On a rented machine `gpu` is `None`, `needs_card` is not
 asked, and this PC's cards stay hidden.
 
 **What it reads** (`Source`): the items of the step before that are finished and not unticked, each with its id, its file and

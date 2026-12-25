@@ -8,7 +8,7 @@ interface Cases {
   lines: { ok: boolean; why: string; line: string }[]
   results: { ok: boolean; why: string; result: unknown }[]
   /** `request`: of the one it was started with, what says whether a rental may be held. */
-  jobs: { ok: boolean; why: string; job: unknown; request?: { kind: string; where: Record<string, unknown> } }[]
+  jobs: { ok: boolean; why: string; job: unknown; request?: unknown }[]
   items: { kind: string; work: string; lines: string[]; finished: string[] | null; files?: Record<string, string | null>; why: string }[]
   endings: { verb: string; exit: number; last: string | null; result: boolean; means: string; why: string }[]
 }
