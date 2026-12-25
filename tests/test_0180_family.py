@@ -23,7 +23,6 @@ from rulz_model_library.service import Library
 
 from test_0170_repair import lab  # noqa: F401
 
-ARCHS_PY = Path(__file__).resolve().parents[2] / 'RulzTrainer' / 'rulztrainer' / 'archs.py'
 POSIX = not sys.platform.startswith('win')
 A, B, C = 'a' * 64, 'b' * 64, 'c' * 64
 
@@ -577,22 +576,19 @@ TRAINER = {
     'anima': 'Anima', 'ostris_mgit': 'Ostris MGIT'}
 
 
+# what each of them writes into a LoRA's modelspec.architecture (a copy: this app's tests read no other app's files)
+TRAINER_SPECS = {
+    'moss_image': 'moss-image', 'fibo2': 'bria-fibo2', 'krea2': 'krea-2', 'qwen_image21': 'qwen-image-2.1',
+    'flux3_klein': 'flux-3-image-klein', 'flux2_klein': 'Flux.2-klein-9b', 'flux2_klein4b': 'Flux.2-klein-4b',
+    'ideogram4': 'ideogram-4', 'ideogram46': 'ideogram-4.6', 'minimax_h3': 'minimax-h3', 'p_h3_image': 'p-h3-image',
+    'minimax_h3_image': 'minimax-h3-image', 'pan2': 'pan2', 'wan22_5b': 'wan22_5b', 'wan22_14b': 'wan22_14b',
+    'wan22_14b_i2v': 'wan22_14b_i2v', 'ltx2': 'ltx2', 'ltx25': 'ltx25', 'sdxl': 'stable-diffusion-xl-v1-base',
+    'zimage': 'Z-Image', 'anima': 'anima', 'ostris_mgit': 'ostris-mgit'}
+
+
 def test_every_model_of_the_trainer_has_its_label():
-    """Reads the Trainer's source as text: a new model there without a label here fails."""
-    if not ARCHS_PY.is_file():
-        pytest.skip('RulZ AI Trainer is not next to this app')
-    text = ARCHS_PY.read_text(encoding='utf-8')
-    found = {}
-    for block in re.split(r'(?m)^class ', text)[1:]:
-        both = re.search(r'(?m)^    name = modelspec = ["\'](\w+)["\']', block)
-        name = both or re.search(r'(?m)^    name = ["\'](\w+)["\']', block)
-        spec = both or re.search(r'(?m)^    modelspec = ["\']([^"\']+)["\']', block)
-        if name:
-            assert spec, name.group(1)
-            found[name.group(1)] = spec.group(1)
-    assert len(found) >= 22
-    for name, spec in found.items():
-        assert name in TRAINER, 'a new Trainer model without a label: ' + name
+    assert set(TRAINER) == set(TRAINER_SPECS) == set(family.ARCHS)
+    for name, spec in TRAINER_SPECS.items():
         assert family.ARCHS[name] == family.from_arch(name) == TRAINER[name] and TRAINER[name] in family.FAMILIES
         assert family.from_modelspec(spec) == family.from_modelspec(spec + '/lora') == TRAINER[name], spec
 
