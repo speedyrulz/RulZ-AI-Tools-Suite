@@ -54,6 +54,8 @@ def plain_run(h):
     assert [i["id"] for i in r["items"]] == ["step-000002", "step-000004", "step-000006", "final"]
     assert all(i["from"] is None for i in r["items"])
     assert r["summary"]["best"] is None and r["summary"]["config"]["file"] == "config.yaml"
+    last = [e for e in events if e["event"] == "progress"][-1]  # a finished step shows its last line: all copied
+    assert (last["text"], last["done"], last["total"]) == ("Copying the saves", 4, 4), last
     one_training(h)
     folder = run_dir(h)
     assert not (folder / "rulz-flow.key").exists()  # finished: from now on an earlier run of the user's own

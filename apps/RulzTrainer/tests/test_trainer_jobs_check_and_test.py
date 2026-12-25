@@ -125,6 +125,8 @@ def lora_test_to_the_end(h):
                                  + [f"final-s{s}-p0-{seed}" for s in ("050", "100") for seed in (1, 2)]), ids
     assert all(i["prompt"] == "a photo of mira_v1" for i in r["items"])
     assert r["summary"]["best"] == {"save": "final", "strength": 1.0, "score": 65.0}
+    last = [e for e in events if e["event"] == "progress"][-1]  # a finished step shows its last line: all copied
+    assert (last["text"], last["done"], last["total"]) == ("Copying the test pictures", 10, 10), last
     spec = json.loads(next((h.app / "output" / "_tests").glob("*/spec.json")).read_text(encoding="utf-8"))
     assert spec["strengths"] == [0.0, 0.5, 1.0] and spec["without_once"] is True and spec["devices"] == ["cuda:0"]
     assert Path(spec["contestants"][0]["lora"]).is_absolute()
