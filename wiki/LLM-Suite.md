@@ -43,7 +43,6 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 | **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
 | **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
-| **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
 
 <details>
 <summary>Versions 0.90 to 0.107 in full</summary>
