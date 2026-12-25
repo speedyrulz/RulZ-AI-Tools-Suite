@@ -28,6 +28,7 @@
 - **Checking pages:** `check_page` opens a local address or an HTML file in the project in a hidden, sandboxed window with throwaway storage. It reports script errors, files that failed to load, and the text, buttons and fields the page shows.
   - Since 0.28.0 it can also [try the page out](Coding-Agent-Run-and-Share#trying-out-pages) with up to 20 steps (click, type, select, press a key, wait, reload), and [saved checks](Coding-Agent-Run-and-Share#saved-checks) use the same window.
   - Since 0.35.0 a page can't load files from a network address (`file://server/…`), so it can't make the computer contact a server that way.
+- **Trying out desktop apps:** in an Electron project `check_app` (since 0.41.0) opens the app itself in its real window with an empty data folder, takes the same steps, and ends the app with everything it started. See [Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps).
 - **Pictures (since 0.29.0):** pictures attached to a message are sent to the model only when RulZ LLM Suite's `/props` shows it can see images. See [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
 - **Queue (since 0.29.0):** waiting requests run one after another as ordinary tasks. See [The queue](Coding-Agent-Projects-and-Tasks#the-queue).
 - **Qwen3-Coder fix:** that model's original chat template prints earlier tool arguments in Python form, which llama.cpp can't parse. When `/props` shows that template, earlier arguments are re-sent as JSON text.

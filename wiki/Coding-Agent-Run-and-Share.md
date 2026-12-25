@@ -72,7 +72,8 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 <summary>More details</summary>
 
 - For websites it opens the pages and tries the main features: add something, click, fill in a form, reload to see what was saved.
-- For apps with their own window it starts them and reads their output for errors. It can't click buttons in those windows.
+- For desktop apps made with Electron it [tries them out in their window](#trying-out-desktop-apps) (since 0.41.0).
+- For other apps with their own window (tkinter and the like) it starts them and reads their output for errors. It can't click buttons in those windows.
 - Commands ask first, as usual.
 - When it finds problems, the conversation shows **Fix these**. That starts a normal task that fixes them.
 - If something did change while it ran (a command can do that), a warning names the files, and **Undo last task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files) are not seen or undone. Without Git for Windows (a copy restore point), changes made by commands are not seen at all, and the check says so.
@@ -104,6 +105,24 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 - Only the newest screenshot of a task goes to the model. Older ones are deleted from disk and become text.
 - **Check my app** and saved checks take no screenshots.
 - See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures) for pictures you attach yourself.
+
+## Trying out desktop apps
+
+*New in 0.41.0.* The agent can now also try out desktop apps made with Electron. Your app opens on the screen, the agent clicks and types in it, reads what happens, and closes it again. Leave that window alone while it does.
+
+<details>
+<summary>More details</summary>
+
+- It asks you every time, whatever your approval level, and there is no **Allow for this task**. The question lists every step. See [Approvals and Safety](Coding-Agent-Approvals-and-Safety).
+- The app starts with an empty data folder, so your own saved data in it isn't touched. That does not protect everything: an app that saves in Documents or sends things online does so for real. The question names such places when it finds them in the code, but it can miss some.
+- It takes at most two minutes. **Stop** closes the app sooner.
+- An app that has to be built is built first. That is a step of its own, which may ask first too.
+- If the app's files are in use by the copy you opened with **Run my app**, the agent asks you to close that one first. **Run my app** waits while the agent tries the app out.
+- Files the app writes into your project belong to the task, so **Undo last task** removes them (this needs Git for Windows).
+- It doesn't work for Python windows, Tauri, .NET or Flutter apps, or for Electron Forge apps that need a build. [Saved checks](#saved-checks) don't cover desktop apps.
+- It isn't available where nobody can answer: batch runs, coding practice, reverse engineering, **Just ask** and **Plan first**.
+
+</details>
 
 ## Saved checks
 

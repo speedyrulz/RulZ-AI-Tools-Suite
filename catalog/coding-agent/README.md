@@ -107,8 +107,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   <summary>What it tries, and what it can't see</summary>
 
   - For websites it opens the pages and tries the main features (add, click, fill in, reload to see what was saved);
-    for apps with their own window it starts them and reads their output for errors, but it can't click buttons in
-    those windows.
+    for desktop apps made with Electron it does the same in the app's own window. Other apps with a window (tkinter
+    and the like) it starts and reads their output for errors, but it can't click buttons in them.
   - Commands ask first, as usual.
   - When it finds problems, the conversation shows **Fix these**, which starts a normal task that fixes them.
   - If something did change while it ran (a command can), a warning names the files and **Undo last task** puts them
@@ -708,8 +708,8 @@ else is open.
 
   The tools are `list_files`, `find_files`, `search_text`, `read_file`, `write_file`, `edit_file`, `delete_path`,
   `run_command`, `start_background_command`, `check_background_command`, `stop_background_command`, `check_page`,
-  `set_plan` and `ask_user`, plus, when they apply, `read_pdf`, `save_check`, `load_skill`, `find_tools` and
-  `load_tools`.
+  `set_plan` and `ask_user`, plus, when they apply, `check_app` (in an Electron project), `read_pdf`,
+  `save_check`, `load_skill`, `find_tools` and `load_tools`.
 
   </details>
 
@@ -764,6 +764,23 @@ else is open.
     the step's tool results.
   - Only the newest screenshot of a task is sent to the model; older ones are deleted from disk and become text.
   - "Check my app" and saved checks take none.
+
+  </details>
+
+- **Trying out desktop apps**: in an Electron project the agent also gets `check_app`. It opens the project's own app
+  in its real window with an empty data folder, runs the same steps as `check_page`, reports, and ends the app and
+  everything it started. It asks every time, at every approval level, without **Allow for this task**.
+
+  <details>
+  <summary>More about trying out desktop apps</summary>
+
+  - The question names the places outside that folder the code seems to use (Documents, Windows' settings, web
+    addresses…). That look can miss things.
+  - An app that has to be built is built first, as a step of its own with the usual command rules.
+  - If the code changes while the question is open, the app is not started.
+  - Not offered in batch runs, practice, reverse engineering, **Just ask** and **Plan first**.
+  - Python windows, Tauri, .NET, Flutter and Electron Forge apps that need a build are not supported, nor are saved
+    checks of desktop apps.
 
   </details>
 
