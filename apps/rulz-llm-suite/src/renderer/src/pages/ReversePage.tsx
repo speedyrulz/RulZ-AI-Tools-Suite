@@ -476,7 +476,7 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
         collect: re.collect,
         modelId: re.modelId || null,
         title: `Practice: ${next.id}`,
-        practice: { taskId: next.id, family: p.family, tier: p.tier, kitDir: re.kitDir },
+        practice: { taskId: next.id, family: p.family, tier: p.tier, ...p.source, kitDir: re.kitDir },
         skills: re.practiceSkills === true
       })
     } catch (e) {

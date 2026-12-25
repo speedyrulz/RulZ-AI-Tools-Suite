@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { KIT_SPACE, kitTrim } from '@shared/re'
-import type { RePracticeInfo, RePracticeTask } from '@shared/types'
+import type { RePracticeInfo, RePracticeSource, RePracticeTask } from '@shared/types'
 
 export type TaskCheck =
   | { type: 'run'; args: string[]; expect_stdout: string; expect_code: number }
@@ -24,6 +24,8 @@ export interface KitTask {
   prompt: string
   answer: string
   check: TaskCheck
+  /** The same for the same program, whatever its task id (16 hex characters). Sets made before the kit had it lack it. */
+  fingerprint?: string
   /** Set by readKitTasks: the set (task folder) the task comes from. */
   set?: string
   /** Set by readKitTasks: that set's folder (holds tasks.jsonl and bin/<task id>/). */
@@ -184,6 +186,20 @@ export async function listPractice(kitDir: string): Promise<RePracticeInfo> {
   }
 }
 
+/** Which program and set a task is from, for the recording: a set made again later can give its id to another program. */
+export function sourceOf(task: KitTask): RePracticeSource {
+  return {
+    ...(task.set ? { set: task.set } : {}),
+    ...(typeof task.fingerprint === 'string' && /^[0-9a-f]{16}$/.test(task.fingerprint) ? { fingerprint: task.fingerprint } : {})
+  }
+}
+
+/** The same by task id, with the kit's own family and tier; empty when the kit cannot be read or lacks the task. */
+export async function practiceSource(kitDir: string, taskId: string): Promise<RePracticeSource & { family?: string; tier?: string }> {
+  const task = (await readKitTasks(kitDir).catch(() => [])).find((t) => t.id === taskId)
+  return task ? { family: task.family, tier: task.tier, ...sourceOf(task) } : {}
+}
+
 /**
  * Copies a task's binary (and its PDB, on tiers that have one) into a fresh work folder, so the
  * model sees only what the kit gives it, never the generator's source. Returns the target path
@@ -196,7 +212,9 @@ export async function preparePractice(kitDir: string, workRoot: string, taskId: 
   // model would be sent to an empty folder and its attempt graded as a failure.
   const source = join(taskBinDir(kitDir, task), task.binary)
   if (!(await isFile(source))) {
-    throw new Error(`Practice task ${task.id} cannot start: the kit's copy of its binary is missing (${source}). Rebuild that set's binaries with the kit's generator, then try again.`)
+    // Relative to the kit folder: a full path would need quotes, and shells still change $ or % inside those.
+    const set = task.set && task.set !== ORIGINAL_SET ? `sets/${task.set}` : 'build'
+    throw new Error(`Practice task ${task.id} cannot start: the kit's copy of its binary is missing (${source}). To build it again, run this in the kit folder (${kitDir}): python -m kit.generate --rebuild ${set}`)
   }
   const work = join(workRoot, task.id, String(Date.now()))
   await copyTaskBin(kitDir, task, work)

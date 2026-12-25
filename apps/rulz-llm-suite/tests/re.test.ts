@@ -224,6 +224,36 @@ describe('recording and exporting', { timeout: 30_000 }, () => {
     expect(kept).toEqual(['b', 'c'])
   })
 
+  it('writes the set and fingerprint of a practice task, when the recording has them', async () => {
+    const store = new TraceStore(join(dir, 'data'))
+    const task = { taskId: 's1-hash_id-000', family: 'hash_id', tier: 'easy' }
+    const practices = [{ ...task, set: 'original', fingerprint: '0123456789abcdef' }, { ...task, set: 'new-0000' }, task, undefined]
+    for (const i of practices.keys()) await store.record(`c${i}`, round('r1', [{ role: 'user', content: 'go' }], { content: 'ANSWER: x' }))
+    await exportDataset(store, practices.map((practice, i) => conv(`c${i}`, { practice })), { outDir: join(dir, 'out'), outcomes: ['solved'], skipTrimmed: true, maxPerTask: 0 })
+    const metas = (await readFile(join(dir, 'out', 'train.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l).meta)
+    expect(metas[0]).toMatchObject({ task: task.taskId, set: 'original', fingerprint: '0123456789abcdef' })
+    expect(metas[1]).toMatchObject({ task: task.taskId, set: 'new-0000' })
+    expect(metas[1]).not.toHaveProperty('fingerprint')
+    expect(metas[2]).toMatchObject({ task: task.taskId, family: 'hash_id' })
+    for (const m of metas.slice(2)) for (const k of ['set', 'fingerprint']) expect(m).not.toHaveProperty(k)
+  })
+
+  it('keeps the program an API session started with when the task is graded later', async () => {
+    const store = new TraceStore(join(dir, 'data'))
+    const task = { taskId: 't1', family: 'f', tier: 'easy' }
+    await store.updateApiSession('api-n', { practice: { ...task, set: 'original', fingerprint: 'a'.repeat(16) } })
+    // By then the kit has another program under this id.
+    await store.updateApiSession('api-n', { outcome: 'solved', practice: { ...task, family: 'other', tier: 'hard', answer: 'x', set: 'original', fingerprint: 'b'.repeat(16) } })
+    expect((await store.apiSession('api-n'))?.practice).toEqual({ ...task, answer: 'x', set: 'original', fingerprint: 'a'.repeat(16) })
+    // Described before the app kept this: what the kit has now may be something else, so nothing is added.
+    await store.updateApiSession('api-o', { practice: task })
+    await store.updateApiSession('api-o', { practice: { ...task, answer: 'x', set: 'original', fingerprint: 'b'.repeat(16) } })
+    expect((await store.apiSession('api-o'))?.practice).toEqual({ ...task, answer: 'x' })
+    // Another task is another program.
+    await store.updateApiSession('api-o', { practice: { ...task, taskId: 't2', set: 'original' } })
+    expect((await store.apiSession('api-o'))?.practice).toEqual({ ...task, taskId: 't2', set: 'original' })
+  })
+
   it('leaves out sessions of models that are not selected, before the per-task limit', async () => {
     const data = join(dir, 'data')
     const store = new TraceStore(data)

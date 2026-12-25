@@ -322,6 +322,14 @@ export interface ReClone {
 
 export type ReOutcome = 'unrated' | 'solved' | 'partial' | 'failed'
 
+/** Where a practice task comes from, as recorded when its session started; missing in older recordings. */
+export interface RePracticeSource {
+  /** Id of the task set, see RePracticeTask.set. */
+  set?: string
+  /** The kit's fingerprint of the program; missing for sets made before the kit had it. */
+  fingerprint?: string
+}
+
 /** Set on a conversation that is a reverse-engineering session. */
 export interface ReSession {
   /** File or folder being analysed. */
@@ -337,7 +345,7 @@ export interface ReSession {
    * Practice task from the RE training kit. `kitDir` is the kit the task was copied from, so it is
    * graded against that kit even if the kit folder setting changes later.
    */
-  practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string; kitDir?: string }
+  practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string; kitDir?: string } & RePracticeSource
   /** Set for a clone session. */
   clone?: ReClone
   /** The session's system prompt lists skills and it has the rulz__load_skill tool. Absent = no skills (older sessions). */
@@ -383,7 +391,7 @@ export interface ApiReSession {
   /** What kind of RE task it was; absent = analyse. */
   kind?: ReKind
   /** A practice task from the training kit, with the answer given and the expected one once graded. */
-  practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string }
+  practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string } & RePracticeSource
 }
 
 export type ReKind = 'analyse' | 'practice' | 'clone-pieces' | 'clone-full'

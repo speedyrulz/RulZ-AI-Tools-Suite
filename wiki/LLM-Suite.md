@@ -38,15 +38,17 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.107.1** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data)**: exports say which program each practice sample is from. |
 | **0.107.0** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer)**: practice answers in bold or quotes count, and the calculator can do more. |
 | **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
 | **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
-| **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
 
 <details>
 <summary>Versions 0.90 to 0.107 in full</summary>
 
+- **0.107.1** — **Practice exports name the program.** Training data from [Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data) has each practice task's set and fingerprint, so the training kit keeps sessions of the same program together.
+  - The message about a missing practice program gives the kit's `--rebuild` command, which [builds it again](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) from the set's own sources.
 - **0.107.0** — **Fairer grading in [Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer).** Right practice answers written in bold, or with quotes or backticks around each part, no longer fail. Tasks can also list other names for an algorithm.
   - The [calculator](LLM-Suite-MCP-Tools#calculator) has new functions: `sorted`, `pow`, `any`, `all` and sums over a generator.
   - Fixed: some calculations, such as `x **= 30000000`, could hang the calculator, and results wider than 64 bits showed only their last 16 hex digits.

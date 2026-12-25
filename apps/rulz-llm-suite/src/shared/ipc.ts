@@ -66,6 +66,7 @@ import type {
   ReGenerateProgress,
   ReGenerateRequest,
   RePracticeInfo,
+  RePracticeSource,
   ReSkillsInfo,
   RePracticeTask,
   ReTraceInfo,
@@ -267,7 +268,7 @@ export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBench
   're:skills': (reload?: boolean) => ReSkillsInfo
   're:practiceList': (kitDir: string) => RePracticeInfo
   /** Copies a practice task's binary into a fresh work folder. */
-  're:practicePrepare': (kitDir: string, taskId: string) => { target: string; prompt: string; family: string; tier: string }
+  're:practicePrepare': (kitDir: string, taskId: string) => { target: string; prompt: string; family: string; tier: string; source: RePracticeSource }
   /** Checks a practice session's final reply against the task's answer. */
   're:practiceGrade': (
     kitDir: string,
