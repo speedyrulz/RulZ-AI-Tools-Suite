@@ -264,7 +264,7 @@ Without [Git for Windows](https://git-scm.com/download/win), what the agent's co
 <details>
 <summary>More details</summary>
 
-- **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. Since 0.37.3 it passes over tasks that changed nothing, such as **Check my app** (this needs Git for Windows; Undo on the phone still takes the very last task). If **Run my app** is running, it is stopped first.
+- **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. Since 0.37.3 it passes over tasks that changed nothing, such as **Check my app** (this needs Git for Windows; Undo on the phone still takes the very last task). If **Run my app** is running, it is stopped first, and the preview window closes.
 - **History** lists the project's tasks (the latest 60), newest first, with when it ran, how many files it changed, and whether it was stopped, didn't finish or was undone.
   - Click a task to see its steps and changed files.
   - **Go back to before this** on any task puts the project back to how it was then. It undoes that task and every later one in a single step, after a confirmation that lists them.

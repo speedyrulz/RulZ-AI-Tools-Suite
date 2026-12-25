@@ -40,7 +40,9 @@ const el = vi.hoisted(() => {
       on: (name: string, fn: Fn) => void state.contents.set(name, fn),
       setWindowOpenHandler: () => undefined,
       send: (channel: string, payload: unknown) => void state.sent.push({ channel, payload }),
-      reload: () => void state.reloads++
+      reload: () => void state.reloads++,
+      isDestroyed: () => state.destroyed,
+      mainFrame: {}
     }
     constructor() {
       BrowserWindow.all.push(this)
@@ -78,6 +80,7 @@ const el = vi.hoisted(() => {
     nativeTheme: { shouldUseDarkColors: true },
     nativeImage: {},
     session: {},
+    protocol: { registerSchemesAsPrivileged: () => undefined },
     powerSaveBlocker: { start: () => 1, stop: () => undefined },
     shell: {}
   }
@@ -366,7 +369,11 @@ describe('settings', () => {
 // ---------- the main process itself (index.ts), with the Electron stand-in ----------
 
 describe('the main process', () => {
-  const ask = (channel: string, ...args: unknown[]): Promise<any> => Promise.resolve(el.state.handlers.get(channel)!({}, ...args))
+  const ask = (channel: string, ...args: unknown[]): Promise<any> => {
+    // A request from the app's own window; any other is refused.
+    const own = el.electron.BrowserWindow.all[0]?.webContents
+    return Promise.resolve(el.state.handlers.get(channel)!({ sender: own, senderFrame: own?.mainFrame }, ...args))
+  }
   let dir = ''
   beforeAll(async () => {
     dir = await fs.mkdtemp(join(tmpdir(), 'rulz-net-main-'))

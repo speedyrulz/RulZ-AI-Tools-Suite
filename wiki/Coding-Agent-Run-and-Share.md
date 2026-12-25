@@ -12,9 +12,9 @@
 **Run my app** starts the project and shows its output in a panel:
 - Node projects run `npm start` or `npm run dev` (with `npm install` first if the packages aren't installed yet).
 - Python projects run `main.py` (or `app.py`, `gui.py` or `run.py`), with the project's `.venv` if it has one.
-- Websites open `index.html` (or `public/index.html` or `src/index.html`) in your web browser.
+- Websites open `index.html` (or `public/index.html` or `src/index.html`) in the [preview window](#preview-window) (since 0.39.0; in your web browser before).
 
-Web servers get an **Open in browser** button. **Stop my app** in the top bar (or **Stop app** in the panel) closes it.
+Web servers get a **Preview** and an **Open in browser** button. **Stop my app** in the top bar (or **Stop app** in the panel) closes it.
 
 If the app can't tell how to run the project, the panel says so and offers **Ask the AI to work it out**, which has the agent find the command and remembers it, or **I know the command**, where you type a PowerShell command and click **Save and run**. **Show details** in the panel shows the command in use, and **Reset how to run** forgets a saved one.
 
@@ -26,6 +26,25 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 </details>
 
+## Preview window
+
+*New in 0.39.0.* Your web pages open in a window of RulZ Coding Agent itself. **Open in browser** in the panel opens the same page in your web browser.
+
+<details>
+<summary>More details</summary>
+
+- A plain page (an `.html` file) opens in the preview when you press **Run my app**. For an app with a server, press **Preview** once it has started; it doesn't open by itself.
+- The panel lists what is wrong with the page: errors in its code, and files of your project that did not load. **Fix this** hands them to the agent, together with what the server printed.
+- When a task changed files, a page of your project is loaded again so you see the new version. For an app with a server, press F5 in the preview.
+- The page can't read files outside your project folder, or files that may hold keys or passwords. Links to other sites open in your web browser.
+- A page that reads its own `.json`, `.csv` or `.txt` file is refused, and the panel says why: the same page also fails when you double-click it in Windows. Ask the agent to put the data in a script, or to add a small server.
+- What the page saves (such as a to-do list) is kept per project, apart from your web browser.
+- The preview closes with **Stop app**, **Undo**, **Run again**, **Fix this**, **Share my app**, **Check my app**, a batch run, and when you close or switch the project.
+- If the preview can't be opened safely, the page opens in your web browser and the panel says so.
+- It is a window on this computer. **Run my app** on the phone opens a page in the computer's web browser.
+
+</details>
+
 ## A picture of your app on the phone
 
 *New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first, then **See my app** on the phone's **App** tab. This needs the [Android app](Coding-Agent-Android-App) 0.26.0 or later.
@@ -34,7 +53,7 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 <summary>More details</summary>
 
 - The computer opens the page in a hidden window and sends a picture of the first screen. It is a fresh visit: you aren't signed in, and nothing you did in your own browser is there.
-- The page is the first local address your app prints (the one **Open in browser** uses), or the web page **Run my app** opened. An app with its own window has no page to show.
+- The page is the first local address your app prints (the one **Open in browser** uses), or the web page **Run my app** opened, in the preview window too. An app with its own window has no page to show.
 - It works while the agent is busy with a task. When the agent is checking a page itself, or starts to, the phone says so: try again in a moment. It doesn't work during a [Coding practice](Coding-Agent-Coding-Practice) run.
 - A plain HTML page can only show files from inside the project, and none with a sensitive name such as `.env` or `secret.png` (the same names as in [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone)). Such a picture is missing on the phone, even though your own browser shows it. Background scripts (web workers) of a plain HTML page don't run there either. A running app's page shows whatever the app itself serves. A plain HTML page in a network folder can't be shown.
 - The narrow picture is a narrow window, not a real phone: the page doesn't know about touch.
@@ -43,7 +62,7 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 ## Fix this
 
-When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. It's greyed out while a task is running.
+When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. Since 0.39.0 it also appears for problems of the page in the [preview window](#preview-window). It's greyed out while a task is running.
 
 ## Check my app
 

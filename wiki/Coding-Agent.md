@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| **0.39.0** | [Preview window](Coding-Agent-Run-and-Share#preview-window): your web pages open in a safe window of the app, with the page's errors beside **Fix this**. |
 | **0.38.0** | [Second look](Coding-Agent-Projects-and-Tasks#second-look): the model checks its own change with fresh eyes. |
 | **0.37.4** | [Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first): ask about your project, or get a plan you can edit before anything is built. |
 | Android 0.27.0 | The [Android app](Coding-Agent-Android-App#notifications) reminds you when the agent still waits for you, and tells you once when a queue or practice batch ends. |
@@ -51,6 +52,7 @@ The full text of each version is in the box.
 
 | Version | Highlights |
 | --- | --- |
+| **0.39.0** | **[Preview window](Coding-Agent-Run-and-Share#preview-window):** your web pages open in a safe window of the app instead of your browser. It lists the page's errors with **Fix this**, and shows the new version after each task. **Open in browser** is one click away. |
 | **0.38.0** | **[Second look](Coding-Agent-Projects-and-Tasks#second-look):** the model reads what it just changed once more, with fresh eyes, and reports what is missing and likely bugs. **Fix these** starts a task for them. |
 | **0.37.4** | **[Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first):** pick what a message is for. **Just ask** reads your project and answers, and changes and runs nothing. **Plan first** writes a plan you can edit, and builds it only when you press **Build this**. |
 | Android 0.27.0 | The [Android app](Coding-Agent-Android-App#notifications) can **remind you**: a permission request, question or pause you don't react to sounds again after 5 and 15 minutes (on by default; turn it off in **Settings → Notifications**). **A queue or a practice batch** that ends, or pauses because of a problem, gives one notification with the reason or the score, and none when you stopped it yourself. The tasks of a batch no longer notify one by one. Works with any RulZ Coding Agent version; the queue needs 0.29.0 and a batch 0.22.0 on the computer. |

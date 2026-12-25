@@ -65,15 +65,15 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   in plain words and ticks it off as it goes ("2 of 5 done"), so you can see what is left. Small tasks have none.
   A step still marked as started when the task ends was never ticked off by the agent.
 - **Files changed**: every file the task created, changed or deleted. Click one to see what changed.
-- **Run my app** starts the project, with its output in a panel and an **Open in browser** button for web servers.
-  When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
+- **Run my app** starts the project, with its output in a panel and **Preview** and **Open in browser** buttons for web
+  servers. When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
 
   <details>
   <summary>How it starts your app</summary>
 
   - It runs `npm start` / `npm run dev` (after `npm install` when `node_modules` is missing), or `main.py`,
     `app.py`, `gui.py` or `run.py` with the project's `.venv` when it has one, or opens `index.html`,
-    `public/index.html` or `src/index.html`.
+    `public/index.html` or `src/index.html` in the preview window.
   - If it can't tell how, **Ask the AI to work it out** finds the command and remembers it, or **I know the
     command** lets you type it; **Show details → Reset how to run** forgets the saved command.
   - A command the agent would refuse is never started, whoever wrote it. A command the AI worked out is also turned
@@ -81,6 +81,12 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Preview window**: your web pages open in a window of the app, with **Open in browser** one click away. The panel
+  lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files, a
+  page of your project is loaded again. The page can't read files outside the project folder, or files that may hold keys
+  or passwords, and links to other sites open in your browser. A page that reads its own `.json`, `.csv` or `.txt` file
+  is refused there, because that also fails when you double-click the page; the panel says so. A phone's
+  **Run my app** opens a page in the computer's browser instead.
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
   A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
   still takes the very last task).

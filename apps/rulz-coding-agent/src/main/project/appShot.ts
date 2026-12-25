@@ -27,6 +27,8 @@ export interface AppShotDeps {
   files: Pick<ReturnType<typeof projectFileHandlers>, 'root' | 'stillOpen'>
   /** What "Run my app" says about this project now; throws "That project is not open." for any other. */
   runState: (projectPath: string) => RunState
+  /** The web page of the project the preview window shows or showed (never the phone's own choice). */
+  previewPage?: (projectPath: string) => Promise<string | null>
   shot: PageGate['shot']
 }
 
@@ -46,10 +48,10 @@ function whyNot(r: PageReport): string | null {
   return r.screenshot ? null : FAILED
 }
 
-/** The page "Run my app" shows: the address of the app while it runs, or the web page it opened. */
-async function shownPage(root: string, state: RunState): Promise<PageTarget> {
+/** The page "Run my app" shows: the address of the app while it runs, or the web page it opened (in the preview window or the browser). */
+async function shownPage(root: string, state: RunState, previewPage: () => Promise<string | null>): Promise<PageTarget> {
   // The address stays in the state after the app stopped, when another program may already answer there.
-  const page = state.running ? state.url : state.opened
+  const page = state.running ? state.url : (state.opened ?? (await previewPage()))
   if (!page) throw new Error(state.running ? NO_PAGE_YET : RUN_FIRST)
   const target = await pageTarget(root, page).catch(() => null)
   if (!target) throw didNotOpen("it isn't there any more.")
@@ -63,7 +65,7 @@ export function appShotHandler(deps: AppShotDeps) {
   return async (projectPath: unknown, wanted: unknown): Promise<AppShot> => {
     const view: AppShotView = wanted === 'phone' ? 'phone' : 'computer'
     const root = await deps.files.root(projectPath)
-    const target = await shownPage(root, deps.runState(projectPath as string))
+    const target = await shownPage(root, deps.runState(projectPath as string), async () => (await deps.previewPage?.(projectPath as string)) ?? null)
     const fromFile = /^file:/i.test(target.url)
     let report: PageReport
     try {

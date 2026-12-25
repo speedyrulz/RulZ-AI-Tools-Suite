@@ -33,6 +33,10 @@ const COMPUTER_ONLY = new Set([
   'review:start',
   'review:stop',
   'review:fix',
+  // The preview is a window on this computer, and its pages are only shown here.
+  'run:preview',
+  'run:openInBrowser',
+  'run:fixPage',
   'checks:list',
   'checks:run',
   'checks:delete',
