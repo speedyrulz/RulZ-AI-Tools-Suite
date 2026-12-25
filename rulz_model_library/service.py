@@ -2419,12 +2419,9 @@ class Library:
             return (wsl.mnt_to_win(path) or self._local_path('wsl', path)) if path.startswith('/') else path
         return wsl.to_wsl_path(path) if re.match(r'^[A-Za-z]:[\\/]', path) else path
 
-    def _run_dir(self, run: dict) -> str:
-        """The job folder of a linked run ('' when its record cannot be found). The records are read again at most
-        every RUNS_CACHE_SECONDS."""
-        rid = run.get('run_id')
-        if not rid:
-            return ''
+    def _run_record(self, rid: str) -> dict:
+        """The record of a run as runs.load_runs gives it ({} when it cannot be found). The records are read again at
+        most every RUNS_CACHE_SECONDS."""
         with self._runs_lock:
             at, cache = self._runs_cache
             if not at or time.monotonic() - at > RUNS_CACHE_SECONDS:
@@ -2435,7 +2432,14 @@ class Library:
                     found = []
                 cache = {r['run_id']: r for r in found}
                 self._runs_cache = (time.monotonic(), cache)
-        jd = (cache.get(rid) or {}).get('job_dir') or ''
+        return cache.get(rid) or {}
+
+    def _run_dir(self, run: dict) -> str:
+        """The job folder of a linked run ('' when its record cannot be found)."""
+        rid = run.get('run_id')
+        if not rid:
+            return ''
+        jd = self._run_record(rid).get('job_dir') or ''
         return self._local_dir(jd) if jd else ''
 
     @staticmethod
