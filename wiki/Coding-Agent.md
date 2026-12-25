@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| Android 0.28.0 | The [Android app](Coding-Agent-Android-App#notifications) shows a task's time and steps, can **Stop** it from the notification, and lets you **Reply** to a finished task to start the next one. |
 | **0.42.0** | [Point and change](Coding-Agent-Run-and-Share#point-and-change): click a part of your page and say what to change. |
 | **0.41.0** | [Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps): the agent opens the Electron app it made and uses it, after your OK. |
 | **0.40.0** | [Bring it back](Coding-Agent-Projects-and-Tasks#undo-and-history): returns what the newest Undo removed. |
@@ -55,6 +56,7 @@ The full text of each version is in the box.
 
 | Version | Highlights |
 | --- | --- |
+| Android 0.28.0 | The [Android app](Coding-Agent-Android-App#notifications) shows **how long a task has been running and its steps**, in the chat and in the ongoing notification, which also gets a checklist bar and a one-tap **Stop**. **Reply** on a finished task's notification starts the next task in the same project; when the computer is busy, the request goes into the queue. Works with any RulZ Coding Agent version; the queue needs 0.29.0 on the computer. |
 | **0.42.0** | **[Point and change](Coding-Agent-Run-and-Share#point-and-change):** click a part of your page in the preview and say what to change. The agent gets that part with your message, so you don't have to describe it. |
 | **0.41.0** | **[Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps):** the agent opens the Electron app it made, clicks and types in it, and reads what happens. **Check my app** does too. It asks you every time. |
 | **0.40.0** | **[Bring it back](Coding-Agent-Projects-and-Tasks#undo-and-history):** a button on the newest Undo notice returns what that Undo removed. It never overwrites newer work: if files changed since, it names them and changes nothing. |

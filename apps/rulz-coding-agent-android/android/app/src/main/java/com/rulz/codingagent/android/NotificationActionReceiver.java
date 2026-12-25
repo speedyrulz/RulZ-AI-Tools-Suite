@@ -7,7 +7,8 @@ import android.os.Bundle;
 import androidx.core.app.RemoteInput;
 
 /**
- * A button on the "waiting for you" notification was pressed (Allow, Don't allow, Reply, Keep going, Stop).
+ * A button on the "waiting for you" notification was pressed (Allow, Don't allow, Reply, Keep going, Stop), Stop on the
+ * ongoing one, or Reply on a finished task's.
  * Not exported: only this app's own notification buttons reach it. The work is quick (hand the press to the
  * app's web part, or say why it can't be answered), so it runs here without goAsync().
  */
@@ -17,13 +18,27 @@ public class NotificationActionReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !ACTION.equals(intent.getAction()) || intent.getData() == null) return;
-        String text = null;
-        Bundle results = RemoteInput.getResultsFromIntent(intent);
-        if (results != null) {
-            CharSequence reply = results.getCharSequence(WaitingNotification.KEY_REPLY);
-            if (reply != null) text = reply.toString();
+        if (intent == null || intent.getAction() == null || intent.getData() == null) return;
+        Context app = context.getApplicationContext();
+        switch (intent.getAction()) {
+            case ACTION:
+                WaitingNotification.press(app, intent.getData(), typed(intent, WaitingNotification.KEY_REPLY));
+                break;
+            case TaskAction.ACTION_STOP:
+                ConnectionService.stopPressed(app, intent.getData());
+                break;
+            case TaskAction.ACTION_REPLY:
+                TaskAction.replied(app, intent.getData(), typed(intent, TaskAction.KEY_TEXT));
+                break;
+            default:
+                break;
         }
-        WaitingNotification.press(context.getApplicationContext(), intent.getData(), text);
+    }
+
+    /** What the owner typed into the notification, or null. */
+    private static String typed(Intent intent, String key) {
+        Bundle results = RemoteInput.getResultsFromIntent(intent);
+        CharSequence reply = results == null ? null : results.getCharSequence(key);
+        return reply == null ? null : reply.toString();
     }
 }

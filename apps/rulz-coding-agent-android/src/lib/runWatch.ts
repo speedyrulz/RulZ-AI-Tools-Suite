@@ -180,6 +180,17 @@ export function batchTask(m: RunMemory, task: TaskMark, projectPath: string): bo
   return m.learning ? 'unknown' : !m.stale && during.length > 0
 }
 
+/**
+ * Whether Stop on a running task could be a practice batch's: it would only skip that one try, so the notification offers
+ * none then. Unlike for a notification (batchTask), not knowing counts as yes.
+ */
+export function maybeBatch(m: RunMemory, task: TaskMark, projectPath: string): boolean {
+  const unsure = m.learning || m.stale
+  if (task.re?.practice) return unsure || batchTask(m, task, projectPath) !== false
+  // Only a practice task can be one, but a batch known to go now has the last word.
+  return !unsure && m.batch !== null
+}
+
 // ---------- One connection ----------
 
 /** An ended practice task waits at most this long for the batch state (nothing else ever does). */

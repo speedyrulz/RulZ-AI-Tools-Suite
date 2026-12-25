@@ -1,4 +1,4 @@
-import type { AgentEvent, PendingPrompt, ProjectState, PromptAnswer } from '@shared/types'
+import type { AgentEvent, PendingPrompt, ProjectState, PromptAnswer, TaskRecord } from '@shared/types'
 import { agentState, type AgentState } from './agentState'
 import { statusLine, type StatusInput } from './alerts'
 import type { Computer } from './computers'
@@ -6,11 +6,21 @@ import type { Observation } from './notifier'
 import { checkPress, type NotificationPress, type PressCheck } from './notificationAnswer'
 import { runningTask, samePath } from './projectState'
 import { RemoteLink, UnconfirmedError, type LinkState } from './remote'
-import { RunWatch, type RunSeen } from './runWatch'
+import { RunWatch, type RunSeen, type TaskMark } from './runWatch'
+import { countSteps, planCount, taskClocks, type PlanCount, type RunningWork } from './taskProgress'
 
 // Several computers at once. The computer on screen keeps the app's one connection (`link` in remote.ts) and
 // its stores; every other saved computer gets a watcher: its own connection (same handshake, backoff and
 // pairing code) that keeps only a summary of what happens there. Kept free of the phone's plugins so it can be tested.
+
+/** A watched computer's running task: numbers only, its steps and their output can be megabytes. */
+export interface WatchedTask extends TaskMark {
+  title: string
+  steps: number
+  plan: PlanCount | null
+}
+
+export const watchedTask = (t: TaskRecord): WatchedTask => ({ id: t.id, title: t.title, startedAt: t.startedAt, re: t.re, steps: countSteps(t), plan: planCount(t.plan) })
 
 /** What the app knows about a computer it watches. */
 export interface WatchSummary {
@@ -23,7 +33,7 @@ export interface WatchSummary {
   project: { path: string; name: string } | null
   running: boolean
   /** The running task. */
-  task: { id: string; title: string } | null
+  task: WatchedTask | null
   prompt: PendingPrompt | null
   /** What the agent says it is doing, while it works. */
   doing: string
@@ -73,6 +83,10 @@ export class Watcher {
    * the conversation and the tasks' outputs can be megabytes.
    */
   private lastFull: Observation | null = null
+  /** The running task's steps, by id: one comes again with every change of its status. */
+  private stepIds = new Set<string>()
+  /** The project's newest task, whatever became of it. */
+  newestTask: string | null = null
   private stopped = false
   /** The computer's queue and practice batches. */
   private readonly runs: RunWatch
@@ -200,11 +214,13 @@ export class Watcher {
     if (this.stopped) return
     const task = state ? runningTask(state.tasks) : undefined
     const running = !!state?.running
+    this.stepIds = new Set(task?.steps.map((s) => s.id))
+    this.newestTask = state?.tasks.at(-1)?.id ?? null
     this.update({
       ready: this.link.connected,
       project: state ? { path: state.project.path, name: state.project.name } : null,
       running,
-      task: task ? { id: task.id, title: task.title } : null,
+      task: task ? watchedTask(task) : null,
       prompt: state?.prompt ?? null,
       doing: running ? this.summary.doing : ''
     })
@@ -239,8 +255,21 @@ export class Watcher {
         break
       case 'task-start':
         this.seen.add(e.task.id)
-        this.update({ running: true, task: { id: e.task.id, title: e.task.title }, doing: '' })
+        taskClocks.started(this.computer.id, e.task.startedAt)
+        this.stepIds = new Set(e.task.steps.map((s) => s.id))
+        this.newestTask = e.task.id
+        this.update({ running: true, task: watchedTask(e.task), doing: '' })
         this.observeEvent()
+        break
+      case 'step': {
+        const task = this.summary.task
+        if (!task || e.step.taskId !== task.id || this.stepIds.has(e.step.id)) break
+        this.stepIds.add(e.step.id)
+        this.update({ task: { ...task, steps: this.stepIds.size } })
+        break
+      }
+      case 'plan':
+        if (this.summary.task?.id === e.taskId) this.update({ task: { ...this.summary.task, plan: planCount(e.plan) } })
         break
       case 'status':
         this.update({ doing: e.status.phase === 'idle' ? '' : e.status.text })
@@ -362,9 +391,9 @@ export function linkWord(s: LinkState): StatusInput['link'] {
   return s.kind === 'connected' ? 'connected' : s.kind === 'connecting' ? 'connecting' : 'stopped'
 }
 
-/** A watched computer's status. */
-export function watchStatus(name: string, s: WatchSummary): StatusInput {
-  return { computer: name, link: linkWord(s.link), project: s.project?.name, running: s.running, task: s.task?.title, doing: s.doing || undefined, prompt: s.prompt }
+/** A watched computer's status. `work`: its running task, once its whole state arrived on this connection. */
+export function watchStatus(name: string, s: WatchSummary, work?: RunningWork): StatusInput {
+  return { computer: name, link: linkWord(s.link), project: s.project?.name, running: s.running, task: s.task?.title, doing: s.doing || undefined, prompt: s.prompt, ...(work ? { work } : {}) }
 }
 
 /** What the workspace shows of the computer on screen (see selectedStatus). */
@@ -374,6 +403,7 @@ export interface ShownWork {
   task?: string
   doing?: string
   prompt: PendingPrompt | null
+  work?: RunningWork
 }
 
 /**
@@ -414,13 +444,14 @@ export function countLine(list: ComputerStatus[]): string {
 
 /**
  * The one status the ongoing notification, the tile and the widget show: the computer that needs the owner most.
- * `computerId`: that computer, so tapping them opens it.
+ * `computerId`: that computer, so tapping them opens it. `work`: its running task (the ongoing notification's alone).
  */
-export function combinedStatus(list: ComputerStatus[], currentId: string | null): ({ title: string; text: string; computerId: string } & AgentState) | null {
+export function combinedStatus(list: ComputerStatus[], currentId: string | null): ({ title: string; text: string; computerId: string; work?: RunningWork } & AgentState) | null {
   const pick = mostNeeding(list, currentId)
   if (!pick) return null
   const line = statusLine(pick.input)
-  const state = agentState(pick.input)
+  const work = pick.input.link === 'connected' ? pick.input.work : undefined
+  const state = { ...agentState(pick.input), ...(work ? { work } : {}) }
   if (list.length < 2) return { ...line, ...state, computerId: pick.id }
   const title = line.title.includes(pick.name) ? line.title : `${pick.name}: ${line.title}`
   return { title, text: `${line.text}\n${countLine(list)}`, ...state, computerId: pick.id }
