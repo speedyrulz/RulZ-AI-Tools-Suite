@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 PROBLEM_FLAGS = ('damaged?', 'changed on disk', 'hash mismatch', 'unsafe pickle')  # 'duplicate', 'copies differ' are fine
 KEEP_RULES = ('folder', 'oldest', 'newest', 'shortest')
 SAME_FILE = 'This is the kept file seen through another path.'
+KEPT = 'You chose to keep these copies.'
 KEEPER_GONE = 'The kept copy disappeared when the other was moved: they were the same file. It was put back.'
 FOUND = {'folder': 'in the run folder', 'hash': 'same file elsewhere'}  # how runs.link found a run's file
 RUN_SAMPLES_PER_FILE = 8  # sample pictures of one checkpoint's step shown in the run view
@@ -314,6 +315,8 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         for p in physical_set(r, distros):
             keeper_phys.setdefault(p, kk)
     items, entries, seen_phys = [], [], {}
+    # a group can be marked after Keep one copy listed it: every plan refuses its pairs, delete_many's own too
+    records = lib._assemble()[1] if keep else {}
     for key in keys:
         row = rows.get(key)
         kk = keep.get(key) if isinstance(keep.get(key), str) and keep.get(key) else None
@@ -350,6 +353,9 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
             continue
         keeper = None
         if kk:
+            if (records.get(key) or {}).get('kept_copies'):
+                item['refusal'] = KEPT
+                continue
             why = keeper_problem(lib, row, kk, delete_set, pickles)
             if why:
                 item['refusal'] = why
@@ -406,13 +412,18 @@ def delete_many(lib, keys, keep=None, include_no_space=(), fingerprint_=None) ->
         raise ValueError('Keeping one copy needs the plan you confirmed: plan the batch first and pass its '
                          'fingerprint.')
     lib._check_idle()
+    marks = lib._keeps.revision
     answer, entries = plan(lib, keys, keep, include_no_space)
     if fingerprint_ is not None and answer['fingerprint'] != fingerprint_:
         raise PlanChanged()
     if not entries:
         raise ValueError('None of these files can be moved to the holding folder.')
     bid = os.urandom(6).hex()
-    if not lib._take_slot('batch', '%d file%s' % (len(entries), '' if len(entries) == 1 else 's')):
+    with lib._lock:  # with keep_copies: a group marked since the plan was made is not moved, a later mark is refused
+        if keep and lib._keeps.revision != marks:
+            raise PlanChanged()
+        started = lib._take_slot('batch', '%d file%s' % (len(entries), '' if len(entries) == 1 else 's'))
+    if not started:
         lib._check_idle()
         raise ValueError('Another file action is running: wait for it to finish.')
     with lib._lock:
@@ -811,8 +822,8 @@ def _choose(cands: list, rule: str, root_id: str) -> dict:
 
 def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
     """One entry per duplicate group: {'sha256', 'size', 'keeper_key', 'delete_keys', 'left_alone': [{'key',
-    'name', 'path', 'reason'}], 'skipped': reason or ''}. Nothing is checked on disk here: plan_batch with the keep
-    map does that (and marks hard links)."""
+    'name', 'path', 'reason'}], 'skipped': reason or ''}. A group kept on purpose is skipped, its files left alone.
+    Nothing is checked on disk here: plan_batch with the keep map does that (and marks hard links)."""
     if rule not in KEEP_RULES:
         raise ValueError('Unknown rule: choose folder, oldest, newest or shortest.')
     if rule == 'folder':
@@ -829,6 +840,12 @@ def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
             off.setdefault(r['sha256'], []).append(r)
     out = []
     for g in groups:
+        if g.get('kept'):
+            out.append({'sha256': g['sha256'], 'size': g['size'], 'keeper_key': '', 'delete_keys': [],
+                        'left_alone': [{'key': m['key'], 'name': m['name'], 'path': m['path'],
+                                        'reason': 'Kept on purpose.'} for m in g['files']],
+                        'skipped': KEPT})
+            continue
         left, cands = [], []
         for m in g['files']:
             why = _member_problem(lib, m, rows.get(m['key']))

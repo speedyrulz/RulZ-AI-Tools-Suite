@@ -33,7 +33,7 @@ from . import batch, civitai, config, family, fileops, fsops, hashing, headers, 
 from . import runs, scan, sources, updates, verify, wsl
 from . import wslhost
 from . import space as space_calc
-from . import backups, inbox, repairs, workflows
+from . import backups, inbox, keeps, repairs, workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -300,6 +300,7 @@ class Library:
         self._notes = notes.NotesStore(self._dir)
         # 0.18.0: the base model and kind the user set, in overrides.json, keyed by SHA-256 like the notes
         self._overrides = overrides.OverridesStore(self._dir)
+        self._keeps = keeps.KeepStore(self._dir)  # 0.20.0: the duplicate groups kept on purpose, keep-both.json
         self._backups = backups.BackupStore(self._dir)  # 0.16.0
         self._backup_cfg_lock = threading.RLock()  # one change of the backup folder at a time
         self._backup_known = ''  # the last state backups.connection saw ('' = not looked yet)
@@ -458,6 +459,12 @@ class Library:
             self._dismissed.discard('overrides-problem')
         if st['read_only'] and 'overrides-problem' not in self._dismissed:  # 0.18.0: no base model or kind can be set
             out.append({'id': 'overrides-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
+                        'backup_ok': bool(st['backup_ok'])})
+        st = self._keeps.status()
+        if not st['read_only']:
+            self._dismissed.discard('keeps-problem')
+        if st['read_only'] and 'keeps-problem' not in self._dismissed:  # 0.20.0: nothing counts as kept
+            out.append({'id': 'keeps-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
                         'backup_ok': bool(st['backup_ok'])})
         st = self._repairs.status()
         if st['read_only'] and 'repairs-problem' not in self._dismissed:  # 0.17.0: no repair can start
@@ -1402,12 +1409,13 @@ class Library:
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
                 tuple(sorted((r.id, r.kind, r.label) for r in self._roots_all())), self._hash.version,
-                self._extra_rev, self._workflow_ids(), self._updates_on(), self._overrides.revision)
+                self._extra_rev, self._workflow_ids(), self._updates_on(), self._overrides.revision,
+                self._keeps.revision)
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
                tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on(),
-               self._overrides.revision)
+               self._overrides.revision, self._keeps.revision)
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
@@ -1437,6 +1445,8 @@ class Library:
         for r in done:
             by_sha.setdefault(r['sha256'], set()).add(real_ids[r['key']])
         dup_shas = {s for s, real in by_sha.items() if len(real) > 1}
+        # the one rule of "kept on purpose": flag, totals, Space, badge and Keep one copy all read the record's answer
+        kept_shas = self._keeps.kept({s: by_sha[s] for s in dup_shas})
 
         groups: dict[tuple, list[dict]] = {}
         for r in done:
@@ -1487,7 +1497,8 @@ class Library:
                 flags.append('copies differ')
             if hf and hf['ok'] is False:
                 flags.append('hash mismatch')
-            if is_done and sha in dup_shas:
+            kept_copies = is_done and sha in kept_shas
+            if is_done and sha in dup_shas and not kept_copies:
                 flags.append('duplicate')
             pickle = self._pickle_record(r, pickles.get(r['key']))
             if pickle and pickle['verdict'] == 'danger':
@@ -1514,7 +1525,7 @@ class Library:
                 'kind_auto': kind_auto,
                 'kind_from': 'you' if mine and mine['kind'] else 'folder' if in_folder else 'header',
                 'base_model_raw': raw, 'base_model_auto': base_auto, 'base_model_from': base_from,
-                'override_ok': is_done,
+                'override_ok': is_done, 'kept_copies': kept_copies,
                 'meta': r['meta'], 'tensors': r['tensors'], 'header_ok': r['header_ok'], 'error': r['error'] or '',
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'real_id': real_ids[r['key']], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
@@ -1639,7 +1650,7 @@ class Library:
                 total += int(r['size'] or 0)
         hashed = sum(1 for r in records if r['sha256'] and r['hash_state'] == 'done')
         return {'files': len(records), 'bytes': total, 'hashed': hashed,
-                'duplicate_bytes': sum(g['wasted'] for g in self._dup_groups())}
+                'duplicate_bytes': sum(g['wasted'] for g in self._dup_groups() if not g['kept'])}
 
     def _dup_groups(self) -> list[dict]:
         """duplicates() with the shared records themselves: read only, never handed out. Kept while the records are the
@@ -1659,13 +1670,44 @@ class Library:
                 continue
             size = int(members[0]['size'] or 0)
             out.append({'sha256': sha, 'size': size, 'count': len(real), 'wasted': size * (len(real) - 1),
-                        'files': members})
+                        'kept': members[0]['kept_copies'], 'files': members})
         out.sort(key=lambda g: (-g['wasted'], g['sha256']))
         self._dup_cache = (records, out)
         return out
 
     def duplicates(self) -> list[dict]:
+        """Every group of identical files, the ones kept on purpose too ('kept' True)."""
         return [dict(g, files=[dict(m) for m in g['files']]) for g in self._dup_groups()]
+
+    # ------------------------------------------------------------------ duplicates kept on purpose (0.20.0)
+
+    def keeps_status(self) -> dict:
+        """{'state': ok|missing|unreadable|damaged, 'detail', 'read_only', 'backup_ok'} of keep-both.json."""
+        return self._keeps.status()
+
+    def restore_keeps_backup(self) -> None:
+        """Only for a damaged keep-both.json with a clean backup (the damaged file is kept). ValueError otherwise."""
+        self._refuse_if_inert()
+        self._keeps.restore_backup()
+
+    def keep_copies(self, sha: str, keys) -> None:
+        """Keep the duplicate group of sha on purpose, as it is now. keys: the file keys the user was shown. ValueError,
+        with a sentence for the user, when the group now has other files or a file action runs (nothing is stored then),
+        or the choice cannot be saved. No model file is touched."""
+        self._refuse_if_inert()
+        group = next((g for g in self._dup_groups() if g['sha256'] == sha), None)
+        if group is None or {m['key'] for m in group['files']} != set(keys):
+            raise ValueError('The copies of this file changed since the list was drawn. Look at it again.')
+        with self._lock:  # a batch planned before this mark would still move a copy: never both at once
+            if self._act['running'] and self._act['op'] != 'auto-empty':
+                raise ValueError('A file action is running: wait for it to finish.')
+            self._keeps.set(sha, {m['real_id'] for m in group['files']})
+
+    def unkeep_copies(self, sha: str) -> None:
+        """Stop keeping the copies of sha on purpose: they count as duplicates again. ValueError when the choice
+        cannot be saved."""
+        self._refuse_if_inert()
+        self._keeps.remove(sha)
 
     def problems(self) -> list[dict]:
         """The records with a flag other than 'duplicate'. 0.17.0: repairable ("Changed on disk", and nothing known here

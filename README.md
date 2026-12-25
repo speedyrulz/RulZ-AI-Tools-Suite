@@ -313,6 +313,25 @@ Identical files grouped by SHA-256, biggest wasted space first, with each copy's
 each** (0.9.0) picks the copy that stays by a rule (the copy in a folder you choose, the oldest, the newest, or the
 shortest path) and moves the other copies to Holding in one batch (see *Batch move to Holding*).
 
+Since 0.20.0 **Keep these on purpose** marks a group whose copies you want, so it no longer counts as waste.
+
+<details>
+<summary>More details</summary>
+
+- A kept group has no **Duplicate** flag, is not in the duplicate figures of the Library and **Space** or in the count
+  on **Duplicates**, and **Keep one copy of each** skips it. The total size still includes its files: they use the disk.
+- Kept groups are listed under **Kept on purpose**, closed until you open it, with **Stop keeping**. **Delete this
+  copy** works there too, and the file's panel in the Library says **Extra copies kept on purpose**.
+- The mark is for the places the files are in now. A copy in any other place, new, moved or renamed (also with the app's
+  own **Move** and **Rename**), brings the whole group back; mark it again if you still want it. On Windows a change of
+  capital letters only is the same place.
+- Deleting or restoring one of the kept copies, turning its source off and on, or a link to it does not bring the group
+  back. A group you mark while a source is off does not include the copies there: it shows again with that source.
+- A group cannot be marked while a file action runs.
+- Keeping changes no file. The marks are in `keep-both.json` in the data folder, so **Rebuild index** keeps them.
+
+</details>
+
 ### Runs
 
 The RulZ Trainer runs that saved several model files (0.9.0), newest first. Tick the epochs to keep (at least one stays
@@ -443,6 +462,7 @@ With WSL folders, a **WSL disk** card (0.15.0) shows how much room the Windows d
 - The card is shown only on Windows, for a WSL 2 distro with a turned-on folder on its own disk (not under `/mnt/`).
 
 - Sizes show files, bytes and a bar for the share of the total. Files with no base model are under *Unknown*.
+- The duplicate figures leave out the groups you keep on purpose (0.20.0); the total does not.
 - Click one of the biggest files to open it in the Library. The 10 worst duplicate groups have a link to
   **Duplicates**, and **Empty all** has one to **Holding**.
 - Each real file is counted once: a link (symlink or junction) to another listed file adds nothing, and two links to
@@ -640,6 +660,7 @@ will move and waits for your OK. Nothing is removed for good by a batch.
   are with the reason, warnings (links that point at a file, workflows that use it) and the space it frees.
 - **Hard links:** a file that is a hard link of its kept copy frees no space, so it is unticked; tick it to move it
   anyway.
+- **Keep one copy of each** skips the groups you keep on purpose (0.20.0) and says so.
 - **Move to Holding** starts the batch. You see how many files are done and can **Cancel** (it stops after the file in
   progress). At the end the dialog lists what was moved and what was not.
 - **Every file is its own entry** in **Holding** and can be restored one at a time. The History marks them as part of a
@@ -839,6 +860,10 @@ What you can find there:
   change. If `overrides.json` cannot be read, the app changes nothing in it and a message at the top of the page says
   so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
   `overrides.json.broken-<date>`.
+- `keep-both.json` and `keep-both.json.bak`: the duplicate groups you keep on purpose, and a copy of them before the last
+  change. If `keep-both.json` cannot be read, the app changes nothing in it, no group counts as kept, and a message at
+  the top of the page says so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
+  `keep-both.json.broken-<date>`.
 - `backups.json` and `backups.json.bak`: what is in your backup folder and the last result for each backup, and the
   version before the last change.
 - `repairs.json` and `repairs.json.bak`: the repairs that are not finished. If this file cannot be read, the app leaves

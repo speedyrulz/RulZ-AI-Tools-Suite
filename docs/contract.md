@@ -3109,3 +3109,50 @@ never overwritten). A base model is at most 60 characters, one printable line. `
 - `Library._run_record(run_id)`: the cached record (read again after `RUNS_CACHE_SECONDS`).
 - The Runs tab shows the line (`ui/runs_tab.likeness_text`), the note, the badge **Highest likeness** and, when any
   file has a score, one help line. No percent sign. No tick depends on a score.
+
+# 0.20.0: keep both on purpose
+
+## `keeps.py`: `keep-both.json`
+
+`{"version": 1, "items": {sha256: {"locations": [[kind, path], ...], "marked_at": float}}}`. A location is a record's
+`real_id` (`batch.physical`: `kind` is `win`, `wsl` or `wsl:<distro>`), two or more per entry. The guarantees of
+`notes.json` (atomic, `.bak` first, damaged, newer or unreadable = read-only, never overwritten, `restore_backup`).
+`notes.json` and `overrides.json` are not touched, and nothing here or below changes a model file.
+
+## The one rule
+
+A duplicate group (two or more real files with one SHA-256, sources that are on) is **kept** while every one of its
+locations is stored for that SHA-256. A copy at any other place (new, moved, renamed) makes the whole group count again; the
+mark does not follow a rename or move, neither one made in the app. A link adds no location. A read-only store keeps nothing.
+
+`Library._assemble` decides it once: each record has `kept_copies` (bool), and a kept group has no `duplicate` flag
+(no other flag replaces it, so **Problems** does not list it). Everything else reads that answer:
+
+- `duplicates()`: every group, each with `kept` (bool).
+- `totals()['duplicate_bytes']` and `space()['duplicates']` (`bytes`, `groups`, `top`) leave kept groups out;
+  `space()['duplicates']['kept']` is their number. `space()['total']` is unchanged.
+- `keep_one_plan`: a kept group has `keeper_key` '', `delete_keys` [], every member in `left_alone` ("Kept on purpose.")
+  and `skipped` "You chose to keep these copies.".
+- `plan_batch` and `delete_many` with a keep map refuse a file of a kept group with that sentence, so a group marked
+  after the plan was drawn is not moved. A plain Delete, and the Runs view's batch, are not affected.
+- The badge counts the groups that are not kept.
+
+## Library methods
+
+- `keep_copies(sha, keys)`: keys are the file keys the user was shown. `ValueError` "The copies of this file changed
+  since the list was drawn. Look at it again." unless they are exactly the group's files at this moment; also
+  while a file action runs, for a read-only store or a failed save. `delete_many` with a keep map raises `PlanChanged`
+  when a mark changed since its own plan: a batch and a mark never cross. Stores the group's current locations, replacing an earlier mark.
+- `unkeep_copies(sha)`: removes the mark; no mark is not an error. `ValueError` as above.
+- `keeps_status()`, `restore_keeps_backup()`, as for the notes. All that change something refuse on an inert Library.
+- `notices()` may hold `keeps-problem` (`state`, `detail`, `backup_ok`). `view_version()` includes the store's revision.
+
+## UI
+
+- Duplicates tab (drawn when the Library has `keep_copies`): **Keep these on purpose** on each group; kept groups under
+  **Kept on purpose (N)**, closed at first and left as the user has it by a redraw, each with **Stop keeping**. **Delete
+  this copy** is in both. A call runs off the UI loop and the list is drawn again after it. With a read-only store the
+  buttons are off and a line says why.
+- With kept groups only, the tab says "No extra copies to sort out.", not "No duplicate files found.".
+- Detail panel: "Extra copies kept on purpose". Space tab: how many kept groups are not counted.
+- The banner for `keeps-problem` offers **Use the backup** for a damaged file with a clean backup.
