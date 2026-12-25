@@ -503,7 +503,8 @@ class Trial:
 
     def restart(self, before: dict) -> dict:
         self.mark()
-        self.ssh_run(self.outer("rm -f /tmp/rulz-ready"))
+        if b"RM-DONE" not in self.ssh_run(self.outer("rm -f /tmp/rulz-ready && echo RM-DONE")).stdout:
+            raise ValueError("the restart test could not be set up")  # (the old file would pass for a new boot)
         self.api.do(self.name, f"instances/{before['id']}/restart")
         self.sleep(10)
         return self.after_move(before)
@@ -533,7 +534,7 @@ class Trial:
         """End the container and see whether Salad starts it again (each start would bill)."""
         if b"EXIT-SENT" not in self.ssh_run(self.outer("touch /tmp/rulz-exit && echo EXIT-SENT")).stdout:
             raise ValueError("the container could not be told to exit")
-        started, statuses, rows, again = self.now(), [], [], False
+        started, seen_at, statuses, rows, again = self.now(), 0.0, [], [], False
         until = started + min(EXIT_WATCH, self.left())
         while self.now() < until:
             self.sleep(10)
@@ -541,14 +542,19 @@ class Trial:
                 status, rows = self.look()
             except ApiError:
                 continue
+            seen_at = self.now()
             statuses += [status] if status not in statuses[-1:] else []
             # another instance, or this one on its way up again: it will bill once it runs, however long that takes
             again = again or any(r.get("id") != before.get("id") or r.get("state") in
                                  ("allocating", "downloading", "creating") for r in rows)
+        if not statuses:
+            raise ValueError("SaladCloud could not be read after the exit")
         if again:
             verdict = "SaladCloud starts it again: an exit does not end the billing"
+        elif not rows and statuses[-1] in ("deploying", "pending", "running"):
+            verdict = f"unclear: no instance, but the group is {statuses[-1]}: it may be looking for another machine"
         elif not rows:
-            verdict = f"not started again within {round(self.now() - started)} s (check the Portal's usage too)"
+            verdict = f"not started again within {round(seen_at - started)} s (check the Portal's usage too)"
         else:  # the same instance is still listed: did its container begin anew (that removes the exit file)?
             seen = self.ssh_run(self.outer("if [ -e /tmp/rulz-exit ]; then echo EXIT-THERE; else echo EXIT-GONE; fi"))
             verdict = ("SaladCloud restarted it in place: an exit does not end the billing" if b"EXIT-GONE" in seen.stdout

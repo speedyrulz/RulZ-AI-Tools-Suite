@@ -95,6 +95,8 @@ class Cloud:
             out = b'noise\nRULZ-JSON {"ok": 1}\n'
         elif line.startswith("echo x"):
             self.disk.add("m")
+        elif "RM-DONE" in line:
+            out = b"RM-DONE"
         elif "EXIT-GONE" in line:
             out = b"EXIT-GONE"
         elif "MARK-YES" in line:
@@ -340,3 +342,26 @@ def test_a_key_with_a_passphrase_is_refused_before_billing():
         st.key_works(Path("k"), "ssh-ed25519 AAAA", run(False, False))
     with pytest.raises(st.TrialError, match="not a pair"):
         st.key_works(Path("k"), "ssh-ed25519 BBBB", run(True, False))
+
+
+def test_an_exit_nobody_saw_is_no_verdict(monkeypatch):
+    look = st.Trial.look
+    for answer in (None, ("deploying", [])):
+        cloud = Cloud()
+
+        def looked(self, cloud=cloud, answer=answer):
+            if cloud.running or not self.started or self.report["results"].get("container_exit"):
+                return look(self)
+            if answer is None:
+                raise st.ApiError("offline")
+            return answer
+        monkeypatch.setattr(st.Trial, "look", looked)
+        got = trial(cloud, False)["results"]["container_exit"]
+        assert got.startswith("FAILED") if answer is None else got["verdict"].startswith("unclear")
+
+
+def test_a_restart_that_cannot_be_set_up_is_no_result():
+    cloud = Cloud()
+    answer = cloud.answer
+    cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 124, b"", b"") if "RM-DONE" in c[-1] else answer(c, i))
+    assert trial(cloud)["results"]["restart"].startswith("FAILED")
