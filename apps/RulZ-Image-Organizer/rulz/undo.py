@@ -1,4 +1,4 @@
-"""Undo for the user's own edits of people, faces, favourites and albums.
+"""Undo for the user's own edits of people, faces, favourites, dates and albums.
 
 How it records: ``enable_undo()`` puts TEMP triggers on the UI's connection only (a TEMP trigger exists only on
 the connection that made it), so the scanner and the background jobs, which open their own connections, are never
@@ -17,6 +17,9 @@ if a run doesn't match exactly, the whole undo is walked again change by change 
 Undo is only turned on for a library whose photos, people, faces and albums are AUTOINCREMENT tables (see
 Database.upgrade_ids): there a deleted row's id is never given to a new row, so a logged key always means the
 same row.
+
+Of a photo only the favourite mark and the date the user gave (``date_user``) are logged. ``taken_at`` is worked out
+from the date, so it is worked out again after an undo and not put back: the file can have been read anew since.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from . import config
+from . import config, dates
 
 UNDO_LIMIT = 50
 
@@ -37,20 +40,22 @@ UNDO_KEYS = {
     "people": ("id",),
     "faces": ("id",),
     "rejections": ("face_id", "person_id"),
+    "not_same": ("a", "b"),
     "albums": ("id",),
     "album_photos": ("album_id", "photo_id"),
-    "photos": ("id",),          # only favourite changes are recorded
+    "photos": ("id",),          # only changes of PHOTO_COLUMNS are recorded
 }
+PHOTO_COLUMNS = ["favorite", "date_user"]
 
 # Rows that point at a row of these tables. Deleting a row another edit points at would lose that edit.
 _REFERENCES = {
     "people": (("faces", "person_id"), ("rejections", "person_id")),
-    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id"), ("not_same", "a"), ("not_same", "b")),
     "albums": (("album_photos", "album_id"),),
 }
 
 # Why an undo was refused, in plain words (shown after "the library changed since then").
-REASON_CHANGED = "something in these people, faces or albums was changed since"
+REASON_CHANGED = "something in these photos, people, faces or albums was changed since"
 REASON_GONE = "some of these photos or faces were changed or removed since"
 REASON_ADDED = "faces or photos were added to it since"
 REASON_TAKEN = "a new face, person or album has taken its place"
@@ -486,6 +491,9 @@ class UndoMixin:
                         tbl, op, key, _cols, _cid, vals = changes[i]
                         self._reverse(tbl, op, key, vals)
                     i = j
+                self._work_out_dates(step_id)
+                self._drop_dangling_pairs(step_id)
+                touched |= self._part_again(step_id)
                 # A profile photo put back must be one of that person's faces once the whole step is reversed
                 # (the cover may come back before its face, which is restored later in the walk).
                 for pid in covers:
@@ -526,6 +534,52 @@ class UndoMixin:
                 return UndoResult("busy", label)
             raise
         return UndoResult("done", label, faces=faces)
+
+    def _work_out_dates(self, step_id: int) -> None:
+        """taken_at of the photos whose date an undo put back, from what they are now (their files can have changed)."""
+        from .db import TAKEN_BACK  # db.py imports this module
+
+        rows = self.q("SELECT id, date_user FROM photos WHERE id IN (SELECT c.k1 FROM undo_changes c CROSS JOIN "
+                      "undo_values v ON v.change_id=c.id AND v.col='date_user' WHERE c.step_id=? AND "
+                      "c.tbl='photos')", (step_id,))
+        at = {d: dates.sort_time(d) for d in {r[1] for r in rows} if d is not None}
+        # date_before isn't logged: it is there exactly while a photo has a date from the user (see db.SCHEMA).
+        self.conn.executemany("UPDATE photos SET date_before=COALESCE(date_before, taken_at, mtime, 0), taken_at=? "
+                              "WHERE id=?", [(at[d], i) for i, d in rows if d is not None])
+        self.conn.executemany(f"UPDATE photos SET taken_at={TAKEN_BACK}, date_before=NULL WHERE id=? AND "
+                              "date_before IS NOT NULL", [(i,) for i, d in rows if d is None])
+
+    def _drop_dangling_pairs(self, step_id: int) -> None:
+        """Of the "not the same person" pairs an undo put back, take out those with a face that is gone since (its photo
+        was read again, or left the library). It is often a face the step didn't touch: no reason to refuse the undo."""
+        self.x("DELETE FROM not_same WHERE rowid IN (SELECT n.rowid FROM undo_changes c JOIN not_same n ON n.a=c.k1 "
+               "AND n.b=c.k2 WHERE c.step_id=? AND c.tbl='not_same' AND (NOT EXISTS(SELECT 1 FROM faces WHERE id=n.a) "
+               "OR NOT EXISTS(SELECT 1 FROM faces WHERE id=n.b)))", (step_id,))
+
+    def _part_again(self, step_id: int) -> set[int]:
+        """Two faces that are "not the same person" and in one person after an undo: grouping put the one there since,
+        when the other wasn't. RulZ's guess gives way. Only pairs the undo put back and those of faces it changed: it
+        must not fail over, or change, what it has nothing to do with. Returns whose faces that were."""
+        people = set()
+        mine = "FROM undo_changes c CROSS JOIN not_same n ON {} WHERE c.step_id=?1 AND c.tbl='{}'"
+        for a, b, pid in self.q(
+                "SELECT m.a, m.b, x.person_id FROM ("
+                f"SELECT n.a, n.b {mine.format('n.a=c.k1', 'faces')} UNION "
+                f"SELECT n.a, n.b {mine.format('n.b=c.k1', 'faces')} UNION "
+                f"SELECT n.a, n.b {mine.format('n.a=c.k1 AND n.b=c.k2', 'not_same')}) m "
+                "CROSS JOIN faces x ON x.id=m.a CROSS JOIN faces y ON y.id=m.b "
+                "WHERE x.person_id=y.person_id ORDER BY m.a, m.b", (step_id,)):
+            for f in (a, b):
+                if self.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE id=? AND assigned_by='auto' AND "
+                          "id NOT IN (SELECT k1 FROM undo_changes WHERE step_id=? AND tbl='faces')",
+                          (f, step_id)).rowcount:
+                    people.add(pid)
+                    break
+            else:
+                if self.one("SELECT 1 FROM faces x JOIN faces y ON y.person_id=x.person_id WHERE x.id=? AND y.id=?",
+                            (a, b)):
+                    raise _Refused(REASON_CHANGED)
+        return people
 
     def _repair_covers(self, people: set[int] | None) -> None:
         """Pick the profile photo of these people (None: everyone) again where it is missing or no longer one of
@@ -674,7 +728,7 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
     """The TEMP triggers that log one table's changes while a step is open."""
     keys = UNDO_KEYS[table]
     if table == "photos":
-        cols = ["favorite"]
+        cols = PHOTO_COLUMNS
 
     def head(op: str, ref: str) -> str:
         k = [f'{ref}."{c}"' for c in keys] + ["NULL"] * (2 - len(keys))
@@ -707,7 +761,7 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
                    + head("D", "OLD") + values(q_old, "NULL", False) + "END")
     # BINARY: albums.name is NOCASE, and a rename from "foo" to "Foo" is a change too.
     changed = " OR ".join(f'OLD."{c}" IS NOT NEW."{c}" COLLATE BINARY' for c in cols)
-    of = " OF favorite" if table == "photos" else ""
+    of = f" OF {', '.join(cols)}" if table == "photos" else ""
     out.append(f"CREATE TEMP TRIGGER undo_{table}_u AFTER UPDATE{of} ON main.{table} WHEN {on} AND ({changed}) "
                "BEGIN " + head("U", "NEW") + values(q_old, q_new, True) + "END")
     return out

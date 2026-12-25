@@ -27,17 +27,21 @@ Albums, Places and Undo in the sidebar.</sub>
 | Feature | In short |
 | --- | --- |
 | [Library](#library) | Add folders; new, changed, moved and deleted photos are picked up by themselves |
-| [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date or place |
-| [People](#people) | Automatic face groups that you name, merge and correct |
-| [Photo viewer](#photo-viewer) | Face boxes with names; tag a face that was missed |
+| [Backup](#backup) | Your names and albums in one file, by hand or weekly, and restore |
+| [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date, age or place |
+| [Dates and ages](#dates-and-ages) | Correct wrong dates; add birthdays and see how old someone was |
+| [People](#people) | Automatic face groups that you name, merge, split and correct |
+| [Photo viewer](#photo-viewer) | Zoom into a photo; face boxes with names; tag a face that was missed |
+| [Slideshow and full screen](#slideshow-and-full-screen) | Play your photos full screen; F11 for the window |
 | [Favourites, albums and On this day](#favourites-albums-and-on-this-day) | Mark and collect photos |
 | [Places](#places) | Photos by country and town, offline |
 | [Videos](#videos) | Play videos and find the people in them |
 | [Duplicates](#duplicates) | Find identical and look-alike photos |
 | [Copy, move, drag and delete](#copy-move-drag-and-delete) | Never overwrites; deletes only to the Recycle Bin |
 | [Exports and sidecars](#exports-and-sidecars) | LoRA training sets, family-tree folders, XMP files |
+| [Import names](#import-names) | Take over the face names that other photo programs stored |
 | [AI tagging and Look for](#ai-tagging-and-search-optional) | Optional, with a vision model you choose |
-| [Undo](#undo) | Ctrl+Z for people, faces, favourites and albums |
+| [Undo](#undo) | Ctrl+Z for people, faces, favourites, dates, birthdays, albums and imported names |
 | [Dark or light](#dark-or-light) | Switch any time |
 
 Supports JPG, PNG, WebP, BMP, GIF, TIFF and HEIC/HEIF (iPhone) photos, and the usual [video types](#videos).
@@ -61,10 +65,101 @@ Add any number of folders (subfolders included). Scans run in the background on 
 
 </details>
 
+**Moved a whole folder?** (another drive letter, a new drive, a new name) Don't add it again. Select it on the Library
+page, click **Find folder…** and pick where it is now. Your names, albums and favourites stay.
+
+**Many files missing at once?** A scan keeps them and asks before it removes them. Smaller losses are removed as usual.
+
+<details><summary>Find folder: what it checks</summary>
+
+- It compares the names and sizes of the files, and the content of a sample. If a sampled file differs, it compares all.
+- This step only reads. RulZ shows how many photos it found and some names of the others. The library changes when you
+  click **Use this folder**.
+- It refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half
+  of the photos, and one where less than 95% of the compared files are the same photos.
+- Before the change it saves a small backup without face pictures in the `backups` folder of the data folder. The last 3
+  are kept. If that backup can't be saved, nothing changes.
+- Photos that weren't found keep their names. RulZ asks before it removes them, however few they are.
+
+</details>
+
+<details><summary>Missing photos: when a scan asks first</summary>
+
+In one library folder, the scan keeps the missing photos when:
+
+- at least 50 are missing and that is more than 20% of the folder, or
+- at least 10 are missing and that is more than half of the folder, or
+- all of them are missing, and there are 10 or more.
+
+RulZ then shows **Photos are missing**:
+
+- **Find folder…** if the folder moved.
+- **Remove them** removes their names, albums and favourites for good, after a second confirmation.
+- **Not now** (or Esc) keeps them. RulZ asks again by itself only if more go missing. The folder shows how many are
+  missing and kept, and **Decide…** asks again.
+
+A later scan picks up kept photos whose files come back. If another picture now has the name of a kept photo, it is added
+as a new photo. An edited copy of the kept photo takes its place.
+
+The guard does not protect a few deleted or moved files, and it is not a backup.
+
+</details>
+
+### Backup
+
+The **Backup** card on the Library page saves your names, birthdays, your own dates, albums, favourites, tags, face pictures
+and the rest of what RulZ found out in one zip file.
+
+> **Your photos and videos are not in it.** Keep a copy of those too.
+
+- **Back up:** click **Choose folder…** (best on another drive), then **Back up now**.
+- **Every week:** tick **Back up every week** (off by default).
+- **Restore:** click **Restore from backup…** and pick a file.
+
+<details><summary>Making backups</summary>
+
+- The file is named like `RulZ library backup 2026-12-24 1530.zip`. RulZ reads it back and checks it before it gets that
+  name. It never overwrites another file. **Cancel** in the sidebar leaves nothing behind.
+- A weekly backup is due 7 days after the last one that worked. It runs only while RulZ is open, and not while the
+  library has no photos. If it can't be made, the card says why.
+- **Keep the last** sets how many backups stay (1 to 50, 5 by default). After a new backup, older ones of this library
+  are deleted. Backups of another PC in the same folder are left alone.
+- Also not in a backup: thumbnails (made again after a restore), the AI settings and API key, the undo list, and the
+  settings of this PC (the look, the window, the backup settings).
+
+</details>
+
+<details><summary>Restoring</summary>
+
+- RulZ shows the date of the backup and how many photos and people it has, and asks first. It checks the whole file, then
+  restarts to finish. Your photos are not touched.
+- **Your library as it is now is replaced.** It is kept in a folder named `before-restore-…` in the library data folder.
+  RulZ never removes these folders, and they take space. Delete them yourself when you no longer need them.
+- You can't restore while an AI job, a copy, an export or another job runs or waits. A running scan is stopped first.
+- A backup made by a newer version of RulZ is refused. Update RulZ first.
+- After the restore RulZ does not scan by itself. It shows how many photos of each folder it found. Choose
+  **Find folder…** for a folder that moved (for example on a new PC), then **Scan now**. **Later** waits.
+- Thumbnails are made again after the scan. **Pause** stops this, and it carries on later.
+- `.xmp` sidecars that RulZ rewrote after that backup was made are left alone, as if another program had changed them.
+
+</details>
+
+<details><summary>If the library is damaged</summary>
+
+When RulZ starts and finds its library file damaged, it offers **Restore from backup…** or **Close RulZ**. Pick a backup
+and confirm with **Restore**. The damaged library is kept in a `before-restore-…` folder.
+
+With no backup, move `library.db` (and `library.db-wal` and `library.db-shm`, if they are there) out of the data folder
+and start RulZ again. It starts with an empty library. Keep the files you moved.
+
+</details>
+
 ### Photos and search
 
-**Photos** is a timeline of all photos grouped by month (by EXIF date taken, or the file date if there is none).
-Search by person, facial expression, head direction, body pose, date, place, favourite or album.
+**Photos** is a timeline of all photos grouped by month (by [your date](#dates-and-ages) if you gave one, else the
+EXIF date taken, or the file date if there is none). Photos of which you only know the year are under
+**1987, month unknown**, after that year's months.
+Search by person, facial expression, head direction, body pose, date, age, place, favourite or album.
 
 Words in one comma-separated group describe one person:
 
@@ -81,6 +176,8 @@ Words in one comma-separated group describe one person:
 | `june`, `June 2019` | photos taken in that month of any year, or of that year |
 | `on this day` | photos taken on today's date in earlier years |
 | `Mom 2010-2014` | Mom in photos from those years |
+| `Mom age 3`, `Mom aged 3 to 5`, `Mom age 0-2` | photos where Mom was that old (needs [her birthday](#dates-and-ages)) |
+| `age 3`, `smiling age 3` | anyone with a birthday, at that age |
 | `favourites` | photos you marked with the heart (a comma-separated term of its own) |
 | `album:Wedding`, `album:"Grandma's 90th"` | the photos in that album (use quotes when the name has more than one word) |
 | `Mom, album:Wedding, favourites` | Mom, in the Wedding album, and a favourite |
@@ -123,12 +220,13 @@ The order is:
 
 1. text in quotes
 2. a person's full name
-3. dates
-4. `favourites` and `album:`
-5. a person's whole word
-6. places
-7. AI tags and Look for searches
-8. part of a name
+3. ages, such as `age 3` (a Look for search with exactly the same words comes first)
+4. dates
+5. `favourites` and `album:`
+6. a person's whole word
+7. places
+8. AI tags and Look for searches
+9. part of a name
 
 In a group with no place you have photos from, AI tags and Look for searches come before a person's single word: with the
 tag "rose", `rose` finds the tag, not Rose Smith.
@@ -143,12 +241,14 @@ tag "rose", `rose` finds the tag, not Rose Smith.
 
 <details><summary>How dates work</summary>
 
-- Dates use your local time and need a date taken (or file date) on the photo.
+- Dates use your local time. Your own date counts first, then the date taken, then the file date.
+- A photo of which you only know the year is found by the year, not by a month or `on this day`. One with only a
+  month and year is found by both, but not by `on this day`.
 - Years from 1800 to 2099 count. Months can be written in full or with three letters.
 - Dates before 1970 are read from the photo's date taken (an approximation for time zones back then). A date before
   1901, as on a scan of an old print, counts as well.
-- Photos added before 1.13.0 get such a date from the one background read described under [Duplicates](#duplicates).
-  Other photos analyzed before 1.9.0 keep their old dates until they are analyzed again.
+- After the update to 2.10.0, RulZ reads the date in every photo and video once more, after a scan (*Reading
+  dates…*). Only the start of each file is read.
 
 </details>
 
@@ -165,16 +265,83 @@ tag "rose", `rose` finds the tag, not Rose Smith.
 
 </details>
 
+### Dates and ages
+
+A scan of an old print often has the day you scanned it, and a camera clock can be wrong. Choose **Change date…** to say
+when a photo or video was really taken. **Your files are not changed**: only RulZ keeps the date.
+
+| Choice | What it does |
+| --- | --- |
+| **Day** | A full date, with a time of day if you know it (one photo). Several photos each keep their own time |
+| **Month** | Month and year, when you don't know the day |
+| **Year** | Only the year |
+| **Shift** | Moves dates by days, hours and minutes, earlier or later, for a wrong camera clock |
+| **Use the file's date** | Takes your date away again |
+
+Add a **birthday** to a named person (**More ▸ Birthday…** on their page) and RulZ works out how old they were in their
+photos. Search `Mom age 3`.
+
+<details><summary>Changing dates</summary>
+
+- **Change date…** is in the selection bar and right-click menu of the Photos page, an album, a place and a person's
+  **Photos** and **Timeline** tabs. In the viewer it is the pencil beside the date, or a right-click on the photo.
+- The dialog shows what the first photo's date becomes. **Ctrl+Z** undoes the change.
+- A date can be from 1800 up to tomorrow.
+- **Shift** leaves a photo as it is when only its month or year is known, when only its day is known and you shift by
+  hours or minutes, when it has no date, or when the new date would be out of range. RulZ says how many and why.
+- The viewer shows only what is known (**1987**, **June 1987**). **(corrected)** marks your date, **(file date)** one
+  that is only the date of the file on disk.
+- Your date stays when the file is edited, renamed or moved inside its library folder. It is lost if you remove the
+  folder from the library, or move the photo to another library folder in Explorer. A copy does not get it.
+
+</details>
+
+<details><summary>Birthdays and ages</summary>
+
+- Only a named person can have a birthday. The day, or the day and month, can be **Unknown**.
+- The viewer shows the age beside each person, such as **Age 3**, **Age 3 or 4** or **8 months old**. The **Timeline**
+  tab shows it for each year.
+- A photo counts only if it has a date from you or inside the file. A file date on disk says nothing about an age.
+- If photos are dated before the person was born, their page says so. **Show** lists them: the date or the name may be
+  wrong.
+- When you merge people with different birthdays, RulZ asks which one is right. **Cancel** changes nothing.
+- Clearing a person's name also removes the birthday.
+- People born on 29 February have their birthday on 1 March in other years.
+
+</details>
+
 ### People
 
 Faces are grouped by person automatically. Click a group, then its name, to name it. Your corrections are always kept.
 
 - **Merge**: select several groups (hover → tick the circle) and **Merge** them, or use **Merge with…** on one person.
   Both ask first, and you can undo a merge with Ctrl+Z. Naming a group with an existing name offers to merge them.
+- **Same person?** A card above the People page asks about two who look alike: **Yes, merge**, **No** or **Skip**.
 - **Hide** people you don't care about. **Ungroup** dissolves a wrong group.
 - **Correct** faces on a person's page:
   - **Faces** tab: select faces → **Not {name}**, **Move to…**, **Use as profile photo**, **Not a face**.
   - **Review suggestions** tab: unassigned faces that look like this person → **Yes** / **No**.
+  - **Least alike first** on the **Faces** tab puts the likely wrong faces at the top.
+  - **Split…** shows the look-alike groups inside one person, to move another person out.
+- **Unsorted faces**: name the faces that are nobody's yet, look-alikes together, or mark them **Not a face**.
+- **Birthday…** in the **More** menu of a named person: see [Dates and ages](#dates-and-ages).
+- Already named faces in Lightroom, digiKam, Windows Live Photo Gallery or Picasa? See
+  [Import names](#import-names).
+
+<details><summary>Same person?, Split and Unsorted faces</summary>
+
+- **Same person?** Yes merges at once (RulZ asks which name stays if both have one). **No** is remembered, also after
+  **Apply and regroup**. **Skip** and the close button last until RulZ restarts. Hidden people are not asked about, nor two
+  who appear together in two or more photos or at the same time in a video.
+- **Least alike first** shows a percentage on each face and lists photos and videos apart. It is only a hint.
+- **Split…** is on the **Faces** tab and in the **More** menu. **Coarser** and **Finer** change the groups. **Move to a
+  new person…** or **Move to…** takes a group out; the rest, and the **Not sure** faces, stay.
+- **Unsorted faces** is a button on the People page. Faces in videos and small faces are off until you switch them on.
+  **Select batch**, then **Name or move…** or **Not a face**. Its **Not faces** view has **This is a face** to take that
+  back; an earlier name does not return.
+- **Ctrl+Z** undoes answers, moves and marks.
+
+</details>
 
 <details><summary>More on a person's page</summary>
 
@@ -198,6 +365,7 @@ into many groups, then press **Apply and regroup**. Named people and manual corr
 - Once you say a face is *not* someone, it will never be auto-assigned to them again, even if you say so
   while a scan is grouping faces.
 - Faces from a dissolved group can still join existing people, but won't re-form the same group.
+- Two people you said are different are not grouped together again, unless you later merge them yourself.
 - A face you tag by hand stays, even on a photo the scan hasn't analyzed yet.
 - When a photo file changes (an edit, or a rating or tags another program writes into it), it is analyzed
   again and your corrections move over to the same faces found again in the same places. Boxes you drew
@@ -208,15 +376,70 @@ into many groups, then press **Apply and regroup**. Named people and manual corr
 Face boxes with names: click any face to say who it is, confirm it, remove it from a person, or mark it "not a face".
 **Tag a face** (person+ icon) lets you drag a box around a face that wasn't detected.
 
-| Key | What it does |
+**Zoom** into a photo with the mouse wheel or `+` and `-`, drag to move around, and press `0` to fit it again. Zoom is
+for photos only, not videos.
+
+| Key or mouse | What it does |
 | --- | --- |
-| ← / → | previous or next photo |
+| ← / →, Page Up / Page Down (Space: forward) | previous or next photo |
+| Mouse wheel | zoom at the pointer |
+| `+` (or `=`) and `-` | zoom in and out |
+| `0` | fit the photo |
+| Double click (not on a face) | zoom in there; again to fit |
+| Drag, when zoomed in | move around the photo (the middle button too) |
+| F11 | full screen and back |
 | `F` | face boxes on or off |
 | `I` | info panel on or off |
 | `H` | favourite |
 | Esc | close |
 
 [Videos](#videos) have a few more keys.
+
+<details><summary>More about zoom</summary>
+
+- The bar shows the zoom in percent while you are zoomed in. 100% is one photo pixel per screen pixel.
+- It goes up to 400%, and for a small photo to at least 4 times the fitted size. It never gets smaller than fitted.
+- A double click goes to 100%. When 100% is less than 1.25 times the fitted size, it goes to 2.5 times the fitted size.
+- Zoomed in, a large photo is read again in more detail (up to 50 megapixels).
+- The next photo starts fitted. Resizing the window keeps the zoom.
+- While zoomed in, a drag moves around the photo. Fit it first to drag it out to another app.
+- While tagging a face, the left button draws the box: move around with the middle button.
+
+</details>
+
+### Slideshow and full screen
+
+Click **Slideshow** to show photos full screen, one after the other. It is on the **Photos** page, a person's page, an
+album, a place and the **On this day** card.
+
+- It plays what the page shows, search and filters included. With 2 or more photos selected, only those.
+- **Videos are skipped** unless you switch **Videos** on.
+- Move the mouse or press a key to see the bar: previous, pause, next, seconds per photo, **Shuffle**, **Videos**, close.
+
+| Key or mouse | What it does |
+| --- | --- |
+| Space, or a click on the picture | pause and play |
+| ← / →, Page Up / Page Down | previous or next |
+| `H` | favourite |
+| `M` | mute or unmute videos |
+| Esc or F11 | close |
+
+**F11** shows the RulZ window itself full screen, in the viewer too, and F11 again puts it back. On the main pages Esc
+also leaves full screen.
+
+<details><summary>More about the slideshow</summary>
+
+- A photo stays 5 seconds; choose 2, 3, 5, 8, 12 or 20. The seconds, **Shuffle** and **Videos** are remembered.
+- At the end it starts over. **Shuffle** shows each one once in a random order, then makes a new order.
+- With **Videos** on, a video plays to its end with sound, using the viewer's volume and mute.
+- The bar and the pointer hide after a moment. They stay while the slideshow is paused.
+- While it plays, Windows keeps the screen on. Pausing or minimizing lets it sleep again. Minimizing also pauses;
+  clicking on another monitor does not.
+- Photos that are gone or can't be opened are skipped.
+- A copy or move of files pauses a video and lets go of its file. Messages RulZ shows by itself wait until you close the
+  slideshow.
+
+</details>
 
 ### Favourites, albums and On this day
 
@@ -304,7 +527,8 @@ reduced to capitals and towns with 15,000 people or more.
   move them instead. RulZ never overwrites anything.
 - **Move to Recycle Bin…**: asks first, then removes the selected photos the careful way described under
   [Duplicates](#duplicates). Undo in RulZ doesn't cover it.
-- **Drag photos into other apps**: drag a photo to Explorer, a chat or an editor. Other apps only get a copy.
+- **Drag photos into other apps**: drag a photo to Explorer, a chat or an editor. Other apps only get a copy. In
+  the viewer this works while the photo is fitted, not zoomed in.
 
 > **Warning:** a move to a folder outside your library takes the photo out of RulZ.
 
@@ -386,8 +610,9 @@ be read at the last scan: the faces RulZ knows may not belong to the file on dis
 
 <details><summary>Export for family tree: what is in the folder</summary>
 
-- The photos and videos (the originals stay), named `Anna_2019-06-02_IMG_1.jpg`: the date taken from the photo's EXIF when it is
-  copied, or `undated` when it has none.
+- The photos and videos (the originals stay), named `Anna_2019-06-02_IMG_1.jpg`. It is [your date](#dates-and-ages)
+  if you gave one, with only what you know (`Anna_1987_IMG_1.jpg`, `Anna_1987-06_IMG_1.jpg`). Else it is the date
+  taken from the photo's EXIF when it is copied, or `undated` when it has none.
 - `portrait.jpg`: their profile photo, face and shoulders, up to 1024 pixels. It needs a photo of them; there is none for
   someone who is only in videos.
 - `photos.csv` (opens in Excel): file, date taken, original path, the other named people in the photo, albums.
@@ -431,6 +656,54 @@ sidecar with its name is already in the new one.
 
 </details>
 
+### Import names
+
+Did you already name faces in another photo program? Choose **Import names…** in **Library ▸ Other photo programs**.
+RulZ reads the names, matches them to the faces it has found itself, and shows you a list. Nothing changes until you
+press **Import**, and **Ctrl+Z** undoes the whole import.
+
+**RulZ only reads.** Your photos, `.xmp` files and `.picasa.ini` files are never changed.
+
+| Where RulZ looks | Written by, for example |
+| --- | --- |
+| `.xmp` files beside your photos (`photo.xmp` or `photo.jpg.xmp`) | Lightroom, digiKam |
+| Inside JPEG files | Lightroom, digiKam, Windows Live Photo Gallery, Picasa |
+| `.picasa.ini` or `Picasa.ini` in a photo's folder | Picasa |
+
+Some programs only write names to the files when you tell them to.
+
+<details><summary>The list, and what you can choose</summary>
+
+- Each name has a tick, a few face pictures, **Existing person** or **New person**, and how many faces it gets.
+  Untick the names you don't want.
+- A name goes to the person who already has it (capital letters don't matter). Else a new person is made.
+- **Also move faces that RulZ put with someone else** is off at first. Tick it to also move faces that RulZ sorted by
+  itself to another name than the one in the file.
+- If two of your people have the same name, that name can't be imported. Rename or merge them first.
+- A line says what was left out. **Show details** lists files and folders, each with the reason.
+- The reading runs in the background, and **Cancel** stops it. It waits while RulZ does something else, such as a scan.
+  If some photos haven't been scanned yet, RulZ asks to scan them first.
+- If you are in the viewer or another window when it ends, the list opens after you close it.
+
+</details>
+
+<details><summary>What is left alone or left out</summary>
+
+- **Your own choices are never changed**: a face you named, "not a face", "not this person" and "not the same
+  person".
+- Only faces that RulZ found can get a name. A name whose face RulZ didn't find is counted, and no face box is made.
+- Only the faces that match get the name. The other faces of an unnamed group stay in their group.
+- A name needs a box around a face. Keywords and tags without a box are not used.
+- When it isn't clear which face a name means, or two files give one face different names, nothing is imported for it.
+  For some turned photos this can be every name in the photo.
+- Videos are left out. Names inside other picture types, such as HEIC, PNG or TIFF, are not read (their `.xmp` and
+  `.picasa.ini` files are).
+- Also left out: photos that are missing or changed since the last scan, folders that can't be reached, links, damaged
+  or far too large files, and a `photo.xmp` that could belong to two files (`photo.jpg` and `photo.png`, say).
+- Sidecars that RulZ wrote itself and nobody changed since are not read.
+
+</details>
+
 ### Dark or light
 
 Dark is the default, and the first launch asks which look you want (*Choose your look*). Switch any time with the **Light
@@ -441,22 +714,29 @@ applies immediately and is remembered.
 
 ### Undo
 
-**Ctrl+Z** undoes your last change to people, faces, favourites or albums. The **Undo** button at the bottom of the
+**Ctrl+Z** undoes your last change to people, faces, favourites, dates, birthdays or albums. An import of names is
+one change. The **Undo** button at the bottom of the
 sidebar shows the last change; its arrow lists up to the last 50. There is no redo.
 
 **Not undone:** scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, **Copy to
-folder**, **Move to Recycle Bin**, **Duplicates**, exports and XMP sidecars.
+folder**, **Move to Recycle Bin**, **Duplicates**, exports, XMP sidecars, **Remove them** for missing photos, **Find
+folder…** and restoring a backup.
+
+**Every update of RulZ clears the undo list.**
 
 <details><summary>What Undo covers, and when it can't</summary>
 
-- **Covered**: a name, a merge, an ungroup, hiding someone, a profile photo, a face you moved, confirmed, said no to,
-  tagged or removed, "not a face", a favourite, and albums made, renamed, deleted, filled or emptied, or given a cover.
+- **Covered**: a name, a merge, an ungroup, a split, a **Same person?** answer, hiding someone, a profile photo, a face
+  you moved, confirmed, said no to, tagged or removed, "not a face" (and taking it back), a favourite, a date, a
+  birthday, albums made, renamed, deleted, filled or emptied, or given a cover, and an import of names (all at once,
+  with the people it made).
 - A text box you are typing in keeps Ctrl+Z for its own text.
 - Picking a change in the button's list undoes it and everything after it, newest first. After each change a short
   message at the bottom of the window offers **Undo** too.
 - The last 50 changes are kept with your library, so they can still be undone after RulZ restarts.
-- **Apply and regroup**, removing a folder, moving photos to the Recycle Bin and updating RulZ clear the list, since older
-  changes can no longer be undone safely after them. Undo waits while they run.
+- **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear
+  the list, since older changes can no longer be undone safely after them. Undo waits while they run.
+- **Find folder…** keeps the list: earlier changes can still be undone after it. A restore leaves the list empty.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a person you
   made, or a photo was removed, it says so and undoes nothing. That change and the ones before it are then taken off the
   list. Nothing is ever partly undone.
@@ -492,7 +772,8 @@ stays, the one marked **Keep**.
 | | Identical files | Look alike |
 | --- | --- | --- |
 | Favourite, albums (and being an album's cover) | yes | yes |
-| Names you gave to faces, boxes you drew, "not a face", "not this person", profile photos | yes | no |
+| A [date you gave](#dates-and-ages), if the one that stays has none of yours | yes | yes |
+| Names you gave to faces, boxes you drew, "not a face", "not this person", "not the same person", profile photos | yes | no |
 | AI tags and Look for answers, if the one that stays has none | yes | no |
 
 <details><summary>How photos are compared, and which one is kept</summary>
@@ -501,7 +782,7 @@ stays, the one marked **Keep**.
 - Photos with almost no detail (a plain sky, a blank page) are left out of **Look alike**, and so are turned or cropped
   copies. Of identical files only one is shown there, the one the other list suggests to keep.
 - RulZ suggests keeping the photo with the most pixels, then the one with the most of your work on it (names, a
-  favourite, albums).
+  favourite, a date you gave, albums).
 - Right-click another one for **Keep this one instead**, or for **Not duplicates**, after which those photos are never
   shown together again. A double click opens the group in the viewer.
 
@@ -514,6 +795,9 @@ If you made different choices about the same face in two identical files (two na
 
 With look-alikes, a name that is only on a removed photo goes with it. If they turn out to be identical files, they are
 treated as such.
+
+If both photos have a date from you and the two differ, the one that stays keeps its own, and the result says how many
+had another date.
 
 </details>
 
@@ -582,6 +866,8 @@ Find people in videos** turns it off.
 - The sound plays on your default device. A video without sound, or a PC with no sound device, plays silently.
 - Playing a video only uses the processor, never the graphics card.
 - A video that can't be played shows why and an **Open with default app** button.
+- A [slideshow](#slideshow-and-full-screen) skips videos unless you switch **Videos** on. The viewer's zoom is for photos
+  only.
 
 </details>
 
@@ -593,6 +879,7 @@ Find people in videos** turns it off.
 | Left, Right, Page Up, Page Down | previous or next item, also after you clicked the position bar |
 | `,` and `.` | 5 seconds back and forward |
 | M | mute and unmute |
+| F11 | full screen and back |
 | Esc | close the viewer (the video stops and its file is let go of) |
 | Enter on a person's row | go to where they appear |
 | Menu key or Shift+F10 on a row | correct who it is |
@@ -790,6 +1077,8 @@ Library data lives in `%LOCALAPPDATA%\RulZ Image Organizer`:
 | Preferences (theme, window size) | `settings.ini` |
 | AI settings | `ai_settings.json` (a broken file is set aside as `ai_settings.bad-<time>.json`) |
 | AI messages | `ai.log` |
+| Small backups made by **Find folder…** | `backups` |
+| Your library from before a restore (never removed by RulZ, takes space) | `before-restore-…` folders |
 
 Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to force a theme for that run.
 
@@ -802,20 +1091,28 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Face detection: OpenCV **YuNet** (`models/face_detection_yunet_2023mar.onnx`) | `rulz/faces.py` |
 | Face recognition: OpenCV **SFace** 128-d embeddings (`models/face_recognition_sface_2021dec.onnx`) | `rulz/faces.py` |
 | Expressions: **FER+** emotion model (`models/emotion-ferplus-8.onnx`) on the aligned face crop | `rulz/faces.py` |
+| Dates and ages | `rulz/dates.py`, `rulz/ui/date_dialog.py`, `rulz/ui/birthday.py` |
 | Head direction: yaw/pitch/roll from the 5 face landmarks; search vocabulary | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose: MediaPipe **BlazePose** person detector + 33 body landmarks, run around each face; joint-angle rules | `rulz/body.py` |
 | Grouping: match to existing people (centroid + nearest face), then link remaining faces into new groups | `rulz/clustering.py` |
-| Scanning, thumbnails, moved-file detection | `rulz/scanner.py`, `rulz/imaging.py` |
+| Merge suggestions, least alike, split and unsorted batches | `rulz/clustering.py` |
+| "Same person?" card, Split view, Unsorted faces page | `rulz/ui/merge_card.py`, `rulz/ui/split_view.py`, `rulz/ui/unsorted_page.py` |
+| Scanning, thumbnails, moved-file detection, the guard for many missing files | `rulz/scanner.py`, `rulz/imaging.py` |
+| Find folder… (a library folder that moved) | `rulz/relocate.py` |
+| Backup and restore | `rulz/backup.py` |
+| Making thumbnails and face pictures again after a restore | `rulz/rebuild.py` |
 | Reading videos, and the player | `rulz/video.py`, `rulz/ui/player.py` |
 | Places: GPS position to country and town | `rulz/places.py` |
 | Undo | `rulz/undo.py` |
 | Copy to folder, and moves | `rulz/transfer.py` |
 | Training-set and family-tree exports, XMP sidecars | `rulz/export.py`, `rulz/xmp.py` |
+| Import names from other photo programs | `rulz/import_names.py`, `rulz/ui/import_names.py` |
 | Send to the Image Preparer | `rulz/rulz_sendto.py` |
 | AI tagging and Look for: settings and prompts, OpenAI-compatible requests, background jobs, llama-server for the Training Captioner's llama.cpp setup | `rulz/ai/` |
 | Finding duplicates (content, perceptual hashes) and moving your work to the photo that stays | `rulz/duplicates.py` |
 | The Recycle Bin (Windows' own file operation, checked for each file) | `rulz/recycle.py`, `rulz/remove.py` |
 | SQLite storage (WAL) | `rulz/db.py` |
+| The slideshow | `rulz/ui/slideshow.py` |
 | Qt (PySide6) UI | `rulz/ui/` |
 
 </details>

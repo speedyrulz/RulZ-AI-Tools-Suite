@@ -5,6 +5,7 @@ from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, QUrl
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QWidget
 
+from ..scanner import unparked
 from . import theme
 
 SIZE = 96
@@ -12,7 +13,9 @@ SIZE = 96
 
 def drag_files(source: QWidget, paths: list[str], picture: QPixmap | None = None) -> None:
     """Start dragging these files; returns when they were dropped or the drag was given up. Only a copy is offered,
-    never a move, so no program can take a photo out of its folder."""
+    never a move, so no program can take a photo out of its folder. A missing photo whose name another file has now
+    (scanner.parked) has no file to give."""
+    paths = [p for p in paths if unparked(p) == p]
     if not paths:
         return
     mime = QMimeData()

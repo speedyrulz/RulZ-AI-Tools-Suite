@@ -63,7 +63,8 @@ def run(action: str, user_command: str = "", dry_run: bool | None = None,
 
 
 def blockers(run_active: bool = False, waiting: int = 0, lora_test: bool = False, fleet_runs: int = 0,
-             fleet_waiting: int = 0, sends: int = 0, downloads: int = 0, remote_render: bool = False) -> list[str]:
+             fleet_waiting: int = 0, sends: int = 0, downloads: int = 0, remote_render: bool = False,
+             auto_tests: int = 0) -> list[str]:
     """Reasons not to act now, as short sentences (empty: go ahead). A pure function of what the caller can see."""
     out = []
     if run_active:
@@ -72,6 +73,8 @@ def blockers(run_active: bool = False, waiting: int = 0, lora_test: bool = False
         out.append(f"{waiting} run{'s are' if waiting != 1 else ' is'} waiting in the queue")
     if lora_test:
         out.append("a LoRA test is running")
+    if auto_tests:
+        out.append(f"{auto_tests} automatic LoRA test{'s are' if auto_tests != 1 else ' is'} waiting to start")
     if fleet_runs:
         out.append(f"{fleet_runs} vast.ai run{'s are' if fleet_runs != 1 else ' is'} active")
     if fleet_waiting:

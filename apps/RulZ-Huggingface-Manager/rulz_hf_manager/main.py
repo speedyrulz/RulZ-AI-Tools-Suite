@@ -245,9 +245,12 @@ def main(argv: list[str] | None = None) -> None:
     from nicegui import app, ui
 
     from . import hub, power
+    from .jobs import manager
+    app.on_shutdown(manager.close)  # first, before those of the pages: no waiting job may start any more
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
+    app.on_startup(manager.restore)
     app.on_startup(power.start)
     app.on_shutdown(power.stop)
 
@@ -291,6 +294,9 @@ def main(argv: list[str] | None = None) -> None:
         show=show,
         show_welcome_message=False,
         reconnect_timeout=10.0,
+        # Quit does not wait for a big file on its way to the browser: until that ended, transfers went on, and the
+        # tray ends everything after 10 s. With the 6 s of JobManager.close this stays under it.
+        timeout_graceful_shutdown=2,
     )
 
 

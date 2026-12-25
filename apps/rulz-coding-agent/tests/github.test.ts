@@ -617,6 +617,9 @@ describe('Save to GitHub: names, messages, environments, phone', () => {
     const tasks = [task('Old', 1), task('New one', 100), { ...task('Undone', 101), undone: true }]
     expect(commitMessage(tasks, 50)).toEqual({ message: 'Saved from RulZ Coding Agent\n\n- New one\n', omitted: 0 })
     expect(commitMessage([], undefined)).toEqual({ message: 'Saved from RulZ Coding Agent\n', omitted: 0 })
+    // "Just ask" and "Plan first" changed nothing: the owner's questions stay out of the commit message.
+    const asked = tasks.map((t) => ({ ...t, request: { text: t.title, readOnly: 'ask' as const } }))
+    expect(commitMessage(asked, 50)).toEqual({ message: 'Saved from RulZ Coding Agent\n', omitted: 0 })
   })
 
   it("builds the programs' environments without tokens or git variables", () => {

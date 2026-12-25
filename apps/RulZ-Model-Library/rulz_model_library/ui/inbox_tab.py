@@ -219,7 +219,8 @@ class InboxMoveDialog(BatchDialog):
             return
         self._starting = False
         self.refused_in_plan = refused  # shown in the result apart from files that stopped during the run
-        if self.closed:
+        if self.closed:  # Cancel was pressed while the plan was made again
+            self._cancel_late()
             return
         self.stage = 'running'
         self._render()

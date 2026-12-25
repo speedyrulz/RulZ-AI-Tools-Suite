@@ -804,6 +804,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `caption_ext` | `.txt` | The caption file's extension. |
 | `trigger_word` | empty | The trigger word. A dataset entry can set its own. |
 | `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption. |
+| `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
@@ -937,6 +938,10 @@ How the training error is measured. The default, mse, is right for most runs; th
 - Band's loss value runs lower than mse's (most at high noise), so the loss chart can't compare the two: judge by
   samples and likeness probes. It is a race key, so race `band` against `mse` on your own data. Under *Advanced >
   Timesteps, loss weighting and gradients* on the Train tab; it works with region weights and loss weighting.
+- **Signal correction noise** (`signal_correction_noise`, experimental, from AI-Toolkit, since 5.21.0, off by default):
+  mixes a little of the inverted picture into the training noise, so the model learns to push harder toward the
+  picture. Start at 0.1; too high can oversaturate or make training unstable. Not yet measured here, so race it against
+  0 and judge by samples and probes, not by the loss. Every model except Ostris MGIT.
 
 </details>
 
@@ -1582,6 +1587,11 @@ most useful of the region settings so far.
 **On the Monitor** (since 4.112.0): **Details** shows the held-out photos as thumbnails under the held-out charts,
 each with its file name and how much of its own starting error (face, hair and skin) is gone at its last sweep. Click
 one to see it large.
+
+**On a run's page in the new UI** (since 5.24.0): the **Held-out identity** tile on the **Overview** shows the held-out
+photos' score for the person (face, hair and skin together) at the last sweep, with the best and its step. 0% is before
+training; higher is better. The tile is there only when the run holds photos out. In a race it shows the highest
+configuration still in it.
 
 <details><summary>What it is, and why hold photos out</summary>
 

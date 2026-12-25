@@ -142,11 +142,11 @@ def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]:
 
 class QueueResult(tuple):
     """(ok, message) of a queue call. .job: the name the run was queued under (another than asked for when that one
-    was taken), None when not known."""
+    was taken), None when not known. .unclear: it failed, but the run may be queued all the same."""
 
-    def __new__(cls, ok: bool, message: str, job: str | None = None):
+    def __new__(cls, ok: bool, message: str, job: str | None = None, unclear: bool = False):
         self = super().__new__(cls, (ok, message))
-        self.job = job
+        self.job, self.unclear = job, unclear
         return self
 
 
@@ -160,7 +160,8 @@ def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> QueueResult
         job = str(answer["job"]) if answer.get("job") else None
     if code == 0:
         return QueueResult(True, f"{text}\n{WEBUI_NOTE}", job)
-    return QueueResult(False, explain_missing(inst, text) or f"Queueing failed (exit {code}).")
+    unclear = code == -1 or (code != -2 and answer is None)  # timed out, or ended without saying what it did
+    return QueueResult(False, explain_missing(inst, text) or f"Queueing failed (exit {code}).", unclear=unclear)
 
 
 def _json_line(text: str) -> dict | None:
@@ -504,7 +505,8 @@ def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Pa
             summary += f"\nIt is named '{new}' because '{job}' was taken."
         return QueueResult(True, f"{summary}\n{VAST_NOTE}", new)
     reason = FLEET_EXIT.get(code, f"failed (exit {code})")
-    return QueueResult(False, f"vast.ai queue {reason}: {text}".strip())
+    unclear = code not in (1, 3, -2)  # timed out, or ended in a way the fleet tool does not name
+    return QueueResult(False, f"vast.ai queue {reason}: {text}".strip(), unclear=unclear)
 
 
 def _queued_names(text: str) -> list[str]:

@@ -2,20 +2,25 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import clustering
-from ..db import Companion
+from .. import clustering, dates
+from ..db import Companion, Database
+from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
+from .birthday import BornLine, add_ages, edit_birthday
 from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
-                     label, menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu,
-                     year_sections)
+                     label, menu_action, month_sections, only_tiles, open_default, photo_tile, plural,
+                     show_in_explorer, show_menu, year_sections)
+from .merge_card import MergeCard
+from .slideshow import ids_to_play, play_button
+from .split_view import SplitPage
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -26,15 +31,20 @@ class PeoplePage(QStackedWidget):
         self.dirty = True
         self.overview = PeopleOverview(ctx, self)
         self.detail = PersonPage(ctx, self)
+        self.split = SplitPage(ctx, self)
+        self.unsorted = None  # the Unsorted faces page, made when it is first opened
         self.addWidget(self.overview)
         self.addWidget(self.detail)
+        self.addWidget(self.split)
 
     def refresh(self):
         self.dirty = False
-        if self.currentWidget() is self.detail:
-            if not self.detail.refresh():
-                self.setCurrentWidget(self.overview)
-                self.overview.refresh()
+        page = self.currentWidget()
+        if page is self.detail or page is self.split:
+            if not page.refresh():  # the person is gone
+                self.back()
+        elif page is self.unsorted:
+            page.refresh()
         else:
             self.overview.refresh()
 
@@ -52,12 +62,41 @@ class PeoplePage(QStackedWidget):
         self.setCurrentWidget(self.overview)
         self.overview.refresh()
 
+    def show_person(self):
+        """From the split view back to the person it was opened from."""
+        self.setCurrentWidget(self.detail)
+        if not self.detail.refresh():
+            self.back()
+
+    def open_split(self, person_id: int):
+        self.setCurrentWidget(self.split)
+        self.split.open(person_id)
+
+    def open_unsorted(self):
+        if self.unsorted is None:
+            from .unsorted_page import UnsortedPage  # only when it is asked for
+
+            self.unsorted = UnsortedPage(self.ctx, self)
+            self.addWidget(self.unsorted)
+        self.setCurrentWidget(self.unsorted)
+        self.unsorted.open()
+
+
+def _unsorted_numbers(db: Database) -> tuple[int, bool]:
+    """(unsorted faces the page shows at first, is there anything on that page at all: also small ones, ones in videos
+    and the ones marked "not a face", which have no person either). On a pool thread: counting 100,000 faces takes a
+    moment."""
+    n = db.unsorted_count()
+    return n, bool(n) or db.one("SELECT 1 FROM faces WHERE person_id IS NULL LIMIT 1") is not None
+
 
 class PeopleOverview(QWidget):
     def __init__(self, ctx, owner: PeoplePage):
         super().__init__()
         self.ctx, self.owner = ctx, owner
         self._shown = None  # (data version, with hidden people) currently in the grid
+        self._counted: int | None = None  # the data version the unsorted faces were last counted for
+        self._count_query = BackgroundQuery(self, lambda: self.ctx.db.path)
         self.setObjectName("Page")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -69,6 +108,11 @@ class PeopleOverview(QWidget):
         self.count = label("", "Muted")
         top.addWidget(self.count, 0, Qt.AlignBottom)
         top.addStretch(1)
+        self.unsorted_btn = button("Unsorted faces", "face",
+                                   tooltip="Faces that aren't in any person yet, and the ones marked “not a face”")
+        self.unsorted_btn.clicked.connect(owner.open_unsorted)
+        self.unsorted_btn.hide()  # until there is something there
+        top.addWidget(self.unsorted_btn)
         self.show_hidden = QCheckBox("Show hidden people")
         self.show_hidden.toggled.connect(self.refresh)
         top.addWidget(self.show_hidden)
@@ -90,6 +134,8 @@ class PeopleOverview(QWidget):
         wrap.setContentsMargins(24, 0, 24, 6)
         wrap.addWidget(self.sel_bar)
         lay.addLayout(wrap)
+        self.same = MergeCard(ctx, owner.open_person)
+        lay.addWidget(self.same)
 
         self.grid = TileGrid(tile_size=150, spacing=18, circle=True, captions=True)
         self.grid.activated.connect(lambda t: owner.open_person(t.key))
@@ -99,6 +145,8 @@ class PeopleOverview(QWidget):
         lay.addWidget(self.grid, 1)
 
     def refresh(self):
+        self.same.refresh()  # both look for themselves whether there is something new to work out
+        self._count_unsorted()
         key = (self.ctx.data_version, self.show_hidden.isChecked())
         if key == self._shown:
             return
@@ -131,12 +179,25 @@ class PeopleOverview(QWidget):
                                 "Faces are grouped once the same person appears in at least two photos.")
         self._shown = key
 
+    def _count_unsorted(self):
+        if self.ctx.data_version == self._counted:
+            return
+        self._counted = self.ctx.data_version
+        self._count_query.start(_unsorted_numbers, self._show_unsorted,
+                                on_error=lambda: setattr(self, "_counted", None))
+
+    def _show_unsorted(self, numbers: tuple[int, bool]):
+        n, any_there = numbers
+        self.unsorted_btn.setText(f"Unsorted faces ({n:,})" if n else "Unsorted faces")
+        self.unsorted_btn.setVisible(any_there)
+
     def _ids(self) -> list[int]:
         return [t.key for t in self.grid.selected_tiles()]
 
     def _sel_changed(self):
         ids = self._ids()
         self.sel_bar.update_count(len(ids))
+        self.same.set_primary(not ids)
         self.merge_btn.setEnabled(len(ids) >= 2)
         rows = self.ctx.db.q(f"SELECT hidden FROM people WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []
         all_hidden = bool(rows) and all(r["hidden"] for r in rows)
@@ -302,7 +363,8 @@ class PersonPage(QWidget):
         self.ctx, self.owner = ctx, owner
         self.person_id: int | None = None
         self._cache: OrderedDict[int, _PersonData] = OrderedDict()
-        self._shown: tuple[int, int] | None = None  # (person, version) currently in the grids
+        # (person, version, the only photos shown or None) currently in the Photos grid
+        self._shown: tuple | None = None
         self._shown_sug: tuple[int, int] | None = None  # same, for the suggestions grid
         self._shown_faces: tuple[int, int] | None = None  # same, for the faces grid
         self._shown_tl: tuple[int, int] | None = None  # same, for the timeline grid
@@ -311,6 +373,13 @@ class PersonPage(QWidget):
         self._with_query = BackgroundQuery(self, lambda: self.ctx.db.path)
         # (person, tiles) left after a Yes/No: reused instead of recomputing every suggestion on each click.
         self._carry_sug: tuple[int, list[Tile]] | None = None
+        # Least alike first: (person, {face: likeness}, the faces there were then). Kept while no face is new, so that
+        # the faces stay where they are while the wrong ones are taken out.
+        self._like: tuple[int, dict[int, float], frozenset] | None = None
+        self._like_asked: tuple[int, frozenset] | None = None  # what is being worked out
+        self._like_count = 0  # goes up with every answer
+        self._like_failed = False
+        self._like_query = BackgroundQuery(self, lambda: self.ctx.db.path)
         self.setObjectName("Page")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -319,7 +388,7 @@ class PersonPage(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(16, 16, 28, 8)
         head.setSpacing(14)
-        back = QPushButton()
+        self.back_btn = back = QPushButton()
         theme.set_icon(back, "back", "text", 18)
         back.setProperty("flat", True)
         back.setToolTip("Back to People")
@@ -341,7 +410,7 @@ class PersonPage(QWidget):
         name_row.addWidget(self.name)
         name_row.addStretch(1)
         col.addLayout(name_row)
-        self.sub = label("", "Muted")
+        self.sub = label("", "Muted", wrap=True)  # a birthday makes it too long for a narrow window
         self.sub.setContentsMargins(8, 0, 0, 0)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
@@ -352,9 +421,13 @@ class PersonPage(QWidget):
         self.hide_btn = button("Hide", "hide")
         self.hide_btn.clicked.connect(self._toggle_hidden)
         more = button("", "more", tooltip="More")
+        more.setAccessibleName("More")
         mm = QMenu(more)
         menu_action(mm, "photos", "Show in timeline", lambda: self.ctx.search_photos(self._p().name)
                     if self._p() and self._p().name else None)
+        self.born_action = menu_action(mm, "edit", "Birthday…", self._birthday)
+        mm.setToolTipsVisible(True)  # says why Birthday… is off
+        self.split_action = menu_action(mm, "people", "Split…", self._split)
         menu_action(mm, "block", "Ungroup this person…", self._ungroup)
         more.setMenu(mm)
         self.export_btn = button("Export", "open_folder", tooltip="Export this person's photos")
@@ -365,9 +438,14 @@ class PersonPage(QWidget):
         em.addSeparator()
         menu_action(em, "tag", "Write XMP sidecars", lambda: self.ctx.write_sidecars(person_id=self.person_id))
         self.export_btn.setMenu(em)
-        for b in (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more):
+        self.head_btns = (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more)
+        for b in self.head_btns:
             head.addWidget(b)
+        self._hidden = False  # the person on the page is hidden from People
         lay.addLayout(head)
+        self.born_line = BornLine(ctx)
+        self.born_line.changed.connect(self._born_narrowed)
+        lay.addWidget(self.born_line)
 
         self.often = OftenWith()
         self.often.chosen.connect(self._show_together)
@@ -379,21 +457,44 @@ class PersonPage(QWidget):
         self.tabs = Segmented(["Photos", "Faces", "Review suggestions", "Timeline"])
         self.tabs.changed.connect(self._tab_changed)
         tabs_row.addWidget(self.tabs)
-        tabs_row.addSpacing(12)
-        self.tab_hint = label("", "Muted", wrap=True)
-        tabs_row.addWidget(self.tab_hint, 1)
+        tabs_row.addStretch(1)
+        self.play_btn = play_button()  # here, not in the header: that row is full in a narrow window
+        self.play_btn.clicked.connect(self._slideshow)
+        tabs_row.addWidget(self.play_btn)
         lay.addLayout(tabs_row)
+        self.tab_hint = label("", "Muted", wrap=True)  # a line of its own: beside the button it had no room
+        self.tab_hint.setContentsMargins(30, 0, 30, 8)
+        lay.addWidget(self.tab_hint)
+
+        self.face_tools = QWidget()  # the Faces tab only
+        tools = QHBoxLayout(self.face_tools)
+        tools.setContentsMargins(28, 0, 28, 8)
+        tools.setSpacing(10)
+        self.face_order = Segmented(["Newest first", "Least alike first"])
+        self.face_order.setAccessibleName("Order of the faces")
+        self.face_order.changed.connect(self._order_changed)
+        tools.addWidget(self.face_order)
+        self.comparing = label("", "Muted")
+        tools.addWidget(self.comparing)
+        tools.addStretch(1)
+        self.split_btn = button("Split…", "people", tooltip="Look for different people among these faces")
+        self.split_btn.clicked.connect(self._split)
+        tools.addWidget(self.split_btn)
+        self.face_tools.hide()
+        lay.addWidget(self.face_tools)
 
         # selection bars
         self.photo_bar = SelectionBar()  # for the Photos and Timeline tabs
-        self.photo_bar.add(button("Copy to folder…", "open_folder", tooltip="Copy or move these photos to a folder on "
-                                                                            "this PC")) \
-            .clicked.connect(lambda: self._transfer(self._picked()))
+        self.copy_btn = self.photo_bar.add(button("Copy to folder…", "open_folder", tooltip="Copy or move these photos "
+                                                                                            "to a folder on this PC"))
+        self.copy_btn.clicked.connect(lambda: self._transfer(self._picked()))
         self.fav_btn = self.photo_bar.add(button("Favourite", "heart", tooltip="Mark these photos as favourites (or "
                                                                                "take them off again)"))
         self.fav_btn.clicked.connect(lambda: self._favorite(self._picked()))
-        self.photo_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")) \
-            .clicked.connect(lambda: self._add_to_album(self._picked()))
+        self.album_btn = self.photo_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album"))
+        self.album_btn.clicked.connect(lambda: self._add_to_album(self._picked()))
+        self.date_btn = self.photo_bar.add(button("Change date…", "edit", tooltip="Say when these photos were taken"))
+        self.date_btn.clicked.connect(lambda: self._change_date(self._picked()))
         self.recycle_btn = self.photo_bar.add(button("Delete…", "delete", danger=True,
                                                          tooltip="Move these photos to the Recycle Bin"))
         self.recycle_btn.clicked.connect(lambda: self._recycle(self._picked()))
@@ -486,11 +587,17 @@ class PersonPage(QWidget):
         self.name.setText(button_text(p.name) if p.name else "Add a name")
         self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
                                 + ("" if p.name else f"color: {theme.C['muted']};"))
+        born = f"Born {dates.text(p.born, weekday=False)}".replace(" ", "\u00a0") if p.born else ""  # kept together
         self.sub.setText(f"{ctx_items(self.ctx, p.photo_count)} · {plural(p.face_count, 'face')}"
-                         + (" · hidden from People" if p.hidden else ""))
+                         + (f" · {born}" if born else "") + (" · hidden from People" if p.hidden else ""))
+        self.born_action.setEnabled(bool(p.name))
+        self.born_action.setToolTip("Add or change their birthday" if p.name else "Name this person first")
         self.avatar.setPixmap(circle_pixmap(face_image(p.cover_face_id), 76))
-        self.hide_btn.setText("Unhide" if p.hidden else "Hide")
+        self._hidden = bool(p.hidden)
+        self._fit_head()
         self.family_action.setEnabled(bool(p.name))  # a family tree needs a name
+        self.split_action.setEnabled(p.face_count > 1)
+        self.split_btn.setEnabled(p.face_count > 1)
         who = p.name or "this person"
         self.not_btn.setText(f"Not {button_text(p.name)}" if p.name else "Not this person")
         self.yes_btn.setText(f"Yes, it's {button_text(p.name)}" if p.name else "Yes, same person")
@@ -498,9 +605,11 @@ class PersonPage(QWidget):
         data = self._data(p.id)
         if reset_scroll or self._shown is None or self._shown[0] != p.id:  # nothing stays selected from before
             self._clear_photos()
-        if self._shown != (p.id, data.version) or reset_scroll:
-            self._shown = (p.id, data.version)
-            self.photos.set_sections(data.photo_sections, keep_scroll=not reset_scroll)
+        if reset_scroll:
+            self._like = None  # opened anew: the order is worked out afresh
+            self.born_line.widen()
+        self.born_line.look(p)
+        self._show_photos(data, reset_scroll)
         self.suggest.set_empty("Nothing to review", f"There are no other unassigned faces that look like {who}.")
         if self.stack.currentIndex() == self.TAB_SUGGEST:
             self._show_suggestions(reset_scroll)
@@ -513,7 +622,28 @@ class PersonPage(QWidget):
         self._photos_sel()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self._update_companions(p)
         self._update_hint()
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
         return True
+
+    def _show_photos(self, data: "_PersonData", reset_scroll: bool = False):
+        """The Photos tab: all of them, or only those dated before the birthday."""
+        only = frozenset(self.born_line.ids) if self.born_line.narrowed else None
+        shown = (self.person_id, data.version, only)
+        if self._shown != shown or reset_scroll:
+            self._shown = shown
+            sections = data.photo_sections if only is None else only_tiles(data.photo_sections, only)
+            self.photos.set_sections(sections, keep_scroll=not reset_scroll)
+
+    def _born_narrowed(self, pressed: bool):
+        if self.person_id is None:
+            return
+        if pressed:
+            self._clear_photos()
+            if self.born_line.narrowed and self.stack.currentIndex() != self.TAB_PHOTOS:
+                self.tabs.set_current(self.TAB_PHOTOS)
+                self._tab_changed(self.TAB_PHOTOS)
+        self._show_photos(self._data(self.person_id), reset_scroll=pressed)
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
 
     # ---- often with --------------------------------------------------------------
     def _update_companions(self, p):
@@ -555,10 +685,49 @@ class PersonPage(QWidget):
         if data.face_tiles is None:
             data.face_tiles = [Tile(key=f.id, image=face_image(f.id), data=f, video=f.from_ms is not None)
                                for f, _ in self.ctx.db.faces_of_person(self.person_id)]
-        if self._shown_faces != (self.person_id, data.version) or reset_scroll:
-            reset_scroll = reset_scroll or self._shown_faces is None or self._shown_faces[0] != self.person_id
-            self._shown_faces = (self.person_id, data.version)
-            self.faces.set_sections([Section(None, data.face_tiles)], keep_scroll=not reset_scroll)
+        scores = None
+        if self.face_order.current() == 1:
+            scores = self._likeness(self.person_id, frozenset(t.key for t in data.face_tiles))
+        self.comparing.setText("" if self.face_order.current() != 1 else "Comparing faces…" if self._like_asked
+                               else "Couldn't compare the faces. Choose the order again." if self._like_failed else "")
+        shown = (self.person_id, data.version, scores is not None, self._like_count if scores is not None else 0)
+        if self._shown_faces != shown or reset_scroll:
+            # To the top for another person or another order; an action leaves the faces where they are.
+            reset_scroll = (reset_scroll or self._shown_faces is None or self._shown_faces[0] != shown[0]
+                            or self._shown_faces[2] != shown[2])
+            self._shown_faces = shown
+            sections = [Section(None, data.face_tiles)] if scores is None else _by_likeness(data.face_tiles, scores)
+            self.faces.set_sections(sections, keep_scroll=not reset_scroll)
+
+    def _likeness(self, person_id: int, faces: frozenset) -> dict[int, float] | None:
+        """The likeness of this person's faces if it is known, and asks for it when it isn't or a face is new."""
+        have = self._like if self._like is not None and self._like[0] == person_id else None
+        if have is None or not faces <= have[2]:
+            if self._like_asked != (person_id, faces):
+                self._like_asked, self._like_failed = (person_id, faces), False
+                self._like_query.start(lambda db: clustering.likeness(db, person_id),
+                                       lambda found: self._compared(person_id, faces, found),
+                                       on_error=self._not_compared)
+        return have[1] if have is not None else None
+
+    def _compared(self, person_id: int, faces: frozenset, scores: dict):
+        self._like, self._like_asked = (person_id, scores, faces), None
+        self._like_count += 1
+        if person_id == self.person_id and self.stack.currentIndex() == self.TAB_FACES:
+            self._show_faces()
+
+    def _not_compared(self):
+        self._like_asked, self._like_failed = None, True
+        self.comparing.setText("Couldn't compare the faces. Choose the order again.")
+
+    def _order_changed(self, order: int):
+        self._like = None  # choosing the order again works it out again
+        self._show_faces(reset_scroll=True)
+        self._update_hint()
+
+    def _split(self):
+        if self.person_id is not None:
+            self.owner.open_split(self.person_id)
 
     # ---- timeline ----------------------------------------------------------------
     def _show_timeline(self, reset_scroll: bool = False):
@@ -568,6 +737,8 @@ class PersonPage(QWidget):
         data = self._data(self.person_id)
         if data.timeline_sections is None:
             data.timeline_sections = year_sections(data.photos or [], data.make_tile)
+            p = self._p()
+            add_ages(data.timeline_sections, p.born if p else None)
         if self._shown_tl != (self.person_id, data.version) or reset_scroll:
             reset_scroll = reset_scroll or self._shown_tl is None or self._shown_tl[0] != self.person_id
             self._shown_tl = (self.person_id, data.version)
@@ -602,12 +773,18 @@ class PersonPage(QWidget):
         p = self._p()
         who = (p.name if p and p.name else "this person")
         i = self.stack.currentIndex()
+        faces = (f"The faces that look least like {who} come first. Select any that aren't {who} and choose “Not "
+                 f"{who}” or “Move to…”." if self.face_order.current() == 1 else
+                 f"Every face grouped as {who}. Select any that aren't {who} and choose “Not {who}” or “Move to…”.")
         self.tab_hint.setText([
             "",
-            f"Every face grouped as {who}. Select any that aren't {who} and choose “Not {who}” or “Move to…”.",
+            faces,
             f"Unassigned faces that might be {who}. Select the right ones and confirm.",
             f"The photos of {who} by year, newest first. Click one to open it with {who}'s face marked.",
         ][i])
+        self.tab_hint.setVisible(bool(self.tab_hint.text()))
+        self.face_tools.setVisible(i == self.TAB_FACES)
+        self.play_btn.setVisible(i in (self.TAB_PHOTOS, self.TAB_TIMELINE))  # the face tabs show no photos
         self.photo_bar.setVisible(i in (self.TAB_PHOTOS, self.TAB_TIMELINE) and bool(self._picked()))
         self.face_bar.setVisible(i == self.TAB_FACES and bool(self.faces.selected))
         self.sug_bar.setVisible(i == self.TAB_SUGGEST and bool(self.suggest.selected))
@@ -616,6 +793,9 @@ class PersonPage(QWidget):
         # What is selected on one tab isn't seen on the other: start afresh.
         self._clear_photos()
         self.stack.setCurrentIndex(i)
+        if i != self.TAB_PHOTOS and self.born_line.narrowed:  # leaving the tab ends it
+            self.born_line.widen()
+            self._show_photos(self._data(self.person_id))
         if i == self.TAB_SUGGEST:
             self._show_suggestions()
         elif i == self.TAB_TIMELINE:
@@ -623,6 +803,7 @@ class PersonPage(QWidget):
         elif i == self.TAB_FACES:
             self._show_faces()
         self._update_hint()
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
 
     # ---- header actions -------------------------------------------------------
     def _rename(self):
@@ -635,6 +816,10 @@ class PersonPage(QWidget):
         target = dialogs.merge_into(self, self.ctx.db, self.person_id)
         if target is not None:
             self.person_id = target
+            self.ctx.data_changed(photos=False)
+
+    def _birthday(self):
+        if edit_birthday(self, self.ctx, self.person_id):
             self.ctx.data_changed(photos=False)
 
     def _who(self) -> str:
@@ -662,6 +847,13 @@ class PersonPage(QWidget):
         if tile.key in ids:  # a refresh can have taken it away while its menu was open
             self.ctx.open_viewer(ids, ids.index(tile.key))
 
+    def _shown_grid(self) -> TileGrid:
+        """The photos a slideshow plays: the Timeline's on that tab, else those of the Photos tab."""
+        return self.timeline if self.stack.currentIndex() == self.TAB_TIMELINE else self.photos
+
+    def _slideshow(self):
+        self.ctx.open_slideshow(ids_to_play(self._shown_grid()))
+
     def _picked(self) -> list[Tile]:
         """The photos selected on the Photos or Timeline tab, whichever is shown."""
         return (self.timeline if self.stack.currentIndex() == self.TAB_TIMELINE else self.photos).selected_tiles()
@@ -669,8 +861,48 @@ class PersonPage(QWidget):
     def _photos_sel(self):
         tiles = self._picked()
         self.photo_bar.update_count(len(tiles))
-        self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
+        self._fit_bar()  # the favourite button says what it would do now
         self._update_hint()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_head()
+        self._fit_bar()
+
+    def _fit_head(self):
+        """A narrow window has no room for the header's button labels beside a name and a birthday: icons then."""
+        texts = (("Rename", self.rename_btn), ("Merge with…", self.merge_btn),
+                 ("Unhide" if self._hidden else "Hide", self.hide_btn))
+        for text, b in texts:
+            b.setText(text)
+            b.setAccessibleName(text)
+            b.setToolTip("")
+        # 240 for the name and what is under it, 44 beside the row and 14 between two things.
+        need = sum(w.sizeHint().width() + 14 for w in (self.back_btn, self.avatar, *self.head_btns)) + 240 + 44
+        if need > self.width():
+            for text, b in texts:
+                b.setText("")
+                b.setToolTip(text)
+
+    def _fit_bar(self):
+        """The photo bar's labels, shorter ones when the full ones don't fit (the tooltips say the same)."""
+        tiles = self._picked()
+        all_fav = bool(tiles) and all(t.fav for t in tiles)
+        fav = "Remove favourite" if all_fav else "Favourite"
+        self.copy_btn.setText("Copy to folder…")
+        self.album_btn.setText("Add to album…")
+        self.fav_btn.setText(fav)
+        self.fav_btn.setAccessibleName(fav)
+        bar = self.photo_bar
+        items = [bar.close_btn, bar.text, *(bar.actions.itemAt(i).widget() for i in range(bar.actions.count()))]
+        # From the size hints: the layout counts nothing for a button that hasn't been shown yet. 48 is the space
+        # beside the bar, 20 inside it, 6 between two things.
+        narrow = sum(w.sizeHint().width() + 6 for w in items) + 20 + 48 > self.width()
+        if narrow:
+            self.copy_btn.setText("Copy…")
+            self.album_btn.setText("Album…")
+            self.fav_btn.setText("")
+        theme.set_icon(self.fav_btn, "heart_fill" if narrow and all_fav else "heart", "text", 16)
 
     def _clear_photos(self):
         self.photos.clear_selection()
@@ -693,6 +925,14 @@ class PersonPage(QWidget):
         if tiles and self.ctx.recycle_photos(tiles):
             self._clear_photos()
 
+    def _change_date(self, tiles: list):
+        if not tiles:
+            return
+        from .date_dialog import change_date  # only when it is asked for
+
+        if change_date(self, self.ctx, [t.key for t in tiles]):
+            self._clear_photos()
+
     def _photo_menu(self, tile, pos):
         picked = self._picked() or [tile]
         all_fav = all(t.fav for t in picked)
@@ -703,11 +943,12 @@ class PersonPage(QWidget):
         menu_action(m, "photos", "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
         menu_action(m, "tag", "Copy path" if len(picked) == 1 else "Copy paths",
-                    lambda: QGuiApplication.clipboard().setText("\n".join(t.data.path for t in picked)))
+                    lambda: QGuiApplication.clipboard().setText("\n".join(unparked(t.data.path) for t in picked)))
         menu_action(m, "open_folder", "Copy to folder…", lambda: self._transfer(picked))
         menu_action(m, "heart_fill" if all_fav else "heart", "Remove from favourites" if all_fav else
                     "Add to favourites", lambda: self._favorite(picked))
         menu_action(m, "album", "Add to album…", lambda: self._add_to_album(picked))
+        menu_action(m, "edit", "Change date…", lambda: self._change_date(picked))
         m.addSeparator()
         menu_action(m, "delete", "Move to Recycle Bin…", lambda: self._recycle(picked))
         show_menu(m, pos)
@@ -801,3 +1042,19 @@ class PersonPage(QWidget):
         self.suggest.clear_selection()
         self.ctx.data_changed(photos=False)
         self._carry_sug = None
+
+
+def _by_likeness(tiles: list[Tile], scores: dict[int, float]) -> list[Section]:
+    """The faces that look least like the person first, with how alike they look; photos and videos apart. Those that
+    can't be compared come last."""
+    def order(some: list[Tile]) -> list[Tile]:
+        known = sorted((t for t in some if t.key in scores), key=lambda t: scores[t.key])
+        return ([replace(t, badge=f"{max(0, round(scores[t.key] * 100))}%") for t in known]
+                + [t for t in some if t.key not in scores])
+
+    videos = [t for t in tiles if t.video]
+    if not videos:
+        return [Section(None, order(tiles))]
+    photos = [t for t in tiles if not t.video]
+    return [Section("Photos", order(photos), plural(len(photos), "face")),
+            Section("Videos", order(videos), plural(len(videos), "face"))]

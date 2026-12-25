@@ -40,6 +40,9 @@ The first scan of a big library takes a while, roughly 5 to 10 photos per second
 
 Next: [[People and Corrections|Image-Organizer-People-and-Corrections]] and [[Search and Filters|Image-Organizer-Search-and-Filters]].
 
+## Back up your names
+Once you have named people, open **Library**, and in the **Backup** card click **Choose folder...**, then **Back up now**. Your photos are not in the backup, so keep a copy of them too. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
+
 ## Upgrading
 With the launcher, click **Update** on the app's card. Without it, unzip the new version over the old folder (or next to it). Your library, names and corrections live separately in `%LOCALAPPDATA%\RulZ Image Organizer`, so they carry over. After an upgrade the next scan may add new information (for example poses) to photos it already knows; that runs once in the background and never changes your people groups.
 
@@ -49,6 +52,7 @@ With the launcher, click **Update** on the app's card. Without it, unzip the new
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` / `Ctrl+5` | Photos / People / Albums / Places / Library |
 | `F5` | Scan now |
+| `F11` | Full screen and back |
 | `Ctrl+Shift+L` | Switch dark / light |
 | `Ctrl` + mouse wheel | Zoom the photo grid |
 | `Ctrl+A`, `Esc` | Select all, clear selection |
@@ -57,7 +61,12 @@ With the launcher, click **Update** on the app's card. Without it, unzip the new
 | In a grid: `Enter`, `Space`, `Shift` + arrows | Open, select or unselect, extend the selection |
 | In a grid: `Menu` key or `Shift+F10` | Open the right-click menu |
 | In the viewer: `←` / `→` (also `Page Up` / `Page Down`; `Space` goes forward) | Previous / next photo |
+| In the viewer, on a photo: mouse wheel, `+` / `-`, `0` | Zoom in and out, fit the photo |
+| In the viewer, on a photo: double click, drag when zoomed in | Zoom in there or fit, move around |
 | In the viewer: `F`, `I` | Show or hide face boxes, show or hide the info panel |
 | In the viewer: `H` | Mark or unmark the photo as a favourite |
 | In the viewer, on a video: `Space`, `,` / `.`, `M` | Play or pause, 5 seconds back / forward, mute |
 | In the viewer: `Esc` | Close the viewer (or cancel **Tag a face**) |
+| In the slideshow: `Space`, `←` / `→` | Pause or play, previous or next |
+| In the slideshow: `H`, `M` | Favourite, mute videos |
+| In the slideshow: `Esc` or `F11` | Close it |

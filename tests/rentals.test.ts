@@ -1,7 +1,7 @@
 // The Rentals page's main-process side (src/main/rentals.ts). Nothing real: the vast.ai client, the key, the machine
 // lists, the clock (Vitest's) and the window are all stand-ins; no file and no host is reachable from here.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { IDLE_MS, type DestroyAsk, type DestroyResult, type RentalsState, type RentalView } from '@shared/rentals'
+import { IDLE_MS, moneyWarningOn, type DestroyAsk, type DestroyResult, type RentalsState, type RentalView } from '@shared/rentals'
 import { CONFIRM_MS, idleNote, POLL_MS, PROOF_MS, Rentals, type IdleNote, type MachineMarks, type RentalsDeps } from '../src/main/rentals'
 import { labelHash, parseInstance, VastApi, VastApiError, type DestroyReply, type VastInstance } from '../src/main/vastApi'
 import { MachineListError } from '../src/main/vastMachines'
@@ -48,6 +48,12 @@ class World {
   marks: MachineMarks = { ignored: [], favorites: [], error: null }
   tray = true
   warn = true
+  money = false
+  note: string | null = null
+  noteFails = false
+  /** Kept apart from `calls`, which the list tests compare whole. */
+  creditCalls: string[] = []
+  credit: (key: string) => Promise<number | null> = async () => null
   calls: string[] = []
   states: RentalsState[] = []
   notes: IdleNote[] = []
@@ -69,6 +75,7 @@ function setup(over: Partial<RentalsDeps> = {}): { w: World; rentals: Rentals } 
   const rentals = new Rentals({
     api: {
       list: (key) => (w.calls.push(`list ${key}`), w.list(key)),
+      credit: (key) => (w.creditCalls.push(key), w.credit(key)),
       show: (key, id) => (w.calls.push(`show ${id} ${key}`), w.show(key, id)),
       destroy: (key, id) => (w.calls.push(`destroy ${id} ${key}`), w.destroy(key, id))
     },
@@ -83,6 +90,12 @@ function setup(over: Partial<RentalsDeps> = {}): { w: World; rentals: Rentals } 
     background: false,
     trayOn: () => w.tray,
     warnIdle: () => w.warn,
+    warnMoney: () => w.money,
+    readNote: async () => w.note,
+    writeNote: async (text) => {
+      if (w.noteFails) throw new Error('EACCES')
+      w.note = text
+    },
     ...over
   })
   made.push(rentals)
@@ -1517,6 +1530,9 @@ describe('with the real client class', () => {
         // Answers the two known addresses and throws on any other: no request leaves the test.
         fetch: async (url, init) => {
           const list = url === 'https://console.vast.ai/api/v1/instances/?limit=25'
+          if (url === 'https://console.vast.ai/api/v0/users/current/') {
+            return { status: 200, text: async () => JSON.stringify({ credit: 0.5, balance: 0, email: ENV_TOKEN, api_key: KEY }) }
+          }
           if (!list && url !== 'https://console.vast.ai/api/v0/instances/101/') throw new Error(`not expected: ${url}`)
           if (init.method === 'DELETE') deletes.push(mode)
           // (the list still answers while the DELETE fails, so the question can be gone through)
@@ -1552,5 +1568,249 @@ describe('with the real client class', () => {
     expect(all).toContain('rulz-trainer-0123abcd')
     expect(all).not.toContain(KEY)
     expect(all).not.toContain(ENV_TOKEN)
+  })
+})
+
+describe('the credit', () => {
+  const HOUR = 60 * MIN
+  /** Background reads for the money warning alone; one rental at $1 an hour. */
+  function money(credit: number | null = 1.5, over: Partial<RentalsDeps> = {}) {
+    const made = setup({ background: true, ...over })
+    made.w.warn = false
+    made.w.money = true
+    made.w.instances = [inst({ dollarsPerHour: 1 })]
+    made.w.credit = async () => credit
+    return made
+  }
+  const reads = async (rentals: Rentals, n = 1): Promise<void> => {
+    for (let i = 0; i < n; i++) {
+      await rentals.refresh()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+  }
+
+  it('the list is shown before the credit, which follows as a second state', async () => {
+    const { w, rentals } = setup()
+    const slow = later<number | null>()
+    w.credit = () => slow.promise
+    const s = await rentals.refresh()
+    expect(s).toMatchObject({ credit: null, creditAt: null, loading: false })
+    expect(s.rentals).toHaveLength(1)
+    slow.resolve(12.4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rentals.state()).toMatchObject({ credit: 12.4, creditAt: START })
+  })
+
+  it('a failed credit read leaves no amount and no problem', async () => {
+    const { w, rentals } = setup()
+    w.credit = async () => 5
+    await reads(rentals)
+    expect(rentals.state().credit).toBe(5)
+    for (const kind of ['network', 'unreadable', 'auth'] as const) {
+      w.credit = fails(kind)
+      await reads(rentals)
+      expect(rentals.state(), kind).toMatchObject({ credit: null, creditAt: null, problem: null })
+      expect(rentals.state().rentals).toHaveLength(1)
+    }
+  })
+
+  it('a key that may not read the account: the list goes on, the credit is not asked again until the page', async () => {
+    const { w, rentals } = money()
+    w.credit = fails('auth')
+    rentals.settingsChanged()
+    await vi.advanceTimersByTimeAsync(3 * POLL_MS)
+    expect(w.count('list')).toBe(3)
+    expect(w.creditCalls).toHaveLength(1)
+    await open(rentals)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.creditCalls).toHaveLength(2)
+    rentals.watch(false)
+    await reads(rentals)
+    expect(w.creditCalls).toHaveLength(3)
+  })
+
+  it('an answer for the old key is dropped, also when another program changed it', async () => {
+    for (const how of ['settings', 'other'] as const) {
+      const { w, rentals } = money()
+      const slow = later<number | null>()
+      w.credit = () => slow.promise
+      await rentals.refresh()
+      w.key = KEY2
+      w.list = () => new Promise(() => undefined)
+      if (how === 'settings') rentals.keyChanged()
+      slow.resolve(0.1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(rentals.state(), how).toMatchObject({ rentals: null, credit: null, creditAt: null })
+      expect(w.notes).toEqual([])
+      rentals.dispose()
+    }
+  })
+
+  it('warns once over many reads and over a restart', async () => {
+    const { w, rentals } = money()
+    await reads(rentals, 4)
+    expect(w.notes).toEqual([
+      {
+        title: 'vast.ai credit is running low',
+        body: 'Your vast.ai credit lasts about 1 h 30 min.\nAdd credit on vast.ai, or destroy instances you no longer need.'
+      }
+    ])
+    expect(JSON.parse(w.note!)).toEqual({ version: 1, lowCredit: true, at: START })
+    const again = money(1.5, { readNote: async () => w.note })
+    await reads(again.rentals, 2)
+    expect(again.w.notes).toEqual([])
+  })
+
+  it('low is under 2 hours; it is told again only after 3 hours or more, or nothing billed', async () => {
+    const { w, rentals } = money(2)
+    const at = async (credit: number | null): Promise<number> => {
+      w.credit = async () => credit
+      await reads(rentals)
+      return w.notes.length
+    }
+    expect(await at(2)).toBe(0)
+    expect(await at(1.99)).toBe(1)
+    expect(await at(2.99)).toBe(1)
+    expect(await at(1)).toBe(1)
+    expect(await at(null)).toBe(1)
+    expect(await at(1)).toBe(1)
+    expect(await at(3)).toBe(1)
+    expect(w.note).toBeNull()
+    expect(await at(1)).toBe(2)
+    w.instances = []
+    expect(await at(1)).toBe(2)
+    expect(w.note).toBeNull()
+    w.instances = [inst({ dollarsPerHour: 1 })]
+    expect(await at(1)).toBe(3)
+  })
+
+  it('with a price not reported, the hours alone do not show that there is enough: only credit that was added does', async () => {
+    const { w, rentals } = money(1.5)
+    const at = async (credit: number): Promise<number> => {
+      w.credit = async () => credit
+      await reads(rentals)
+      return w.notes.length
+    }
+    expect(await at(1.5)).toBe(1)
+    // The $1 rental is gone: the hours known look long, but no credit was added.
+    w.instances = [inst({ dollarsPerHour: 0.1 }), inst({ id: 102, dollarsPerHour: null })]
+    expect(await at(1.4)).toBe(1)
+    expect(w.note).not.toBeNull()
+    // Added: the next low credit is told again.
+    expect(await at(100)).toBe(1)
+    expect(w.note).toBeNull()
+    expect(await at(0.1)).toBe(2)
+  })
+
+  it('a damaged, old or future note counts as none', async () => {
+    const good = { version: 1, lowCredit: true, at: START }
+    for (const note of [
+      'not json',
+      'null',
+      JSON.stringify({ ...good, version: 2 }),
+      JSON.stringify({ ...good, at: START - 8 * 24 * HOUR }),
+      JSON.stringify({ ...good, at: START + MIN })
+    ]) {
+      const { w, rentals } = money()
+      w.note = note
+      await reads(rentals)
+      expect(w.notes, note).toHaveLength(1)
+      rentals.dispose()
+    }
+  })
+
+  it('a note that cannot be written: still once per run', async () => {
+    const { w, rentals } = money()
+    w.noteFails = true
+    await reads(rentals, 3)
+    expect(w.notes).toHaveLength(1)
+  })
+
+  it('a key change clears the note', async () => {
+    const { w, rentals } = money()
+    await reads(rentals)
+    expect(w.note).not.toBeNull()
+    w.money = false
+    rentals.keyChanged()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.note).toBeNull()
+  })
+
+  it('not sent with the setting off, the tray off or in another run', async () => {
+    for (const off of ['money', 'tray', 'background'] as const) {
+      const { w, rentals } = money(1, { background: off !== 'background' })
+      if (off === 'money') w.money = false
+      if (off === 'tray') w.tray = false
+      await reads(rentals, 2)
+      expect(w.notes, off).toEqual([])
+      expect(w.note).toBeNull()
+      rentals.dispose()
+    }
+  })
+
+  it('idle off and money unset asks nothing in the background; money on sends no idle notification', async () => {
+    const { w, rentals } = setup({
+      background: true,
+      warnIdle: () => false,
+      warnMoney: () => moneyWarningOn({ warnIdleRentals: false })
+    })
+    rentals.settingsChanged()
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect([...w.calls, ...w.creditCalls]).toEqual([])
+
+    const on = money(100)
+    on.w.instances = [inst({ gpuUtil: 1 })]
+    on.rentals.settingsChanged()
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(on.w.count('list')).toBeGreaterThan(5)
+    expect(only(on.rentals).idleSince).not.toBeNull()
+    expect(on.w.notes).toEqual([])
+  })
+})
+
+describe('for the check after a job', () => {
+  it('a fresh list comes from a read that began after the call', async () => {
+    const { w, rentals } = setup({ background: true })
+    const slow = later<VastInstance[]>()
+    w.list = () => slow.promise
+    const first = rentals.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    w.list = async () => [inst({ id: 202 })]
+    const fresh = rentals.freshList()
+    slow.resolve([inst()])
+    await first
+    expect((await fresh)!.map((r) => r.id)).toEqual([202])
+    expect(w.count('list')).toBe(2)
+  })
+
+  it('gives null without a key, after a failed read or when the key changes, and asks a refused key once', async () => {
+    const { w, rentals } = setup({ background: true })
+    w.key = null
+    expect(await rentals.freshList()).toBeNull()
+    w.key = KEY
+    await rentals.refresh()
+    w.list = fails('network')
+    expect(await rentals.freshList()).toBeNull()
+    w.list = async () => {
+      w.key = KEY2
+      return w.instances
+    }
+    expect(await rentals.freshList()).toBeNull()
+    w.list = fails('auth')
+    expect(await rentals.freshList()).toBeNull()
+    const asked = w.count('list')
+    expect(await rentals.freshList()).toBeNull()
+    expect(w.count('list')).toBe(asked)
+  })
+
+  it('may read by itself only in the installed launcher, with the tray or an open visible page', () => {
+    const { w, rentals } = setup({ background: true })
+    expect(rentals.mayReadNow()).toBe(true)
+    w.tray = false
+    expect(rentals.mayReadNow()).toBe(false)
+    rentals.setVisible(true)
+    rentals.watch(true)
+    expect(rentals.mayReadNow()).toBe(true)
+    expect(setup().rentals.mayReadNow()).toBe(false)
   })
 })

@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 
 from nicegui import Client, run, ui
 
-from .. import APP_NAME, config, hub
+from .. import APP_NAME, config, hub, unfinished
 from ..jobs import Job, manager
 from ..platform_utils import open_folder
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, choose_look
@@ -81,6 +81,22 @@ def name_error(v: str) -> str | None:
     return None
 
 
+def repo_privacy(summary: dict) -> bool | None:
+    """True / False when the repo is known to be private / public, None when that is not known."""
+    value = summary.get('private')
+    return value if isinstance(value, bool) else None
+
+
+def public_warning(private: bool | None, what: str = 'repo') -> str | None:
+    """The warning shown before files go to a repo or bucket (``what``): none for a private one, and a warning when it
+    is public or could not be checked (not knowing must not read as private)."""
+    if private is True:
+        return None
+    if private is False:
+        return f'This {what} is public: anyone can see these files.'
+    return f'Could not check whether this {what} is public. If it is, anyone can see these files.'
+
+
 def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) -> str:
     url = f'/browse/{kind}/{quote(repo_id)}'
     params = {k: v for k, v in (('path', path.strip('/')), ('rev', rev or '')) if v}
@@ -127,21 +143,69 @@ def start_early(fn: Callable[..., Any], *args: Any) -> asyncio.Task:
     return task
 
 
-def in_client(client: Client, fn: Callable[[], Any]) -> None:
-    """Run UI code for a specific browser tab from a background callback (skips closed tabs)."""
+def in_client(client: Client, fn: Callable[[], Any]) -> bool:
+    """Run UI code for a specific browser tab from a background callback. Skips closed tabs, and those that lost their
+    connection, maybe only for a moment: False then."""
     try:
         if client.is_deleted or not client.has_socket_connection:
-            return
+            return False
         with client:
             fn()
     except Exception:
         log.debug('UI callback skipped', exc_info=True)
+    return True
+
+
+_repo_pages: dict[str, tuple[str, str, Callable[[], Any]]] = {}  # client id -> the repo it shows, and its refresh
+_missed_change: set[str] = set()  # ids of clients that were away when their repo changed
+
+
+def esc_was_used(client: Client) -> bool:
+    """Whether something that lies on top (the new look's Activity panel) has just closed at this press of Esc."""
+    return time.monotonic() - getattr(client, 'rz_esc_used', -1.0) < 0.5
+
+
+def shows_repo(kind: str, repo_id: str, refresh: Callable[[], Any]) -> None:
+    """The current tab shows this repo: ``refresh`` runs in it after a job that was started elsewhere changed it."""
+    client = ui.context.client
+    _repo_pages[client.id] = (kind, repo_id, refresh)
+
+    def back() -> None:
+        if client.id in _missed_change:
+            _missed_change.discard(client.id)
+            in_client(client, refresh)
+
+    def gone() -> None:
+        _repo_pages.pop(client.id, None)
+        _missed_change.discard(client.id)
+    client.on_connect(back)
+    client.on_delete(gone)
+
+
+def _in_repo_page(client: Client, fn: Callable[[], Any]) -> None:
+    """``in_client`` for news of a change. A tab that is away for a moment is refreshed when it comes back: it would
+    go on showing files that are gone."""
+    if not in_client(client, fn) and client.id in _repo_pages:
+        _missed_change.add(client.id)
+
+
+def refresh_repo(kind: str, repo_id: str, but: Client | None = None) -> None:
+    for client_id, (k, r, refresh) in list(_repo_pages.items()):
+        if (k, r) == (kind, repo_id) and (client := Client.instances.get(client_id)) not in (None, but):
+            _in_repo_page(client, refresh)
 
 
 def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             success: str | Callable[[Job], str] | None = None,
-            after: Callable[[Job], Any] | None = None, limited: bool = True) -> Job:
-    """Submit a background job and notify the current tab when it finishes."""
+            after: Callable[[Job], Any] | None = None, after_cancel: Callable[[Job], Any] | None = None,
+            after_failed: Callable[[Job], Any] | None = None,
+            limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
+            redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None,
+            pinned: tuple[str | None, str] | None = None, changes: tuple[str, str] | None = None) -> Job:
+    """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
+    so). ``after_cancel`` and ``after_failed`` are called in the tab when a cancelled or failed job may have changed
+    something. ``changes``: the (kind, id) of the repo it writes to: every tab that shows it is refreshed, except this
+    one when ``after`` (or the like) is given, which does that itself. The others: see ``JobManager.submit``."""
     client = ui.context.client
     ui.notify(f'Started: {title}', type='ongoing', timeout=2500)
 
@@ -151,12 +215,26 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             ui.notify(text, type='positive', multi_line=True)
             if after:
                 after(job)
-        in_client(client, show)
+        (_in_repo_page if after else in_client)(client, show)
+        if changes:
+            refresh_repo(*changes, but=client if after else None)
 
     def failed(job: Job) -> None:
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
+        if after_failed:
+            _in_repo_page(client, lambda: after_failed(job))
+            if changes:
+                refresh_repo(*changes, but=client)
 
-    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited)
+    def cancelled(job: Job) -> None:
+        if after_cancel:
+            _in_repo_page(client, lambda: after_cancel(job))
+        if changes:
+            refresh_repo(*changes, but=client if after_cancel else None)
+
+    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
+                          stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of,
+                          pinned=pinned)
 
 
 async def show_folder(path: Path) -> None:
@@ -255,6 +333,9 @@ class KeySelectTable(ui.table):
     _same_rows = False  # inside same_rows()
     _light = False  # the update waiting to be sent goes without the rows
     _light_props: dict | None = None  # the props of every update sent without rows (see _to_dict)
+    # Makes the ``filter`` sent to the browser from the filter's text; the table then needs a ``filter-method`` that
+    # reads it. For a page that has to know here which rows the browser shows (see search_view.py).
+    row_filter: Callable[[str], str] | None = None
 
     @contextmanager
     def same_rows(self) -> Iterator[None]:
@@ -281,6 +362,8 @@ class KeySelectTable(ui.table):
             # After a dropped connection NiceGUI sends lost messages again, behind newer updates. So they must hold
             # what is true then, not when they were made: all of them share this one dict, brought up to date here.
             now = {k: v for k, v in self._props.items() if k != 'rows'}
+            # The browser tells ticked rows by their key alone: 5,000 whole ones are 1.5 MB with every tick.
+            now['selected'] = [{self.row_key: row.get(self.row_key)} for row in self.selected]
             self._light_props.clear()
             self._light_props.update(now)
         if not light:
@@ -292,7 +375,7 @@ class KeySelectTable(ui.table):
 
     def _handle_filter_change(self, filter_: str) -> None:
         with self.same_rows():
-            super()._handle_filter_change(filter_)
+            super()._handle_filter_change(self.row_filter(filter_) if self.row_filter else filter_)
 
     def set_loading(self, loading: bool) -> None:
         with self.same_rows():
@@ -334,8 +417,23 @@ def replace_rows(table: ui.table, rows: list[dict], *, keep_selection: bool = Fa
         table.selected[:] = [r for r in rows if r.get(key) in kept]
 
 
+Caution = str | tuple[str, list[str]]  # a text, or one with the names it is about
+
+
+def warning_row(text: Caution) -> None:
+    text, names = (text, []) if isinstance(text, str) else text
+    with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
+        ui.icon('warning')
+        ui.label(text).classes('text-sm')
+    if names:  # all of them, and as one text: they can be thousands
+        # Not a scroll area: that is always as high as it may get, also for one name.
+        with ui.element('div').classes('max-h-32 w-full overflow-auto rz-box p-2'):
+            ui.label('\n'.join(names)).classes('rulz-mono text-sm whitespace-pre-line')
+
+
 async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_color: str = 'primary',
-                  items: list[str] | None = None, require_text: str | None = None, warning: str = '') -> bool:
+                  items: list[str] | None = None, require_text: str | None = None,
+                  warning: str | list[Caution] = '') -> bool:
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw]'):
         ui.label(title).classes('text-lg font-semibold')
         if message:
@@ -346,10 +444,9 @@ async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_col
                     ui.label(it).classes('rulz-mono text-sm')
                 if len(items) > 200:
                     ui.label(f'... and {len(items) - 200} more').classes('text-sm rulz-muted')
-        if warning:
-            with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
-                ui.icon('warning')
-                ui.label(warning).classes('text-sm')
+        for text in [warning] if isinstance(warning, str) else warning:
+            if text:
+                warning_row(text)
         typed = None
         if require_text:
             ui.label(f'Type "{require_text}" to confirm:').classes('text-sm')
@@ -445,12 +542,19 @@ def _job_shape(job: Job) -> tuple:
     not in it: they change every tick and are updated in place (see ``_update_job_cards``)."""
     result_dir = _result_folder(job) is not None
     return (job.id, job.status, job.title, bool(job.started), job.progress is None,
-            bool(job.message or job.detail), job.error, str(job.result) if result_dir else '')
+            bool(job.message or job.detail), job.error, job.can_cancel, job.cancelling,
+            job.can_retry, str(job.result) if result_dir else '')
 
 
 def _jobs_shape() -> tuple:
     shown, total = _shown_jobs()
     return (total if total > JOBS_SHOWN else 0, tuple(_job_shape(j) for j in shown))
+
+
+def _job_time(job: Job) -> str:
+    if job.earlier:  # how long it ran says nothing any more
+        return fmt_ago(datetime.fromtimestamp(job.finished or job.started or job.created, timezone.utc))
+    return fmt_duration(job.elapsed) if job.started else 'queued' if job.status == 'queued' else ''
 
 
 def _update_job_cards(refs: dict) -> None:
@@ -460,16 +564,35 @@ def _update_job_cards(refs: dict) -> None:
         if not ref:
             continue
         if ref.get('time') is not None:
-            ref['time'].set_text(fmt_duration(job.elapsed) if job.started else 'queued')
+            ref['time'].set_text(_job_time(job))
         if ref.get('bar') is not None and job.progress is not None:
             ref['bar'].set_value(job.progress)
         if ref.get('msg') is not None:
             ref['msg'].set_text(' / '.join(x for x in (job.message, job.detail) if x))
 
 
+def mention_interrupted() -> None:
+    """Once for each interruption, in the first tab that looks: the list they are in is closed."""
+    if manager.news:
+        n = manager.mention()
+        ui.notify(('1 transfer was' if n == 1 else f'{n} transfers were') + ' interrupted when the app closed. '
+                  'See Activity.', type='warning', timeout=10000, close_button=True)
+
+
+async def _retry(job: Job) -> None:
+    from .retry import retry  # here: it uses the file browser's questions, and that module imports this one
+
+    await retry(job)
+
+
+_ENDED_ICON = {'done': ('check_circle', 'positive'), 'error': ('error', 'negative'),
+               'interrupted': ('pause_circle', 'warning')}
+
+
 def _job_list(refs: dict | None = None) -> None:
     refs = {} if refs is None else refs
     refs.clear()
+    manager.saw()  # (drawn only while the list is open)
     if not manager.jobs:
         with ui.column().classes('w-full items-center py-10 rulz-muted'):
             ui.icon('inbox', size='lg')
@@ -485,14 +608,28 @@ def _job_list(refs: dict | None = None) -> None:
             with ui.row().classes('w-full items-center no-wrap gap-2'):
                 if job.status == 'running':
                     ui.spinner(size='sm', color='primary')
-                elif job.status == 'queued':
-                    ui.icon('schedule').classes('rz-ic-muted')
+                elif job.status in ('queued', 'cancelled'):
+                    ui.icon('schedule' if job.status == 'queued' else 'block').classes('rz-ic-muted')
                 else:
-                    ui.icon('check_circle' if job.status == 'done' else 'error',
-                            color='positive' if job.status == 'done' else 'negative')
-                ui.label(job.title).classes('text-sm font-medium flex-1 ellipsis')
-                ref['time'] = ui.label(fmt_duration(job.elapsed) if job.started else 'queued') \
-                    .classes('text-xs rulz-muted')
+                    icon, color = _ENDED_ICON[job.status]
+                    ui.icon(icon, color=color)
+                ui.label(job.title).classes('text-sm font-medium flex-1 ellipsis').props['title'] = job.title
+                ref['time'] = ui.label(_job_time(job)).classes('text-xs rulz-muted')
+                if job.can_cancel:
+                    button = ui.button('Cancel', on_click=lambda j=job: manager.cancel(j), color=None) \
+                        .props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                    # Set, not put in the text above, which is parsed: a title can hold quotes and backslashes.
+                    button.props['aria-label'] = f'Cancel {job.title}'
+                elif job.status == 'running' and job.cancelling:
+                    ui.label('Cancelling...').classes('text-xs rulz-muted')
+                if job.can_retry:
+                    button = ui.button('Retry', on_click=lambda j=job: _retry(j)) \
+                        .props('outline dense no-caps size=sm').classes('px-2')
+                    button.props['aria-label'] = f'Retry {job.title}'
+                if job.status in ('error', 'cancelled', 'interrupted'):
+                    button = ui.button(icon='close', on_click=lambda j=job: manager.dismiss(j), color=None) \
+                        .props('flat round dense size=sm').classes('rz-icon-btn')
+                    button.props['aria-label'] = f'Remove {job.title} from the list'
             if job.status == 'running':
                 if job.progress is not None:
                     ref['bar'] = ui.linear_progress(value=job.progress, show_value=False).props('rounded size=6px')
@@ -500,9 +637,12 @@ def _job_list(refs: dict | None = None) -> None:
                     ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
             if job.message or job.detail:
                 ref['msg'] = ui.label(' / '.join(x for x in (job.message, job.detail) if x)) \
-                    .classes('text-xs rulz-muted ellipsis')
+                    .classes('text-xs rulz-muted'
+                             + ('' if job.status in ('cancelled', 'interrupted') else ' ellipsis w-full'))
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
+            if job.no_retry and job.status in ('error', 'cancelled', 'interrupted'):
+                ui.label(unfinished.NO_RETRY[job.no_retry]).classes('text-xs rulz-muted')
             if (result := _result_folder(job)) is not None:
                 with ui.row().classes('items-center gap-1'):
                     ui.label(str(result)).classes('text-xs rulz-mono rulz-muted ellipsis max-w-[250px]')
@@ -654,6 +794,7 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
 
     def tick() -> None:
         version, n = manager.version, manager.active_count
+        mention_interrupted()
         if version != state['version']:
             state['version'] = version
             badge.set_text(str(n) if n else '')

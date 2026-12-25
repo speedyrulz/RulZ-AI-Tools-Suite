@@ -15,14 +15,19 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | Copy or move photos to a folder on my PC | [[Library and Scanning|Image-Organizer-Library-and-Scanning#copy-or-move-photos-to-a-folder]] |
 | Name people, merge groups, fix mistakes | [[People and Corrections|Image-Organizer-People-and-Corrections]] |
 | Find photos by person, smile, direction, pose or date | [[Search and Filters|Image-Organizer-Search-and-Filters]] |
+| Correct a wrong date | [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]] |
+| Add birthdays and search by age | [[People and Corrections|Image-Organizer-People-and-Corrections#birthdays-and-ages]] |
 | Mark favourites, make albums, see photos from this day | [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]] |
 | See and search photos by where they were taken | [[Places|Image-Organizer-Places]] |
 | Play videos and find the people in them | [[Videos|Image-Organizer-Videos]] |
+| Back up your names and albums, or restore them | [[Backup and Restore|Image-Organizer-Backup-and-Restore]] |
+| Find a folder that moved | [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]] |
 | Find and remove duplicate photos | [[Duplicates|Image-Organizer-Duplicates]] |
 | Undo a change with Ctrl+Z | [[Undo|Image-Organizer-Undo]] |
 | Export a person for LoRA training or a family tree, or share names with other photo programs | [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]] |
 | Tag photos with an AI model, or look for things like "red sweater" | [[AI Tagging and Search|Image-Organizer-AI-Tagging-and-Search]] |
-| Use the full-size viewer, tag a missed face | [[Photo Viewer|Image-Organizer-Photo-Viewer]] |
+| Use the full-size viewer, zoom, tag a missed face | [[Photo Viewer|Image-Organizer-Photo-Viewer]] |
+| Play photos as a slideshow | [[Photo Viewer|Image-Organizer-Photo-Viewer#slideshow]] |
 | Switch between dark and light | [[Appearance|Image-Organizer-Appearance]] |
 | Fix a problem or answer a question | [[FAQ and Troubleshooting|Image-Organizer-FAQ-and-Troubleshooting]] |
 | Build it from source, or see how it works | [[How It Works|Image-Organizer-How-It-Works]] |
@@ -30,12 +35,14 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 ## Highlights
 
 - **Automatic people groups** that you name, merge and correct. Your corrections are never undone by later scans.
+- **Backup:** save your names, albums, favourites, tags and face pictures in one file, and restore it. Your photos are not in it. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
 - **Search like you talk:** `Mom smiling, Dad`, `facing left`, `standing`, `June 2019`, `on this day`.
+- **Dates and ages:** correct wrong dates, add birthdays and search `Mom age 3`. Your files are not changed.
 - **Favourites and albums:** mark photos with a heart, collect photos in your own albums, and see **On this day** on the Photos page. See [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]].
 - **Places:** browse your photos by country and town, or search `Mom in Paris 2019`. It works offline from the GPS position in your photos. See [[Places|Image-Organizer-Places]].
 - **Videos:** your home videos show with your photos, and RulZ finds the people in them. Click a face to go to that moment. See [[Videos|Image-Organizer-Videos]].
 - **Duplicates:** find identical and look-alike photos and send the extra ones to the Recycle Bin. Your albums and favourites move to the photo that stays. See [[Duplicates|Image-Organizer-Duplicates]].
-- **Exports:** one person's photos as a LoRA training set or a family-tree folder, and names as XMP sidecars for other photo programs. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]].
+- **Exports:** one person's photos as a LoRA training set or a family-tree folder, and names as XMP sidecars for other photo programs. Face names those programs stored can be imported. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]].
 - **Optional AI tagging and Look for:** a vision model (Ollama, LM Studio, or the Training Captioner's server) lists what is in each photo and answers "is there a red sweater?"; results are kept and searchable.
 - **Handles big libraries:** tens of thousands of photos, with thumbnails cached on disk.
 - **Formats:** JPG, PNG, WebP, BMP, GIF, TIFF and HEIC (iPhone), and the usual video types (MP4, MOV, MKV, AVI, WebM, MTS and more).
@@ -46,6 +53,11 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.11.0 | **Import names**: take over the face names that Lightroom, digiKam, Windows Live Photo Gallery and Picasa stored with your photos. RulZ matches them to the faces it found, shows you a list first, and only reads those files. Your own choices are not changed, and **Ctrl+Z** undoes the whole import. As with every update, the undo list is cleared. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]]. |
+| 2.10.0 | **Dates and ages**: **Change date...** says when a photo or video was really taken: a day, a month, only the year, or a shift for a wrong camera clock. Your files are not changed. Give named people a **birthday** to see how old they were, and search `Mom age 3`. After the update RulZ reads the date in every file once more. As with every update, the undo list is cleared. See [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]] and [[People and Corrections|Image-Organizer-People-and-Corrections#birthdays-and-ages]]. |
+| 2.9.0 | **People cleanup**: a **Same person?** card asks about people who look alike. **Least alike first** shows likely wrong faces at the top. **Split...** takes a second person out of a group. **Unsorted faces** lets you name or dismiss many faces at once, and take back "not a face". As with every update, the undo list is cleared. See [[People and Corrections|Image-Organizer-People-and-Corrections]]. |
+| 2.8.0 | **Zoom**: the mouse wheel, `+` / `-` and a double click zoom into a photo in the viewer (not videos). **Slideshow**: play what a page shows, or your selected photos, full screen; videos are skipped unless you switch them on. **Full screen**: `F11`. RulZ no longer freezes in a rare case while it reads thumbnails. See [[Photo Viewer|Image-Organizer-Photo-Viewer#zoom]]. |
+| 2.7.0 | **Backup**: a new card on the Library page saves your names, albums, favourites, tags and face pictures in one file, by hand or every week, and restores it. Your photos are not in it. **Find folder...** keeps your work when a folder moved to another drive letter, a new drive or a new name. **Missing photos**: when very many files of a folder are gone, a scan keeps them and asks before it removes them. A **damaged library** found at start can be restored from a backup right there. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]] and [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]]. |
 | 2.6.0 | Fixes from a stability and security audit, listed under [What 2.6.0 fixes](#what-260-fixes). |
 | 2.5.6 | Less memory, with the same results. **Scanning** shares the big face models between its threads, and big PNG, TIFF and other see-through, greyscale or turned pictures need less memory to open. **Grouping faces** and **exporting** full-size photos need less too. The face models are let go of two minutes after you last drew a box, and minimizing the window frees most of the thumbnails. **AI with the Training Captioner's server**: RulZ waits when the Captioner is still loading its model instead of loading a second copy onto the graphics card, and its own server closes when you switch AI off or to another server. |
 | 2.5.5 | The photo viewer opens many large JPEGs faster, such as 24 megapixel photos. How faces and look-alikes are found stays the same. |

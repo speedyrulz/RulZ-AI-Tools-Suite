@@ -680,9 +680,10 @@ current job (the canonical row, never twice). `Row`:
 | `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
 | `race` | true for a race run (Compare, release 4a, does not take it) |
 
-`Queue` (also the `queue` topic): `{"paused": bool, "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
+`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
-"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`.
+"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `hold`: the automatic LoRA test the next
+run waits for, `""` for none, with nothing waiting or while paused.
 
 `After` (only to a browser on this PC, null otherwise, as the classic page shows it only there): `{"action":
 "nothing|sleep|hibernate|shutdown|command", "counting": bool, "held": bool, "seconds_left": int|null, "notice":
@@ -786,7 +787,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
-| `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`) |
+| `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`). With the info card on, also `"card": {"written": bool, "note": str}` (see "The info card" below); the page shows `card.note` as its own toast |
 | `GET /api/v1/runs/{id}/zip/{kind}` | `loras`, `logs`, `probes`, `samples`: the classic ZIP downloads, by run id |
 | `POST /api/v1/queue/pause` `{"paused"}` | pause or resume the queue |
 | `POST /api/v1/queue/clear` | remove every waiting run (the page asks first: "Remove every waiting run? The running one keeps going.") |
@@ -799,25 +800,47 @@ Model card are phase 4.
 ### Settings (`/app/settings`)
 
 - `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
-  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}}`.
+  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool,
+  "auto_test": bool | null, "auto_test_last": {"note", "state"}}}`.
   No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
   vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
-  only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
+  only**: `GET /api/v1/settings/notify` (the full settings, addresses masked), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
+  - A channel is `{"id", "kind", "url_masked", "has_url", "enabled", "events", "send_pictures", "link"}`; a save sends
+    `url` in place of the two address fields. `send_pictures` and `link` are off unless sent as `true`. The former
+    `pictures` key is ignored and not carried over: its box did nothing, so a tick there must not start uploads.
+  - They add a picture (`rulztrainer/notify_media.py`) and a link to the finished, failed and stopped messages only:
+    `run_finished`, `run_failed`, `run_stopped`, `fleet_run_done`, `fleet_run_failed`. The link is
+    `<tailscale_url>/app/runs/<id>/pictures` (`local:<token>` or `fleet:<key>`); `tailscale_url` is a top-level key of
+    `.rulz_settings.json`, a list of `{"url", "pid", "created"}`: a WebUI that serves over Tailscale adds its row and
+    takes it out when it stops. A row whose process no longer runs is not used, so a killed WebUI leaves no link.
+  - The picture is from the run that ended only: files older than its start are not sent, nor what an earlier run's
+    `status.json` names.
+  - The generic webhook's JSON may then hold `picture` `{"filename", "mime", "base64"}` and `link`, beside `title`,
+    `text` and `event`. It never holds a local path. Without them every request is as before.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
   - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
     starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
     action off.
 - This PC (`rulztrainer/awake.py` and `gpubusy.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue
-  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number}`, one or both →
-  `{"ok": true, "keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}`. Neither, or a value of the wrong
+  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number, "auto_test":
+  bool}`, one or more → `{"ok": true, ...}` with the whole `pc` object. None of them, or a value of the wrong
   type or range, answers 400 `bad_request` and saves nothing. `windows`: whether `keep_awake` does anything here (the
   new UI shows its box only then; the card and the GPU warning are always there).
   - `{"pc": {"keep_awake": true, "gpu_busy_warn_gb": 2.5}}` is the default, also for a missing or broken value; other
     keys of the file, and under `pc`, are kept.
-  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` answers 409 `state` there.
+  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` or `auto_test` answers 409 `state` there.
+  - `auto_test` (`rulztrainer/autotest.py`, its own key `{"auto_test": {"on": false}}` in `.rulz_settings.json`, off by
+    default): a finished run of this PC is tested (Test LoRAs) before the next queued run. `null` on an instance: the
+    page shows no switch. `auto_test_last`: `state` `waiting`, `testing`, `done`, `failed`, `stopped`, `skipped` or
+    `""`, and `note`, the sentence to show (which run waits, is tested, or how the last one went; a run that was not
+    tested says why). While it is on, `GET /api/v1/draft/summary`'s `issues` has an `info` entry that says whether this
+    run will be tested. Waiting tests count in the after-queue blockers and keep the PC awake. No run setting and no
+    new route. New notification events `test_finished` and `test_failed` (local, ticked in a new channel; a saved
+    channel keeps its own list); neither carries a picture, a link or an error's own words (those are in `note`). A
+    finished run that is not tested has the reason in its own message.
   - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
     1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
     entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with
@@ -850,18 +873,33 @@ Model card are phase 4.
     when the Train settings cannot be read.
   - `GET` and `PUT /api/v1/models/settings`: `{"ask_on_model_change": bool}`.
 - The ComfyUI LoRA folder, exactly as the classic Files box's gear dialog (`JobFiles.open_comfy_settings`,
-  `rulztrainer/comfycopy.py`, `.rulz_settings.json` keys `comfy_loras` and `comfy_subfolders`). Not local-only (the
+  `rulztrainer/comfycopy.py`, `.rulz_settings.json` keys `comfy_loras`, `comfy_subfolders` and `comfy_card`). Not local-only (the
   classic dialog is not); not offered on a vast.ai instance (the classic hides it there: these routes answer 409
   `state` on one).
-  - `GET /api/v1/settings/comfyui` → `{"folder": str, "subfolders": bool, "available": bool}` (`available` false on a
-    vast.ai instance).
-  - `PUT /api/v1/settings/comfyui` `{"folder", "subfolders"}` → `{"ok": true, "message": "ComfyUI LoRA folder saved"}`;
+  - `GET /api/v1/settings/comfyui` → `{"folder": str, "subfolders": bool, "card": bool, "available": bool}`
+    (`available` false on a vast.ai instance; `card`: write an info card beside each copy, true unless saved off).
+  - `PUT /api/v1/settings/comfyui` `{"folder", "subfolders", "card"?}` → `{"ok": true, "message": "ComfyUI LoRA folder
+    saved"}` (without `card` the saved choice stays; a `card` that is not true or false answers 400);
     a folder that is not empty and not a directory answers 400 `bad_request` "Not a folder: <folder>. Nothing was saved." (an
     empty folder clears the setting, as the classic Save does).
   - `POST /api/v1/settings/comfyui/detect` → `{"found": [folder, ...]}` from `comfycopy.detect` (the RulZ ComfyUI
     Launcher's config); an empty list means "No ComfyUI found through the RulZ ComfyUI Launcher; type the folder."
   - `POST /runs/{id}/comfyui` answers 409 `comfyui_folder` while no folder is set or it is not a folder; the page then
     opens the same folder form (as the classic Copy opens the dialog).
+- The info card (`rulztrainer/comfycard.py`), written by every Copy to ComfyUI (both UIs, a fetched instance file and
+  Send to RulZ Render, also when the file was already there) unless `comfy_card` is false:
+  - `<name>.rulz.json` beside the copy, `<name>` being the copy's stem (a pair of expert files: one card under the
+    shared stem): `{"version": 1, "made_by": "RulZ AI Trainer", "trainer_version", "files": [{"name", "sha256"}],
+    "family", "trigger" (or "triggers": [..] for several subjects), "strength", "strength_source": "test pick" |
+    "not tested", "steps", "cfg", "turbo_lora"?, "turbo_lora_2"?, "turbo_strength"?, "sample_lora"?, "sample_lora_strength"?, "companions":
+    [{"name", "strength"}], "notes"?: [str], "preview"?: {"name", "sha256"}}`. Fields that cannot be read are left out.
+    LoRAs and models are named by file name (a Lightning pair with its release folder); no path, prompt or score.
+    An already distilled model gets no `turbo_lora`; a Lightning pair gives its own steps and CFG.
+  - `<name>.preview.png`: the picked column's best picture, else a likeness probe of the file's step, pixels only.
+  - A `.rulz.json` without our `made_by` is left alone and no card is written; a `.preview.png` that our card does not
+    list by its hash is left alone. `card.written` false never changes the copy's answer.
+  - With the card switched off nothing is written or removed; `card` is in the answer only when a card there names an
+    earlier file.
 - Every local-only route is in `security.LOCAL_ONLY_ROUTES` and refuses a proxied request (403 `local_only`). The set
   stays exactly the classic one.
 
@@ -953,7 +991,8 @@ how it ended.
    - A waiting run has a clock tile in place of the ring and its "Starts when" line.
    - Right: the key numbers, a `<dl>` of tiles, each with a tinted icon: Likeness (with the best score and its step,
      and the scale's note), Face and body, Loss (with the average, or "Not kept"), Learning rate (with the working
-     rate), and Clarity when the run has it. The Step and Stage tiles of before are the band's left half.
+     rate), Clarity when the run has it, and Held-out identity when photos are held out (since 5.24.0: the subject's
+     share of its starting error gone on them at the last sweep, with the best; in a race the highest configuration's). The Step and Stage tiles of before are the band's left half.
 2. Notices, the race's configurations (they wrap), the run's second-GPU note.
 3. Newest pictures: the newest samples large, the newest probes with their score, each group with its step.
 4. The Likeness and Loss charts side by side, 300 px high.
@@ -2531,6 +2570,11 @@ asks an instance.
     Trainer's notes), gets 409 `cannot_pick`; the file never comes from the downloaded `spec.json`.
   - A contestant the test does not have: 404 `contestant`.
   - `local` is false, and `fetched` null, while a download of that file is running.
+- `POST /api/v1/tests/{where}/{id}/pick/{contestant} {strength}` → `{"remembered": true, "strength": n}` remembers the
+  strength for the file's ComfyUI info card (`docs/lora-test-contract.md`, "Picks"). The page sends it when the tested
+  file is downloaded or copied, not when the panel opens. 400 `strength` unless it is a number above 0; the refusals of
+  the GET; 409 `cannot_pick` for strength 0, a strength the test has no pictures of, a file that is not on this PC, or
+  one that changed since the test.
 - A test of This PC: open Compare's "Pick this file" for `history:<run_id>` with `file` ticked and the strength noted.
   The run is not renamed (the classic relabel is not used).
 - An instance test with `local: false`: offer **Download from instance N**.
@@ -3379,7 +3423,8 @@ files may be gone).
 ### Copy from a folder
 
 `POST /api/v1/datasets/{id}/copy-from` `{"path"}` -> `{"job"}`: `copy_into_dataset` from a folder on the machine
-running the Trainer (pictures, videos and their captions; control pictures for an edit dataset). The result is
+running the Trainer (pictures, videos, their captions and ignored areas; control pictures for an edit dataset). The
+masks of a dataset that lies in a sub-folder of it are put into this dataset's own `ignore_masks`. The result is
 `{"copied", "kept"` (already there, left alone), `"skipped"` (not pictures), `"control_copied"?, "cancelled"?}`.
 
 The classic refusals (the dataset itself or a folder inside it, not a folder) come back as the job's `error`. 400
@@ -3389,7 +3434,7 @@ The classic refusals (the dataset itself or a folder inside it, not a folder) co
 
 - `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
   `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"}, "refs":
-  {"face", "body"}, "look": {...} | null}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
+  {"face", "body"}, "look": {...} | null, "ignored": 0..1 | null, "ignored_problem"?}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
   "json_captions", "family", "control_note"?}`.
   - A caption that is a link out of the dataset (its resolved file is elsewhere) or cannot be read (locked, no right)
     is not read: that picture's `caption` has `"error"` (a sentence), `text` "" and `stamp` "none"; the rest of the
@@ -3424,6 +3469,41 @@ classic editor warns). Refusals:
 - 409 `target` "The caption file for this picture changed. Reload the dataset.": `file` is not today's target (a
   `.json` appeared, or the draft's family changed between `.txt` and `.json`). `force` does not pass it.
 - 409 `busy`, `not_added`; 400 `bad_request` (extra keys, wrong types), `name`; 404 `name`, `missing`; 500 `write`.
+
+### Ignored areas (painting over parts of a photo)
+
+`rulztrainer/ignoremask.py`. A painted part of a photo adds nothing to the training loss; the photo is never changed.
+- The file: `<dataset>/ignore_masks/<the picture's path in the dataset, with its ending>.mask`, for example
+  `ignore_masks/sub/a.png.mask`. It is a 1-bit PNG, white trains and black is ignored, exactly as large as the photo
+  seen upright (after its EXIF turn). Its PNG text holds the photo's file size, width and height: a mask of another
+  version of the photo is not used. The ending keeps masks out of every list of pictures. At most 8 MiB.
+- `GET /api/v1/datasets/{id}/mask/{name}` -> `{"width", "height", "photo", "stamp", "png", "ignored", "problem"?}`.
+  `width` and `height` are the upright photo's: the size to paint at. `png` is the mask in base64, null when there is
+  none. `ignored` is the share painted over (0..1), or null. `stamp` as a caption's (`"none"` without a file). `photo`
+  tells which version of the photo this is about (opaque). `problem` (a sentence) comes with a mask that is not used:
+  the photo was changed since, or the file is broken; `png` is then null and saving with the `stamp` replaces it.
+- `PUT /api/v1/datasets/{id}/mask/{name}?stamp=<the one read>&photo=<the one read>` with a PNG as the raw body ->
+  `{"stamp", "ignored"}`. Any kind of PNG of exactly `width` x `height` is taken: a pixel darker than half grey is
+  ignored, a see-through one trains. A PNG with nothing painted removes the file (`stamp` `"none"`, `ignored` null).
+- `DELETE /api/v1/datasets/{id}/mask/{name}?stamp=<the one read>&photo=<the one read>` -> the same answer; the file is
+  removed, and `ignore_masks` with it when it is empty.
+- Refusals: 409 `changed` with the new `stamp` (the mask on disk is not the one read; there is no `force`: read it
+  again), 409 `picture` (another photo is there than the one `photo` names: read it again), 409 `unreadable`, 409
+  `busy`, `not_added`; 400 `mask` (not a PNG, another size, more than fits), `name` (also when `ignore_masks` is a
+  link out of the dataset), `bad_request` (no `stamp` or `photo`); 404 `name`, `dataset`, `missing`; 408 `partial`;
+  413 `too_large`; 500 `write`. Both write routes need the page token. A picture in `excluded_by_look` has no editor
+  (400 `name`).
+- The pictures route gives each picture's `ignored` (set aside ones too), and `ignored_problem` with a mask that is not
+  used.
+- Setting aside and bringing back take the mask along, under the name the picture gets; a mask that cannot follow is
+  treated as a caption that cannot. An upload named `<picture>.mask` goes into `ignore_masks` (so for a picture at the
+  top of the dataset); more than 8 MiB, or not a picture's name, is 400 `upload`.
+- In a run a mask follows its photo through crops, mirroring, every training size and `background_kept`, in the
+  trainer and in a parallel race. The region watch and the region sweeps leave the ignored cells out. The identity
+  loss, the element boost and the Isolation pairs leave a masked photo out, and the run's log says so. A photo that is
+  painted over completely is left out of the run. Masks of video clips, edit pictures and regularisation pictures are
+  not used, and the log says that too. Masks belong to the dataset folder itself: a run on a sub-folder does not see
+  the parent's.
 
 ### Bulk caption change and undo
 
@@ -3652,7 +3732,8 @@ failed: Not started: ..." when refused).
   `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
   "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
   409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
-  cleared. A picture whose caption cannot follow is moved back and reported in `errors`, so a pair is never split.
+  cleared. A picture whose caption or ignored areas cannot follow is moved back and reported in `errors`, so a
+  pair is never split.
 - `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
   [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
   others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,

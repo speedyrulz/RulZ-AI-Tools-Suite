@@ -113,9 +113,14 @@ plan = json.loads((HERE / "plan.json").read_text(encoding="utf-8")) if (HERE / "
 rj.LOCK_SECONDS = plan.get("lock", 60)
 
 
+ME = f"{time.time_ns()}-{os.getpid()}"
+
+
 def tell(name, value):
-    with open(HERE / name, "a", encoding="utf-8") as f:
-        f.write(json.dumps(value) + "\n")
+    # A file of its own for each command: Windows appends in two steps (find the end, write), so commands that run at
+    # the same time and share a file write over each other's lines.
+    with open(HERE / f"{name}.{ME}", "ab", buffering=0) as f:
+        f.write((json.dumps(value) + "\n").encode())
 
 
 tell("pids.jsonl", rj.program(os.getpid()).entry)
@@ -331,9 +336,18 @@ class Home:
     def run(self, n=0, **kw):
         return self.end(self.start(n=n, **kw), n)
 
-    def told(self, name) -> list:
-        path = self.root / name
-        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    def told(self, name, skip_broken=False) -> list:
+        """What the commands told under this name, in the order they started. skip_broken is for the cleanup only: a
+        command ended in the middle of a write leaves an empty or half line."""
+        values = []
+        for path in sorted(self.root.glob(f"{name}.*")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    values.append(json.loads(line))
+                except ValueError:
+                    if not skip_broken:
+                        raise
+        return values
 
     def until(self, what, seconds=20.0):
         end = time.monotonic() + seconds
@@ -350,10 +364,10 @@ class Home:
                 p.kill()
         if WIN:
             for name in ("detached.jsonl", "family.jsonl"):
-                for entry in self.told(name):
+                for entry in self.told(name, skip_broken=True):
                     for e in entry if isinstance(entry, list) else [entry]:
                         rj.end_program(e)
-            for entry in self.told("pids.jsonl"):
+            for entry in self.told("pids.jsonl", skip_broken=True):
                 rj.end_program(entry)
 
 
@@ -383,6 +397,24 @@ def job_state(home):
         return json.loads((home.out / "job.json").read_text(encoding="utf-8"))["state"]
     except (OSError, ValueError):
         return None
+
+
+def test_cleanup_passes_over_broken_lines_and_ends_the_rest(tmp_path, monkeypatch):
+    a, b, c, d = ({"pid": n, "startedAt": "1", "exe": "python"} for n in range(1, 5))
+    half = json.dumps(d)[:20]
+    (tmp_path / "pids.jsonl.1-1").write_text(f"\n{json.dumps(a)}\n{half}", encoding="utf-8")
+    (tmp_path / "pids.jsonl.2-2").write_text(f"{json.dumps(b)}\n", encoding="utf-8")
+    (tmp_path / "family.jsonl.1-1").write_text(f"{json.dumps([c, d])}\n[{half}", encoding="utf-8")
+    (tmp_path / "detached.jsonl.1-1").write_text("", encoding="utf-8")
+    h = Home(tmp_path)
+    ended = []
+    monkeypatch.setattr(sys.modules[__name__], "WIN", True)
+    monkeypatch.setattr(rj, "end_program", ended.append)
+    h.cleanup()
+    assert ended == [c, d, a, b]
+    for name in ("pids.jsonl", "family.jsonl"):  # a test that reads them still fails on such a line
+        with pytest.raises(ValueError):
+            h.told(name)
 
 
 @needs_windows
@@ -428,6 +460,7 @@ def test_check_options_and_bad_requests(home):
         "card run": home.start("run", request=home.root / "card.json", n=11),
     }
     ends = {k: home.end(p, n) for n, (k, p) in enumerate(runs.items(), 1)}
+    assert len(home.told("pids.jsonl")) == len(runs)  # none lost, though they ran at the same time
     for k in ("later", "real", "card", "nocard", "options"):
         assert ends[k][0] == 0 and ends[k][1][-1] == {"event": "done"}, k
     assert sorted(map(json.dumps, home.told("checked.jsonl"))) == sorted(["null"] + [json.dumps(["0001", "0002", "0003"])] * 3)

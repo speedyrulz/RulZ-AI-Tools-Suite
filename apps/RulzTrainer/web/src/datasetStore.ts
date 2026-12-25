@@ -492,7 +492,11 @@ export interface DatasetStores {
   check: JobStore
   look: JobStore
   aside: AsideStore
+  /** Painted areas that were not saved when their editor went with the page, by picture name (MaskEditor). */
+  masks: Map<string, MaskDraft>
 }
+
+export interface MaskDraft { bits: Uint8Array; width: number; height: number; stamp: string; photo: string }
 
 const all = new Map<string, DatasetStores>()
 
@@ -500,7 +504,7 @@ export function storesFor(id: string, settings?: () => Promise<unknown>): Datase
   let s = all.get(id)
   if (!s) {
     const savers = new SaverRegistry(id)
-    s = { savers, uploads: new UploadStore(id), check: new JobStore(), look: new JobStore(), aside: new AsideStore(id, savers, settings) }
+    s = { savers, uploads: new UploadStore(id), check: new JobStore(), look: new JobStore(), aside: new AsideStore(id, savers, settings), masks: new Map() }
     all.set(id, s)
   }
   return s
@@ -517,6 +521,7 @@ export function leaveWarning(id: string): string | null {
   if (!s) return null
   const parts: string[] = []
   if (s.savers.unsaved > 0) parts.push(`${plural(s.savers.unsaved, 'caption')} ${s.savers.unsaved === 1 ? 'is' : 'are'} not saved`)
+  if (s.masks.size > 0) parts.push(`the painted areas of ${plural(s.masks.size, 'picture')} are not saved`)
   if (s.uploads.busy) parts.push('uploads are still running and will be stopped')
   return parts.length ? `${parts.join(', and ')}. Leave anyway?` : null
 }
@@ -527,5 +532,6 @@ export function confirmLeave(id: string, ask: (text: string) => boolean = (t) =>
   if (!w) return true
   if (!ask(w)) return false
   all.get(id)?.uploads.cancelAll()
+  all.get(id)?.masks.clear()
   return true
 }

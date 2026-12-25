@@ -465,7 +465,7 @@ export function RunsPage() {
             </thead>
             <tbody>
               {groups.map((g) => (
-                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
+                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, hold: queue?.hold ?? '', busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
                   {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}
                 </GroupRows>
               ))}
@@ -524,7 +524,7 @@ export function RunsPage() {
   )
 }
 
-function GroupRows(props: { id: GroupId; title: string; count: number; collapsed: boolean; onToggle: () => void; cols: number; queue?: { paused: boolean; busy: boolean; onPause: () => void; onClear: () => void }; children: React.ReactNode }) {
+function GroupRows(props: { id: GroupId; title: string; count: number; collapsed: boolean; onToggle: () => void; cols: number; queue?: { paused: boolean; hold: string; busy: boolean; onPause: () => void; onClear: () => void }; children: React.ReactNode }) {
   return (
     <>
       <tr className="rn-grp" data-grp={props.id} data-collapsed={props.collapsed}>
@@ -535,6 +535,7 @@ function GroupRows(props: { id: GroupId; title: string; count: number; collapsed
           {props.queue && (
             <span className="rn-grp__ops">
               {props.queue.paused && <span className="rz-badge rz-badge--sm rz-badge--warn"><I.Pause className="rz-icon" aria-hidden />Paused</span>}
+              {props.queue.hold && <span className="rz-badge rz-badge--sm" title={props.queue.hold}><I.Clock className="rz-icon" aria-hidden />Waits for a LoRA test</span>}
               <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.queue.busy} onClick={props.queue.onPause}>{props.queue.paused ? <I.Play className="rz-icon" aria-hidden /> : <I.Pause className="rz-icon" aria-hidden />}{props.queue.paused ? 'Resume the queue' : 'Pause the queue'}</button>
               <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={props.queue.busy} onClick={props.queue.onClear}><I.Trash className="rz-icon" aria-hidden />Clear</button>
             </span>

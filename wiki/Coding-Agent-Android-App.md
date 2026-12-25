@@ -92,7 +92,7 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 | **Browse** | (0.21.0, needs RulZ Coding Agent 0.30.0; the tab only shows then) The project's folders and files, read-only. The list is read again when you open the tab and when a task starts or ends (since 0.24.1). Tap a folder to open it, a file to read it with colours (the first 5000 lines); back closes the file or goes up a folder. Only projects opened or created on the computer at least once; never a whole drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys and key stores, `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open, installed folders such as `node_modules` are dimmed, and files over 1 MB or that aren't text say so. See [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone). |
 | **App** | **Run my app** on the computer and watch what it prints. **Fix this** hands an error to the agent. For a web app, **Open on this phone** opens it in the phone's browser through the computer's Tailscale address; the app's server must accept visits from other devices (for Vite, start it with `--host`). If the agent doesn't know how to start the app yet, **Ask the AI to work it out** or type the command yourself. |
 
-**Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a note or cleared, and a half-typed answer is only kept for its own question. Attached PDFs are not kept.
+**Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a note or cleared, and a half-typed answer is only kept for its own question. Attached files are not kept.
 
 **Review the changes** (0.25.0): after a task that changed files, the end of the chat shows "N files changed" with **Review**, also for a stopped or failed task (not once it is undone or its messages are deleted). A file's diff has **Previous**, "2 of 5" and **Next** to step through the task's files, and a button that wraps long lines.
 
@@ -104,7 +104,18 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 
 **Queue** (0.19.0, needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the computer's task queue instead of sending it. The **Queue** bar above the box opens the list. For each request it shows the state, and requests that have not started can be moved up or down and removed. The buttons are **Start queue** (or **Start again** when it is paused), **Pause** (after the running task), **Stop queue** and **Clear finished**, and it says why the queue paused. A model on a rented computer or at OpenRouter shows its warning and needs your yes before the queue starts. Each request runs as an ordinary task that waits for you on approvals and questions. See [The queue](Coding-Agent-Projects-and-Tasks#the-queue).
 
-**Pictures** (0.19.0): a message sent from the computer with pictures shows them here as name chips, without thumbnails. The paperclip takes PDFs only: the phone can't attach pictures.
+**Pictures** (0.26.0): the paperclip also takes PNG, JPEG and WebP pictures, up to 4 per message and 30 MB each. The model in use must be able to see images; if it can't, the message is not sent and the app says so.
+
+- The phone makes each picture smaller first (at most 1536 pixels on its long side) and writes it as a new file. A photo's location and camera details never leave the phone.
+- HEIC, AVIF and GIF can't be sent. Save a copy as JPEG, or send a screenshot of it.
+- Like PDFs, pictures go only with a message that starts a task, not with a note, an answer or a queued request.
+- Pictures show as name chips, without thumbnails, also the ones sent from the computer (since 0.19.0). See [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
+
+**See my app** (0.26.0): on the **App** tab, shows a picture of the first screen of your web page, taken by the computer. It works even when **Open on this phone** doesn't, because your app needn't accept visits from other devices.
+
+- Choose **Phone** or **Computer** for the width. Pinch, double-tap or use the buttons to zoom, and press **Take a new picture** after a change. One picture takes up to 30 seconds.
+- The button shows when your app has a page to show: a local address it printed, or the HTML page **Run my app** opened.
+- It is a fresh visit: you aren't signed in. The picture is kept only while its screen is open. See [A picture of your app on the phone](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone).
 
 **Notes while a task runs** (0.15.0, needs RulZ Coding Agent 0.11.0): while the agent works, the box becomes **Note for the agent**. **Add note** gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to take it back. The red square still stops the task. With an older RulZ Coding Agent the box stays as it was.
 
@@ -148,12 +159,12 @@ Run or share your app, undo the last task, reverse engineering and more.
 
 ### Share into the agent
 
-*Since 0.20.0.* Send text, links, text files and PDFs to the agent from Android's share menu. Shared text is never sent by itself.
+*Since 0.20.0.* Send text, links, text files, PDFs and pictures to the agent from Android's share menu. Shared text is never sent by itself.
 
 <details>
 <summary>More details</summary>
 
-RulZ Agent is in Android's share menu for text, links, text files (since 0.24.1, the first 100,000 characters) and PDFs. Shared text goes on a new line in the open project's message box and is not sent until you press the arrow. Shared PDFs are attached like ones from the paperclip (up to 10, 50 MB each) once no task is running. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
+RulZ Agent is in Android's share menu for text, links, a text file (since 0.24.1, the first 100,000 characters), PDFs and pictures (since 0.26.0). Shared text goes on a new line in the open project's message box and is not sent until you press the arrow. Shared PDFs and pictures are attached like ones from the paperclip, with the same limits, once no task is running. For several files at once, Android also offers the app for other kinds; those are left out, and the app says which. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
 
 </details>
 
@@ -168,8 +179,9 @@ The phone can tell you when a task is finished or when the agent is waiting for 
 
 Under **Settings → Notifications**:
 
-- **When a task is finished**, with the agent's last words.
+- **When a task is finished**, with the agent's last words. Since 0.27.0 also when a [queue](Coding-Agent-Projects-and-Tasks#the-queue) is finished or pauses because of a problem, and when a practice batch ends: one notification, with the reason or the score. There is none when you paused or stopped it yourself. The tasks of a batch don't notify one by one; queued tasks do.
 - **When I'm waiting for you**: a permission request, a question or a pause. It disappears once it's answered, on the phone or on the computer.
+- **Remind me again** (0.27.0, on by default): a waiting notification you don't react to sounds again after 5 and 15 minutes, then stays quiet. Answering it, tapping it or swiping it away ends the reminders. While that computer is open in the app nothing sounds; leave without answering and a reminder you missed sounds once.
 
 Tap a notification to go to the project. Notifications only come while the app isn't on screen.
 
@@ -177,9 +189,9 @@ To get them while you use other apps, turn on **Stay connected in the background
 
 **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting notification has buttons, so you can answer without opening the app. Without it, tapping the notification opens the app as before.
 
-- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app. On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing is ignored, so a stray tap can't allow by accident. Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
+- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app. On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing (or sounding again) is ignored, so a stray tap can't allow by accident. Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
 - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
-- **Pause**: **Keep going** or **Stop**.
+- **Pause**: **Keep going** or **Stop**. Since 0.27.0, a tap on **Keep going** within one second of the notification appearing (or sounding again) is ignored too.
 - **Reply** and **Keep going** also ask you to unlock first (Android 12 and later; on Android 7 to 11 they open the app). **Don't allow** and **Stop** are one tap on every version.
 - On the lock screen, the buttons and the command only show when your lock screen shows notification content. When it hides sensitive content, you see only the title and unlock first.
 - After a press the notification says "Sending your answer…" and goes away once the computer has it. If it can't be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to open the app. When the connection dropped before the computer confirmed it, it says **Answer sent, not confirmed**, and once connected again it goes away or asks you again (since 0.24.6).
@@ -219,7 +231,6 @@ Tap the model under the project name to pick another one (not while a task runs)
 The phone can't change phone access, the RulZ LLM Suite address or its API key (the phone never receives the API key, and the computer doesn't send the pairing code back after pairing), and it can't open dialogs, the browser or Explorer on the computer. A few things are also only in the computer's window:
 
 - The **Checks** list of [saved checks](Coding-Agent-Run-and-Share#saved-checks) (run, run all, delete). The phone only shows the notice after a task, such as "3 of 4 saved checks still work.", with **Fix these** and **This changed on purpose**.
-- Attaching **pictures** (the phone only shows the ones sent from the computer, as name chips).
 - **[Save to GitHub](Coding-Agent-Run-and-Share#save-to-github)**: the phone can't start a save or see its dialog.
 - Starting or stopping a [Coding practice](Coding-Agent-Coding-Practice) run (the phone only shows the scoreboard and runs).
 - **Expert offload (MoE)** in Model settings.
@@ -252,6 +263,9 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later; this table says whi
 | **Get help from another model** on the stuck card (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
 | **Queue** bar and sheet (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
 | Picture chips (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
+| Sending pictures, and **See my app** (phone app 0.26.0) | RulZ Coding Agent 0.37.0 |
+| A notification when a queue ends (phone app 0.27.0) | RulZ Coding Agent 0.29.0 |
+| A notification when a practice batch ends (phone app 0.27.0) | RulZ Coding Agent 0.22.0 |
 | **Browse** tab (phone app 0.21.0) | RulZ Coding Agent 0.30.0 |
 | **Coding practice** sheet, read only (phone app 0.22.0) | RulZ Coding Agent 0.31.0 |
 | No **Allow for this task** on questions that are asked every time (phone app 0.23.2) | RulZ Coding Agent 0.31.2 |

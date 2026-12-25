@@ -1,4 +1,4 @@
-import type { CatalogApp, GpuInfo, GpuStatus } from './types'
+import type { AppView, CatalogApp, GpuInfo, GpuStatus } from './types'
 
 // The pure parts of "Running apps": reading the process list and nvidia-smi, the names of a browser app's tray, deciding
 // which programs a Stop of a window app works on, and the texts of the Stop question. The main process does the listing,
@@ -453,6 +453,22 @@ export function busyFromStatus(answer: StatusAnswer | null): { busy: string | nu
   return { busy: null, unknown: true }
 }
 
+/** The work an app named, on one line and short enough for a badge. */
+export function workText(what: string): string {
+  const text = what.replace(/\s+/g, ' ').trim()
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text
+}
+
+/**
+ * The line about a running browser app's work; null when it does not run, is no browser app or nothing is known yet.
+ * Never "Idle": busy:false does not prove that (some runs are not reported).
+ */
+export function workLine(view: AppView): string | null {
+  if (!view.running || !view.app.webui || !view.work) return null
+  if (view.work.state === 'busy') return `Working: ${workText(view.work.what)}`
+  return view.work.state === 'none' ? 'No job reported' : "Can't tell whether a job is running"
+}
+
 // ---------- Stop ----------
 
 export type StopKind = 'browser' | 'window'
@@ -528,6 +544,8 @@ export interface ConfirmRecord {
   port: number | null
   /** Window apps: a clean close was tried under this record, so a Force stop may follow. */
   closeTried: boolean
+  /** The question was "Update it and open it again?": only such a one is good for that job (see AppManager.updateReopen). */
+  reopen?: boolean
 }
 
 export type ConfirmCheck = 'ok' | 'none' | 'old' | 'changed' | 'force-first'

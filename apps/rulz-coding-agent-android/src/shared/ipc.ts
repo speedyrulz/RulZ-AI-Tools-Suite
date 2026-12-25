@@ -3,6 +3,8 @@ import type { PdfAttachment } from './pdf'
 import type {
   AgentEvent,
   AgentMode,
+  AppShot,
+  AppShotView,
   AppSettings,
   BatchOptions,
   BatchState,
@@ -24,6 +26,7 @@ import type {
   ProjectInfo,
   ProjectState,
   PromptAnswer,
+  ReadOnlyMode,
   QueueState,
   ReOverview,
   ReStartRequest,
@@ -100,7 +103,9 @@ export interface IpcInvoke {
    * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
    * starts a task. A message with pictures is refused unless the model in use can see them.
    */
-  'task:start': (projectPath: string, text: string, attachments?: string[]) => void
+  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode) => void
+  /** "Build this": starts a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the owner approved it (this computer only). */
+  'task:buildPlan': (projectPath: string, taskId: string, plan: string) => void
   /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
   'pdf:attachPath': (projectPath: string, path: string) => PdfAttachment
   /** Starts an upload of a PDF (the phone, or a dropped file without a path): 512 KB chunks in order, base64, at most one per connection. Only this computer's window may upload a picture. */
@@ -187,6 +192,11 @@ export interface IpcInvoke {
   'run:check': (projectPath: string) => void
   /** Starts a normal task that fixes the problems a "Check my app" task (`taskId`) found; the text is rebuilt from that check's report. */
   'run:fixCheck': (projectPath: string, taskId: string) => void
+  /**
+   * A JPEG (at most 2 MB) of the page of the app "Run my app" runs or opened, for the phone. The caller can't choose the page.
+   * Refused while the agent checks a page, and dropped when such a check starts meanwhile.
+   */
+  'run:screenshot': (projectPath: string, view: AppShotView) => AppShot
 
   /** The project's active saved checks, with their last results (this computer only). */
   'checks:list': (projectPath: string) => SavedCheckInfo[]
@@ -235,6 +245,8 @@ export interface IpcEvents {
   /** The open project changed (opened, closed or undone, possibly from the phone), so every screen follows. */
   'project:changed': ProjectState | null
   'remote:changed': RemoteStatus
+  /** Settings were saved, possibly from the phone, so this computer's window follows (never sent to the phone: they hold the API key). */
+  'settings:changed': AppSettings
   /** A batch run started, moved on, stopped or was removed. */
   'batch:changed': BatchState
   /** The open project's task queue changed (a request added, started, finished; the queue paused…). */

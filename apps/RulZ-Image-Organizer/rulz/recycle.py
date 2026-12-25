@@ -24,6 +24,7 @@ and before every job that removes photos. There is no fallback to any other way 
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 import stat as statmod
@@ -38,6 +39,7 @@ from . import transfer
 from .db import Database
 
 GUARD_PREFIX = ".rulz-guard-"
+_GUARD_STEM = re.compile(re.escape(GUARD_PREFIX) + "[0-9a-f]{1,16}")  # see _guarded
 MAX_PATH = 260  # longer paths can't go to the Recycle Bin
 ROOM = 0.95     # how full RulZ may make a Recycle Bin: when it is over full, Windows deletes the oldest things in it
 
@@ -629,11 +631,26 @@ def _point_at(db: Database, gid: int, photo_id, target: str) -> bool:
 FINISHED, LEFT_OVER, UNSURE = "finished", "left over", "unsure"
 
 
+def is_guard(guard, original) -> bool:
+    """Can RulZ have made this row of ``recycle_guards``? The guard has a name only RulZ gives, with the photo's
+    extension, and is in the photo's folder. The library may come from a backup somebody else made: a row that names any
+    other file must never be acted on, because that file would be deleted or renamed."""
+    if not (isinstance(guard, str) and isinstance(original, str)) or "\0" in guard + original:
+        return False
+    folder, name = os.path.split(guard)
+    of_photo, photo = os.path.split(original)
+    stem, ext = os.path.splitext(name)
+    return (os.path.isabs(guard) and os.path.normcase(folder) == os.path.normcase(of_photo)
+            and photo not in ("", ".", "..") and _GUARD_STEM.fullmatch(stem) is not None
+            and ext.casefold() == os.path.splitext(photo)[1].casefold())
+
+
 def recover_guards(db: Database) -> set[int]:
     """Finish what a stopped RulZ left behind. A photo that was on its way to the Recycle Bin gets its name back (or
     "name (2)", when another file has it by now); when the library was already updated for it, only the left-over guard
     goes. Returns the ids of photos whose state can't be told right now (a drive that is away, a folder or a library
-    that can't be written): a scan must leave their rows alone (``HELD`` finds them too)."""
+    that can't be written): a scan must leave their rows alone (``HELD`` finds them too). A row RulZ can't have made
+    (``is_guard``) is dropped, and the files it names are left alone."""
     held: set[int] = set()
     rows = db.q("SELECT id, guard_path, original_path, photo_id, state FROM recycle_guards ORDER BY id")
     if not rows:
@@ -654,6 +671,8 @@ def recover_guards(db: Database) -> set[int]:
 def _recover_one(db: Database, row) -> str:
     """FINISHED: the guard is dealt with and its row can go. LEFT_OVER: only the guard itself is left to remove."""
     guard, original = row["guard_path"], row["original_path"]
+    if not is_guard(guard, original):
+        return FINISHED
     there = _probe(guard)
     if there == GONE:
         return FINISHED  # it never existed, or it was renamed back or removed just before RulZ stopped

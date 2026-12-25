@@ -67,6 +67,8 @@ class Hooks:
     # names written in their own code (never a name from a request). Tests pass a fake mapping lookup.
     classic: Callable[[str], Any] | None = None
     after_queue: Callable[[], Any] | None = None  # webui.AFTER_QUEUE (power.AfterQueue)
+    # webui.auto_test_view(): {"note", "state"} of the automatic test when a run ends; None on a vast.ai instance
+    auto_test: Callable[[], dict | None] | None = None
     settings_file: Any = None  # webui.SETTINGS_FILE (.rulz_settings.json)
     notifier: Callable[[], Any] | None = None  # webui.notifier()
     history_blocked: Callable[[], str] | None = None  # why the history folder cannot change now ("" when it can)

@@ -9,6 +9,8 @@ from ..db import AlbumNameTaken
 from . import dialogs, theme
 from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
                      show_menu)
+from .date_dialog import change_date
+from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -144,6 +146,9 @@ class AlbumPage(QWidget):
         self.sub.setContentsMargins(8, 0, 0, 0)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
+        self.play_btn = play_button()
+        self.play_btn.clicked.connect(lambda: self.ctx.open_slideshow(ids_to_play(self.grid)))
+        head.addWidget(self.play_btn)
         self.rename_btn = button("Rename", "edit")
         self.rename_btn.clicked.connect(lambda: self.rename(self.album_id))
         self.delete_btn = button("Delete album", "delete", danger=True)
@@ -161,6 +166,9 @@ class AlbumPage(QWidget):
         self.cover_btn.clicked.connect(self._use_as_cover)
         self.fav_btn = self.sel_bar.add(button("Favourite", "heart"))
         self.fav_btn.clicked.connect(lambda: self.ctx.toggle_favorites([t.key for t in self.grid.selected_tiles()]))
+        self.date_btn = self.sel_bar.add(button("Change date…", "edit",
+                                                tooltip="Say when these photos were really taken"))
+        self.date_btn.clicked.connect(lambda: self._change_date(self.grid.selected_tiles()))
         wrap = QHBoxLayout()
         wrap.setContentsMargins(24, 0, 24, 6)
         wrap.addWidget(self.sel_bar)
@@ -191,6 +199,7 @@ class AlbumPage(QWidget):
         self.grid.set_empty("This album is empty",
                             "Select photos on the Photos page and choose Add to album, or open a photo and use "
                             "its Add to album button.")
+        self.play_btn.setEnabled(bool(self.grid.flat))
         return True
 
     # ---- actions ----------------------------------------------------------------
@@ -238,6 +247,13 @@ class AlbumPage(QWidget):
             self.grid.clear_selection()
             self.ctx.data_changed()
 
+    def _change_date(self, tiles: list):
+        # A scan may take a photo away while a menu is open.
+        keys = {t.key for t in self.grid.flat}
+        ids = [t.key for t in tiles if t.key in keys]
+        if ids and change_date(self, self.ctx, ids):
+            self.grid.clear_selection()
+
     def _use_as_cover(self):
         ids = self._ids()
         if len(ids) == 1 and self.album_id:
@@ -265,6 +281,7 @@ class AlbumPage(QWidget):
         menu_action(m, "heart_fill" if all(t.fav for t in picked) else "heart",
                     "Remove from favourites" if all(t.fav for t in picked) else "Add to favourites",
                     lambda: self.ctx.toggle_favorites([t.key for t in picked]))
+        menu_action(m, "edit", "Change date…", lambda: self._change_date(picked))
         m.addSeparator()
         menu_action(m, "star", "Use as album cover", self._use_as_cover).setEnabled(len(picked) == 1)
         menu_action(m, "close", "Remove from album", self._remove_selected)

@@ -63,6 +63,11 @@ keys as below; unknown keys are kept and ignored.
   contestant, so only the first contestant renders it (the cell count and `status.json`'s `total` drop to match). A
   workflow's `lora-test` step writes it (`rulztrainer/jobs_test.py`), and so does the tab's **Also render without the
   LoRA** (ticked for a new test), which also adds strength 0 to `strengths` when it is not listed.
+- `auto` (optional, `true`): the WebUI's automatic test of a run that ended wrote this spec (`rulztrainer/autotest.py`).
+  A marker only: the engine keeps it and does nothing with it, and no Pick is recorded for such a test. Which tests wait
+  and which are watched is in `output/_autotests.json` (`{"pending", "watching", "last", "seen"}`), not here: an entry
+  gets its `test_id` before the test folder is made, so a WebUI that dies in between finds the test again. While an entry
+  is pending the training queue waits, as it does for a live test.
 - `companions` (optional, the form's **Also load**): `[{"path", "strength"}]`, at most 4, other LoRAs on at a fixed
   strength in every picture, strength 0 included. `path` as `lora` above, `strength` 0..2. Refused before any GPU work:
   a missing or unreadable file, not `.safetensors`, a file listed twice or also a contestant, an OFT / BOFT / combined /
@@ -231,6 +236,23 @@ measure that did not run has `ok: false` and says why in `note`.
   lowest strength. A measure that did not run holds nothing back and is listed in `not_checked`. With nothing to
   suggest, `contestant` and `strength` are `null` and `why` says so ("No save made the pictures more alike than the
   model without a LoRA."; a stopped test says so instead, naming only the finished columns).
+
+### Picks: `output/_tests/picks.json` (this PC)
+
+The strength a column was picked at, for the ComfyUI info card (`rulztrainer/comfycard.py`). Written when the tested
+file is downloaded or copied to ComfyUI after a Pick (the new UI's `POST /tests/{where}/{id}/pick/{cid}`, the classic
+tab's Pick button). One object keyed by the tested file's SHA-256 from `results.json`:
+
+```json
+{"<sha256>": {"strength": 0.8, "companions": [{"name": "...", "strength": 0.5}], "folder": "<the test's folder>",
+              "contestant": "c1", "preview": "images/c1/...png", "test_id": "...", "at": 1760000000.0,
+              "sampling": {"steps": 20, "cfg": 3.5, "turbo_lora": "..."}}}
+```
+
+`preview` is the column's highest `combined` picture. `sampling` is there for a test of this PC only: what the test
+rendered with. An instance's test (or one whose first config cannot be read) has `"render": {"steps", "cfg"}` instead,
+which replace the picked run's own steps and CFG in the card. Strength 0 is never stored. Written atomically; the newest 5000 are kept. An instance's test is picked
+into this PC's file.
 
 ## 5. Exports (`rulztrainer/loratest_export.py`, into `<test_dir>/export/`)
 

@@ -16,7 +16,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remoteEnabled: false,
   remotePort: 7420,
   remoteToken: '',
+  remoteStayAwake: false,
   keepThinkingOpen: false,
+  notifyWhenNeeded: true,
   reRecording: false,
   modelRental: false,
   modelCloud: false
@@ -73,3 +75,6 @@ export const APPROVAL_LEVELS: { value: AppSettings['approval']; label: string; h
   { value: 'balanced', label: 'Balanced', hint: 'Changes files freely (Undo covers them); asks before commands and deleting.' },
   { value: 'handsoff', label: 'Hands-off', hint: 'Only asks before deleting and before risky commands.' }
 ]
+
+/** The longest plan "Build this" takes ("Plan first"). */
+export const MAX_PLAN_CHARS = 20_000

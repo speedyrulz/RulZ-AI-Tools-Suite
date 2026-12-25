@@ -197,7 +197,7 @@ export class LibraryIndex {
     return rows.map((r) => String(r.tag))
   }
 
-  query(q: GalleryQuery, opts: { hideWorkflowText?: boolean } = {}): LibraryPage {
+  query(q: GalleryQuery, opts: { hideWorkflowText?: boolean; jobIds?: string[] } = {}): LibraryPage {
     const where: string[] = []
     const args: (string | number)[] = []
     const like = (col: string, s: string): void => {
@@ -230,8 +230,10 @@ export class LibraryIndex {
       args.push(q.kind)
     }
     if (q.testId) {
-      where.push('test_id = ?')
-      args.push(q.testId)
+      const jobs = opts.jobIds ?? []
+      // a reused picture belongs to another test, and that test's grid is not one of this test's pictures
+      where.push(jobs.length > 0 ? `(test_id = ? OR (kind <> 'grid' AND job_id IN (${jobs.map(() => '?').join(', ')})))` : 'test_id = ?')
+      args.push(q.testId, ...jobs)
     }
     if (q.batchId) {
       where.push('batch_id = ?')

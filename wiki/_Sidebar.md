@@ -167,6 +167,7 @@
 - [[Videos|Image-Organizer-Videos]]
 - [[Duplicates|Image-Organizer-Duplicates]]
 - [[Undo|Image-Organizer-Undo]]
+- [[Backup and Restore|Image-Organizer-Backup-and-Restore]]
 - [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]]
 - [[AI Tagging and Search|Image-Organizer-AI-Tagging-and-Search]]
 - [[Photo Viewer|Image-Organizer-Photo-Viewer]]
@@ -234,6 +235,7 @@
 - [Clean-up Options](Image-Preparer-Clean-up-Options)
 - [Comparing and Saving](Image-Preparer-Comparing-and-Saving)
 - [Shadow Areas](Image-Preparer-Shadow-Areas)
+- [Remove Brush](Image-Preparer-Remove-Brush)
 - [Auto Crop](Image-Preparer-Auto-Crop)
 
 **Reference**

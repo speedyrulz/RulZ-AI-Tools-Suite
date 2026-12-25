@@ -205,13 +205,22 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
 - **Notifications** in the *Queue* section sends a message to ntfy, a Discord webhook or a webhook of your own when a run
   finishes, fails or is stopped, when the queue is empty, or when a vast.ai run needs you (lost, failed, a watch went
   off).
-  - Job names, steps and instance numbers are sent, nothing else, and nothing is sent until you add a channel.
+  - Job names, steps and instance numbers are sent, and nothing is sent until you add a channel.
   - **Send a test** checks it.
+  - Each channel can also tick **Send pictures** (a small copy, without metadata, of the best probe or else the newest
+    sample) and **Link to the run** (opens the run over Tailscale; start the WebUI with `--tailscale`). Both are off and
+    apply to the finished, failed and stopped messages.
+  - A picture leaves your PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it for a few hours and
+    Discord keeps it. If a picture cannot be sent, the text still arrives.
   - The URLs are kept in `.rulz_settings.json` in the app folder: keep them to yourself.
 - **When the queue is empty** can put the PC to sleep, hibernate it, shut it down or run a command of yours, once, after a
   60 s countdown you can cancel. When the countdown ends it looks again and does nothing while a run, a queued run, a LoRA
   test or a vast.ai run is still going.
   - A download from vast.ai is waited for instead: a new countdown starts when it has finished.
+- **Test the LoRAs when a run ends** (off by default; the *Queue* section, or *Settings* > *This PC* in the new UI) tests
+  the best, final and 2 newest saves of every finished run on this PC before the next queued run starts, and sends you
+  the winner. Sleep or shutdown waits for it. See *Automatic test when a run ends* under
+  [Test LoRAs](RulzTrainer-Previous-runs#test-loras). Not yet tried on a real GPU.
 
 </details>
 

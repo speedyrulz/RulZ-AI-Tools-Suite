@@ -103,7 +103,16 @@ def test_every_rule_of_the_new_look_is_scoped_to_it() -> None:
 
 
 def test_the_old_looks_stylesheet_is_the_one_of_1_13_0() -> None:
-    assert hashlib.sha256(theme.CSS.encode('utf-8')).hexdigest() == OLD_CSS_SHA256
+    # One fix since, in 1.17.0: the colour of the row under the mouse hid the row's text. Everything else is as it was.
+    start = theme.CSS.index('/* Quasar draws the row under the mouse')
+    end = theme.CSS.index('.q-table tbody tr.selected > td:after')
+    fixed = theme.CSS[start:end]
+    assert fixed.count('{') == 2 and all('tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover)' in line
+                                         for line in fixed.splitlines() if '{' in line)
+    before = '.q-table tbody tr:not(.q-tr--no-hover):hover > td:not(.q-td--no-hover):before ' \
+             '{ background: var(--rz-hover); }\n'
+    css = theme.CSS[:start] + before + theme.CSS[end:]
+    assert hashlib.sha256(css.encode('utf-8')).hexdigest() == OLD_CSS_SHA256
 
 
 def test_page_size_script_keeps_the_size_per_browser_between_75_and_110() -> None:
@@ -317,9 +326,14 @@ def test_the_activity_panel_opens_from_the_card_and_closes_on_escape(monkeypatch
         assert fr._panel.visible
         keyboard = page.find(ui.keyboard)[0]
         assert 'button' not in keyboard._props.get('ignore', [])  # Esc works while the card has focus
+        esc = SimpleNamespace(action=SimpleNamespace(keydown=True), key=SimpleNamespace(escape=True))
         with page.client:
-            fr._on_key(SimpleNamespace(action=SimpleNamespace(keydown=True), key=SimpleNamespace(escape=True)))
-        assert not fr._panel.visible
+            fr._on_key(esc)
+        assert not fr._panel.visible and common.esc_was_used(page.client)  # what lies under it stays open
+        page.client.rz_esc_used -= 1
+        with page.client:
+            fr._on_key(esc)
+        assert not common.esc_was_used(page.client)
     asyncio.run(main())
 
 

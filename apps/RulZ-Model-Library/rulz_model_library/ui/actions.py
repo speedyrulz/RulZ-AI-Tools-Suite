@@ -30,9 +30,15 @@ OP_LABELS: dict[str, str] = {
     'inbox-batch': 'Moving from Downloads',
     'empty': 'Emptying the holding folder',
     'auto-empty': 'Removing expired held files',
+    'backup': 'Backing up',
+    'backup-batch': 'Backing up',
+    'backup-check': 'Checking the backups',
+    'copy-back': 'Copying back',
+    'repair': 'Repairing',
 }
 
-REASON_LABELS: dict[str, str] = {'delete': 'Deleted', 'move-source': 'Moved: original'}
+REASON_LABELS: dict[str, str] = {'delete': 'Deleted', 'move-source': 'Moved: original',
+                                 'repair': 'Repaired: the changed file'}
 
 
 def holding_days(library: Any) -> int:
@@ -50,6 +56,10 @@ def holding_sentence(days: int) -> str:
 
 def action_block_reason(library: Any, rec: dict[str, Any]) -> str:
     """Why file actions are off for this record ('' = allowed). Mirrors the Library's own refusal texts."""
+    blocker = getattr(library, 'repair_blocker', None)  # 0.17.0: a repair of this file is open
+    why = str(blocker(rec) or '') if callable(blocker) else ''
+    if why:
+        return why
     if rec.get('actions_allowed'):
         return ''
     root = next((r for r in (library.roots() or []) if r.id == rec.get('root_id')), None)
@@ -78,6 +88,9 @@ def _takes(fn: Any, name: str) -> bool:
         return False
 
 
+# codes of a refused start after which the dialog plans again: the files changed, or (a repair, 0.17.0) the chosen
+# healthy copy cannot be used any more
+REPLAN_CODES = ('changed', 'donor-gone')
 PENDING_LEFT_OUT = 'never confirmed'  # in the Library's refusal of a pending entry for Empty all (0.9.0)
 
 
@@ -154,8 +167,9 @@ class PlanDialog:
     `snapshot()` reads the inputs (on the event loop) and returns the keyword arguments for `planner`, which is run
     off the loop. `confirm(inputs, plan)` starts the action with exactly the inputs that produced the plan on screen
     and that plan (its 'fingerprint'); a ValueError from it is shown and the dialog stays open. When the Library
-    answers that the files changed since the plan (code 'changed'), the dialog plans again and shows the new plan,
-    and the user has to confirm again. Confirm stays off while an input change waits for its new plan.
+    answers that the files changed since the plan (a code of REPLAN_CODES), the dialog plans again and shows the new
+    plan, and the user has to confirm again. Confirm stays off while an input change waits for its new plan.
+    `cancel()` stops the running action: it is called when Cancel was pressed before the start had answered.
     """
 
     def __init__(self, title: str, confirm_label: str, planner: Callable[..., dict],
@@ -183,6 +197,7 @@ class PlanDialog:
         self.page: Any = None  # the page's own layout, for messages after the dialog is gone
         self.closed = False  # the dialog was closed: nothing is drawn into it any more
         self.on_closed: Callable[[PlanDialog], None] | None = None
+        self.cancel: Callable[[], None] | None = None  # set by ActionDialogs._open
         self.untrusted = False  # an unexpected error: Confirm stays off, the user closes the dialog and opens it again
 
     @property
@@ -329,7 +344,7 @@ class PlanDialog:
             self._confirming = False
             if self.closed:
                 return
-            if getattr(exc, 'code', '') == 'changed':
+            if getattr(exc, 'code', '') in REPLAN_CODES:
                 await self.replan()  # show what is there now; the user confirms again
             elif self.plan.get('ok') and not self.pending:
                 self.confirm_btn.enable()
@@ -350,9 +365,22 @@ class PlanDialog:
                                  'it again.').classes('text-sm')
             return
         self._confirming = False
-        self.dialog.close()
+        if self.closed:  # Cancel was pressed while the plan was made again
+            self._cancel_late()
+        else:
+            self.dialog.close()
         if self.on_done is not None:
-            self.on_done()
+            with in_slot(self.page):  # the dialog, and the button that was clicked in it, may be deleted by now
+                self.on_done()
+
+    def _cancel_late(self) -> None:
+        """The dialog was closed with Cancel before the start had answered: the run that did start is stopped."""
+        try:
+            if self.cancel is not None:
+                self.cancel()
+        except Exception as exc:
+            with in_slot(self.page):
+                notify_error(f'Could not cancel: {exc}')
 
 
 class ActionDialogs:
@@ -363,7 +391,9 @@ class ActionDialogs:
         self.on_started = on_started
         self.busy = False
         self.last_key = ''  # key of the file the latest rename/move/delete was started on
-        self.last_root_id = ''  # root of the entry the latest restore was started on
+        self.last_root_id = ''  # root of the entry the latest restore or copy back was started on
+        self.last_backup_sha = ''  # content of the latest copy back (0.16.0)
+        self.backup_keys: dict[str, str] = {}  # content -> file key, of the latest backup (for Re-check)
         self.dialogs: list[PlanDialog] = []
         self.refusal = ''  # why the latest dialog could not open
 
@@ -398,6 +428,7 @@ class ActionDialogs:
 
     def _open(self, pd: PlanDialog, inputs: Callable[[], None] | None = None) -> PlanDialog:
         pd.on_closed = self._forget
+        pd.cancel = lambda: self.library.cancel_action()
         self.dialogs.append(pd)
         pd.build(inputs)
         return pd
@@ -521,6 +552,54 @@ class ActionDialogs:
         bd.on_closed = self._forget
         self.dialogs.append(bd)  # type: ignore[arg-type]
         return bd.build()
+
+    def open_backup(self, shas: list[str], on_done: Callable[[], None] | None = None) -> BatchDialog | None:
+        """The Backup tab's Back up ticked: one plan for the ticked contents, a confirm, progress, result."""
+        if not self._guard():
+            return None
+        if not shas:
+            self.refusal = 'Choose at least one file.'
+            notify_error('Choose at least one file.')
+            return None
+        from .backup_tab import BackupDialog  # the Backup tab imports this module
+        bd = BackupDialog(self.library, shas, self, on_done=on_done or self._started)
+        bd.on_closed = self._forget
+        self.dialogs.append(bd)  # type: ignore[arg-type]
+        return bd.build()
+
+    def open_repair(self, key: str) -> PlanDialog | None:
+        """The Problems tab's Repair from a healthy copy (0.17.0)."""
+        if not self._guard():
+            return None
+        rec = self._record(key)
+        if rec is None:
+            return None
+        from .repair_dialog import open_repair_dialog  # the repair dialog imports this module
+        return open_repair_dialog(self, rec)
+
+    def open_copy_back(self, item: dict[str, Any]) -> PlanDialog | None:
+        """Copy one backup back. item: see backup_tab.open_copy_back_dialog."""
+        if not self._guard():
+            return None
+        from .backup_tab import open_copy_back_dialog  # the Backup tab imports this module
+        return open_copy_back_dialog(self, item)
+
+    async def open_copy_back_missing(self, missing: dict[str, Any]) -> PlanDialog | None:
+        """Copy back from the Missing view: the folder the file was in is read from the backup list first."""
+        backup = missing.get('backup') or {}
+        sha = str(backup.get('sha256') or '')
+        if not sha or not self._guard():
+            return None
+        page = page_slot()  # the card that was clicked may be drawn again while the list is read
+        try:
+            data = await run.io_bound(self.library.backup_list)
+        except Exception:
+            data = {}  # the folder is then chosen by hand
+        found = next((i for i in (data or {}).get('items') or [] if i.get('sha256') == sha), {})
+        with page:
+            return self.open_copy_back({'sha256': sha, 'name': found.get('backup_name') or backup.get('name') or '',
+                                        'origin': found.get('origin'),
+                                        'directory': missing.get('directory') or ''})
 
     def open_keep_one(self) -> KeepOneDialog | None:
         """Keep one copy of each duplicate group: rule, groups with a tick each, then the shared batch dialog."""

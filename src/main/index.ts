@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, powerSaveBlocker, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -20,9 +20,12 @@ import {
   type TrayData
 } from '@shared/launchRequest'
 import type { SendQuestion } from '@shared/sendTo'
+import { moneyWarningOn } from '@shared/rentals'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import { earlyCloseText } from '@shared/running'
 import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
+import type { UpdateAllSummary } from '@shared/updateAll'
+import type { ReopenOutcome } from '@shared/updateReopen'
 import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -42,11 +45,14 @@ import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { Rentals } from './rentals'
+import { StillBilled } from './stillBilled'
+import { rentalNotes, rentalNotesFile } from './rentalNotes'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { sendFolder, SendTo } from './sendTo'
 import { knownFolder } from './shortcuts'
 import { Store } from './store'
+import { BusyWatch } from './busyWatch'
 import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
@@ -208,10 +214,17 @@ async function main(): Promise<void> {
   })
   /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
   let workflows: Workflows | null = null
+  /** Keeps the PC awake while an app works (busyWatch.ts); made once the window's state can be asked. */
+  let busyWatch: BusyWatch | null = null
   /** Tells of an app that closed right after starting; set once the notifications and the window are set up. */
   let tellClosedEarly: ((appId: string, info: ClosedEarly) => void) | null = null
+  /** Tells how an update that opens its app again ended; set at the same place. */
+  let tellReopened: ((outcome: ReopenOutcome) => void) | null = null
+  /** The same for a whole Update all. */
+  let tellUpdateAll: ((summary: UpdateAllSummary) => void) | null = null
   const apps = new AppManager({
     store,
+    onStatus: (id, port, answer) => busyWatch?.observe(id, port, answer),
     usage,
     workflowBlocks: (id) => flow.blocks(id),
     catalogDir,
@@ -231,7 +244,15 @@ async function main(): Promise<void> {
     onClosedEarly: (id, info, background) => {
       if (!background) tellClosedEarly?.(id, info)
     },
-    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings)
+    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings),
+    emitReopened: (outcome) => {
+      broadcast('apps:reopened', outcome)
+      tellReopened?.(outcome)
+    },
+    emitUpdateAll: (state, news) => {
+      broadcast('apps:updateAllState', state)
+      if (news) tellUpdateAll?.(news)
+    }
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
   await apps.init()
@@ -421,6 +442,13 @@ async function main(): Promise<void> {
     liveNotes.add(note)
     note.show()
   }
+  /** A rentals notification was clicked and the window has not shown the page yet (see rentals:takeOpen). */
+  let rentalsWanted = false
+  const openRentalsPage = (): void => {
+    rentalsWanted = true
+    requests.openFromOutside()
+    broadcast('rentals:open', true)
+  }
   const rentals = new Rentals({
     api: vast.api,
     readKey: vast.readKey,
@@ -430,10 +458,14 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     timers,
     emit: (state) => broadcast('rentals:changed', state),
-    notify: ({ title, body }) => showNotification(title, body, () => requests.openFromOutside()),
+    notify: ({ title, body }) => showNotification(title, body, openRentalsPage),
     background: sysMode === 'real',
     trayOn: trayActive,
-    warnIdle: () => store.getSettings().warnIdleRentals !== false
+    warnIdle: () => store.getSettings().warnIdleRentals !== false,
+    warnMoney: () => moneyWarningOn(store.getSettings()),
+    // (jobNews is made further down; a key is only ever dropped after that)
+    keyDropped: () => void jobNews.dropBilled(),
+    ...rentalNotes(rentalNotesFile(sysMode, userData))
   })
 
   // ---- The Workflows window (flowWindow.ts): opened from the launcher's Workflows button or a notice of a run ----
@@ -481,6 +513,15 @@ async function main(): Promise<void> {
       }),
     settings: () => store.getSettings(),
     log
+  })
+  // A rental that is still billed after its job ended: the job notes say when to look (stillBilled.ts).
+  const stillBilled = new StillBilled({
+    now: () => Date.now(),
+    timers,
+    source: jobNews,
+    rentals,
+    settings: () => store.getSettings(),
+    notify: ({ title, body }) => showNotification(title, body, openRentalsPage)
   })
 
   // ---- Send to: an app leaves a request and starts launcher.lnk; the launcher asks and hands over (sendTo.ts) ----
@@ -568,6 +609,28 @@ async function main(): Promise<void> {
   /** The running apps are looked for, one PowerShell every 10 seconds, only while the window can be seen. */
   const syncWatching = (): void => apps.setWatching(mainVisible() && !cover.get())
 
+  /** Windows' own sleep timer is held off while an app reports a job; the screen may still turn off. */
+  let sleepBlocker: number | null = null
+  busyWatch = new BusyWatch({
+    targets: () => apps.workTargets(),
+    ask: (port) => apps.askWork(port),
+    awake: {
+      set: (on) => {
+        if (on) sleepBlocker ??= powerSaveBlocker.start('prevent-app-suspension')
+        else if (sleepBlocker !== null) {
+          powerSaveBlocker.stop(sleepBlocker)
+          sleepBlocker = null
+        }
+      }
+    },
+    enabled: () => sysMode === 'real' && store.getSettings().keepAwakeWhileBusy !== false,
+    visible: mainVisible,
+    emit: (id, work) => apps.setWork(id, work),
+    log,
+    now: () => performance.now(),
+    timers
+  })
+
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -578,7 +641,9 @@ async function main(): Promise<void> {
     ensureTray()
     rentals.settingsChanged()
     void jobNews.start()
+    stillBilled.start()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
+    busyWatch?.start()
   }
 
   // Seen on the app's page and card when the window can be seen; a Windows notification says it otherwise.
@@ -588,6 +653,17 @@ async function main(): Promise<void> {
     showNotification(`${name} closed right after starting`, `${earlyCloseText(name, info)} Open its page for help.`, () =>
       requests.showApp(appId)
     )
+  }
+
+  // The window always gets it as a toast; a Windows notification says it when the window can't be seen.
+  tellReopened = (outcome) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    const name = findApp(outcome.appId)?.name ?? outcome.appId
+    showNotification(`Update of ${name}`, outcome.text, () => requests.showApp(outcome.appId))
+  }
+  tellUpdateAll = ({ title, notice }) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    showNotification(title, notice, () => requests.openFromOutside())
   }
 
   // ---- IPC ----
@@ -605,7 +681,8 @@ async function main(): Promise<void> {
       else removeTray()
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
-    if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
+    if ('trayMode' in patch || 'warnIdleRentals' in patch || 'warnVastMoney' in patch) rentals.settingsChanged()
+    if ('keepAwakeWhileBusy' in patch) busyWatch?.kick()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -707,15 +784,25 @@ async function main(): Promise<void> {
   handle('apps:install', (id, opts) => apps.install(id, opts))
   handle('apps:space', (items) => apps.space(items))
   handle('apps:update', (id) => apps.update(id))
+  handle('apps:reopenInfo', (id) => apps.reopenInfo(id))
+  handle('apps:updateReopen', (id, confirmId, saved) => apps.updateReopen(id, typeof confirmId === 'string' ? confirmId : null, saved === true))
+  handle('apps:reopenMissed', () => apps.missedReopens())
+  handle('apps:updateAllInfo', () => apps.updateAll.info())
+  handle('apps:updateAll', (planId, ticked) => apps.updateAll.start(planId, ticked))
+  handle('apps:updateAllState', () => apps.updateAll.state())
+  handle('apps:updateAllSeen', (id, closed) => apps.updateAll.seen(id, closed === true))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
+  handle('apps:heldVersions', (items) => apps.heldVersions(items))
   handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
   handle('apps:setHold', (id, held) => apps.setHold(id, held))
   handle('apps:cancel', (id) => apps.cancel(id))
   /** Close-on-launch's wait after the Launch button (800 ms). */
   let launchCloseTimer: ReturnType<typeof setTimeout> | null = null
-  handle('apps:launch', async (id) => {
+  handle('apps:launch', async (id, stay) => {
     await apps.launch(id)
+    // The restore dialog asks for the app to be closed again and then goes on, so the launcher must still be there.
+    if (stay === true) return
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
     // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
     // Launch button: starts from the tray, the quick box or the jump list don't.
@@ -834,6 +921,11 @@ async function main(): Promise<void> {
     await looked()
     return settingsBackup.check(confirmId)
   })
+  handle('settingsBackup:again', async (backupId) => {
+    await looked()
+    return settingsBackup.again(backupId)
+  })
+  handle('settingsBackup:close', (backupId) => settingsBackup.close(backupId))
   handle('settingsBackup:restore', async (confirmId, choices) => {
     await looked()
     return settingsBackup.restore(confirmId, choices)
@@ -862,6 +954,11 @@ async function main(): Promise<void> {
   handle('rentals:prepareDestroy', (id) => rentals.prepareDestroy(id))
   handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
   handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
+  handle('rentals:takeOpen', () => {
+    const wanted = rentalsWanted
+    rentalsWanted = false
+    return wanted
+  })
 
   handle('jobnews:state', () => jobNews.state())
   handle('jobnews:markRead', () => jobNews.markAllRead())
@@ -935,7 +1032,7 @@ async function main(): Promise<void> {
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
       title: 'RulZ AI Tools Suite',
-      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying),
+      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying, decision === 'ask' ? apps.closedJobNames() : []),
       defaultId: 0,
       cancelId: 0,
       noLink: true
@@ -1081,7 +1178,9 @@ async function main(): Promise<void> {
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
     rentals.dispose()
+    busyWatch?.dispose()
     jobNews.dispose()
+    stillBilled.dispose()
     workflows?.dispose()
     sendTo.close()
     quickKey.stop()

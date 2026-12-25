@@ -117,6 +117,8 @@ export interface AfterInfo {
 
 export interface QueueInfo {
   paused: boolean
+  /** What the next queued run waits for besides the run going now (an automatic LoRA test); "" for nothing. */
+  hold?: string
   waiting: QueueRow[]
   recent: { job: string; started?: number; error?: string }[]
   after: AfterInfo | null
@@ -459,6 +461,8 @@ export interface ComfyCopyAnswer {
   targets?: string[]
   copied?: string[]
   note?: string
+  /** The info card beside the copy (name.rulz.json); absent when it is switched off and there is nothing to say. */
+  card?: { written: boolean; note: string }
 }
 
 /** POST /runs/{id}/send-to-studio: the copy's answer, plus what was asked of the launcher. */

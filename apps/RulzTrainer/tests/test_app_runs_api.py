@@ -641,6 +641,16 @@ def test_notify_roundtrip_masks_the_address_and_keeps_it_on_an_empty_save(world)
     assert post(world, "/settings/notify", {"nope": 1}, method="PUT").status_code == 400
 
 
+def test_notify_pictures_and_link_are_off_until_ticked_and_the_old_key_is_ignored(world):
+    ch = {"id": "p1", "kind": "ntfy", "url": "https://ntfy.example/t", "pictures": True}  # the box that did nothing
+    got = post(world, "/settings/notify", {"channels": [ch]}, method="PUT").json()["channels"][0]
+    assert got["send_pictures"] is False and got["link"] is False and "pictures" not in got
+    on = post(world, "/settings/notify", {"channels": [{**ch, "url": "", "send_pictures": True, "link": True}]},
+              method="PUT").json()["channels"][0]
+    assert on["send_pictures"] is True and on["link"] is True
+    assert get(world, "/settings/notify").json()["channels"][0]["send_pictures"] is True
+
+
 def test_after_queue_and_pick_folder(world):
     from rulztrainer import power
 
@@ -654,7 +664,8 @@ def test_this_pc_settings(world, monkeypatch):
     from rulztrainer import awake
 
     monkeypatch.setattr(awake, "supported", lambda platform=None: True)
-    default = {"keep_awake": True, "gpu_busy_warn_gb": 2.5, "windows": True}
+    default = {"keep_awake": True, "gpu_busy_warn_gb": 2.5, "windows": True, "auto_test": False,
+               "auto_test_last": {"note": "", "state": ""}}
     assert get(world, "/settings").json()["pc"] == default  # on by default
     r = post(world, "/settings/pc", {"keep_awake": False}, method="PUT")
     assert r.status_code == 200 and r.json() == {"ok": True, **default, "keep_awake": False}
@@ -688,6 +699,33 @@ def test_the_gpu_warning_threshold_setting(world, monkeypatch):
     assert gpubusy.load(path) == 64.0
 
 
+def test_the_automatic_test_switch(world):
+    from rulztrainer import autotest
+
+    path = world.hooks.settings_file
+    r = post(world, "/settings/pc", {"auto_test": True}, method="PUT")
+    assert r.status_code == 200 and r.json()["auto_test"] is True and autotest.load(path) is True
+    for bad in ("yes", 1, None):
+        assert post(world, "/settings/pc", {"auto_test": bad}, method="PUT").status_code == 400, bad
+    world.hooks.auto_test = lambda: {"note": "Testing the LoRAs of a now.", "state": "testing"}
+    assert get(world, "/settings").json()["pc"]["auto_test_last"]["state"] == "testing"
+    world.hooks.instance = lambda: {"id": 7}  # not on a rental yet
+    assert post(world, "/settings/pc", {"auto_test": False}, method="PUT").status_code == 409
+    assert get(world, "/settings").json()["pc"]["auto_test"] is None and autotest.load(path) is True
+
+
+def test_the_queue_says_that_it_waits_for_an_automatic_test(world):
+    note = {"note": "Waiting for the automatic LoRA test of a to start.", "state": "waiting"}
+    world.hooks.auto_test = lambda: note
+    snap = {"paused": False, "waiting": [{"id": "q1", "job": "b", "config": {"steps": 5}}], "recent": []}
+    world.hooks.queue = lambda: SimpleNamespace(snapshot=lambda: snap)
+    assert get(world, "/runs").json()["queue"]["hold"] == note["note"]
+    snap["paused"] = True  # (paused by the user: that is what it waits for)
+    assert get(world, "/runs").json()["queue"]["hold"] == ""
+    snap["paused"], note["state"] = False, "done"
+    assert get(world, "/runs").json()["queue"]["hold"] == ""
+
+
 def test_the_keep_awake_box_is_for_windows_only(world, monkeypatch):
     from rulztrainer import awake
 
@@ -697,12 +735,13 @@ def test_the_keep_awake_box_is_for_windows_only(world, monkeypatch):
 
 def test_comfyui_folder_settings(world, tmp_path):
     first = get(world, "/settings/comfyui").json()
-    assert first == {"folder": "", "subfolders": first["subfolders"], "available": True}
+    assert first == {"folder": "", "subfolders": first["subfolders"], "card": True, "available": True}
     folder = tmp_path / "comfy-loras"
     folder.mkdir()
     r = post(world, "/settings/comfyui", {"folder": str(folder), "subfolders": True}, method="PUT")
     assert r.status_code == 200 and r.json() == {"ok": True, "message": "ComfyUI LoRA folder saved"}
-    assert get(world, "/settings/comfyui").json() == {"folder": str(folder), "subfolders": True, "available": True}
+    assert get(world, "/settings/comfyui").json() == {"folder": str(folder), "subfolders": True, "card": True,
+                                                      "available": True}
     # not a folder: 400 and nothing saved
     bad = post(world, "/settings/comfyui", {"folder": str(tmp_path / "nope"), "subfolders": False}, method="PUT")
     assert bad.status_code == 400 and bad.json()["error"] == "bad_request" and "Nothing was saved" in bad.json()["message"]

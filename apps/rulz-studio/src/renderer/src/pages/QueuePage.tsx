@@ -6,11 +6,12 @@ import { videoTimeLeft } from '../lib/video'
 import { useCatalog } from '../stores/catalog'
 import { FreeMemoryButton } from '../components/FreeMemoryButton'
 import { sameJob } from '../components/create/PreviewPane'
+import { JobError, RetryActions, RetryDialog } from '../components/queue/Retry'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
 import { isRentalServer, serverLabel } from '../lib/create'
 import { formatGiB, formatMiB } from '../lib/format'
-import { STATE_LABELS, batchTitle, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
+import { STATE_LABELS, batchRetry, batchTitle, groupBatches, isActive, isFinished, isRetryable, jobFraction, stateTone, type BatchGroup } from '../lib/jobs'
 import { isRentalId, perHour, rentalName } from '../lib/rental'
 import { useJobs } from '../stores/jobs'
 import { useRental } from '../stores/rental'
@@ -115,7 +116,7 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
           </p>
         )}
         <FreeMemoryButton job={job} />
-        {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
+        {job.error && <JobError text={job.error} />}
       </div>
       {isActive(job) && (
         <Button size="sm" variant="ghost" aria-label={`Cancel ${workflow ? 'run' : 'picture'} ${job.index + 1}`} onClick={() => void cancel(job.id)}>
@@ -123,9 +124,24 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
           Cancel
         </Button>
       )}
+      {isRetryable(job) && <RetryActions jobs={[job]} label="Retry" what={`${workflow ? 'run' : video ? 'clip' : 'picture'} ${job.index + 1}`} />}
     </li>
   )
 }, (a, b) => a.serverName === b.serverName && sameJob(a.job, b.job))
+
+function BatchActions({ group, onCancel }: { group: BatchGroup; onCancel: (batchId: string) => Promise<void> }) {
+  const again = batchRetry(group.jobs)
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+      {again && <RetryActions jobs={again.jobs} label={again.label} what="jobs of this batch" />}
+      {group.active > 0 && (
+        <Button size="sm" onClick={() => void onCancel(group.batchId)}>
+          Cancel batch
+        </Button>
+      )}
+    </div>
+  )
+}
 
 export function QueuePage() {
   const servers = useServers((s) => s.servers)
@@ -185,13 +201,7 @@ export function QueuePage() {
                 String(g.jobs[0].settings.values.prompt ?? '').slice(0, 120) ||
                 `${g.done} done, ${g.active} active${g.failed ? `, ${g.failed} failed` : ''}`
               }
-              actions={
-                g.active > 0 ? (
-                  <Button size="sm" onClick={() => void cancelBatch(g.batchId)}>
-                    Cancel batch
-                  </Button>
-                ) : undefined
-              }
+              actions={<BatchActions group={g} onCancel={cancelBatch} />}
             >
               <ul className="space-y-2">
                 {g.jobs.map((j) => (
@@ -202,6 +212,7 @@ export function QueuePage() {
           ))}
         </div>
       )}
+      <RetryDialog />
       <ConfirmDialog
         open={confirmAll}
         onOpenChange={setConfirmAll}

@@ -14,6 +14,7 @@ from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
+from .. import ignoremask
 from .answers import JSONResponse
 from . import configfiles
 from .datasets import PAGE_MAX, Datasets
@@ -297,8 +298,12 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         """The upload's raw body, read up to the classic piece cap (16 MiB; more: 413)."""
         if hooks.datasets is None:
             raise ApiError(503, "unavailable", "The datasets are not available here.")
-        cap = int(hooks.datasets.piece_max)
-        too_large = ApiError(413, "too_large", "The piece is larger than 16 MiB.")
+        return await raw_body(request, int(hooks.datasets.piece_max), "The piece is larger than 16 MiB.",
+                              "The piece did not arrive whole.")
+
+    async def raw_body(request: Request, cap: int, too_much: str, partial: str) -> bytes:
+        """A raw body of at most `cap` bytes (more: 413 with `too_much`, cut short: 408 with `partial`)."""
+        too_large = ApiError(413, "too_large", too_much)
         declared = request.headers.get("content-length") or ""
         if declared.isascii() and declared.isdigit() and (len(declared) > 12 or int(declared) > cap):
             raise too_large
@@ -311,8 +316,26 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         except ApiError:
             raise
         except Exception:  # noqa: BLE001 - the page went away mid-piece: it sends the piece again
-            raise ApiError(408, "partial", "The piece did not arrive whole.") from None
+            raise ApiError(408, "partial", partial) from None
         return bytes(data)
+
+    # ---- ignored areas: the parts of a photo painted over, which add nothing to the training loss
+    async def mask_body(request: Request) -> bytes:
+        return await raw_body(request, ignoremask.MAX_BYTES, "The mask is larger than 8 MB.",
+                              "The mask did not arrive whole.")
+
+    @api.get("/datasets/{dataset_id}/mask/{name:path}")
+    def ds_mask(dataset_id: str, name: str) -> Response:
+        return reply(svc().mask(dataset_id, name))
+
+    @api.put("/datasets/{dataset_id}/mask/{name:path}")
+    def ds_mask_save(dataset_id: str, name: str, stamp: str = "", photo: str = "",
+                     data: bytes = Depends(mask_body)) -> Response:
+        return reply(svc().save_mask(dataset_id, name, stamp, photo, data))
+
+    @api.delete("/datasets/{dataset_id}/mask/{name:path}")
+    def ds_mask_clear(dataset_id: str, name: str, stamp: str = "", photo: str = "") -> Response:
+        return reply(svc().save_mask(dataset_id, name, stamp, photo, None))
 
     @api.put("/datasets/{dataset_id}/upload")
     def ds_upload(dataset_id: str, name: str, offset: int = 0, total: int = 0, uid: str = "",

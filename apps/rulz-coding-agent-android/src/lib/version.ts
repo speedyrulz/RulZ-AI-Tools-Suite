@@ -6,6 +6,12 @@ export const NOTES_MIN_VERSION = '0.11.0'
 export const MESSAGE_ACTIONS_MIN_VERSION = '0.12.0'
 /** The task queue (queue:state, queue:add, queue:start…). */
 export const QUEUE_MIN_VERSION = '0.29.0'
+/** Practice batch runs (batch:state, batch:changed). */
+export const BATCH_MIN_VERSION = '0.22.0'
+/** Pictures sent from the phone (the pdf:upload channels refuse them before). */
+export const PICTURES_MIN_VERSION = '0.37.0'
+/** A picture of the app's web page (run:screenshot). */
+export const APP_SHOT_MIN_VERSION = '0.37.0'
 
 /** "0.27.1", "v0.28.0-beta" and "1.2" give their numbers; anything else (empty, garbled) gives null. */
 export function parseVersion(version: string | undefined | null): number[] | null {

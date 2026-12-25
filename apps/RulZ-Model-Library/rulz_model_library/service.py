@@ -30,8 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
+from . import wslhost
 from . import space as space_calc
-from . import inbox, workflows
+from . import backups, inbox, repairs, workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -199,7 +200,15 @@ class Library:
         # the request and the index are both left as they are). The request is taken first, so a crash or a failed
         # move cannot make the following start rebuild a second time.
         self._rebuild_failed = ''
-        rebuild = bool(allow_index_rebuild) and not self._inert and self._take_rebuild_request()
+        # 0.17.0: the open repairs (repairs.py). Only the process with the instance lock starts or finishes one.
+        self._repairs = repairs.RepairStore(self._dir)
+        self._may_repair = bool(allow_index_rebuild) and not self._inert
+        self._repair_busy: set[str] = set()  # the records the action worker is on
+        self._repair_blocks: set[tuple] = set()  # the files kept out of the hash queue for the open repairs
+        self._repair_lock = threading.Lock()
+        self._repair_failed: dict[str, dict] = {}  # healthy copies that gave wrong contents in this run: id -> identity
+        # an open repair needs the rows of its file: the request waits for a start without one
+        rebuild = bool(allow_index_rebuild) and not self._inert and not self._repairs and self._take_rebuild_request()
         try:
             self._index = Index(config.index_path(self._dir), repair=not self._inert, rebuild=rebuild)
         except IndexDamaged as e:
@@ -288,6 +297,10 @@ class Library:
         self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
+        self._backups = backups.BackupStore(self._dir)  # 0.16.0
+        self._backup_cfg_lock = threading.RLock()  # one change of the backup folder at a time
+        self._backup_known = ''  # the last state backups.connection saw ('' = not looked yet)
+        self._backup_read_only = ''  # the backup folder that refused a write
         self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
         # Civitai preview pictures: downloaded one at a time by a small worker, paced like the lookups
         self._pv_queue: dict[str, str] = {}  # sha256 -> picture URL, in the order asked
@@ -315,12 +328,16 @@ class Library:
         self._auto_next: float | None = None  # when the next automatic rescan is due (None = not scheduled)
         self._auto_minutes = 0  # the setting the schedule was made for
         self._note_unfinished_actions()
+        recover = repairs.take_at_start(self)  # 0.17.0: before the inbox and every thread can touch those files
         try:
             inbox.configure(self)
         except Exception:
             log.exception('the Downloads inbox could not be set up')
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
+        if recover:
+            self._act_thread = threading.Thread(target=repairs.recover, args=(self,), name='ml-action', daemon=True)
+            self._act_thread.start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
         if not self._settings.roots and self._may_first_start():
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
@@ -433,9 +450,18 @@ class Library:
         if st['read_only'] and 'notes-problem' not in self._dismissed:  # unreadable or damaged: notes are read-only
             out.append({'id': 'notes-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
                         'backup_ok': bool(st['backup_ok'])})
+        st = self._repairs.status()
+        if st['read_only'] and 'repairs-problem' not in self._dismissed:  # 0.17.0: no repair can start
+            out.append({'id': 'repairs-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
+                        'path': st['path']})
         return out
 
     def dismiss_notice(self, notice_id: str) -> None:
+        if notice_id == repairs.AT_START:  # 0.17.0: a page opened from now on does not say it again
+            with self._lock:
+                if self._act['last']:
+                    self._act['last'] = {k: v for k, v in self._act['last'].items() if k != 'at_start'}
+            return
         self._dismissed.add(notice_id)
 
     def settings(self) -> Settings:
@@ -448,31 +474,39 @@ class Library:
         self._refuse_if_inert()
         # 0.10.0: the inbox is never a saved source, and its folder and target are changed only by set_inbox and
         # set_inbox_target (with their checks): a settings object brings neither in
+        # (0.16.0: the same for the backup folder and its id)
         with self._lock:
             s = dataclasses.replace(s, inbox_path=self._settings.inbox_path,
-                                    inbox_target_root=self._settings.inbox_target_root)
+                                    inbox_target_root=self._settings.inbox_target_root,
+                                    backup_path=self._settings.backup_path, backup_id=self._settings.backup_id)
             self._check_inbox_sources(s)
+            repairs.check_roots(self, s)
             self._write_settings(s)
             self._settings = s
 
     def _check_inbox_sources(self, new: Settings) -> None:
         """0.10.0, under self._lock: settings saved as a whole (save_settings, update_settings) hold no source with
         the inbox's id or kind, and no new or changed source or workflow folder overlaps the inbox (the rule of
-        add_root / add_workflow_folder). ValueError with the refusal."""
+        add_root / add_workflow_folder) or is in a backup folder (0.16.0). ValueError with the refusal."""
         if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in new.roots):
             raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
         old_roots = {(r.id, r.side, r.path) for r in self._settings.roots}
         for r in new.roots:
             if (r.id, r.side, r.path) not in old_roots:
-                why = inbox.overlap_refusal(self, r.side, r.path, 'The source %s' % r.label)
+                why = self._folder_refusal(r.side, r.path, 'The source %s' % r.label)
                 if why:
                     raise ValueError(why)
         old_wf = {(f.id, f.side, f.path) for f in self._settings.workflow_folders}
         for f in new.workflow_folders:
             if (f.id, f.side, f.path) not in old_wf:
-                why = inbox.overlap_refusal(self, f.side, f.path, 'The workflow folder %s' % f.label)
+                why = self._folder_refusal(f.side, f.path, 'The workflow folder %s' % f.label)
                 if why:
                     raise ValueError(why)
+
+    def _folder_refusal(self, side: str, path: str, what: str = 'That folder') -> str:
+        """Why a new source or workflow folder cannot be added ('' = it can): it overlaps the Downloads inbox or is in a
+        backup folder."""
+        return inbox.overlap_refusal(self, side, path, what) or backups.folder_refusal(self, side, path, what)
 
     def update_settings(self, **changes) -> None:
         """Change single settings fields on the current settings, under the lock (so nothing saved in between is
@@ -484,9 +518,12 @@ class Library:
             raise ValueError('Unknown setting: %s' % ', '.join(bad))
         if 'inbox_path' in changes or 'inbox_target_root' in changes:
             raise ValueError('The Downloads inbox is set with set_inbox and set_inbox_target.')
+        if 'backup_path' in changes or 'backup_id' in changes:
+            raise ValueError('The backup folder is set with set_backup_folder.')
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
             self._check_inbox_sources(new)
+            repairs.check_roots(self, new)
             self._write_settings(new)
             self._settings = new
 
@@ -502,6 +539,7 @@ class Library:
             roots = [dataclasses.replace(r, enabled=bool(enabled)) if r.id == root_id else r
                      for r in self._settings.roots]
             new = dataclasses.replace(self._settings, roots=roots)
+            repairs.check_roots(self, new)
             self._write_settings(new)
             self._settings = new
 
@@ -513,7 +551,7 @@ class Library:
             used = {x.id for x in roots}
             added = 0
             for r in found:
-                if find_overlap(r.side, r.path, roots) is None and not inbox.overlap_refusal(self, r.side, r.path) \
+                if find_overlap(r.side, r.path, roots) is None and not self._folder_refusal(r.side, r.path) \
                         and r.id != inbox.ROOT_ID:
                     rid, n = r.id, 2
                     while rid in used:  # a second detected LLM folder must not reuse 'win-llm' (lost on reload)
@@ -549,7 +587,7 @@ class Library:
         kept: list[WorkflowFolder] = []
         for f in sources.detect_workflow_folders(list(self._settings.roots), distro):
             if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None \
-                    and not inbox.overlap_refusal(self, f.side, f.path):
+                    and not self._folder_refusal(f.side, f.path):
                 kept.append(f)
         return kept
 
@@ -561,7 +599,7 @@ class Library:
             used = {f.id for f in folders}
             added = 0
             for f in found:
-                if find_overlap(f.side, f.path, folders) is None and not inbox.overlap_refusal(self, f.side, f.path):
+                if find_overlap(f.side, f.path, folders) is None and not self._folder_refusal(f.side, f.path):
                     fid = self._free_workflow_id(used)
                     used.add(fid)
                     folders.append(dataclasses.replace(f, id=fid))
@@ -603,7 +641,7 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
-            why = inbox.overlap_refusal(self, side, path)
+            why = self._folder_refusal(side, path)
             if why:
                 raise ValueError(why)
             hit = find_overlap(side, path, self._settings.workflow_folders)
@@ -727,7 +765,7 @@ class Library:
         stored = self._index.get_meta('wsl_distro')
         if stored != distro:
             if stored is not None or self._index.count_side('wsl'):
-                removed = self._index.delete_side('wsl')
+                removed = self._index.delete_side('wsl', keep=repairs.keep_keys(self))
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
             # the workflow files read through the old distro would look unchanged (same path, size, mtime) next time
             self._index.delete_workflow_side('wsl')
@@ -778,7 +816,7 @@ class Library:
         for r in found:
 
             if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None \
-                    and not inbox.overlap_refusal(self, r.side, r.path):
+                    and not self._folder_refusal(r.side, r.path):
                 kept.append(r)
             else:
                 log.info('detected folder %s skipped: it overlaps a folder that is already listed', r.path)
@@ -832,7 +870,7 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
-            why = inbox.overlap_refusal(self, side, path)
+            why = self._folder_refusal(side, path)
             if why:
                 raise ValueError(why)
             hit = find_overlap(side, path, self._settings.roots)
@@ -859,10 +897,16 @@ class Library:
     # ---- "Rebuild index": asked for now, done at the next start (before anything uses the index)
 
     def rebuild_blocker(self) -> str:
-        """Why a rebuild cannot be asked for (or a request cancelled) now: the settings problem; '' otherwise. The
-        rebuild itself happens at the next start, before any scan, hashing, lookup or file action, so nothing that
-        runs now stands in its way."""
-        return self.SETTINGS_PROBLEM if self._inert else ''
+        """Why a rebuild cannot be asked for (or a request cancelled) now: the settings problem, or (only for a new
+        request, 0.17.0) a repair that is open or running; '' otherwise. The rebuild itself happens at the next start,
+        before any scan, hashing, lookup or file action, so nothing else that runs now stands in its way."""
+        if self._inert:
+            return self.SETTINGS_PROBLEM
+        return repairs.OPEN_REBUILD if self._repairing() and not self.index_rebuild_pending() else ''
+
+    def _repairing(self) -> bool:
+        with self._lock:
+            return bool(self._repairs) or (self._act['running'] and self._act['op'] == repairs.OP)
 
     def _rebuild_marker(self) -> Path:
         return self._dir / INDEX_REBUILD_MARKER
@@ -874,8 +918,10 @@ class Library:
     def request_index_rebuild(self) -> None:
         """The user asked for a clean index: it is made when the app starts again. Writes the request file
         (index.rebuild-requested: temp file, flushed, replaced). Refused (ValueError) while the Library is inert.
-        Nothing else changes now."""
+        Nothing else changes now. Refused too while a repair is open or running (0.17.0)."""
         self._refuse_if_inert()
+        if self._repairing():
+            raise ValueError(repairs.OPEN_REBUILD)
         raw = (json.dumps({'requested_at': time.time()}) + '\n').encode('utf-8')
         config._write_atomic(self._rebuild_marker(), raw)
         log.warning('a rebuild of the index was asked for: it is done at the next start')
@@ -931,6 +977,7 @@ class Library:
             if self._act['running'] and self._act['op'] != 'auto-empty':
                 raise ValueError('A file action is running: remove the source when it has finished.')
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
+            repairs.check_roots(self, new)
             self._write_settings(new)
             self._settings = new
         # After the source is gone from the settings: a scan that is still running checks that under this lock before
@@ -961,10 +1008,14 @@ class Library:
                 return
             self._settings = new
         self._auto_workflow_folders(scan_after=False)
-        try:
-            self.rescan()
-        except ValueError:
-            log.warning('the first scan did not start: a file action is running')
+        while not self._shutdown.is_set():
+            try:
+                self.rescan()
+                return
+            except ValueError:
+                log.warning('the first scan waits: a file action is running')
+            while self._act['running'] and not self._shutdown.wait(0.2):  # 0.17.0: a repair being looked at
+                pass
 
     # ------------------------------------------------------------------ scanning
 
@@ -1080,6 +1131,7 @@ class Library:
             except Exception:
                 log.exception('could not reset the unchecked pickle files')
             errors: list[str] = self._scan['errors']
+            read_whole: set[str] = set()  # the sources this scan saw completely
             for root in roots:
                 if self._scan_cancel.is_set():
                     break
@@ -1137,7 +1189,8 @@ class Library:
                 if complete:
                     with self._write_lock:
                         listed = self._still_listed(root)
-                        gone = self._index.finish_root(root.id, scan_id) if listed else 0
+                        # an open repair's file may be missing for now: its row (SHA-256 and flag) stays
+                        gone = self._index.finish_root(root.id, scan_id, keep=repairs.keep_keys(self)) if listed else 0
                     if listed:
                         log.info('scanned %s: %d files, %d no longer there', root.id, count['n'], gone)
                     else:
@@ -1149,7 +1202,13 @@ class Library:
                     if listed:
                         self._index.set_root_read(root.id, root.side, root.path, complete)
                 if listed and complete:
+                    read_whole.add(root.id)
                     self._forget_restored(root_id=root.id)  # their rows are in the index now
+            if self._repairs and not self._shutdown.is_set():  # before anything is hashed
+                try:
+                    repairs.after_scan(self, read_whole)
+                except Exception:
+                    log.exception('the open repairs could not be looked at after the scan')
             if not root_ids and not self._scan_cancel.is_set():  # a scan of all folders reads the workflow folders too
                 try:
                     self._scan_workflow_folders(None)
@@ -1581,28 +1640,51 @@ class Library:
         return [dict(g, files=[dict(m) for m in g['files']]) for g in self._dup_groups()]
 
     def problems(self) -> list[dict]:
+        """The records with a flag other than 'duplicate'. 0.17.0: repairable ("Changed on disk", and nothing known here
+        refuses a repair; repair_donors says whether there is a healthy copy), repair_refusal (why such a file cannot be
+        repaired) and repair_blocker (see that method)."""
         records, _ = self._assemble()
-        return [dict(r) for r in records if any(f != 'duplicate' for f in r['flags'])]
+        out = []
+        for r in records:
+            if any(f != 'duplicate' for f in r['flags']):
+                changed = verify.FLAG in r['flags']
+                why = self.repair_refusal(r) if changed else ''
+                out.append(dict(r, repairable=changed and not why, repair_refusal=why,
+                                repair_blocker=self.repair_blocker(r)))
+        return out
+
+    def repair_blocker(self, rec: dict) -> str:
+        """Why nothing can be done with this file (a record of files()) now: a repair of it is open. '' = none is. From
+        memory (0.17.0)."""
+        return repairs.refusal_for(self, rec)
+
+    def repair_refusal(self, rec: dict) -> str:
+        """Why this file could not be repaired from a healthy copy (a link, look-only, an open repair, ...), as far as
+        that is known without a look at a drive. '' = not known to be impossible (0.17.0)."""
+        return repairs.cannot(self, rec)
 
     # ------------------------------------------------------------------ free space for the new look's meters (0.12.0)
 
     def disk_space(self) -> list[dict]:
         """Free and total bytes of each disk that holds a turned-on folder: one entry per Windows drive (label 'C:')
-        and one for WSL (label 'WSL'), in the order of the folders. A disk that cannot be read now is left out. Only
-        asks the file system for its size; nothing is read or written. Can wait on a slow disk: call it off the event
-        loop."""
+        and one for WSL (label 'WSL'), in the order of the folders. A disk that cannot be read now is left out. The
+        WSL entry is that of WSL's own disk (a folder under /mnt/<x> counts for the drive X:) and, when the disk file is found,
+        also has host_label, host_free and host_total of the Windows drive that holds it. Only asks the file system
+        for sizes (and the registry for the disk file); nothing is written. Can wait on a slow disk: call it off the
+        event loop."""
         out: list[dict] = []
         seen: set[str] = set()
         for r in list(self._settings.roots):
             if not r.enabled:
                 continue
-            if r.side == 'wsl':
+            path = r.path if r.side == 'win' else wsl.mnt_to_win(r.path)
+            if path:
+                drive = ntpath.splitdrive(path)[0]
+                label = drive.upper() if drive else path
+                local = path if fsops.IS_WINDOWS else ''
+            else:
                 label = 'WSL'
                 local = self._local_path('wsl', r.path)
-            else:
-                drive = ntpath.splitdrive(r.path)[0]
-                label = drive.upper() if drive else r.path
-                local = r.path if fsops.IS_WINDOWS else ''
             if label in seen or not local:
                 continue
             seen.add(label)
@@ -1610,14 +1692,44 @@ class Library:
                 usage = shutil.disk_usage(fsops.nearest_existing(local))
             except (OSError, ValueError):
                 continue
-            out.append({'label': label, 'free': int(usage.free), 'total': int(usage.total)})
+            entry = {'label': label, 'free': int(usage.free), 'total': int(usage.total)}
+            if not path:
+                host = wslhost.distro_disk(getattr(self, '_active', ''))
+                if host:
+                    entry.update({k: host[k] for k in ('host_label', 'host_free', 'host_total')})
+            out.append(entry)
         return out
+
+    def _wsl_host(self) -> dict | None:
+        """wslhost.distro_disk of the distro in use (None when there is none or it cannot be read)."""
+        return wslhost.distro_disk(self._active) if self._active else None
+
+    def wsl_disk(self) -> dict | None:
+        """The active distro's virtual disk: {'distro', 'vhdx', 'vhdx_bytes' (size on disk), 'used' and
+        'free_inside' (as WSL sees them), 'host_label', 'host_free', 'host_total' (the Windows drive holding the file),
+        'held_back' (size on disk minus used, at least 0: an estimate of what Windows still holds)}. None when no
+        turned-on WSL folder is on WSL's own disk or anything cannot be read. Can start the distro: call it off the
+        UI loop."""
+        distro = self._active
+        if not distro or not any(r.enabled and r.side == 'wsl' and not wsl.mnt_to_win(r.path)
+                                 for r in self._settings.roots):
+            return None
+        host = self._wsl_host()
+        if host is None:
+            return None
+        try:
+            usage = shutil.disk_usage(wsl.unc_path(distro, '/').rstrip('\\') + '\\')  # Windows wants it on a share
+        except (OSError, ValueError):
+            return None
+        return dict(host, distro=distro, used=int(usage.used), free_inside=int(usage.free),
+                    held_back=max(0, host['vhdx_bytes'] - int(usage.used)))
 
     # ------------------------------------------------------------------ space overview (0.6.0)
 
     def space(self) -> dict:
         """Where the disk space goes (see space.py). Lists the holding folders (one WSL agent run when WSL folders are
-        on), so it may block: call it off the UI loop, like held()."""
+        on), so it may block: call it off the UI loop, like held(). 'wsl_disk' (see wsl_disk()) is there only when it
+        is known."""
         records, _ = self._assemble()
         try:
             held = self.held()
@@ -1627,6 +1739,9 @@ class Library:
         out = space_calc.space(records, held)
         if self._held_problems:
             out['holding']['unread'] = self.held_problems()
+        disk = self.wsl_disk()
+        if disk:
+            out['wsl_disk'] = disk
         return out
 
     # ------------------------------------------------------------------ disk health re-check (0.6.0)
@@ -1731,6 +1846,9 @@ class Library:
         row = self._index.get(key)
         if row is None:
             raise ValueError('That file is not in the library any more.')
+        why = repairs.refusal_for(self, row)
+        if why:
+            raise ValueError(why)
         if not verify.hash_is_current(row):
             raise ValueError('Hash this file first: a re-check compares the file with its stored hash.')
         return bool(self._hash.start_verify([verify.job_from_row(row)], front=True))
@@ -1764,8 +1882,22 @@ class Library:
         """The file's contents changed on disk and the user says the new contents are right: the hash the re-check
         found becomes the file's hash, and the notes, tags and favourite of the old hash are copied to it when it has
         none (the old hash keeps its own). The file itself is not touched. ValueError when the file has no changed
-        result any more. Returns {'ok': True, 'notes': 'copied' | 'exists' | 'none' | 'failed', 'message': text}."""
+        result any more, while a file action runs and while a repair of the file is open (0.17.0: it takes the action
+        slot, so neither can start in between). Returns {'ok': True, 'notes': 'copied' | 'exists' | 'none' | 'failed',
+        'message': text}."""
         self._refuse_if_inert()
+        with self._lock:
+            before = dict(self._act)
+            if not self._take_slot('accept', '', allow_scan=True):
+                raise ValueError('The app is closing.' if self._closed else
+                                 'A file action is running: accept the new contents when it has finished.')
+        try:
+            return self._accept(key)
+        finally:
+            with self._lock:
+                self._act.update(before)
+
+    def _accept(self, key: str) -> dict:
         rec = self.file(key)
         if rec is None:
             raise ValueError('That file is not in the library any more.')
@@ -1776,6 +1908,9 @@ class Library:
         vrow = self._index.get_verify(row['side'], row['real_path']) if row else None
         if row is None or vrow is None or vrow.get('state') != 'changed':
             raise ValueError('This file has no changed contents to accept.')
+        why = repairs.refusal_for(self, row)
+        if why:
+            raise ValueError(why)
         size, mtime = self._disk_stat(row)  # the file as it is now, not as the index last saw it
         # same_stat (2 ms), like every other disk-versus-index check: the verify row holds the INDEX row's mtime, which
         # a rescan leaves as it was when the disk differs by less than that, so an exact compare could refuse forever
@@ -1824,8 +1959,22 @@ class Library:
     # ------------------------------------------------------------------ hashing
 
     def start_hashing(self, keys: list[str] | None = None) -> None:
+        """Hash these files (None: every file without a current hash). A file whose re-check found other contents is
+        left out (0.17.0): a new hash would quietly replace the one the file should have. ValueError when a repair of
+        the one file asked for is open."""
         self._refuse_if_inert()
+        keys = None if keys is None else list(keys)
+        if keys is not None and len(keys) == 1:
+            row = self._index.get(keys[0])
+            why = repairs.refusal_for(self, row) if row is not None else ''
+            if why:
+                raise ValueError(why)
         self._start_hash(keys)
+
+    def _hash_stays(self, row: dict | None) -> bool:
+        """The re-check found this file changed at the same size and time: its stored hash is what it should be."""
+        vres = verify.valid_result(row, self._index.get_verify(row['side'], row['real_path'])) if row else None
+        return bool(vres and vres['state'] == 'changed')
 
     def _start_hash(self, keys: list[str] | None) -> None:
         with self._lock:
@@ -1835,7 +1984,9 @@ class Library:
         # Downloads inbox file only while it is ready now (its row and old hash stay; it is hashed once it settles)
         if keys is not None:
             look = inbox.Look()  # one listing of the inbox folder for the whole list
-            self._hash.start([k for k in keys if not inbox.no_hash(self, self._index.get(k), look)])
+            rows = {k: self._index.get(k) for k in keys}
+            self._hash.start([k for k in keys if not self._hash_stays(rows[k])
+                              and not inbox.no_hash(self, rows[k], look)])
             return
         enabled = set(self._enabled_ids())
         self._hash.start(None, root_ids=enabled - {inbox.ROOT_ID})
@@ -2647,18 +2798,25 @@ class Library:
     def _holding_override(side: str) -> str:
         return os.environ.get('RULZ_ML_HOLDING_WIN' if side == 'win' else 'RULZ_ML_HOLDING_WSL', '') or ''
 
-    def _refusal(self, row: dict, look=None) -> str:
-        """Why no action may touch this row ('' = allowed). look: see inbox.not_ready (only for a plan of many files)."""
+    def _refusal(self, row: dict, look=None, quick: bool = False) -> str:
+        """Why no action may touch this row ('' = allowed). look: see inbox.not_ready (only for a plan of many files).
+        quick (0.17.0): from memory only, for what the page shows."""
         root = self._root_by_id(row['root_id'])
         if root is None or not root.enabled:
             return 'That source is turned off or no longer listed.'
         if root.kind == 'hf_cache':
             return 'Hugging Face cache files are look-only.'
-        if inbox.not_ready(self, row, look):  # 0.10.0: kept with its hash, but nothing acts on it until it settles
+        if inbox.not_ready(self, row, look, quick):  # 0.10.0: kept with its hash, but nothing acts on it yet
             return 'This file in the Downloads inbox is not a finished download right now: wait until it has been ' \
                    'unchanged for a minute.'
         if _broken_link(row):
             return 'This link points to a missing file.'
+        why = backups.row_refusal(row)  # 0.16.0
+        if why:
+            return why
+        why = repairs.refusal_for(self, row)  # 0.17.0
+        if why:
+            return why
         if row['side'] == 'wsl' and not self._active:
             return 'WSL is not available.'
         return ''
@@ -2901,10 +3059,18 @@ class Library:
             elif op != 'move' and plan.get('shared'):
                 info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
                                         'are.' % plan['shared'])
+            # the inbox plan (look given) says this once for the whole list, see inbox.plan
+            if warnings and look is None and self._onto_wsl_disk(info):
+                short = wslhost.shortfall(sum(int(f['size'] or 0) for f in info['files']), self._wsl_host())
+                if short:
+                    info['warnings'].append(short)
             return info
         if op == 'restore':
             e = self._parse_entry(entry)
             self._entry_usable(e)
+            why = repairs.entry_refusal(self, e)
+            if why:
+                raise ValueError(why)
             req = {'op': 'restore', 'holding': e['holding'], 'id': e['id'], 'new_name': new_name or '',
                    'roots': self._action_roots(e['side'])}
             plan = self._op(e['side'], dict(req, dry_run=True))
@@ -2922,11 +3088,18 @@ class Library:
         if op == 'empty':
             e = self._fresh_entry(self._parse_entry(entry), listings)
             self._entry_usable(e)
+            why = repairs.entry_refusal(self, e)
+            if why:
+                raise ValueError(why)
             if not self._entry_finished(e):
                 raise ValueError('The move into the holding folder did not finish for this entry, so Empty is '
                                  'switched off for it. Restore puts back the files that are there.')
             warnings = ['This removes the files for good. It cannot be undone.']
-            if e.get('check_pending'):  # 0.9.0
+            if e.get('reason') == repairs.OP:  # 0.17.0: the damaged file of a repair
+                if empty_all:
+                    raise ValueError(repairs.EMPTY_ALL)
+                warnings.insert(0, repairs.EMPTY_WARNING)
+            elif e.get('check_pending'):  # 0.9.0
                 if empty_all:
                     raise ValueError(EMPTY_ALL_PENDING)
                 warnings.insert(0, PENDING_WARNING)
@@ -2938,8 +3111,9 @@ class Library:
                     'warnings': warnings}
         raise ValueError('Unknown action.')
 
-    def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
-        row, side = info['row'], info['side']
+    def _move_dest(self, root_id: str, folder: str) -> tuple:
+        """(source, folder path) a file may be put into, or ValueError: a source that is turned on and takes files,
+        and a plain folder below it that is not in a backup folder."""
         dest = self._root_by_id(root_id or '')
         if dest is None or not dest.enabled:
             raise ValueError('Choose a source that is turned on.')
@@ -2954,6 +3128,14 @@ class Library:
         except fsops.OpError as e:
             raise ValueError(e.message)
         dest_dir = self._join(dest.side, dest.path, *segs) if segs else dest.path
+        why = backups.folder_refusal(self, dest.side, dest_dir)  # 0.16.0
+        if why:
+            raise ValueError(why)
+        return dest, dest_dir
+
+    def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
+        row, side = info['row'], info['side']
+        dest, dest_dir = self._move_dest(root_id, folder)
         info.update(dest=dest, dest_dir=dest_dir)
         if dest.side == side:
             req = dict(base, op='move', dest_dir=dest_dir)
@@ -3003,6 +3185,12 @@ class Library:
                     needs_hash=not self._hash_ok(row), partials=plan['partials'], shared=plan.get('shared') or '',
                     files=[{'path': f['path'], 'size': f['size'], 'model': f['model'], 'ident': f.get('ident')}
                            for f in plan['files']])
+
+    @staticmethod
+    def _onto_wsl_disk(info: dict) -> bool:
+        """A planned move that copies from another disk into a WSL folder that is not under /mnt/<x>."""
+        return bool(info['op'] == 'move' and info['cross'] and info['dest'].side == 'wsl'
+                    and not wsl.mnt_to_win(info['dest_dir']))
 
     @staticmethod
     def _inputs(op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
@@ -3153,6 +3341,7 @@ class Library:
                 cur = self._inbox_root_obj
                 if norm and cur is not None and cur.path == norm and self._settings.inbox_path == norm:
                     return
+                repairs.check_inbox(self)  # 0.17.0
                 self._remember_root_holdings([cur] if cur is not None else [])
                 new = dataclasses.replace(self._settings, inbox_path=norm)
                 self._write_settings(new)
@@ -3204,6 +3393,110 @@ class Library:
     def _inbox_tick(self, now: float | None = None, wall: float | None = None) -> bool:
         """One poll and, when due, the inbox scan (the thread calls this; tests call it with their own clock)."""
         return inbox.tick(self, now, wall)
+
+    # ---- 0.16.0: verified backup (backups.py; see the contract)
+
+    def backup_look(self) -> dict:
+        """The backup folder now: {'state', 'message', 'path', 'free', 'total', 'leftovers': [{'path', 'size'}],
+        'store': {'state', 'detail', 'read_only', 'backup_ok'}}. state: 'off', 'connected', 'not_connected',
+        'other_drive', 'copied_drive', 'needs_marker' or 'read_only'. Changes nothing. Blocks: off the UI loop."""
+        return backups.look(self)
+
+    def set_backup_folder(self, parent: str) -> dict:
+        """Keep the backups in <parent>/RulZ-Model-Backup (or in that folder when it is given itself): made when it is
+        missing, taken over when it is one already. The answer is backup_look()'s. ValueError with the refusal.
+        Blocks: off the UI loop."""
+        return backups.set_folder(self, parent)
+
+    def use_backup_folder(self, new: bool = False) -> dict:
+        """The user's yes to a folder in state 'needs_marker' (its marker is written again), or with new=True to one in
+        state 'copied_drive' (it gets its own identity). Answer, errors and blocking as set_backup_folder."""
+        return backups.use_folder(self, new)
+
+    def turn_off_backup(self) -> None:
+        """Forget the backup folder. Nothing on the drive changes, and its records are kept."""
+        backups.turn_off(self)
+
+    def restore_backup_store(self) -> None:
+        """Only when the backup list is damaged and backup_ok: its previous version takes its place."""
+        backups.restore_store(self)
+
+    def rebuild_backup_store(self) -> None:
+        """Only when the backup list is damaged and the drive is connected: a new list from what the backups on the
+        drive say about themselves, each 'unchecked'. Blocks: off the UI loop."""
+        backups.rebuild_store(self)
+
+    def backup_list(self) -> dict:
+        """{'state', 'connected', 'message', 'store', 'items'}: one item per content of the library and per backup (see
+        the contract). Blocks for a sleeping drive: off the UI loop."""
+        return backups.list_all(self)
+
+    def backup_plan(self, shas) -> dict:
+        """One plan for backing up these contents (SHA-256s); each refused one says why. ValueError when no plan can be
+        made at all (not connected, the backup list is damaged). Blocks: off the UI loop."""
+        return backups.plan(self, shas)[0]
+
+    def backup_run(self, shas, fingerprint: str | None) -> None:
+        """Start the confirmed backup (PlanChanged when the plan is not the one confirmed); follow action_status().
+        Blocks while it plans again."""
+        backups.start(self, shas, fingerprint)
+
+    def backup_check(self, shas=None) -> None:
+        """Read backups again and compare them with their SHA-256 (None: all of them); follow action_status(). Can be
+        cancelled. Writes nothing to the backup drive."""
+        backups.start_check(self, shas)
+
+    def copy_back_plan(self, sha: str, root_id: str, folder: str, new_name: str = '') -> dict:
+        """Dry run of copying one backup into a folder of a source; the answer is plan_action's. Blocks."""
+        return backups.copy_back_plan(self, sha, root_id, folder, new_name)
+
+    def copy_back(self, sha: str, root_id: str, folder: str, new_name: str = '',
+                  fingerprint: str | None = None) -> None:
+        """Start the confirmed copy back (PlanChanged when the plan is not the one confirmed); follow
+        action_status(). The backup is only read, and no file is ever replaced. Blocks while it plans again."""
+        backups.start_copy_back(self, sha, root_id, folder, new_name, fingerprint)
+
+    def _do_backup(self, info: dict) -> tuple:
+        return backups.do_backup(self, info)
+
+    def _do_copy_back(self, info: dict) -> tuple:
+        return backups.do_copy_back(self, info)
+
+    # ---- 0.17.0: repair from a healthy copy (repairs.py; see the contract)
+
+    def repair_donors(self, key: str) -> dict:
+        """The healthy copies a file flagged "Changed on disk" can be repaired from, the best first: {'ok', 'refusal',
+        'file': {'key', 'name', 'path', 'side', 'size'}, 'donors': [{'id', 'kind' ('library' | 'backup'), 'path',
+        'source', 'side', 'status', 'warnings'}], 'none_text' (why there is none)}. Blocks: off the UI loop."""
+        return repairs.donors(self, key)
+
+    def repair_plan(self, key: str, donor_id: str) -> dict:
+        """Dry run of a repair from that copy: {'ok', 'refusal', 'from', 'target', 'holding', 'size', 'free',
+        'warnings', 'steps', 'fingerprint'}. Changes nothing. Blocks: off the UI loop."""
+        return repairs.plan(self, key, donor_id)
+
+    def repair(self, key: str, donor_id: str, fingerprint: str | None) -> None:
+        """Start the confirmed repair (PlanChanged when the plan is not the one confirmed); follow action_status().
+        Can be cancelled until the damaged file is moved. Blocks while it plans again."""
+        repairs.start(self, key, donor_id, fingerprint)
+
+    def repair_open(self) -> list[dict]:
+        """The repairs that are not finished: [{'id', 'name', 'path', 'held_path', 'state', 'text', 'can_try'}]. One
+        that is being worked on right now is left out. From memory."""
+        return repairs.open_list(self)
+
+    def repair_try_again(self, repair_id: str) -> None:
+        """Look at an open repair again and finish or undo it; follow action_status(). ValueError when it cannot be."""
+        repairs.try_again(self, repair_id)
+
+    def repair_stop(self, repair_id: str) -> None:
+        """The user gives an open repair up (after a confirmation): the message says where everything is. No model file
+        is changed. The complete copy next to it is kept when nothing has the name of the file, or when it is not known
+        what does (see fsops repair-stop). Follow action_status()."""
+        repairs.stop(self, repair_id)
+
+    def _do_repair(self, info: dict) -> tuple:
+        return repairs.do_repair(self, info)
 
     def runs_view(self) -> list[dict]:
         """The RulZ Trainer runs with at least two linked files, with each file's epoch or step (see batch.py)."""
@@ -3298,11 +3591,12 @@ class Library:
                              for e in info.get('entries') or []]}
         if batch:
             start['batch'] = batch
+        start.update(info.get('log') or {})
         self._log_action(start)
         try:
             if row is not None:
                 with self._lock:
-                    self._act['phase'] = 'waiting for the hash queue'
+                    self._act['phase'] = 'check' if info['op'] == repairs.OP else 'waiting for the hash queue'
                 released = (row['side'], row['real_path'])
                 if not self._hash.release(row['side'], row['real_path'], HASH_RELEASE_TIMEOUT):
                     raise OpFailed('busy', 'The file is still being hashed: try again in a moment.')
@@ -3431,28 +3725,7 @@ class Library:
             base = int(row['size'] or 0) if info['needs_hash'] else 0
             self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
         req = dict(self._bound(info), sha256=expected)
-        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino, gen)
-        # they had when made, folders in creation order
-        made: dict = {'partial': {}, 'dir': []}
-
-        def notify(kind: str, path: str, ident=None) -> None:
-            what, _, how = kind.partition('-')
-            if what == 'partial':
-                if how == 'created':
-                    made['partial'][path] = ident  # kept whole: (st_dev, st_ino, gen), gen None without one
-                else:
-                    made['partial'].pop(path, None)
-            elif how == 'created':
-                made['dir'].append(path)
-            elif path in made['dir']:
-                made['dir'].remove(path)
-
-        try:
-            res = self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
-        except OpFailed as e:
-            if runner == 'wsl' and (made['partial'] or made['dir']):
-                e = OpFailed(e.code, e.message + self._cleanup_after_copy(req, made))
-            raise e
+        res = self._tracked_copy(runner, req)
         dest = info['dest']
         target = info['target']  # the model's final path on the destination's own side
         if dest.side == 'win':
@@ -3503,6 +3776,32 @@ class Library:
             result['warning'] = held['warning']
             msg += self._hold_warning(held)
         return result, msg
+
+    def _tracked_copy(self, runner: str, req: dict) -> dict:
+        """Run a copy with progress and Cancel. After a failed WSL copy, whatever its helper made and did not take away
+        is removed."""
+        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino, gen)
+        # they had when made, folders in creation order
+        made: dict = {'partial': {}, 'dir': []}
+
+        def notify(kind: str, path: str, ident=None) -> None:
+            what, _, how = kind.partition('-')
+            if what == 'partial':
+                if how == 'created':
+                    made['partial'][path] = ident  # kept whole: (st_dev, st_ino, gen), gen None without one
+                else:
+                    made['partial'].pop(path, None)
+            elif how == 'created':
+                made['dir'].append(path)
+            elif path in made['dir']:
+                made['dir'].remove(path)
+
+        try:
+            return self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
+        except OpFailed as e:
+            if runner == 'wsl' and (made['partial'] or made['dir']):
+                e = OpFailed(e.code, e.message + self._cleanup_after_copy(req, made))
+            raise e
 
     def _cleanup_after_copy(self, req: dict, made: dict) -> str:
         """After a failed WSL copy: remove only the partials and folders this copy reported creating and not
@@ -3817,7 +4116,9 @@ class Library:
                             # Holding tab adds up the size of the entries Empty all would remove)
                             'emptiable': self._entry_finished(e) and not e.get('unsafe_holding'),
                             'held_at': held_at, 'root_id': e.get('root_id') or '',
-                            'expires_at': (held_at + days * DAY) if (held_at and days > 0) else None,
+                            # 0.17.0: the damaged file of a repair is never removed automatically
+                            'expires_at': (held_at + days * DAY) if (held_at and days > 0
+                                                                     and e.get('reason') != repairs.OP) else None,
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
                             'files': [{'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
                                        'present': bool(f.get('present'))} for f in e['files']],
@@ -3872,6 +4173,8 @@ class Library:
                 for e in entries:
                     t = e.get('held_at')
                     if e.get('state') != 'held' or e.get('problem') or not isinstance(t, (int, float)) or t > now:
+                        continue
+                    if e.get('reason') == repairs.OP:  # 0.17.0: kept until the user empties it
                         continue
                     if e.get('check_pending') is not False:  # 0.9.0: from the journal; missing counts as pending
                         log.warning('auto-empty: %s is left alone, its kept copy was never confirmed after the move',
@@ -4004,6 +4307,14 @@ class Library:
                             'copy is still there: check it, then Restore or Empty that entry (it is not removed '
                             'automatically)', rec.get('paths'), held.get('id'), held.get('holding'))
                 continue
+            if rec.get('op') in backups.BATCH_OPS:  # 0.16.0
+                log.warning('a backup or a check of the backups did not finish (%s); what it had finished stays '
+                            'recorded, and nothing on the backup drive was removed', rec.get('paths'))
+                continue
+            if rec.get('op') == repairs.OP:
+                log.warning('a repair of %s did not finish; what it made next to the file (if it is still there): %s',
+                            rec.get('paths'), rec.get('partials'))
+                continue
             if rec.get('op') == inbox.OP:
                 log.warning('a Downloads inbox move did not finish (%s); the files it had moved stay moved, the '
                             'others are still in Downloads', rec.get('paths'))
@@ -4015,7 +4326,9 @@ class Library:
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
                       'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)',
-                      'batch-check': 'Check after move (batch)', inbox.OP: 'Move from Downloads (batch)'}
+                      'batch-check': 'Check after move (batch)', inbox.OP: 'Move from Downloads (batch)',
+                      'backup': 'Back up', backups.OP: 'Back up (batch)', backups.CHECK: 'Check backups',
+                      backups.COPY_BACK: 'Copy back from backup', repairs.OP: 'Repair from a healthy copy'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
@@ -4023,7 +4336,8 @@ class Library:
         end line), op, label, name (the first file), from, to, files (how many), result ('done', 'failed', 'running'
         for the action the worker is on now, 'unfinished' for one that started and never ended, 'not checked' for a
         batch's after-move check whose kept copy could not be confirmed), reason (the message
-        or error), auto (True for an entry the automatic emptying removed). Delete: from = the folder file, to = the
+        or error), auto (True for an entry the automatic emptying removed), unchanged (True for a repair that found the
+        file good and changed nothing, 0.17.0). Delete: from = the folder file, to = the
         holding folder; Restore: to = where the file went back; Empty: from = the file in the holding folder. A line
         that cannot be read is skipped. Never changes a file. Blocks for the read: call it off the UI loop."""
         try:
@@ -4119,6 +4433,8 @@ class Library:
             h, i = held.get('holding'), held.get('id')
             sep = '\\' if start.get('side') != 'wsl' and fsops.IS_WINDOWS else '/'
             frm, to = first, (h.rstrip('/\\') + sep + i if isinstance(h, str) and isinstance(i, str) else '')
+        elif op == repairs.OP:  # 0.17.0: from = the healthy copy, to = the repaired file (its message names Holding)
+            frm, to = (start['donor'] if isinstance(start.get('donor'), str) else ''), first
         else:  # rename, move, delete
             frm, to = first, target
         if end is not None:
@@ -4137,8 +4453,11 @@ class Library:
         return {'time': start['time'], 'ended': ended, 'op': op, 'label': cls.HISTORY_LABELS.get(op, op.capitalize()),
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
                 'reason': reason, 'auto': False,
+                'unchanged': op == repairs.OP and result == 'done' and isinstance(end.get('result'), dict)
+                and end['result'].get('state') == 'healthy',
                 # 0.9.0: a file moved in a batch names the batch's id; the batch's own row has its id here too
-                'batch': start['action'] if op in ('batch', inbox.OP) and isinstance(start.get('action'), str)
+                'batch': start['action']
+                if op in ('batch', inbox.OP) + backups.BATCH_OPS and isinstance(start.get('action'), str)
                 else (start['batch'] if isinstance(start.get('batch'), str) else '')}
 
     @classmethod
@@ -4304,16 +4623,19 @@ class Library:
 
     def missing_version(self) -> tuple:
         """Cheap: changes whenever missing_models() may answer differently because of the sources, the workflow folders,
-        the WSL distro, a scan or a finished file action. Hashing does not change it."""
-        return (self._files_rev, self._active, self._ready.is_set(), self._scan['running'], self._scan['finished_at'],
+        the WSL distro, a scan, a finished file action, or the backups and whether their drive is there.
+        Hashing does not change it."""
+        return (self._files_rev, self._backups.revision, self._backup_known, self._settings.backup_id,
+                self._active, self._ready.is_set(), self._scan['running'], self._scan['finished_at'],
                 tuple((r.id, r.side, r.kind, r.path, r.label, r.enabled) for r in self._roots_all()),
                 tuple((f.id, f.side, f.path, f.label, f.enabled) for f in self._settings.workflow_folders))
 
     def missing_models(self) -> dict:
         """The models the workflows of the turned-on workflow folders name and ComfyUI cannot load, each with one reason
-        (the first that fits of 'other_side', 'holding', 'inbox', 'elsewhere', 'holding_elsewhere', 'not_found'), and
-        'notes' saying what makes the list incomplete. Blocks (lists the holding folders, one WSL agent run): call it
-        off the UI loop. Changes nothing."""
+        (the first that fits of 'other_side', 'holding', 'inbox', 'elsewhere', 'backup', 'holding_elsewhere',
+        'not_found'; 'backup' (0.16.0) names it: {'sha256', 'name', 'size', 'state', 'copied_at', 'checked_at',
+        'connected'}, for copy_back_plan), and 'notes' saying what makes the list incomplete. Blocks (lists the
+        holding folders, one WSL agent run): call it off the UI loop. Changes nothing."""
         self._wsl_distro()  # waits for the startup: until then WSL reads as not there
         groups, restored = self._unmet_state()
         comfy = self._comfy_sides()
@@ -4335,6 +4657,8 @@ class Library:
             for r in ready:
                 if not (self._hash_ok(r) and r['sha256'] in have):  # a copy of a library file is not what is missing
                     downloads.setdefault(r['name'].lower(), []).append(self._file_ref(r))
+        backed = backups.by_name(self) if groups else {}
+        drive_there = bool(backed) and backups.connection(self) in backups.USABLE
         folders = self._settings.workflow_folders
         labels = {f.id: f.label for f in folders}
         items = []
@@ -4343,6 +4667,7 @@ class Library:
             exact, loose = holding.find(g)
             exact = exact + holding.under(g, comfy_roots)
             files, total, entry, links = [], 0, None, []
+            kept = backups.for_missing(backed, base, g['directory']) if backed else None
             if g['exact']:
                 reason, files, total = 'other_side', g['exact'], g['exact_total']
             elif exact:
@@ -4352,6 +4677,8 @@ class Library:
                 total = len(files)
             elif g['loose']:
                 reason, files, total = 'elsewhere', g['loose'], g['loose_total']
+            elif kept:
+                reason = 'backup'
             elif loose:
                 reason = 'holding_elsewhere'
             else:
@@ -4363,7 +4690,8 @@ class Library:
                                                            -(s['entry']['held_at'] or 0)))['entry']
             items.append({'name': g['name'], 'directory': g['directory'], 'reason': reason,
                           'workflows': [dict(w, folder_label=labels.get(w['folder_id'], '')) for w in g['workflows']],
-                          'files': [dict(f) for f in files], 'files_total': total, 'entry': entry, 'links': links})
+                          'files': [dict(f) for f in files], 'files_total': total, 'entry': entry, 'links': links,
+                          'backup': dict(kept, connected=drive_there) if reason == 'backup' else None})
         items.sort(key=lambda i: (i['name'].lower(), i['name'], i['directory']))
         on = {f.id: f.label for f in folders if f.enabled}
         rows = [w for w in self._index.workflow_rows() if w['folder_id'] in on] if on else []
@@ -4462,7 +4790,7 @@ class Library:
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
             # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
-            is_batch = self._act.get('op') in ('batch', inbox.OP)
+            is_batch = self._act.get('op') in ('batch', inbox.OP, repairs.OP) + backups.BATCH_OPS
             act.join(BATCH_CLOSE_WAIT if is_batch else 10)
             if is_batch and act.is_alive():
                 keep_index_open = True

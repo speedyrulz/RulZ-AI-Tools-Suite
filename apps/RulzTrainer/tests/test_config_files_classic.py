@@ -69,9 +69,9 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # 416 before 4.159.0 removed Automagic 4's four settings; 413 before 4.158.0's ffn_chunk_rows,
     # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
     # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to;
-    # 416 before 4.170.0's automagic_momentum
-    assert ". 417 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 405 more")
+    # 416 before 4.170.0's automagic_momentum; 417 before 5.20.0's cep_gamma; 418 before 5.21.0's signal_correction_noise
+    assert ". 419 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 407 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):

@@ -38,6 +38,10 @@ class Settings:
     vast_recent_dests: list[str] = field(default_factory=list)
     vast_layout: str = 'keep'
     vast_cache_dest: str = ''  # the user's own folder for the cache layout, when the last one went there
+    vast_kits: list[dict] = field(default_factory=list)  # setup kits (see kits.py)
+    # Save from the instance: a token that can write to little, used there instead of ``token`` when set
+    vast_upload_token: str = ''
+    vast_upload_target: dict = field(default_factory=dict)  # the last one: {"kind": ..., "repo": ..., "folder": ...}
 
     def effective_download_dir(self) -> Path:
         return Path(self.download_dir).expanduser() if self.download_dir else default_download_dir()
@@ -141,7 +145,7 @@ def _load() -> Settings:
         # Damaged: start with defaults, but keep the file aside. The next save() would otherwise overwrite it,
         # and the token, keys and favorites in it would be gone for good.
         try:
-            path.replace(path.with_name(f'{path.name}.broken-{time.strftime("%Y%m%d-%H%M%S")}'))
+            path.replace(aside(path, 'broken'))
         except OSError:
             _unread = True  # could not move it aside (held open?): save() must keep it before writing
         return Settings()
@@ -163,39 +167,49 @@ def _load() -> Settings:
     return Settings(**values)
 
 
+def aside(path: Path, why: str) -> Path:
+    """Where a file that cannot be used is kept."""
+    return path.with_name(f'{path.name}.{why}-{time.strftime("%Y%m%d-%H%M%S")}')
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write a file of the settings folder in one step (whoever reads it gets the old one or the new one), readable by
+    this user only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    if IS_WINDOWS:
+        tmp.write_text(text, encoding='utf-8')
+    else:
+        # Created private (settings.json holds the HF token and the vast.ai key): never readable by others, not even
+        # for the moment between writing and a later chmod.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)  # an older temp file may have had wider permissions
+    for attempt in range(5):  # another program (virus scanner, backup, editor) may hold the file for a moment
+        try:
+            os.replace(tmp, path)
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.25)
+
+
 def save() -> None:
     global _unread
     settings = get()
     path = settings_path()
     with _lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
         if _unread and path.exists():  # never read at start: keep it rather than overwrite it with defaults
-            backup = path.with_name(f'{path.name}.unread-{time.strftime("%Y%m%d-%H%M%S")}')
+            backup = aside(path, 'unread')
             try:
                 path.replace(backup)
             except OSError:
                 shutil.copy2(path, backup)  # replace fails while another process holds the file; if this fails too,
                 # the OSError propagates and nothing is written over the original
         _unread = False
-        tmp = path.with_suffix('.tmp')
         data = asdict(settings)
         if data.get('ui') == 'old':  # the default look is not written, so older versions read the file unchanged
             del data['ui']
-        text = json.dumps(data, indent=2)
-        if IS_WINDOWS:
-            tmp.write_text(text, encoding='utf-8')
-        else:
-            # Created private (the file holds the HF token and the vast.ai key): never readable by others, not
-            # even for the moment between writing and a later chmod.
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                f.write(text)
-            os.chmod(tmp, 0o600)  # an older temp file may have had wider permissions
-        for attempt in range(5):  # another program (virus scanner, backup, editor) may hold the file for a moment
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.25)
+        write_private(path, json.dumps(data, indent=2))

@@ -32,11 +32,11 @@ hashing and file actions carry on while the page is drawn again.
 ![The new look: the left rail with the places, the free space on the drive and search; the Library with the selected file's panel beside the table](docs/screenshots/07-new-look.png)
 
 - **A left rail** with five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (Duplicates
-  and Problems, each with a count, Missing and Runs), **Space** and **Holding**. At its foot: Help, the theme and
+  and Problems, each with a count, Missing, Runs and Backup), **Space** and **Holding**. At its foot: Help, the theme and
   Settings. Under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
-  **Cancel**. Under it, the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
-  click it for the text and the buttons.
+  **Cancel**. Under it, the free space of each drive that holds a folder you scan (for WSL also that of the Windows
+  drive holding its disk file, since 0.15.0). In a narrow window it is a ring: click it for the text and the buttons.
 - **Search** is in the rail: **Ctrl+K** jumps to it.
 - **Rescan** and **Hash all** are at the top of the Library; **Check a workflow** and **Export CSV** are in its **...**
   menu. The selected file's panel stays beside the table, and on a narrower window it slides in from the right.
@@ -120,6 +120,8 @@ On first start, RulZ Model Library detects existing model folders automatically 
 Supported extensions: `.safetensors`, `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.onnx` (small `.bin`/`.pt`/`.pth`
 files under 1 MB are skipped).
 
+Backup folders (`RulZ-Model-Backup`) are never listed, and cannot be added as a folder (0.16.0).
+
 ## What it shows
 
 Each part below starts with what it does; open **More details** for the rest.
@@ -198,6 +200,7 @@ workflows that need it. Each one says why and offers one step.
 - **In Holding:** **Restore**.
 - **In your Downloads inbox:** **Open the Inbox**.
 - **In another folder:** **Show in Library**.
+- **In your backup:** **Copy back** (see *Backup*).
 - **Not found** in the scanned folders: the same links as **Check a workflow**.
 - A banner says when the list may be incomplete, for example when a folder was not read or WSL did not answer.
 - The list is read when you open the tab, with **Refresh**, and after a scan or a file action.
@@ -289,6 +292,73 @@ ticked) and use **Move the others to Holding**.
 Each run lists its files in step order: step or epoch, size, date, the picture next to the file and the run's sample
 pictures. The tab only shows runs the app could link to the Trainer's run history, and only reads the pictures it lists.
 
+### Backup
+
+Since 0.16.0 you can keep checked copies of chosen models in a folder on another drive, and copy them back.
+
+1. **Choose a folder.** Open **Backup** (a tab; in the new look a view of **Clean up**), type a folder on another
+   drive, for example a USB drive, and press **Use this folder**. The app makes a folder called `RulZ-Model-Backup` in
+   it. There is no folder picker.
+2. **Back up.** Tick the files and press **Back up ticked**. Read the plan and confirm. Each file is copied, read back,
+   compared with its SHA-256, flushed and seen again under its final name before it counts as **Backed up**. Your own
+   files are only read.
+3. **Check** reads a backup again and compares it with its SHA-256 (**Check the backups** does all of them). It writes
+   nothing to the drive.
+4. **Copy back** puts a copy into a folder of one of your sources: the folder it came from when a source still holds
+   that place, or another one you choose, under its own or a new name. It never overwrites. Rescan afterwards to list
+   the file.
+
+<details>
+<summary>More details</summary>
+
+**What it protects against, and what not**
+
+- It helps when a model is deleted or damaged, or the drive it is on fails, and the backup drive is still good.
+- Two partitions of one physical disk look like two drives to the app. Such a backup is lost with the disk.
+- WSL's own disk is a file on a Windows drive. A backup on that drive does not protect WSL files. The app refuses it
+  when it can tell which drive that is.
+- Nothing is scheduled. A backup is made only when you press the button, and a file that changes later is not backed
+  up again by itself.
+- No network drives, network paths, CD or DVD drives.
+- The app never deletes or overwrites an old backup, and has no button to remove one. Delete folders in File Explorer
+  yourself; the next **Check** then says **Missing** for them.
+- It has not yet been tried on a real USB drive or with a real WSL disk.
+
+**The list**
+
+- One row per file content (SHA-256). The first view shows files you trained, favourites, files not found on Civitai
+  and files that have a backup; **Show all files** shows the rest.
+- Files you trained and favourites are ticked when they have no good backup.
+- A file needs a current hash first. Files that are only in a Hugging Face cache, damaged files, links without a model
+  file name and Downloads inbox files are not backed up.
+- Status: **Not backed up**, **Backed up**, **Not confirmed**, **Not checked**, **Missing**, **Changed**, **Could not be
+  read**.
+
+**Backing up**
+
+- The side files (previews, notes) go with the model, except when two models share them.
+- Refused, each with its reason: a file on the same drive as the backup folder, a file of 4 GB or more on FAT32, a date
+  outside 1980 to 2107 on FAT or exFAT, and no room left (the files plus 1 GiB).
+- **Cancel** stops the copy, also in the middle of a file; finished backups stay. Rescans and other file actions are
+  off until it ends.
+- A backup that changed on the drive is left as it is: backing up again makes a new copy next to it.
+- **Not confirmed** means the copy was read back but the last steps did not finish. **Check** does not change that:
+  back the file up again, and the copy is read and recorded.
+- Use **Safely remove** in Windows before you unplug the drive. While it is unplugged, the list keeps the last results.
+- A note "could not be read back directly" means the drive did not allow reading past the cache. Unplug it, plug it in
+  and run **Check**. On a drive that never allows it, the note stays.
+- Unfinished copies on the drive are listed, never deleted by the app.
+
+**Missing view:** when a workflow needs a file that is not found and you have a backup with that name, it says **In your
+backup** and offers **Copy back**.
+
+**Turn off** only forgets the folder. Nothing on the drive is deleted.
+
+**Copy back into WSL:** WSL must see the drive. If it does not, run `wsl --shutdown` with the drive plugged in and try
+again, or copy back to a Windows folder.
+
+</details>
+
 ### Problems
 
 | Flag | Meaning |
@@ -304,8 +374,20 @@ pictures. The tab only shows runs the app could link to the Trainer's run histor
 Where the disk space goes: the total, then by source, by kind and by base model, the 20 biggest files, the space
 duplicates waste, and what **Empty all** would free. The tab only looks: nothing on it changes a file. **Hard links count as copies.**
 
+With WSL folders, a **WSL disk** card (0.15.0) shows how much room the Windows drive under WSL really has.
+
 <details>
 <summary>More details</summary>
+
+- **WSL disk:** WSL keeps its files in one disk file (`ext4.vhdx`) on a Windows drive, and can report far more free
+  space than that drive has. The card shows the size of the disk file, the space used inside WSL, the free space on the
+  Windows drive, and about how much Windows still holds for files deleted inside WSL (an estimate). It says **Low
+  space** under 10% free.
+- Deleting files or emptying Holding inside WSL does not make the disk file smaller. The app never shrinks it, never
+  stops WSL and runs no `wsl` command for this.
+- A move from Windows into WSL warns when the Windows drive has less free than the files plus 1 GiB. It does not
+  refuse, because WSL can reuse space already inside the disk file.
+- The card is shown only on Windows, for a WSL 2 distro with a turned-on folder on its own disk (not under `/mnt/`).
 
 - Sizes show files, bytes and a bar for the share of the total. Files with no base model are under *Unknown*.
 - Click one of the biggest files to open it in the Library. The 10 worst duplicate groups have a link to
@@ -320,7 +402,8 @@ duplicates waste, and what **Empty all** would free. The tab only looks: nothing
 ### Disk health re-check
 
 Finds files whose bytes changed on the disk while their size and modified date did not: a sign of a failing disk or
-memory errors. **A re-check never changes a file**, and the app does not repair or delete it.
+memory errors. **A re-check never changes a file**. The app changes it only when you start a repair (see *Repair from a
+healthy copy* below).
 
 <details>
 <summary>More details</summary>
@@ -344,7 +427,7 @@ memory errors. **A re-check never changes a file**, and the app does not repair 
 - **Accept the new contents** (after a confirm) makes the found hash the file's hash and copies its notes, tags and
   favourite to the new hash when that has none. The old hash keeps its own, because another copy may still have the
   old, good contents.
-- If **Duplicates** shows another copy with the old hash, that copy may be the good one.
+- **Repair from a healthy copy** replaces the file with a checked good copy (see below).
 
 **In Settings**
 
@@ -356,10 +439,75 @@ memory errors. **A re-check never changes a file**, and the app does not repair 
 
 </details>
 
+### Repair from a healthy copy
+
+Since 0.17.0 a file flagged **Changed on disk** can be replaced by a checked healthy copy: press **Repair from a healthy
+copy** in **Problems**. The damaged file is kept in **Holding**. **Not tested on real Windows or WSL drives by the
+author.**
+
+<details>
+<summary>More details</summary>
+
+**You need a healthy copy.** It is one of these:
+
+- Another file in your library with the SHA-256 the damaged file should have, and no problem flag (**Unsafe pickle** is
+  only a warning). A Hugging Face cache file can be used. A link or a hard link of the damaged file cannot.
+- Your backup of that content, when the backup drive is connected.
+
+**A Windows file whose only healthy copy is on WSL's own disk** is not repaired straight from there. Back up that copy
+first (**Backup**), then repair from the backup.
+
+**What happens**
+
+1. The damaged file is read once more. If it reads correctly now, nothing is changed. If it reads differently from the
+   last re-check, the repair is refused: that points to trouble with the memory or the drive.
+2. The healthy copy is copied next to the damaged file, read back and compared with the SHA-256. Until here the damaged
+   file is not touched, and you can cancel.
+3. The damaged file goes to **Holding** and the good copy gets its name. Nothing is overwritten. The healthy copy and
+   the backup drive are only read.
+
+**The damaged file** waits in **Holding**, in the holding folder of its drive. It is never removed automatically, and
+**Empty all** leaves it out. It stays until you press **Empty** on that entry. Do that once the repaired file works.
+
+**If ComfyUI has this model loaded, restart it.** It may go on using the damaged contents until then.
+
+**After a crash, a power cut or a lost answer from WSL** the app keeps a note of the open repair (`repairs.json`). At
+the next start it looks at it before anything is scanned. It finishes the repair, undoes it, or leaves the files alone
+and says what is where. A message on the page has the result. While something is still open, a message at the top of the
+page stays, with two buttons:
+
+- **Try again** looks once more, for example after you connect the drive or start WSL.
+- **Stop tracking** gives the repair up. The app reads the file first, which takes a while for a large one:
+  - It is the good copy: the flag is cleared.
+  - It still has the damaged contents: the flag stays, and you can repair it again.
+  - It is another file, is not there or cannot be read: the app says so. It drops the old SHA-256 and re-check result, so
+    the file is hashed as it is.
+
+  The message names the places and the SHA-256 the file should have. A damaged file in Holding stays there. The good
+  copy next to it is kept when nothing has the name of the file: rename it to that name to use it.
+
+While a repair is open, the app does nothing else with that file: no rename, move, delete, re-check or **Accept**. Its
+source cannot be turned off or removed, and the index cannot be rebuilt.
+
+**Limits**
+
+- Only for **Changed on disk**. Other flags have no trusted SHA-256.
+- Not for Hugging Face cache files (they are look-only) or for links (repair the file the link points to).
+- The file's drive needs free space for the file plus 1 GiB.
+- A file with several hard links is repaired under this name only. The other names keep the damaged contents.
+- On Windows, a file that another program has open is not repaired: close that program and try again.
+- If the app is stopped before it has noted the repair, the damaged file is untouched, but an unfinished copy
+  (`<name>.rulz-repair.rulz-partial-...`) may stay next to it.
+- **Not tested on real Windows or WSL drives by the author.** It was built and tested on Linux. It was not tried with a
+  model that ComfyUI has open, or with a real power cut.
+
+</details>
+
 ### Holding
 
 Files you deleted, and the originals of files moved to another drive, with their original path, size, and the date they
-will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for good.
+will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for good. The damaged file
+of a repair is also kept here: it has no removal date, and only **Empty** on that entry removes it.
 
 A line says how much space **Empty all** would free, and a search box filters the list by name or original path.
 **History** lists the last 500 file actions from `actions.log` (rename, move, delete, restore, empty, auto-empty), newest
@@ -486,6 +634,8 @@ ComfyUI install on Windows, is scanned but cannot be the destination.
   was moved and what was not.
 - A move to another drive copies, verifies, and puts the original in Holding, so the space in Downloads comes back when
   Holding is emptied.
+- A move into WSL adds one warning when the Windows drive holding WSL's disk file has too little free space for the
+  whole list (see *Space*).
 - If the files changed since the plan, the dialog shows the new plan and asks again.
 
 </details>
@@ -501,7 +651,7 @@ looked, the app shows the new plan and asks again.
 - **Delete** moves the files to a holding folder on the same drive. It frees no space until the entry is emptied or
   reaches its age limit.
 - **Auto-empty:** at each start, held entries older than the number of days in **Settings** (default 30; 0 = keep until
-  you empty them) are removed for good.
+  you empty them) are removed for good. The damaged file of a repair is never removed this way.
 
 <details>
 <summary>More about rename and move</summary>
@@ -595,7 +745,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 ## Privacy and safety
 
 - **Your files:** the app changes model files only through the actions above, after you confirm a plan. It never
-  deletes anything because of a hash mismatch or a damaged header: those are only reported.
+  deletes anything because of a hash mismatch or a damaged header. A repair replaces a file only after you confirm it, and
+  keeps the damaged one. A repair that was cut off is finished, undone or reported at the next start.
+- **Backup:** your files are only read. Nothing on the backup drive is overwritten, and old backups are not deleted.
+  Nothing is sent over the network.
 - **Workflows:** the app only reads workflow files and pictures; it never writes, moves or renames one, and the
   workflow feature sends no request. The links in **Check a workflow** are opened by your browser when you click them.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
@@ -629,6 +782,10 @@ What you can find there:
   `notes.json` cannot be read, the app changes nothing in it, notes become read-only, and a message at the top of the
   page says so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
   `notes.json.broken-<date>`.
+- `backups.json` and `backups.json.bak`: what is in your backup folder and the last result for each backup, and the
+  version before the last change.
+- `repairs.json` and `repairs.json.bak`: the repairs that are not finished. If this file cannot be read, the app leaves
+  it as it is, starts no repair and says so at the top of the page.
 - `holding-folders.json`: the holding folders in use, so files you deleted stay listed after you remove a source.
 - `previews/`: Civitai pictures downloaded when **Download Civitai preview pictures** is on.
 - `app.lock`: lets the app tell that it is already running. It is empty; do not delete it while the app runs.

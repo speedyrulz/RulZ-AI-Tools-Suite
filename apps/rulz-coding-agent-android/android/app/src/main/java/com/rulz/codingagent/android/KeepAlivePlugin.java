@@ -119,9 +119,10 @@ public class KeepAlivePlugin extends Plugin {
     }
 
     /**
-     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons?, computerId? }. `buttons`
+     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons?, computerId?, promptId? }. `buttons`
      * (a computer's waiting notification only, see WaitingNotification.isWaitingId) adds answer buttons, while the
-     * background connection runs. `computerId`: tapping the notification opens the app on that computer.
+     * background connection runs. `computerId`: tapping the notification opens the app on that computer. `promptId`: the
+     * prompt a waiting notification is about, so remind can tell it is still the same one.
      */
     @PluginMethod
     public void notify(PluginCall call) {
@@ -150,7 +151,7 @@ public class KeepAlivePlugin extends Plugin {
             if (waiting && WaitingNotification.isWaitingId(id)) {
                 WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(id, call.getObject("buttons"), call.getString("title", ""), body);
                 if (buttons != null && ConnectionService.isRunning()) WaitingNotification.show(getContext(), buttons);
-                else WaitingNotification.showPlain(getContext(), id, computerId, b.build());
+                else WaitingNotification.showPlain(getContext(), WaitingNotification.Buttons.plain(id, computerId, call.getString("promptId", ""), call.getString("title", ""), body), b.build());
             } else {
                 NotificationManagerCompat.from(getContext()).notify(id, b.build());
             }
@@ -158,6 +159,26 @@ public class KeepAlivePlugin extends Plugin {
         } catch (SecurityException e) {
             call.reject("Android didn't allow the notification: " + e.getMessage());
         }
+    }
+
+    /**
+     * { id, promptId }: sounds a waiting notification again, if it still shows that prompt. Resolves { sounded, sending };
+     * `sending`: not now, a button press on it is being sent. Neither: it is gone, or can't show, and there is nothing to remind of.
+     */
+    @PluginMethod
+    public void remind(PluginCall call) {
+        WaitingNotification.Reminded r = WaitingNotification.Reminded.GONE;
+        try {
+            if (notificationProblem(ConnectionService.CHANNEL_WAITING) == null) {
+                r = WaitingNotification.remind(getContext(), call.getInt("id", 0), call.getString("promptId", ""));
+            }
+        } catch (SecurityException e) {
+            // No permission to show notifications any more.
+        }
+        JSObject result = new JSObject();
+        result.put("sounded", r == WaitingNotification.Reminded.SOUNDED);
+        result.put("sending", r == WaitingNotification.Reminded.SENDING);
+        call.resolve(result);
     }
 
     /** { id } */

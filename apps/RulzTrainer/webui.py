@@ -46,12 +46,14 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import notify_media
 from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
+from rulztrainer import autotest as rulz_autotest  # a LoRA test of a run's saves when it ends (off by default)
 from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already in use" (a warning only)
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
-from rulztrainer import modellink
+from rulztrainer import ignoremask, modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
@@ -313,12 +315,41 @@ def notifier():
     return NOTIFIER
 
 
-def notify_post(event: dict) -> None:
-    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue."""
+def notify_post(event: dict, **media) -> None:
+    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue.
+    media: the picture and link of a run's end (run_media, fleet_media), when a channel asks for them."""
     try:
-        notifier().post(event)
+        notifier().post(event, **media)
     except Exception as e:  # noqa: BLE001
         print(f"[notify] {type(e).__name__}", flush=True)
+
+
+def run_media(event: dict, job_dir, status: dict | None, started: float | None = None) -> dict:
+    """What the message about a run of this PC that ended may carry besides its words; {} unless a channel ticked
+    pictures or a link. Never raises."""
+    try:
+        return notify_media.local_media(notify_settings(), SETTINGS_FILE, event, job_dir, status, started)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def fleet_media(event: dict) -> dict:
+    """run_media for a vast.ai run: the picture is from the files downloaded so far. Never raises."""
+    try:
+        return notify_media.fleet_media(notify_settings(), SETTINGS_FILE, event, fleet)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def tailnet_url(url: str) -> None:
+    """Keep this WebUI's Tailscale address where a message's link is made from (the Fleet daemon reads it too);
+    "" takes it back. Never raises."""
+    try:
+        notify_media.set_address(SETTINGS_FILE, url)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] the Tailscale address was not saved ({type(e).__name__}): messages get no link", flush=True)
 
 
 def _after_queue_save(action: str, command: str) -> None:
@@ -383,7 +414,22 @@ def pc_work(waiting: int, remote: dict | None = None) -> list[str]:
     return rulz_power.blockers(run_active=_running(), waiting=waiting,
                                # (a Score sample folders run counts as a test here: the PC must not sleep under it)
                                lora_test=lt_live_test() is not None or scoreruns.holder(sf_root()) is not None,
-                               remote_render=rendering, **remote)
+                               auto_tests=len(auto_tests_waiting()), remote_render=rendering, **remote)
+
+
+AUTO_TESTS = rulz_autotest.AutoTests(ROOT / "output" / "_autotests.json")  # the automatic tests waiting and running
+
+
+def auto_tests_waiting() -> list[str]:
+    """The runs whose automatic test has not started yet (autotest_tick starts it). While there is one the queue waits
+    and the PC stays on. Never raises: what cannot be read must not hold the queue."""
+    if VAST_INSTANCE is not None:
+        return []
+    try:
+        return AUTO_TESTS.waiting()
+    except Exception as e:  # noqa: BLE001
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+        return []
 
 
 def after_queue_blockers(remote: dict | None = None) -> list[str]:
@@ -1898,14 +1944,15 @@ def _queue_tick_locked() -> None:
                 ended_run = (job_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
                              seen, ended_status)
             running = _running()
+        auto_test_ended(ended, ended_run)  # (noted under the lock: no moment in which the queue looks free)
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
-        # sample folders run on a GPU (4d)
+        # sample folders run on a GPU (4d), and an automatic test that has not started yet
         held: list[bool] = []  # whether a LoRA test or a Score run holds a GPU: looked at once per tick, when first needed
         # (a start of either takes the start lock this tick holds, and starting the queued run touches neither)
 
         def other_holds() -> bool:
             if not held:
-                held.append(lt_live_test() is not None or sf_holder_text() is not None)
+                held.append(bool(auto_tests_waiting()) or lt_live_test() is not None or sf_holder_text() is not None)
             return held[0]
 
         aside = QUEUE.moved_aside
@@ -1931,7 +1978,11 @@ def _queue_tick_locked() -> None:
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
-        notify_post(ended)
+        why = auto_test_skipped(ended_run)
+        if why:
+            ended = {**ended, "not_tested": why}
+        media = run_media(ended, ended_run[0], ended_run[3], ended_run[1]) if ended_run is not None else {}
+        notify_post(ended, **media)
         if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
             rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
@@ -1967,6 +2018,210 @@ def slow_notify() -> None:
         print(f"[notify] {type(e).__name__}", flush=True)
 
 
+# ---------------------------------------------------------------- the automatic test when a run ends (autotest.py)
+
+def auto_test_ended(ended: dict | None, run: tuple | None) -> None:
+    """A watched run of this PC ended (queue_tick, under its locks: only small files are touched). With the switch on a
+    finished run's test waits from this moment; for a stopped or failed one the reason is kept. Never raises."""
+    if ended is None or run is None or VAST_INSTANCE is not None:
+        return
+    try:
+        if not rulz_autotest.load(SETTINGS_FILE):
+            return
+        job_dir, created, pid, status = run
+        why = rulz_autotest.end_reason(status, (Path(job_dir) / "STOP").exists(), pid in JOB.killed_pids)
+        if why:
+            AUTO_TESTS.note(Path(job_dir).name, "skipped", f"Not tested: {why}.")
+        else:
+            AUTO_TESTS.add(job_dir, f"{job_dir}|{pid}|{created}")
+    except Exception as e:  # noqa: BLE001  (the run goes untested; the queue goes on)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+
+
+def _auto_test_skip(entry: dict) -> str:
+    """Why this waiting run cannot be tested after all ("" when it can). It is dropped then, with the reason kept."""
+    cfg = TrainConfig.load_report(Path(entry["job_dir"]) / "config.yaml")[0]
+    why = rulz_autotest.run_reason(cfg, entry["job_dir"])
+    if why:
+        AUTO_TESTS.finish(entry, "skipped", f"Not tested: {why}.")
+        print(f"[auto test] {entry['job']}: not tested: {why}", flush=True)
+    return why
+
+
+def auto_test_skipped(run: tuple | None) -> str:
+    """For the message about a run that has just ended: why it is not tested ("" when it is, or with the switch off).
+    Never raises."""
+    if run is None:
+        return ""
+    try:
+        entry = next((e for e in AUTO_TESTS.pending() if e["job_dir"] == os.fspath(run[0])), None) \
+            if VAST_INSTANCE is None else None
+        return _auto_test_skip(entry) if entry is not None else ""
+    except Exception as e:  # noqa: BLE001  (autotest_tick looks again, and drops it when that fails too)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+        return ""
+
+
+AUTO_TEST_REFUSED = "The LoRA test could not start. The reason is under Test the LoRAs when a run ends in Settings."
+
+
+def _auto_test_tell(entry: dict, kind: str, text: str, detail: str = "") -> None:
+    """The entry is over: keep the sentence and send it, once (another WebUI on this folder may have done so). detail:
+    an error's own words, for the line beside the switch and the console only: they can hold folder names, and a message
+    leaves this PC."""
+    here = f"{text} {detail}".strip()
+    if AUTO_TESTS.finish(entry, "done" if kind == "test_finished" else "failed", here):
+        print(f"[auto test] {entry['job']}: {here}", flush=True)
+        notify_post({"kind": kind, "source": "local", "job": entry["job"], "message": text})
+
+
+def _run_unsettled() -> bool:
+    """A training run goes, or a watched one has ended and queue_tick has not dealt with that yet: out-of-memory
+    recovery may start it again, and does not beside a LoRA test."""
+    return _running() or JOB.watched.get("pid") is not None
+
+
+def _auto_test_start(entry: dict) -> None:
+    """Start the waiting test, or leave it waiting while something else has the GPU: as long as it takes for what holds
+    the queue by itself, up to autotest.START_LIMIT for the rest."""
+    if entry.get("test_id") and (lt_root() / entry["test_id"]).is_dir():  # started just before the WebUI went away
+        AUTO_TESTS.started(entry)
+        return
+    if not rulz_autotest.load(SETTINGS_FILE):
+        AUTO_TESTS.finish(entry, "skipped", "Not tested: the automatic test was switched off.")
+        return
+    if _run_unsettled() or lt_live_test() is not None or sf_holder_text() is not None:
+        AUTO_TESTS.unblocked(entry)  # a run started by hand, another test or a scoring run: the queue waits for them too
+        return
+    cfg = TrainConfig.load_report(Path(entry["job_dir"]) / "config.yaml")[0]
+    if _auto_test_skip(entry):
+        return
+    # (before the saves are compared, which can read whole files: not at every look while the GPU is taken)
+    busy = next(iter(lt_local_busy([rulz_autotest.device_of(cfg)]).values()), None)
+    if not busy:
+        status = job_state.read_status(entry["job_dir"])
+        saves = rulz_autotest.pick_saves(entry["job_dir"], cfg.job_name, status=status, resume_state=cfg.resume_state)
+        if not saves:
+            AUTO_TESTS.finish(entry, "skipped", "Not tested: no saved LoRA was found.")
+            return
+        run_id = status.get("run_id") if isinstance(status, dict) else None
+        picks = [{**s, "config": Path(entry["job_dir"]) / "config.yaml",
+                  "run_id": run_id if lt_valid_run_id(run_id) else None} for s in saves]
+        spec, problem, _ = lt_form_spec(f"Automatic test: {entry['job']}", picks,
+                                        rulz_autotest.prompts(cfg, lt_preset_prompt), list(rulz_autotest.SEEDS),
+                                        list(rulz_autotest.STRENGTHS), [], [rulz_autotest.device_of(cfg)], no_lora=True)
+        if spec is None:
+            _auto_test_tell(entry, "test_failed", AUTO_TEST_REFUSED, problem)
+            return
+        spec["auto"] = True  # (a marker only: the tester ignores it)
+        spec["test_id"] = entry.get("test_id") or loratest.new_test_id()
+        AUTO_TESTS.starting(entry, spec["test_id"])
+        names = spec["devices"]
+        state, _, text = lt_start_result(spec, {}, held_fn=lambda: (
+            {d: "a training run uses it" for d in names} if _run_unsettled() else lt_local_busy(names)))
+        if state == "started":
+            AUTO_TESTS.started(entry)
+            print(f"[auto test] {entry['job']}: {text}", flush=True)
+            return
+        if state == "launch_failed":
+            _auto_test_tell(entry, "test_failed", "The LoRA test did not start. Open it in Test LoRAs for the reason.",
+                            text)
+            return
+        if state != "busy":
+            _auto_test_tell(entry, "test_failed", AUTO_TEST_REFUSED, text)
+            return
+        busy = text
+    if AUTO_TESTS.blocked(entry) >= rulz_autotest.START_LIMIT:
+        _auto_test_tell(entry, "test_failed", f"The LoRA test was dropped: it could not start within "
+                                              f"{rulz_autotest.START_LIMIT / 60:.0f} minutes ({busy}).")
+
+
+def _auto_test_watch(entry: dict) -> None:
+    """Has a started test ended? Then tell what it found. It never holds anything: a live test does that by itself."""
+    d = lt_root() / str(entry.get("test_id") or "")
+    if not entry.get("test_id") or not d.is_dir():
+        AUTO_TESTS.finish(entry, "stopped", "Its LoRA test was deleted.")
+        return
+    try:
+        status, age = loratest.read_json(d / "status.json"), time.time() - (d / "status.json").stat().st_mtime
+    except (OSError, ValueError):
+        return  # (being written)
+    state = loratest.effective_state(status, age)
+    if state == "done":
+        try:
+            results = loratest.read_json(d / "results.json")
+        except (OSError, ValueError):
+            results = None
+        _auto_test_tell(entry, "test_finished", rulz_autotest.result_text(results))
+    elif state == "stopped":
+        AUTO_TESTS.finish(entry, "stopped", "You stopped its LoRA test.")
+    elif state in loratest.FINAL_STATES:
+        _auto_test_tell(entry, "test_failed", rulz_autotest.failure_text(status))
+
+
+def autotest_tick() -> None:
+    """Start the automatic test that waits and tell about the ones that ended (queue_loop calls it, outside the queue's
+    locks). Never raises, and a waiting test that meets an error is dropped: it holds the queue while it waits."""
+    if VAST_INSTANCE is not None:
+        return
+    try:
+        for entry in AUTO_TESTS.watching():
+            try:
+                _auto_test_watch(entry)
+            except Exception as e:  # noqa: BLE001  (results.json is odd)
+                print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+                _auto_test_tell(entry, "test_finished", rulz_autotest.result_text(None))
+    except Exception as e:  # noqa: BLE001  (on its own: the waiting test below must still be started or dropped)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+    try:
+        entry = next(iter(AUTO_TESTS.pending()), None)
+        if entry is None:
+            return
+        try:
+            _auto_test_start(entry)
+        except Exception as e:  # noqa: BLE001
+            print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+            _auto_test_tell(entry, "test_failed", f"The LoRA test could not start ({type(e).__name__}).")
+    except Exception as e:  # noqa: BLE001  (auto_tests_waiting then reads nothing either: the queue is not held)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+
+
+def auto_test_hold() -> str:
+    """What the queue waits for while an automatic test has not started yet ("" when none waits)."""
+    waiting = auto_tests_waiting()
+    return f"Waiting for the automatic LoRA test of {waiting[0]} to start" if waiting else ""
+
+
+def auto_test_view() -> dict | None:
+    """For both Settings pages: {"note", "state"}: waiting, testing, or how the last one went (done, failed, stopped,
+    skipped); an empty note before the first. None on a vast.ai instance, which has no automatic test."""
+    if VAST_INSTANCE is not None:
+        return None
+    hold = auto_test_hold()
+    if hold:
+        return {"note": f"{hold}.", "state": "waiting"}
+    try:
+        going, last = AUTO_TESTS.watching(), AUTO_TESTS.last()
+    except Exception:  # noqa: BLE001
+        going, last = [], {}
+    if going:
+        return {"note": f"Testing the LoRAs of {going[0]['job']} now.", "state": "testing"}
+    if not isinstance(last.get("text"), str):
+        return {"note": "", "state": ""}
+    return {"note": f"Last run, {last.get('job')}: {last['text']}", "state": str(last.get("state") or "")}
+
+
+def auto_test_review(cfg: TrainConfig) -> str:
+    """What the summary before a start says while the switch is on: that this run will be tested, or why not."""
+    if VAST_INSTANCE is not None or not rulz_autotest.load(SETTINGS_FILE):
+        return ""
+    why = rulz_autotest.config_reason(cfg)
+    if why:
+        return f"When this run ends, its LoRAs are not tested: {why}."
+    return ("When this run ends, its LoRAs are tested before the next queued run starts (up to "
+            f"{lt_estimate_text(rulz_autotest.MAX_PICTURES, 1)}).")
+
+
 def autostop_tick() -> tuple[bool, str] | None:
     """One look for "stop this instance when the runs are done": a LoRA test and a Score sample folders run hold it
     off (as they do for after_queue_blockers), else the instance would stop in the middle of one."""
@@ -1987,6 +2242,7 @@ def queue_loop() -> None:
             gpu_own_tick()  # before queue_tick: it starts the next run, which must know what the last one held
         except Exception as e:  # noqa: BLE001
             print(f"[gpu] {type(e).__name__}: {e}", flush=True)
+        autotest_tick()  # before queue_tick: what a test found is told before the next run starts (never raises)
         try:
             if not started:  # before the first tick, which would start a waiting run; tried again when it fails
                 if QUEUE.on_startup(_running()):
@@ -4539,6 +4795,7 @@ class Form:
             folder_repeats=bool(v("folder_repeats")), caption_lines=bool(v("caption_lines")),
             trigger_word=s("trigger_word"), caption_dropout=float(v("caption_dropout")),
             caption_dropout_keep_trigger=bool(v("caption_dropout_keep_trigger")),
+            cep_gamma=float(v("cep_gamma") or 0),
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
@@ -4636,7 +4893,7 @@ class Form:
             ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
-            loss_type=v("loss_type") or "mse",
+            loss_type=v("loss_type") or "mse", signal_correction_noise=num("signal_correction_noise", float),
             run_report=bool(v("run_report")),
             **{unit: v(unit) or "steps" for unit in EVERY_KEYS.values() if unit in self.w},
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
@@ -7378,6 +7635,7 @@ class JobFiles:
                 ui.notify(f"Could not copy {src.name}: {e}", type="negative")
                 return
             self.report_copy(result, target, arch)
+            await self.info_card([src], [target])
             if after is not None:
                 await after(target, folder)
             return
@@ -7401,6 +7659,20 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in pairs], [t for _, t in results])
+
+    async def info_card(self, sources: list[Path], targets: list[Path]) -> None:
+        """The info card beside a finished copy (comfycard.py), as the new UI writes it; it never fails the copy."""
+        from rulztrainer import comfycard, comfycopy
+
+        def write() -> dict:
+            if not comfycopy.card_enabled(self.comfy_settings_path()):
+                return {"written": False, "note": comfycard.stale_note(targets)}
+            return comfycard.write_card(sources, targets, comfycard.picks_path(lt_root()))
+
+        card = await run.io_bound(write)
+        if card and card.get("note"):
+            ui.notify(card["note"], type="info" if card["written"] else "warning", multi_line=True)
 
     async def pair_copy_failed(self, src: Path, error: Exception, created: list[Path],
                                outcome: str | None = None) -> None:
@@ -7483,6 +7755,7 @@ class JobFiles:
                 await self.pair_copy_failed(pairs[0][0], e, [], outcome=UNCHANGED_OUTCOME)
                 return
             self.report_copy_many(results, arch)
+            await self.info_card([s for s, _ in pairs], [t for _, t in results])
             if left:
                 ui.notify(f"Replaced, but could not delete {', '.join(left)} (the old copies): delete them by hand.",
                           type="warning")
@@ -7498,6 +7771,7 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in targets], [t for _, t in results])
 
     async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None, folder: str = ""):
         """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target, folder)`:
@@ -7513,6 +7787,7 @@ class JobFiles:
             ui.notify(f"Could not copy {src.name}: {e}", type="negative")
             return
         self.report_copy(result, target, arch)
+        await self.info_card([src], [target])
         if after is not None:
             await after(target, folder)
 
@@ -7571,13 +7846,17 @@ class JobFiles:
                  "\\models\\loras")
             folder = ui.input("Folder", value=settings["comfy_loras"]).classes("w-full")
             subs = ui.switch("Put each model family in its own subfolder", value=settings["comfy_subfolders"])
+            card = ui.switch("Write an info card beside each copy",
+                             value=comfycopy.card_enabled(self.comfy_settings_path()))
+            hint("Adds name.rulz.json (trigger word, strength, steps, CFG) and name.preview.png, a picture of what "
+                 "the LoRA was trained to make.")
             with ui.row().classes("w-full justify-between items-center gap-2"):
                 ui.button("Detect", icon="search", color=None,
                           on_click=lambda: self.detect_comfy(folder)) \
                     .props("flat no-caps").tooltip("Find ComfyUI through the RulZ ComfyUI Launcher")
                 with ui.row().classes("gap-2"):
                     ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs)) \
+                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs, card)) \
                         .props("flat no-caps")
         dlg.open()
 
@@ -7590,7 +7869,7 @@ class JobFiles:
         else:
             ui.notify("No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.", type="warning")
 
-    def save_comfy_settings(self, dlg, folder_input, subs_switch):
+    def save_comfy_settings(self, dlg, folder_input, subs_switch, card_switch=None):
         from rulztrainer import comfycopy
 
         folder = (folder_input.value or "").strip()
@@ -7599,7 +7878,8 @@ class JobFiles:
             return
         try:
             comfycopy.save_settings(self.comfy_settings_path(),
-                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value)})
+                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value),
+                                     **({} if card_switch is None else {"comfy_card": bool(card_switch.value)})})
         except OSError as e:
             ui.notify(f"Could not save the settings: {e}", type="negative")
             return
@@ -8971,7 +9251,8 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
 DATASETS_ROOT = ROOT / "datasets"  # where Create dataset puts new datasets (git-ignored)
 DATASETS_REGISTRY = ".rulz_datasets.json"  # in DATASETS_ROOT: dataset folders elsewhere that were added to the list
 CAPTION_EXTS = {".txt", ".json"}
-DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS)  # what an upload or a folder copy takes
+# what an upload or a folder copy takes (.mask: a picture's ignored areas, ignoremask.py)
+DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS) | {ignoremask.EXT}
 _RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -9671,12 +9952,20 @@ def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None
 def upload_target(dest, name: str) -> Path | None:
     """Where an uploaded file goes in a dataset folder: its own file name (a same-named file is replaced), for images,
     video clips (PAN 2 and MiniMax H3 train them), sound recordings (MiniMax H3 trains a voice from them) and
-    .txt / .json captions only; None for any other kind of file.
+    .txt / .json captions only; None for any other kind of file. A picture's ignored areas (<picture name>.mask) go
+    into the dataset's ignore_masks folder, where the trainer looks for them: a browser sends the names alone.
     The folder is created."""
     fname = Path(str(name).replace("\\", "/")).name  # the name only: never a folder from the browser
     if not fname or fname.startswith(".") or Path(fname).suffix.lower() not in DATASET_FILE_EXTS:
         return None
     dest = Path(dest)
+    if Path(fname).suffix.lower() == ignoremask.EXT:
+        picture = fname[:-len(ignoremask.EXT)]
+        target = ignoremask.mask_path(dest, picture)
+        if Path(picture).suffix.lower() not in IMAGE_EXTS or not target.parent.resolve().is_relative_to(dest.resolve()):
+            return None  # (no picture's, or ignore_masks is a link out of the dataset)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
     dest.mkdir(parents=True, exist_ok=True)
     return dest / fname
 
@@ -9837,6 +10126,8 @@ def write_upload_piece(dest, name: str, offset: int, total: int, data: bytes, ta
     if target is None:
         shown = Path(str(name).replace("\\", "/")).name or str(name)
         raise ValueError(f"{shown}: not an image, a video clip or a .txt / .json caption")
+    if target.suffix.lower() == ignoremask.EXT and int(total) > ignoremask.MAX_BYTES:
+        raise ValueError(f"{target.name}: too large to be the ignored areas of a picture")
     if os.name == "nt" and _WINDOWS_BAD_NAME.search(target.name):
         raise ValueError(f"{target.name}: Windows cannot store a file with that name; rename it and upload it again")
     if not re.fullmatch(r"[A-Za-z0-9]{6,40}", str(tag)):
@@ -9875,7 +10166,7 @@ def clean_upload_parts(folder, max_age: float = UPLOAD_PART_MAX_AGE, now: float 
     now = time.time() if now is None else now
     gone = 0
     try:
-        for p in Path(folder).glob(".*.part"):
+        for p in (*Path(folder).glob(".*.part"), *(Path(folder) / ignoremask.FOLDER).glob(".*.part")):
             try:
                 if p.is_file() and now - p.stat().st_mtime > max_age:
                     p.unlink()
@@ -9936,9 +10227,10 @@ def copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=No
 
 
 def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=None) -> dict:
-    """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
-    and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
-    the control folder are copied along without being counted as images). The new UI's copy job passes
+    """Copy the images, video clips, captions (.txt, .json) and ignored areas (ignore_masks) of a folder on this machine
+    into a dataset, sub-folders included and kept; files the dataset already has stay as they are.
+    Returns {"copied", "kept", "ignored"} counts (files inside the control folder are copied along without being
+    counted as images). The new UI's copy job passes
     progress(done, total) (called after each file looked at) and cancel() -> True to stop before the next file (the
     answer then has "cancelled": True; the files copied so far stay)."""
     src, dest = Path(src), Path(dest)
@@ -9963,7 +10255,15 @@ def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=N
             if not in_control:
                 out["ignored"] += 1
             continue
-        target = dest / p.relative_to(src)
+        rel = p.relative_to(src)
+        if p.suffix.lower() == ignoremask.EXT:
+            if ignoremask.FOLDER not in rel.parts[:-1]:  # (some other program's .mask file)
+                out["ignored"] += not in_control
+                continue
+            # a folder that holds several datasets: their masks belong in this one's own ignore_masks folder
+            at = rel.parts.index(ignoremask.FOLDER)
+            rel = Path(ignoremask.FOLDER, *rel.parts[:at], *rel.parts[at + 1:])
+        target = dest / rel
         if target.exists():
             if not in_control:
                 out["kept"] += 1
@@ -12259,7 +12559,7 @@ RACE_LABELS = {
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
-    "loss_type": "Loss type",
+    "loss_type": "Loss type", "signal_correction_noise": "Signal correction noise",
     "region_weights": "Region-weighted loss", "face_loss_weight": "Face loss weight",
     "body_loss_weight": "Body loss weight", "background_loss_weight": "Background loss weight",
     "background_kept": "Reduce the background sent through the model",
@@ -12296,7 +12596,7 @@ RACE_LABELS = {
     "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "oftlora_oft_lr_ratio": "Combined adapter rotation lr ratio", "combined_lokr_lr_ratio": "Combined adapter LoKr lr ratio",
     "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
     "lora_init": "LoRA start", "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
-    "caption_dropout": "Caption dropout",
+    "caption_dropout": "Caption dropout", "cep_gamma": "Caption embedding noise (CEP gamma)",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -12920,6 +13220,9 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("warning", taken))
     if not remote:  # this PC's GPUs: nothing to a run on vast.ai
         out += [("warning", w) for w in (gpu_busy_warnings(cfg, fresh=False) if gpu is None else gpu)]
+        tested = auto_test_review(cfg)
+        if tested:
+            out.append(("info", tested))
     try:
         cfg.validate()
     except ValueError as e:
@@ -16513,39 +16816,47 @@ def lt_spec_key(spec: dict) -> str:
 
 def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=None,
              held_fn=None) -> tuple[str | None, str]:
-    """Write the spec (loratest.cmd_new) and start the run detached. (test id, message); the id is None when nothing
-    was started. All under the start lock the queue and Start training use, with the live-test and GPU checks made
-    again inside it (held_fn() gives the GPUs a training job holds right now; else `held` is used): a test and a
-    training run cannot both start in the same moment. A second test is not started beside a live one."""
+    """lt_start_result for a page: (test id, message); the id is None when nothing was started."""
+    return lt_start_result(spec, held, base, launch, held_fn)[1:]
+
+
+def lt_start_result(spec: dict, held: dict[str, str], base: Path | None = None, launch=None,
+                    held_fn=None) -> tuple[str, str | None, str]:
+    """Write the spec (loratest.cmd_new) and start the run detached. (state, test id, message); the state is "started",
+    "busy" (a test, a run or a model deletion is in the way: it can work later), "refused" (the spec) or
+    "launch_failed" (the test is saved, failed, and has an id). All under the start lock the queue and Start training
+    use, with the live-test and GPU checks made again inside it (held_fn() gives the GPUs a training job holds right
+    now; else `held` is used): a test and a training run cannot both start in the same moment. A second test is not
+    started beside a live one."""
     base = Path(base) if base is not None else ROOT
     try:  # a deletion of downloaded models (a rental) must not run beside a test's start; its lock comes first
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
             return _lt_start_checked(spec, held, base, launch, held_fn)
     except modelstore.CleanupBusy as e:
-        return None, f"Not started: {e}"
+        return "busy", None, f"Not started: {e}"
 
 
-def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str | None, str]:
-    """lt_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str, str | None, str]:
+    """lt_start_result's checks and start (the caller holds the start lock and the model cleanup lock)."""
     live = lt_live_test(loratest.tests_root(base))
     if live:
-        return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
+        return "busy", None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
     busy = held_fn() if held_fn is not None else held
     clash = [d for d in spec.get("devices") or [] if d in busy]
     if clash:
-        return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
+        return "busy", None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
     try:
         tid = loratest.cmd_new(json.dumps(spec), base)
     except loratest.SpecError as e:
-        return None, f"Not started: {e}"
+        return "refused", None, f"Not started: {e}"
     test_dir = loratest.tests_root(base) / tid
     try:
         (launch or lt_launch)(test_dir, base)
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001  (whatever it was, the test must not be left "queued": that holds the queue)
         loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
                                                          "error": f"could not start: {e}"})
-        return tid, f"The test was saved but did not start: {e}"
-    return tid, f"Started test {tid}."
+        return "launch_failed", tid, f"The test was saved but did not start: {e}"
+    return "started", tid, f"Started test {tid}."
 
 
 def lt_launch(test_dir: Path, base: Path | None = None) -> int:
@@ -16613,6 +16924,20 @@ def lt_pick_label(spec: dict, cid: str, strength: float, set_label=None, run_ids
     if (set_label or history.set_label)(rid, label):
         return True, f"Labelled the run in Previous Runs: {label}"
     return False, "The run's record in Previous Runs could not be changed."
+
+
+def lt_remember_pick(test_dir: Path, cid: str, strength: float, instance=None,
+                     base: Path | None = None) -> tuple[bool, str]:
+    """Pick, for Copy to ComfyUI: (done, sentence). The strength is remembered under the tested file's SHA-256
+    (comfycard.py), so only that very file's info card gives it."""
+    from rulztrainer import comfycard
+
+    try:
+        kept = comfycard.remember_pick(test_dir, cid, strength, tests_root=lt_root(), base=base or ROOT,
+                                       where=str(instance or "pc"))
+    except comfycard.PickError as e:
+        return False, str(e)
+    return True, f"Strength {kept:.2f} is remembered for this file's ComfyUI info card."
 
 
 def lt_score_text(cell) -> str:
@@ -18789,6 +19114,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             run_ids = (lt_read_json(d / LT_REMOTE_MARK) or {}).get("run_ids") or {}
         ok, msg = lt_pick_label(spec, cid, strength, run_ids=run_ids)
         ui.notify(msg, type="positive" if ok else "warning")
+        if d is not None:  # the strength for the file's ComfyUI info card, labelled or not
+            ok, msg = lt_remember_pick(d, cid, strength, st["view_inst"])
+            ui.notify(msg, type="positive" if ok else "warning")
 
     def refresh_view() -> None:
         d = view_dir()
@@ -20348,7 +20676,7 @@ def fleet_notify() -> None:
     if _FLEET_READER is None:
         _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
     for event in _FLEET_READER.poll():
-        notify_post(event)
+        notify_post(event, **fleet_media(event))
 
 
 def fleet_job_notes() -> None:
@@ -20368,6 +20696,13 @@ NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your 
                     "webhook": "https://... (it gets a JSON message: title, text and event)"}
 
 
+NOTIFY_PICTURES_HINT = ("Adds a small copy of one picture from the run to the finished, failed and stopped messages. "
+                        "The picture leaves this PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it "
+                        "for a few hours and Discord keeps it.")
+NOTIFY_LINK_HINT = ("Adds a link that opens the run over Tailscale (start the WebUI with --tailscale). The address "
+                    "holds the names of this PC and of your tailnet.")
+
+
 async def open_notify_dialog(local: bool = False) -> None:
     """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
     page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
@@ -20382,8 +20717,8 @@ async def open_notify_dialog(local: bool = False) -> None:
     with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
         ui.label("Notifications").classes("rz-setting-title")
         hint("Get a message when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue "
-             "is empty. Job names, steps and instance numbers are sent to the service you choose. Nothing is sent "
-             "until you add a channel.")
+             "is empty. Job names, steps and instance numbers are sent to the service you choose; pictures and a link "
+             "only when you tick them on a channel. Nothing is sent until you add a channel.")
         holder = ui.column().classes("w-full gap-2")
 
         def draw():
@@ -20409,6 +20744,12 @@ async def open_notify_dialog(local: bool = False) -> None:
                     .classes("w-full")
                 hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
                      if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
+                ui.checkbox("Send pictures", value=ch["send_pictures"],
+                            on_change=lambda e, c=ch: c.update(send_pictures=bool(e.value)))
+                hint(NOTIFY_PICTURES_HINT)
+                ui.checkbox("Link to the run", value=ch["link"],
+                            on_change=lambda e, c=ch: c.update(link=bool(e.value)))
+                hint(NOTIFY_LINK_HINT)
                 for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS),
                                       ("Spend on vast.ai", rulz_notify.SPEND_KINDS)):
                     ui.label(title).classes("text-sm font-medium")
@@ -24171,6 +24512,13 @@ def build_page(local: bool = True):
                                     .tooltip("A dropped caption becomes the trigger word alone instead of the empty "
                                              "prompt, so the trigger by itself summons the subject, the way the LoRA "
                                              "is prompted. Off: the empty prompt (FIBO: its null caption).")
+                                w["cep_gamma"] = ui.number("Caption embedding noise, CEP gamma (0 = off)",
+                                                           value=d.cep_gamma, min=0, max=15, step=0.5) \
+                                    .classes("w-72") \
+                                    .tooltip("Conditional Embedding Perturbation: adds a little random noise to the "
+                                             "encoded captions at every training step, so the model memorises the "
+                                             "pictures less. The value is a percentage of each token's size: "
+                                             "OneTrainer suggests 2. Samples and probes never get it.")
                                 w["caption_lines"] = ui.switch("One caption per line", value=d.caption_lines)                                     .tooltip("Every non-empty line of a .txt caption file is its own caption (the "
                                              "trigger word added to each); each time the picture trains, one line "
                                              "is picked at random. Off: the whole file is one caption. A .json "
@@ -25078,6 +25426,13 @@ def build_page(local: bool = True):
                                              "nobody could see. Near no noise it is the same as mse. Its loss value "
                                              "runs lower than mse (most at high noise): compare runs by samples and "
                                              "probes, not by the loss. A race can try both.")
+                                w["signal_correction_noise"] = ui.number("Signal correction noise (0 = off)",
+                                                                         value=d.signal_correction_noise, min=0, max=1,
+                                                                         step=0.05).classes("w-56") \
+                                    .tooltip("Experimental, from AI-Toolkit: mixes a little of the inverted picture "
+                                             "into the training noise, fading to none at pure noise, so the model "
+                                             "learns to push harder toward the picture. Try 0.1. Too high can "
+                                             "oversaturate or make training unstable.")
                             with fields():
                                 w["timestep_sampling"] = ui.select(["logit_normal", "sigmoid", "uniform", "identity",
                                                                     "content", "style", "logsnr", "reference"],
@@ -27199,6 +27554,26 @@ def build_page(local: bool = True):
                             hint("Windows does not go to sleep by itself during a run, a queue that is not paused, a "
                                  "LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can "
                                  "still turn off.")
+                    auto_test_note = None
+                    if VAST_INSTANCE is None and local:
+                        def auto_test_changed(e):
+                            try:
+                                rulz_autotest.save(SETTINGS_FILE, bool(e.value))
+                            except OSError as err:
+                                ui.notify(f"Could not save the setting: {err}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            ui.switch("Test the LoRAs when a run ends", value=rulz_autotest.load(SETTINGS_FILE),
+                                      on_change=auto_test_changed)
+                            hint("When a run on this PC finishes, its best, final and 2 newest saves are tested at "
+                                 "strengths 0.8, 1.0 and 1.2, and once without a LoRA, before the next queued run "
+                                 f"starts (up to {lt_estimate_text(rulz_autotest.MAX_PICTURES, 1)}). Sleep or shutdown "
+                                 "waits for it.")
+                            hint("Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation "
+                                 "and per-person runs, and runs with block swap but no Sampling model. For a message "
+                                 "with the winner, tick the two automatic test events under Notifications.")
+                            auto_test_note = hint("")
+                            auto_test_note.visible = False
                     if local:
                         def busy_warn_changed(e):
                             if not rulz_gpubusy.valid(e.value):  # an empty or out-of-range box saves nothing
@@ -27762,18 +28137,19 @@ def build_page(local: bool = True):
 
             def queue_draw(force: bool = False):
                 q = QUEUE.snapshot()
-                test_hold = bool(q["waiting"]) and not q["paused"] and lt_live_test() is not None
+                waits = bool(q["waiting"]) and not q["paused"]
+                hold_text = (auto_test_hold() or ("Waiting for the LoRA test to finish" if lt_live_test() is not None
+                                                  else "")) if waits else ""
                 sig = json.dumps([[e["id"] for e in q["waiting"]], q["paused"], [r.get("started") or r.get("error")
-                                                                                  for r in q["recent"][:5]], test_hold])
+                                                                                  for r in q["recent"][:5]], hold_text])
                 if sig == queue_shown["sig"] and not force:
                     return
                 queue_shown["sig"] = sig
                 n = len(q["waiting"])
-                hold_text = "Waiting for the LoRA test to finish"
                 queue_state.text = (f"{n} run{'s' if n != 1 else ''} waiting" if n else "Nothing queued") + \
-                    (" · paused" if q["paused"] else "") + (f" · {hold_text}" if test_hold else "")
+                    (" · paused" if q["paused"] else "") + (f" · {hold_text}" if hold_text else "")
                 queue_note.text = (f"Queue: {n} waiting" + (", paused" if q["paused"] else "") +
-                                   (f". {hold_text}" if test_hold else "")) if n else ""
+                                   (f". {hold_text}" if hold_text else "")) if n else ""
                 queue_pause.text = "Resume queue" if q["paused"] else "Pause queue"
                 queue_exp.props["caption"] = (f"{n} waiting" + (", paused" if q["paused"] else "")) if n else \
                     "Nothing queued. Runs added with Add to queue start one after another"
@@ -27816,6 +28192,9 @@ def build_page(local: bool = True):
                     queue_exp.value = True
 
             def after_draw():
+                if auto_test_note is not None:
+                    auto_test_note.text = (auto_test_view() or {}).get("note", "")
+                    auto_test_note.visible = bool(auto_test_note.text)
                 left = AFTER_QUEUE.seconds_left()
                 after_box.visible = AFTER_QUEUE.counting()
                 if left is not None:
@@ -28968,8 +29347,10 @@ keep `adamw8bit`.
    *Queue* section reorders, removes, pauses and resumes the waiting runs. Kill pauses the queue when runs are waiting.
    Stop saves after the current step and goes on to the next run. Keep the WebUI open to start the next run.
    The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
-   or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
-   leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
+   or is stopped, when a vast.ai run needs you, or when the queue is empty: job names, steps and instance numbers leave
+   this PC, and nothing is sent until you add a channel. A channel can also tick **Send pictures** (a small copy of one
+   picture from the run with its finished, failed and stopped messages) and **Link to the run** (opens it over
+   Tailscale); both are off until you tick them. **When the queue is empty** can sleep, hibernate or
    shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs; a
    vast.ai download is waited for). On Windows, *Keep this PC awake while it works* (same section, on by default) stops
    the PC going to sleep by itself during runs, tests and vast.ai work; the screen can still turn off.
@@ -30233,7 +30614,7 @@ def new_ui_hooks():
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
                  busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
-                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
+                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE, auto_test=lambda: auto_test_view(),
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",
@@ -30323,11 +30704,13 @@ if __name__ in {"__main__", "__mp_main__"}:
             raise SystemExit(f"[tailscale] {e}") from e
         print(f"Tailscale: open {url} on any of your Tailscale devices (tailnet only)")
         TAILSCALE_URLS[:] = [url]
+        tailnet_url(url)
         parked = threading.Event()
 
         def park():
             if not parked.is_set():  # once, whichever way the WebUI ends
                 parked.set()
+                tailnet_url("")  # first: a closing console window allows only seconds
                 tailscale_park(port)
 
         app.on_shutdown(park)

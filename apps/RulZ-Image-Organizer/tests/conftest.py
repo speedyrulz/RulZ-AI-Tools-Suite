@@ -7,6 +7,10 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    # Offscreen, Qt doesn't look for the fonts of Windows. Without any, each letter is measured as a square: text is
+    # twice as wide as on a screen, and what a test says about a small window isn't true.
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 # Also outside the data_dir fixture (a test without it, or a scan thread still writing after its test ended and
 # its RULZ_DATA_DIR was restored): never the real library in AppData.
 os.environ["RULZ_DATA_DIR"] = tempfile.mkdtemp(prefix="rulz-tests-")

@@ -11,6 +11,7 @@ from nicegui import background_tasks, run, ui
 from .common import fmt_size, in_slot, kind_label, notify_error
 
 COUNT = 'text-xs rulz-muted tabular-nums text-right'
+LOW_FREE = 0.10  # the Windows drive with less than this part free is shown as low (as the new look's meters)
 
 
 def share(part: int | float | None, whole: int | float | None) -> float:
@@ -130,6 +131,8 @@ class SpaceTab:
             self._summary.set_text(f"{n:,} file{'' if n == 1 else 's'} · {fmt_size(total.get('bytes') or 0)} in total")
         self._box.clear()
         with self._box:
+            if d.get('wsl_disk'):
+                self._wsl_disk_card(d['wsl_disk'])
             if not int(total.get('files') or 0):
                 with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
                     ui.icon('pie_chart', size='lg').classes('rulz-muted')
@@ -154,18 +157,42 @@ class SpaceTab:
             ui.icon(icon).classes('rz-sec-icon')
             ui.label(text).classes('rz-title')
 
+    def _wsl_disk_card(self, disk: dict[str, Any]) -> None:
+        drive = disk.get('host_label') or 'the Windows drive'
+        free = fmt_size(disk.get('host_free') or 0)
+        total = disk.get('host_total') or 0
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            self._title('storage', 'WSL disk')
+            if total and share(disk.get('host_free'), total) < LOW_FREE:
+                with ui.row().classes('items-center gap-2 no-wrap rz-warn wsl-low'):
+                    ui.icon('warning')
+                    ui.label(f'Low space on {drive} (less than 10% free)').classes('text-sm min-w-0')
+            for name, value in (
+                    (f'Disk file size on {drive}', fmt_size(disk.get('vhdx_bytes') or 0)),
+                    ('Used inside WSL', fmt_size(disk.get('used') or 0)),
+                    (f'Free on {drive}', free),
+                    ('Still held by Windows for files deleted inside WSL (estimate)',
+                     f"about {fmt_size(disk.get('held_back') or 0)}")):
+                with ui.row().classes('w-full items-center justify-between gap-2 no-wrap rz-file-row py-1'):
+                    ui.label(name).classes('text-sm min-w-0 flex-1')
+                    ui.label(value).classes('text-sm tabular-nums text-right')
+            ui.label(f"WSL reports {fmt_size(disk.get('free_inside') or 0)} free, but new data in WSL also needs room "
+                     f'on {drive}, which has {free} free.').classes('text-sm')
+            ui.label('Deleting files or emptying Holding inside WSL does not make the disk file smaller.') \
+                .classes('text-xs rulz-muted')
+
     def _list_card(self, title: str, icon: str, items: list[dict[str, Any]], whole: int,
                    name_of: Callable[[dict[str, Any]], str], badge_of: Callable[[dict[str, Any]], str] | None = None) -> None:
         with ui.card().classes('w-full rulz-card p-4 gap-2'):
             self._title(icon, title)
             for e in items:
                 frac = share(e.get('bytes'), whole)
-                with ui.row().classes('w-full items-center gap-3 no-wrap'):
-                    with ui.row().classes('items-center gap-2 w-[240px] min-w-0 no-wrap'):
+                with ui.row().classes('w-full items-center gap-3'):  # wraps in a narrow window
+                    with ui.row().classes('items-center gap-2 w-[240px] max-w-full min-w-0 no-wrap'):
                         ui.label(name_of(e)).classes('text-sm font-medium truncate')
                         if badge_of is not None:
                             ui.label(badge_of(e)).classes('rz-badge rz-muted')
-                    ui.linear_progress(value=frac, show_value=False).props('rounded size=8px').classes('flex-1')
+                    ui.linear_progress(value=frac, show_value=False).props('rounded size=8px').classes('flex-1 min-w-[100px]')
                     n = int(e.get('files') or 0)
                     ui.label(f"{n:,} file{'' if n == 1 else 's'}").classes(COUNT + ' w-[90px]')
                     ui.label(fmt_size(e.get('bytes') or 0)).classes(COUNT + ' w-[84px]')
@@ -223,5 +250,12 @@ class SpaceTab:
                     ui.label(f"{unchecked:,} not checked ({fmt_size(holding.get('not_checked_bytes') or 0)}): their "
                              'kept copy was never confirmed, so Empty all leaves them out') \
                         .classes('text-sm rz-warn not-checked')
+                repaired = int(holding.get('repairs') or 0)
+                if repaired:  # 0.17.0: kept until the user empties them
+                    size = fmt_size(holding.get('repairs_bytes') or 0)
+                    ui.label(f"{repaired:,} left out of Empty all ({size}): the damaged file"
+                             f"{' of a repair' if repaired == 1 else 's of repairs'}, kept until you empty "
+                             f"{'it' if repaired == 1 else 'them'} yourself") \
+                        .classes('text-sm rulz-muted repairs-kept')
                 ui.button('Open the Holding tab', icon='inventory', on_click=lambda _=None: self._goto('holding'),
                           color=None).props('flat dense no-caps size=sm')

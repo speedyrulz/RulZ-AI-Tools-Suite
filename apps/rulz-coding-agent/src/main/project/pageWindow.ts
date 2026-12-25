@@ -548,6 +548,11 @@ export async function checkPageInWindow(
       paintWhenInitiallyHidden: true,
       webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, ...(holdWorkers ? { disableBlinkFeatures: 'SharedWorker' } : {}) }
     })
+    if (opts.size) {
+      // Windows cuts a window off at the screen's size (a small laptop's is lower than a phone's page) unless its maximum is larger.
+      win.setMaximumSize(opts.size.width * 2, opts.size.height * 2)
+      win.setContentSize(opts.size.width, opts.size.height)
+    }
     wc = win.webContents
     wc.setAudioMuted(true)
     // WebRTC is refused in the page; this keeps its traffic off direct UDP as well.

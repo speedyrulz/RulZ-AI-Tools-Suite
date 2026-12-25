@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 
-from . import fsops, headers, scan, workflows
+from . import fsops, headers, scan, workflows, wslhost
 from .config import INBOX_KIND, Root
 from .fileops import OpFailed
 
@@ -201,6 +201,8 @@ def check_path(lib, path: str, must_exist: bool = True) -> str:
             raise ValueError(why)
         if any(seg.lower() == fsops.HOLDING_NAME for seg in form.split(os.sep)):
             raise ValueError('A holding folder cannot be the inbox.')
+        if headers.under_backup(form):  # 0.16.0
+            raise ValueError('A backup folder cannot be the inbox.')
     if must_exist and not os.path.isdir(path):
         raise ValueError('That folder does not exist: %s' % path)
     override = lib._holding_override('win')
@@ -465,16 +467,19 @@ class Look:
         self.done, self.value = False, None
 
 
-def not_ready(lib, row: dict | None, look=None) -> bool:
+def not_ready(lib, row: dict | None, look=None, quick: bool = False) -> bool:
     """An inbox row whose file is not ready now: not in the latest poll's ready set with the same size and mtime, or
     changed since (Poller.fresh_problem: lstat/stat of the file, partials, active downloads). Such a row stays in the
     index with its hash, but nothing acts on it: no action, no hashing, no pickle check, no Civitai lookup. `look`
-    (a Look) lets one listing of the folder serve a whole pass over many rows."""
+    (a Look) lets one listing of the folder serve a whole pass over many rows. quick: only what the latest poll found,
+    without a look at the folder."""
     if not row or row.get('root_id') != ROOT_ID:
         return False
     poller = lib._inbox_poller
     if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
         return True
+    if quick:
+        return False
     if look is None:
         return bool(poller.fresh_problem(row['path']))
     if not look.done:
@@ -526,12 +531,13 @@ def _configure(lib) -> None:
         stop_thread(lib)
     if lib._inert or lib._index_damaged:
         return
+    from . import repairs  # it imports this module
     want = root.path if root is not None else ''
     try:
         stored = lib._index.get_meta('inbox_path')
         if (stored or '') != want or (not want and lib._index.has_rows(ROOT_ID)):
             with lib._write_lock:
-                gone = lib._index.delete_root(ROOT_ID)
+                gone = lib._index.delete_root(ROOT_ID, keep=repairs.keep_keys(lib))
                 lib._index.set_meta('inbox_path', want)
             if gone:
                 log.info('Downloads inbox is now %s (was %s): dropped %d inbox rows', want or 'off', stored, gone)
@@ -545,6 +551,14 @@ def _configure(lib) -> None:
         if not os.environ.get(fsops.TEST_ROOT_ENV) or lib.INBOX_THREAD_IN_TESTS:
             start_thread(lib)
         lib._inbox_wake.set()
+
+
+def drop_rows_when_off(lib) -> None:
+    """The rows an open repair kept although the inbox is off go when that repair ends."""
+    if lib._inbox_root_obj is None:
+        from . import repairs
+        with lib._write_lock:
+            lib._index.delete_root(ROOT_ID, keep=repairs.keep_keys(lib))
 
 
 def thread_alive(lib) -> bool:
@@ -661,7 +675,9 @@ def _listed(lib, root: Root) -> bool:
 
 
 def apply(lib, root: Root, snap: dict) -> bool:
-    """Index exactly the ready files (rows of the others leave), then queue hashing of the ones without a hash."""
+    """Index exactly the ready files (rows of the others leave, but not the file of an open repair), then queue hashing
+    of the ones without a hash."""
+    from . import repairs  # it imports this module
     with lib._lock:
         if lib._closed or lib._scan['running'] or lib._act['running'] or lib._inbox_scanning:
             return False
@@ -676,7 +692,9 @@ def apply(lib, root: Root, snap: dict) -> bool:
             scan_id = lib._index.begin_scan([root.id])
             lib._index.upsert_files(recs, scan_id)
             if complete:
-                lib._index.finish_root(root.id, scan_id)
+                lib._index.finish_root(root.id, scan_id, keep=repairs.keep_keys(lib))
+        if lib._repairs:  # as after a scan of the other sources
+            repairs.after_scan(lib, {root.id} if complete else set())
         for e in errors:
             log.warning('Downloads inbox: %s', e)
         # a file that may be unfinished (header_ok False) is not hashed: it is never moved from the inbox, and
@@ -778,7 +796,7 @@ def ref_folder(name, directory):
     except (fsops.OpError, ValueError):  # ValueError: UnicodeEncodeError too
         return None
     subs = parts[:-1]
-    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') for p in subs):
+    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') or headers.in_backup(p) for p in subs):
         return None
     return ([directory] if directory in workflows.MODEL_DIRS else []) + subs
 
@@ -1065,6 +1083,12 @@ def plan(lib, items) -> tuple:
         drive = ntpath.splitdrive(lib._inbox_root_obj.path)[0] or 'its drive'
         warnings.append('The originals go to the holding folder after each copy is verified: the space in Downloads '
                         '(%s) is freed only when the holding folder is emptied.' % drive)
+    onto_wsl = [e['info'] for e in entries if lib._onto_wsl_disk(e['info'])]
+    if onto_wsl:
+        short = wslhost.shortfall(sum(int(f['size'] or 0) for info in onto_wsl for f in info['files']),
+                                  lib._wsl_host(), 'these folders are')
+        if short:
+            warnings.append(short)
     answer = {'items': out, 'included': len(entries), 'refused': len(out) - len(entries), 'total_bytes': total,
               'warnings': warnings, 'fingerprint': fingerprint(entries)}
     return answer, entries
