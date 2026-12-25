@@ -13,8 +13,10 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image
@@ -99,9 +101,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {"choices": [{"message": {"content": json.dumps(content)}, "finish_reason": "stop"}]})
 
 
+class Server(ThreadingHTTPServer):
+    """Alone on its port. Python's own server lets a second one share it on Windows, and pictures of one search then
+    reach the model of another; without this a test cannot see that two searches chose the same port."""
+    allow_reuse_address = sys.platform != "win32"  # elsewhere it only allows a port whose last user just ended
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def serve(port: int) -> None:
+    until = time.monotonic() + 30
+    while True:
+        try:
+            server = Server(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            # a later start gets the port of the one that died: Windows may keep it a moment for its last connections
+            if START == 1 or time.monotonic() > until:
+                raise
+            time.sleep(0.2)
+    server.serve_forever()
+
+
 port = int(sys.argv[sys.argv.index("--port") + 1])
 append("starts.log", str(os.getpid()))
 with open(os.path.join(DIR, "starts.log"), encoding="utf-8") as _f:
     START = len(_f.read().split())
 append("pids.log", str(os.getpid()))
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+serve(port)

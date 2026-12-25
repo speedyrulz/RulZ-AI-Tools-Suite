@@ -145,6 +145,9 @@ class RunIn(BaseModel):
     follow_next: bool = False
     # 1.20.0: leave out pictures that any past search already saved (library.py), for websites and folders.
     skip_saved: StrictBool = False
+    # 1.22.0: press Load more and collect while scrolling. Never with a saved sign-in, and folder scans have no buttons:
+    # stored as false then, whatever was sent.
+    load_more: StrictBool = False
 
     @field_validator("follow_include", "follow_exclude")
     @classmethod
@@ -193,6 +196,8 @@ class RunIn(BaseModel):
             raise ValueError("give either a website address or a folder")
         if self.folder:
             self.use_signin = False  # a folder scan has no site to sign in to
+        if self.folder or self.use_signin:
+            self.load_more = False
         return self
 
     @model_validator(mode="after")
@@ -281,6 +286,7 @@ def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
         use_signin=body.use_signin,
         follow_next=body.follow_next,
         skip_saved=body.skip_saved,
+        load_more=body.load_more,
         **extra,
     )
 
