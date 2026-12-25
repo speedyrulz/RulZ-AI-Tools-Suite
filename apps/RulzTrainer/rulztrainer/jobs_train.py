@@ -572,6 +572,7 @@ class Train:
                 continue
             job.place(path.name, path)
             job.done(sid, path.name)
+        job.progress("Copying the saves", done=len(found), total=len(found))  # the last line a finished step shows
         sha = job.place("config.yaml", run_dir / "config.yaml")
         self.ended(run_dir)  # finished: an earlier run of the user's own from now on
         return {"best": "best" if any(sid == "best" for sid, _ in found) else None,

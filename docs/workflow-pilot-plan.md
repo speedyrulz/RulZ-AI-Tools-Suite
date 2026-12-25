@@ -94,11 +94,45 @@ Each stage is shipped by itself and useful by itself.
 | 1. Runner | A background program that runs steps, survives a closed window and resumes. Tested with pretend steps | Nothing |
 | 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only. **Done 2026-12-20**: tested with pretend models, also all six steps through the runner | Nothing |
 | 3. The window | All screens, in the new look. **Built 2026-12-21** (launcher 1.53.0, behind the setting Workflows (preview)): tested with a pretend `window.flow` and pretend steps; not yet seen in the real launcher | A look at it |
-| 4. First real run on this PC | A small set from start to finish | **A yes to use the GPU**: which card, how long |
+| 4. First real run on this PC | A small set from start to finish. **Done 2026-12-25**: see "Stage 4: the first real run" below | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
 | 6. Release | Wiki, release, and a list of what the Workflow Creator needs | Nothing |
 
 Stages 2 and 3 can run side by side after stage 1.
+
+### Stage 4: the first real run
+
+Done on 2026-12-25, by the owner in the Workflows window of the installed launcher, with Trainer 5.24.0, on a 16 GB card.
+Every step ended `done`; no step failed and nothing had to be changed for the run.
+
+| Step | Result | Time |
+| --- | --- | --- |
+| Collect, from a folder | 74 pictures | seconds |
+| Prepare | 74 of 74, none left out | about 2 minutes |
+| Caption | 74 captions, none flagged | about 3.5 minutes |
+| Check | no problems, so it did not wait for a look | about 1.5 minutes |
+| Train | 300 of 300 steps at 512 pixels, one LoRA of 84 MB; 12.8 GB of VRAM | about 25 minutes, 4 of them before the first step |
+| Test | 40 pictures: 5 prompts, 2 seeds, strengths 0, 0.6, 0.8 and 1, scored against reference photos | about 10 minutes |
+
+The average combined score rose with the strength: 3.1 without the LoRA, then 33.8, 44.4 and 50.0. The best was strength 1.
+
+Seen for the first time in a real run:
+
+- **An approval after a long wait.** The run waited 12 hours for the look at the captions. The runner had ended in between,
+  and the launcher started it again on the approval.
+- **A training on a local 16 GB card**, with a short config made for the test. The same config ran on a rented 24 GB-class
+  card the day before, for comparison: about 0.75 seconds a step there, about 4 here.
+
+Found by the run:
+
+- A finished step showed its copying one short ("Copying the saves: 0 of 1", "Copying the test pictures: 39 of 40").
+  Fixed in Trainer 5.24.1.
+- The captions of the "Natural language" prompt do not hold the trigger word. That is fine for training, since the Trainer
+  puts it in front of every caption, and the check asks for it only in captions the owner corrected.
+- Run folders belong outside a synced Documents folder: the default place can lie inside a cloud-synced folder.
+
+Not covered by this run: Stop and Resume in the middle of a real step, a check that says `look` or `stop`, a run with the
+launcher closed, and the starting values of the check (still to be tuned).
 
 Stage 3 also needs a control that the first seven drawings did not have: **Close anyway**, for a workflow of which it is not certain that all has
 ended. Without it such a workflow keeps every other one from starting. Its drawing is screen 8 of the workflow drawings

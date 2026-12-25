@@ -251,6 +251,7 @@ class Test:
                 scores = {k: float(c[k]) for k in ("face", "body", "combined") if c.get(k) is not None}
                 job.done(iid, name, save=save[c["contestant"]], strength=float(c["strength"]),
                          prompt=prompts[c["prompt"]], **scores)
+        job.progress("Copying the test pictures", done=len(cells), total=len(cells))  # the last line a finished step shows
         w = r.get("winner")
         if not w or w.get("combined") is None:
             job.note("No reference photos were given, so the pictures are not scored and there is no best save.", "info")
