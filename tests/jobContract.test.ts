@@ -7,7 +7,8 @@ interface Cases {
   requests: { verb: string; ok: boolean; why: string; request: unknown }[]
   lines: { ok: boolean; why: string; line: string }[]
   results: { ok: boolean; why: string; result: unknown }[]
-  jobs: { ok: boolean; why: string; job: unknown }[]
+  /** `request`: of the one it was started with, what says whether a rental may be held. */
+  jobs: { ok: boolean; why: string; job: unknown; request?: unknown }[]
   items: { kind: string; work: string; lines: string[]; finished: string[] | null; files?: Record<string, string | null>; why: string }[]
   endings: { verb: string; exit: number; last: string | null; result: boolean; means: string; why: string }[]
 }
@@ -19,7 +20,7 @@ describe('job contract', () => {
   it.each(cases.requests)('request, $verb, $ok: $why', (c) => expect(requestOk(c.verb, c.request)).toBe(c.ok))
   it.each(cases.lines)('line, $ok: $why', (c) => expect(readLine(c.line) !== null).toBe(c.ok))
   it.each(cases.results)('result, $ok: $why', (c) => expect(resultOk(c.result)).toBe(c.ok))
-  it.each(cases.jobs)('job, $ok: $why', (c) => expect(jobOk(c.job)).toBe(c.ok))
+  it.each(cases.jobs)('job, $ok: $why', (c) => expect(jobOk(c.job, c.request)).toBe(c.ok))
   it.each(cases.items)('items: $why', (c) => {
     const found = finishedItems(c.kind, c.work, c.lines)
     expect(found && found.map((i) => i.id)).toEqual(c.finished)
@@ -32,6 +33,12 @@ describe('job contract', () => {
     const kinds = (list: unknown[]): string[] => [...new Set(list.map((x) => (x as { kind: string }).kind))].sort()
     expect(kinds(cases.requests.filter((c) => c.ok).map((c) => c.request))).toEqual([...KINDS].sort())
     expect(kinds(cases.results.filter((c) => c.ok).map((c) => c.result))).toEqual([...KINDS].sort())
+  })
+
+  it('takes a held rental only from a step whose approval says so', () => {
+    const held = cases.jobs.filter((c) => c.ok && JSON.stringify(c.job).includes('"held":true'))
+    expect(held.length).toBeGreaterThan(1)
+    for (const c of held) expect(jobOk(c.job), c.why).toBe(false)
   })
 
   it('refuses a line that is longer than the limit', () => {
@@ -49,5 +56,8 @@ describe('job contract', () => {
     const rented = examples.find((e) => e.place === 'vast')
     const train = cases.requests.find((c) => c.ok && (c.request as { kind: string }).kind === 'train')
     expect(requestOk('run', { ...(train?.request as object), where: rented })).toBe(true)
+    const held = examples.find((e) => e.held)
+    const job = { ...examples.find((e) => 'programs' in e), state: 'ended', rentals: [held] }
+    expect(jobOk(job, { kind: 'train', where: rented! })).toBe(true)
   })
 })

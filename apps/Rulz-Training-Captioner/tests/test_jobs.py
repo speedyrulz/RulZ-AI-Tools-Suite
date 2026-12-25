@@ -309,7 +309,7 @@ def s_too_many(tmp):
 
 
 def s_vast(tmp):
-    r = plain(tmp, 2, where={"place": "vast", "rental": {"gpus": ["RTX 4090"], "pricePerHour": 0.8, "hours": 8, "diskGb": 100,
+    r = plain(tmp, 2, where={"place": "vast", "rental": {"gpus": ["RTX 4090"], "pricePerHour": 0.8, "hours": 8, "diskGb": 100, "mostTraffic": 0.5,
                                                           "lookHours": 6, "mostCost": 8, "then": "delete"}})
     r.code = r.finish()
     return r

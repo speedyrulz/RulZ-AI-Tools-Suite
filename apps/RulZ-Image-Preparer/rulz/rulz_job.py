@@ -55,10 +55,13 @@ KINDS = ("crawl", "prepare", "caption", "dataset-check", "train", "lora-test", "
 ERRORS = ("bad-request", "missing", "nothing-left", "busy", "no-offer", "over-limit", "rental-unclear", "rental-left",
           "files-missing", "job-lost", "failed")
 RENTAL_STATES = ("asked", "unclear", "none", "starting", "running", "stopped", "deleted")
+RENTALS_MAX = 20  # in one job.json
 RESERVED = ("items.jsonl", "job.json", "job.lock", "result.json", "stop", ".work")
 _NO_INPUT = ("crawl", "rental-end")
 _NO_SOURCE = ("crawl", "train", "lora-test")
 _ON_VAST = ("caption", "train", "lora-test")
+_RENTAL = ("key", "label", "state", "instance", "gpu", "pricePerHour", "diskPerDay", "mostTraffic", "startedAt", "timerEndsAt",
+           "held")
 _WIN = sys.platform == "win32"
 
 
@@ -183,7 +186,7 @@ _SETTINGS = {
 }
 
 
-def _where_ok(kind: str, w) -> bool:
+def _where_ok(verb: str, kind: str, w) -> bool:
     if not isinstance(w, dict):
         return False
     if _get(w, "place") == "this-pc":
@@ -191,12 +194,13 @@ def _where_ok(kind: str, w) -> bool:
     r = _get(w, "rental")
     if _get(w, "place") != "vast" or kind not in _ON_VAST or not _only(w, ("place", "rental")) or not isinstance(r, dict):
         return False
-    if "use" in r:
-        return kind == "lora-test" and _only(r, ("use", "then")) and _match(_KEY, r["use"]) and _one(r["then"], ("delete", "stop"))
-    return (_only(r, ("gpus", "pricePerHour", "hours", "diskGb", "lookHours", "mostCost", "then"))
+    if "use" in r:  # (by its start key; "later" while nothing is rented yet; the "step:<id>" of a workflow is the runner's)
+        return (kind == "lora-test" and _only(r, ("use", "then")) and (verb == "check" if r["use"] == "later" else _match(_KEY, r["use"]))
+                and _one(r["then"], ("delete", "stop")))
+    return (_only(r, ("gpus", "pricePerHour", "hours", "diskGb", "mostTraffic", "lookHours", "mostCost", "then"))
             and _list(r["gpus"], 1, 20, lambda g: _text(g, 60)) and _num(r["pricePerHour"], 0, 100) and r["pricePerHour"] > 0
             and _num(r["hours"], 0, 168) and r["hours"] > 0 and _int(r["diskGb"], 1, 10000) and _num(r["lookHours"], 0, 168)
-            and _num(r["mostCost"], 0, 100000)
+            and _num(r["mostTraffic"], 0, 1000) and _num(r["mostCost"], 0, 100000)
             and _one(r["then"], ("delete", "stop", "hold") if kind == "train" else ("delete", "stop")))
 
 
@@ -219,7 +223,7 @@ def request_ok(verb: str, r) -> bool:
     s = r["settings"]
     fields, ok = _SETTINGS[r["kind"]]
     return (isinstance(s, dict) and _only(s, fields) and ok(s) and _input_ok(verb, r["kind"], r["input"])
-            and _where_ok(r["kind"], r["where"]))
+            and _where_ok(verb, r["kind"], r["where"]))
 
 
 def _maybe(e: dict, k, ok) -> bool:
@@ -232,12 +236,14 @@ def _count(v) -> bool:
 
 def _rental_ok(r: dict) -> bool:
     exists = not _one(_get(r, "state"), ("asked", "unclear", "none"))
-    timer = _get(r, "timerEndsAt")
+    disk, began, timer = _get(r, "diskPerDay"), _get(r, "startedAt"), _get(r, "timerEndsAt")
     return (_match(_KEY, _get(r, "key")) and _text(_get(r, "label"), 100) and _one(_get(r, "state"), RENTAL_STATES)
             and (_int(_get(r, "instance"), 1, 1e15) if exists else _get(r, "instance") is None)
             and _text(_get(r, "gpu"), 60) and _num(_get(r, "pricePerHour"), 0, 100) and r["pricePerHour"] > 0
-            and _num(_get(r, "diskPerDay"), 0, 1000)
-            and (r["state"] != "running" if timer is None else _int(timer, 1e12, 1e14)))
+            and (disk is None or _num(disk, 0, 1000)) and _num(_get(r, "mostTraffic"), 0, 1000)
+            and (r["state"] == "none" if began is None else _int(began, 1e12, 1e14))
+            and (r["state"] != "running" if timer is None else _int(timer, 1e12, 1e14))
+            and _maybe(r, "held", lambda h: h is True and r["state"] == "running"))
 
 
 def _progress_ok(e: dict) -> bool:
@@ -342,14 +348,24 @@ def result_ok(r) -> bool:
     return len(s) == 0
 
 
-def job_ok(j) -> bool:
-    """A job.json: the truth about a long job and its rentals."""
+def _may_hold(by) -> bool:
+    """The request was approved to leave its machine for the next step. False for what is no request."""
+    w = _get(by, "where") if isinstance(by, dict) else None
+    r = _get(w, "rental") if isinstance(w, dict) else None
+    return isinstance(r, dict) and by.get("kind") == "train" and _get(w, "place") == "vast" and _get(r, "then") == "hold"
+
+
+def job_ok(j, by: dict | None = None) -> bool:
+    """A job.json: the truth about a long job and its rentals. `by` is the request it was started with; without it, or
+    with anything else, no rental may be held."""
     return (isinstance(j, dict) and _is_one(_get(j, "contract")) and _match(_KEY, _get(j, "key"))
             and _one(_get(j, "state"), ("asked", "started", "ended"))
             and _list(_get(j, "programs"), 0, 20, lambda p: isinstance(p, dict) and _int(_get(p, "pid"), 1, 2 ** 32)
                       and _int(_get(p, "startedAt"), 1e12, 1e14) and out_name_ok(_get(p, "exe")))
-            and _list(_get(j, "rentals"), 0, 20, lambda r: isinstance(r, dict) and _rental_ok(r))
-            and (j["state"] != "ended" or all(r["state"] in ("stopped", "deleted", "none") for r in j["rentals"])))
+            and _list(_get(j, "rentals"), 0, RENTALS_MAX, lambda r: isinstance(r, dict) and _rental_ok(r))
+            and len({r["key"] for r in j["rentals"]}) == len(j["rentals"])
+            and all("held" not in r or (r["key"] == j["key"] and _may_hold(by)) for r in j["rentals"])
+            and (j["state"] != "ended" or all("held" in r or r["state"] in ("stopped", "deleted", "none") for r in j["rentals"])))
 
 
 def _line_item(kind: str, line: str):
@@ -870,10 +886,11 @@ class Source:
 
 class Long:
     """job.json, the truth about a long job (docs/job-contract.md, Long jobs). Before anything is started: ask(),
-    which saves a new key and the state `asked`; once the job is seen: started(programs); at its end: ended()."""
+    which saves a new key and the state `asked`; once the job is seen: started(programs); at its end: ended(). A
+    machine it rents: Job.rental(). `request` is the one the job was started with: it says whether a rental may be held."""
 
-    def __init__(self, out: Path):
-        self._file = out / "job.json"
+    def __init__(self, out: Path, request: dict | None = None):
+        self._file, self._request = out / "job.json", request
         self._lock = threading.Lock()
         self.data: dict | None = None
         self.reload()
@@ -885,7 +902,7 @@ class Long:
             data = None
         except (OSError, ValueError):
             data = False
-        if data is not None and not job_ok(data):
+        if data is not None and not job_ok(data, self._request):
             raise JobError("failed", "It cannot be read whether a long job of this step still runs.")
         self.data = data
 
@@ -898,20 +915,32 @@ class Long:
     def programs(self) -> list[Program]:
         return [Program(p["pid"], p["startedAt"], p["exe"]) for p in (self.data or {}).get("programs", [])]
 
+    @property
+    def rentals(self) -> list[dict]:
+        """Every rental of the step, those of its earlier jobs too."""
+        return [dict(r) for r in (self.data or {}).get("rentals", [])]
+
     def _save(self, data: dict) -> None:
-        if not job_ok(data):
+        if not job_ok(data, self._request):
             raise ValueError(f"not a valid job.json: {data!r}")
         _write_file(self._file, (_dump(data) + "\n").encode("utf-8"))
         self.data = data
 
     def ask(self, **app) -> str:
         """A new long job: a new key and the state `asked`, saved before anything is started. `app` is kept for the
-        app (the run's folder) and comes back as `long.app`. Answers the key."""
+        app (the run's folder) and comes back as `long.app`. The rentals of the job before stay listed: they cost
+        money, and a stopped one still does. JobError when they leave no room for one more. Answers the key."""
         with self._lock:
             if self.open:
                 raise RuntimeError("job.json names an open job: follow it, do not start a second one")
+            rentals = self.rentals
+            if any("held" in r for r in rentals):
+                raise RuntimeError("job.json names a machine that is held for the next step: this step is over")
+            if len(rentals) >= RENTALS_MAX:  # (before the new job is saved: it would stay open and could never rent)
+                raise JobError("failed", f"This step has rented {RENTALS_MAX} machines already and cannot rent another one. "
+                                         "Make the step again.")
             key = "rulz-flow-" + secrets.token_hex(8)
-            self._save({"contract": 1, "key": key, "state": "asked", "programs": [], "rentals": [],
+            self._save({"contract": 1, "key": key, "state": "asked", "programs": [], "rentals": rentals,
                         **({"app": app} if app else {})})
             return key
 
@@ -923,8 +952,29 @@ class Long:
             known = self.data["programs"] + [p.entry for p in programs if p.entry not in self.data["programs"]]
             self._save({**self.data, "state": "started", "programs": known})
 
+    def rental(self, key: str, **changes) -> dict:
+        """Saves a new rental, or what changed of the one with this key. Steps call Job.rental(), which prints it too."""
+        with self._lock:
+            if not self.data:
+                raise RuntimeError("ask() first")
+            unknown = set(changes) - set(_RENTAL)
+            if unknown:
+                raise ValueError(f"a rental has no {sorted(unknown)}")
+            rentals = self.rentals
+            old = next((r for r in rentals if r["key"] == key), None)
+            new = {**(old or {}), "key": key, **changes}
+            # A machine is held only while it runs: without a word about it, one that stopped is not held any more.
+            if new.get("held") is False or ("held" not in changes and new.get("state") != "running"):
+                new.pop("held", None)
+            # Another machine under the same key would hide the first one, which still costs money.
+            if old and (new["label"] != old["label"] or (old["instance"] is not None and new["instance"] != old["instance"])):
+                raise ValueError(f"the rental {key} is another machine already")
+            self._save({**self.data, "rentals": [new if r is old else r for r in rentals] + ([] if old else [new])})
+            return dict(new)
+
     def ended(self) -> None:
-        """Nothing of the job runs any more (or it was let be on purpose, as a WebUI another run uses)."""
+        """Nothing of the job runs any more (or it was let be on purpose, as a WebUI another run uses). Raises while a
+        rental may still run or is not settled, but for a machine that is held."""
         with self._lock:
             if self.data:
                 self._save({**self.data, "state": "ended"})
@@ -980,7 +1030,7 @@ class Job:
         self.gpu: str | None = request["where"].get("gpu")
         self.source: Source | None = None
         self.finished: dict[str, dict] = {}
-        self.long = Long(out)
+        self.long = Long(out, request)
         self._watch = watch
         self._ending = False
         self._lock = threading.RLock()
@@ -1030,6 +1080,16 @@ class Job:
     def note(self, message: str, level: str = "info") -> None:
         """`info`, `warning`, or `waiting` (says what it waits for; the next progress() ends the wait)."""
         _say("note", level=level if level in ("info", "warning", "waiting") else "info", message=_clean(message))
+
+    def rental(self, key: str, **changes) -> dict:
+        """A rental of the long job began or changed: first into job.json, then the `rental` line. Call it before the rent
+        is sent (state="asked", with every field) and at every change (only the fields that changed). The fields have the
+        contract's names; `held=True` leaves the machine for the next step, `held=False` takes that back. Only the machine
+        rented under this job's own key (job.long.key) can be held. Raises, and
+        prints nothing, when it does not fit the contract or cannot be saved: then do not rent. Answers the whole rental."""
+        rental = self.long.rental(key, **changes)
+        _say("rental", **{k: v for k, v in rental.items() if k in _RENTAL})
+        return rental
 
     # -- files
     @property
@@ -1179,7 +1239,11 @@ class Step:
 
     def needs_card(self, request: dict) -> bool:
         """True when these settings need a graphics card. main() then refuses a request without one (a problem in
-        check, bad-request in run), and check() is told when the card is not in this PC."""
+        check, bad-request in run), and check() is told when the card is not in this PC. Not asked on a rented machine."""
+        return False
+
+    def can_rent(self, request: dict) -> bool:
+        """True when the step can do this request on a rented machine. main() refuses every request for one otherwise."""
         return False
 
     def options(self) -> dict[str, list[dict]]:
@@ -1260,13 +1324,17 @@ def _request(path: str, verb: str, kind: str) -> dict:
         raise JobError("bad-request", "The request for this step cannot be read.") from None
     if not request_ok(verb, r) or r["kind"] != kind:
         raise JobError("bad-request", "The request for this step does not fit the contract or this app.")
-    if r["where"]["place"] != "this-pc":
-        raise JobError("bad-request", "This step cannot be done on a rented machine yet.")
     return r
 
 
+def _place(step: Step, request: dict) -> None:
+    """Refuses a rented machine unless the step opted in with can_rent()."""
+    if request["where"]["place"] != "this-pc" and not step.can_rent(request):
+        raise JobError("bad-request", "This step cannot be done on a rented machine yet.")
+
+
 def _card_problem(step: Step, request: dict) -> tuple[str, str] | None:
-    if not step.needs_card(request):
+    if request["where"]["place"] != "this-pc" or not step.needs_card(request):
         return None
     gpu = request["where"]["gpu"]
     if gpu is None:
@@ -1409,8 +1477,10 @@ def main(steps: list[type[Step]], version: str, argv: list[str] | None = None) -
         if verb == "options":
             _options(step)
         request = _request(flags["--request"], verb, flags["--kind"])
-        if request["where"]["gpu"]:
-            os.environ["CUDA_VISIBLE_DEVICES"] = request["where"]["gpu"]
+        _place(step, request)
+        gpu = request["where"].get("gpu")  # (a rented machine has none here: this PC's cards stay hidden)
+        if gpu:
+            os.environ["CUDA_VISIBLE_DEVICES"] = gpu
         if verb == "check":
             _check(step, request, version)
         _run(step, request, version, flags["--out"], "--watch-stdin" in flags)
