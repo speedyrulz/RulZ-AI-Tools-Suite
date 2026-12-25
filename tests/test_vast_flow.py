@@ -6,6 +6,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,6 +47,7 @@ class FlowMachine(tb.BootMachine):
     def __init__(self, iid, box=None):
         super().__init__(iid, box)
         self.out, self.problems, self.proofs, self.proof_answer = {}, [], 0, None
+        self.times, self.has_output = {}, True
 
     def finish(self, state="done"):
         name = self.running
@@ -56,11 +58,31 @@ class FlowMachine(tb.BootMachine):
         if args[0] != "proof" or self.down:
             return super().answer(args, config)
         self.calls.append(tuple(args))
-        self.proofs += 1
+        self.proofs += "--list" not in args
         if self.proof_answer is not None:
             return self.proof_answer
-        files = [{"path": p, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for p, d in self.out.items()]
-        return 0, {"v": 1, "complete": True, "files": files, "problems": self.problems, "base": "/out"}, b""
+        files = [{"path": p, "size": len(d), "mtime": self.times.get(p, 1), "sha256": hashlib.sha256(d).hexdigest()}
+                 for p, d in self.out.items()]
+        if "--list" in args:
+            for f in files:
+                del f["sha256"]
+        return 0, {"v": 1, "complete": True, "files": files, "problems": self.problems, "base": "/out",
+                   "output": self.has_output}, b""
+
+
+PLAIN_RUN = ts.FakeRemote.run
+
+
+class FlowRemote(tb.BootRemote):
+    folder = "/workspace/RulzTrainer"
+
+    def run(self, *args, **kwargs):
+        if args[0] != rs.output_line(self.folder):
+            return super().run(*args, **kwargs)
+        done = PLAIN_RUN(self, *args, **kwargs)  # (what it prints: test_the_line_that_names_the_files)
+        names = "".join(f"output/{p}\n" for p in self.machine.out)
+        return done if done.returncode else SimpleNamespace(
+            returncode=0, stdout=f"Welcome\nRULZ_OUT\n{names}RULZ_END\n".encode(), stderr=b"")
 
 
 class FlowMarket(tb.BootMarket):
@@ -98,6 +120,14 @@ class FlowMarket(tb.BootMarket):
     def check_intent(self, *args, **kwargs):
         ts.bound("market.check_intent", mk.Market.check_intent, self, *args, **kwargs)
         return {"found": False, "rental": None}
+
+    def key_used(self, *args, **kwargs):
+        got = ts.bound("market.key_used", mk.Market.key_used, self, *args, **kwargs)
+        return any((r.get("limits") or {}).get("key") == got["key"] for r in self.rented + self.intent_rows)
+
+    def rental_gone(self, *args, **kwargs):
+        got = ts.bound("market.rental_gone", mk.Market.rental_gone, self, *args, **kwargs)
+        next(r for r in self.rented if r["id"] == got["instance_id"])["destroyed"] = self.world.clock()
 
     def destroy(self, *args, **kwargs):
         got = super().destroy(*args, **kwargs)
@@ -147,6 +177,9 @@ class FlowWorld(tb.BootWorld):
             self.tick()
         raise AssertionError(f"never ended: {self.mgr.ending(key)}")
 
+    def gone(self):
+        self.until(lambda: self.mgr.rental(KEY)["state"] == "deleted", limit=8)
+
     def says(self, sid):
         return json.dumps(self.view(sid))
 
@@ -159,7 +192,7 @@ def nothing_real(monkeypatch):
     monkeypatch.setattr(mk, "_urlopen", refuse)
     for name in ("CONTAINER_ID", "CONTAINER_API_KEY", "VAST_CONTAINERLABEL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(ts, "FakeRemote", tb.BootRemote)
+    monkeypatch.setattr(ts, "FakeRemote", FlowRemote)
 
 
 @pytest.fixture
@@ -228,7 +261,9 @@ def test_a_price_over_the_approval_ends_the_rental_at_once(w):
     sid = w.send()
     w.tick()
     view = w.view(sid)
-    assert view["state"] == "failed" and "$1.200" in view["error"] and "was deleted" in view["error"]
+    assert view["state"] == "failed" and "$1.200" in view["error"] and "is being ended" in view["error"]
+    assert w.mgr.rental(KEY)["state"] != "deleted" and w.mgr.ending(KEY)["state"] == "going"
+    w.gone()
     assert billed(w) == [("destroy", 500)] and w.mgr.rental(KEY)["state"] == "deleted"
     assert not w.sent and w.m.lines == []
 
@@ -257,6 +292,7 @@ def test_a_machine_that_cannot_read_itself_gets_nothing_and_is_deleted(w):
     w.ticks(6)
     assert w.step(sid) == "reach" and w.view(sid)["state"] == "waiting" and not w.sent
     w.until(lambda: w.view(sid)["state"] == "failed")
+    w.gone()
     assert billed(w) == [("destroy", 500)] and not w.sent and w.mgr.rental(KEY)["state"] == "deleted"
 
 
@@ -364,6 +400,8 @@ def test_a_cancelled_send_that_sent_nothing_is_deleted(w):
     sid = w.send()
     w.tick()
     w.mgr.cancel(sid, "stop")
+    assert w.mgr.ending(KEY)["state"] == "going"  # saved first, done by the next look
+    w.gone()
     assert billed(w) == [("destroy", 500)] and w.mgr.rental(KEY)["state"] == "deleted"
 
 
@@ -392,7 +430,7 @@ def test_delete_after_the_run_fetches_what_the_downloads_left_and_then_deletes(w
 def test_an_older_program_would_stop_the_machine_and_not_delete_it(w):
     """It reads only `after`, and knows no proof."""
     sid = w.send(then="delete")
-    assert w.mgr._raw(sid)["after"] == "stop" and rs.wanted(w.mgr._raw(sid)) == "destroy"
+    assert w.mgr._raw(sid)["after"] == "stop"
     assert w.view(sid)["flow"]["then"] == "delete"
 
 
@@ -434,7 +472,7 @@ def too_old(w):
 
 
 @pytest.mark.parametrize("what, name", [
-    (wrong_bytes, "t1/extra.bin (different on this PC)"), (not_fetched, "t1/lost.bin (different on this PC)"),
+    (wrong_bytes, "t1/extra.bin (not on this PC)"), (not_fetched, "t1/lost.bin (not on this PC)"),
     (a_foreign_run, "other (not started"), (an_unknown_test, "_tests/t-9 (not started"),
     (changing, "t1/log.txt (changed"), (unreadable, "Not every file is proven"), (too_old, "invalid choice")])
 @pytest.mark.parametrize("when", ["after the run", "later"])
@@ -532,9 +570,9 @@ def test_a_machine_deleted_on_the_website_is_seen_as_deleted(w):
     w.held()
     w.market.rows.pop(500)
     w.m.down = True
-    w.ticks(5)
+    w.tick()
     assert w.mgr.rental(KEY)["state"] == "running"  # one list without it is no proof
-    w.ticks(5)
+    w.ticks(3)
     assert w.mgr.rental(KEY)["state"] == "deleted" and w.end("delete")["state"] == "done" and billed(w) == []
 
 
@@ -558,13 +596,23 @@ def test_files_outside_the_runs_are_fetched_too(w):
 
 
 class Account(tm.Vast):
-    """vast.ai's own side: a stop and a delete change what it shows."""
+    """vast.ai's own side: a stop and a delete change what it shows. `no_page`: a machine's own page answers 200 with no
+    row; `no_list`: so many lists come back empty; `deaf`: a delete is taken and nothing happens."""
+    no_page, no_list, deaf = False, 0, False
 
     def __call__(self, method, url, headers, data, timeout):
         answer = super().__call__(method, url, headers, data, timeout)
         row = re.search(r"/api/v0/instances/(\d+)/", url)
+        if method == "GET" and row and self.no_page:
+            return 200, '{"instances": null}'
+        if method == "GET" and "/api/v1/instances/" in url and self.no_list:
+            self.no_list -= 1
+            return 200, '{"instances": []}'
         if row and method == "DELETE":
-            self.instances.pop(int(row.group(1)), None)
+            if not self.deaf:
+                self.instances.pop(int(row.group(1)), None)
+        elif row and method == "PUT" and "running" in str(data):
+            self.instances[int(row.group(1))].update(actual_status="running", intended_status="running")
         elif row and method == "PUT" and "stopped" in str(data):
             self.instances[int(row.group(1))].update(actual_status="exited", intended_status="stopped")
         return answer

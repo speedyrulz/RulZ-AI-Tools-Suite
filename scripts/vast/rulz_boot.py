@@ -272,11 +272,16 @@ class Cap(Timer):
         # the higher count of the two files; a file that is there but cannot be read, and no other: the limit is reached
         kept = load(self.folder + "ran")
         self.ran = max(number(kept, "ran"), number(load(self.folder + "state.json"), "ran"))
-        if self.ran < 0:
+        fresh = self.ran < 0
+        if fresh:
             self.ran = 60 * self.cap if os.path.exists(self.folder + "ran") else 0
-        # the same start of the container: the time without this program counts too
+        # the same start of the container: the time without this program counts too. A new start: nobody knows how long
+        # the last one went on after its last count, so more than the longest time between two counts is added (15 s of
+        # sleep and two requests of 30 s). It can only end the machine earlier
         if kept.get("key") == self.key and number(kept, "mono") >= 0:
             self.ran += max(0, self.mono - kept["mono"])
+        elif not fresh:
+            self.ran += 120
 
     def save(self, phase, **more):
         Timer.save(self, phase, cap=self.cap, ran=int(self.ran), proof=self.proof, **more)

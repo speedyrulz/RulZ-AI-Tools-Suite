@@ -1440,6 +1440,10 @@ class Market:
     def path(self) -> Path:
         return self.home / "rentals.json"
 
+    @property
+    def keys_path(self) -> Path:
+        return self.home / "rent_keys.json"
+
     def _load(self) -> dict:
         data = _load_json(self.path, {}, strict=True)
         for name in ("rentals", "intents"):
@@ -1770,6 +1774,11 @@ class Market:
             data = self._load()
             if data["intents"]:
                 raise MarketError("Another rent is still open.", "busy", True)
+            if limits is not None and limits.get("key"):
+                if self.key_used(limits["key"]):
+                    raise MarketError("This start key was used before: a rent is never sent a second time.", "used",
+                                      True)
+                self._keep_key(limits["key"], True)
             data["intents"].append(intent)
             self._save(data)  # fsynced before the PUT
         self._sending.add(label)
@@ -1778,7 +1787,7 @@ class Market:
                 on_asked(rental_record(intent, "asked"))
             except BaseException as e:  # nothing was sent: whatever stopped the caller stops the rent
                 self._sending.discard(label)
-                self._drop_intent(label)
+                self._drop_intent(label, unsent=True)
                 if not isinstance(e, Exception):
                     raise
                 raise MarketError("Nothing was rented: the rent was called off before it was sent "
@@ -1788,7 +1797,7 @@ class Market:
         except MarketError as e:
             self._sending.discard(label)
             if e.definite:
-                self._drop_intent(label)
+                self._drop_intent(label, unsent=True)
                 raise _without_own(e, own) from None
             self._set_intent(label, state="checking", since=self.now(), done=0,
                              message="The rent request got no clear answer. It may have been rented: the app is "
@@ -1799,9 +1808,26 @@ class Market:
         self._sending.discard(label)
         return self._adopt(intent, contract, None)
 
-    def _drop_intent(self, label: str) -> None:
+    def key_used(self, key: str) -> bool:
+        """Whether a rent with this start key was ever sent, or may have been (also when its intent was dismissed or its
+        machine is long gone). The keys have a file of their own: an older version of this app rewrites rentals.json
+        with only what it knows."""
         with self.lock:
             data = self._load()
+            return key in _load_json(self.keys_path, [], strict=True) or any(
+                (r.get("limits") or {}).get("key") == key for r in [*data["rentals"], *data["intents"]])
+
+    def _keep_key(self, key: str, used: bool) -> None:
+        """Called with the lock held. used=False: vast.ai said a definite no, or nothing was sent."""
+        keys = [k for k in _load_json(self.keys_path, [], strict=True) if k != key]
+        _save_json(self.keys_path, keys + [key] if used else keys)
+
+    def _drop_intent(self, label: str, unsent: bool = False) -> None:
+        with self.lock:
+            data = self._load()
+            for i in data["intents"]:
+                if unsent and i.get("label") == label and (i.get("limits") or {}).get("key"):
+                    self._keep_key(i["limits"]["key"], False)
             data["intents"] = [i for i in data["intents"] if i.get("label") != label]
             self._save(data)
 
@@ -1857,7 +1883,7 @@ class Market:
             return "unknown", "there is no record of this rental's approval"
         if rental.get("real_price") is None:
             try:
-                real = parse_instance(self.api.show_instance(iid))
+                real = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
             except MarketError:
                 real = None
             price = real["dph_total"] if real and real["dph_total"] > 0 else None
@@ -1958,11 +1984,31 @@ class Market:
 
     # -- start, stop, destroy, bid
 
+    def _limited(self, iid) -> bool:
+        """A machine rented within an approval: it counts as gone only when its send saw it gone (rental_gone)."""
+        return any(r.get("id") == iid and r.get("limits") for r in self.rentals())
+
+    def _listed_rental(self, iid) -> dict | None:
+        """The row vast.ai's whole list has for a machine rented within an approval. Its own page can answer 200 with
+        no row for a machine that runs, and then it must still be stopped or deleted."""
+        if not self._limited(iid):
+            return None
+        return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
+
+    def rental_gone(self, instance_id: int) -> None:
+        """Record that a machine rented within an approval is gone (its send saw it missing for long enough)."""
+        with self.lock:
+            data = self._load()
+            for r in data["rentals"]:
+                if r.get("id") == instance_id and r.get("limits") and not r.get("destroyed"):
+                    r["destroyed"] = self.now()
+            self._save(data)
+
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
         if iid is None:
             raise MarketError("That instance id is not valid.", "bad", True)
-        inst = parse_instance(self.api.show_instance(iid))
+        inst = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
         if inst is None:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
@@ -1989,7 +2035,7 @@ class Market:
         known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
         instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id)))
+            inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
@@ -2024,16 +2070,19 @@ class Market:
     def destroy(self, instance_id: int, require_rental: bool = False) -> dict:
         """Destroy an instance and its disk for good. `require_rental` (the after-run action): only an instance
         in rentals.json whose label is still the recorded one. A click on Destroy with its confirmation passes
-        False and may destroy any instance of the account. {"id", "ok"}."""
+        False and may destroy any instance of the account. {"id", "ok"}. For a machine rented within an approval this
+        only means that vast.ai took the request: rental_gone() records the end."""
         inst = self._instance(instance_id)
-        rec = next((r for r in self.rentals() if r["id"] == inst["id"] and not r.get("destroyed")), None)
+        limited = self._limited(inst["id"])
+        # (vast.ai can list a machine again that was missing for a while: a limited one is then still deleted)
+        rec = next((r for r in self.rentals() if r["id"] == inst["id"] and (limited or not r.get("destroyed"))), None)
         if require_rental and (rec is None or rec["label"] != inst["label"]):
             raise MarketError(f"Instance {inst['id']} was not rented by this app (or its label changed), so it is "
                               "not destroyed.", "refused", True)
         try:
             self.api.delete_instance(inst["id"])
         except MarketError as e:
-            if e.definite:
+            if e.definite or limited:
                 raise
             try:  # no clear answer: it counts as destroyed only when the instance is gone
                 gone = self.api.show_instance(inst["id"]) is None
@@ -2042,7 +2091,7 @@ class Market:
             if not gone:
                 raise
         self._record_instance_action(inst["id"], "destroy")
-        if rec is not None:
+        if rec is not None and not limited:
             with self.lock:
                 data = self._load()
                 for r in data["rentals"]:

@@ -4269,8 +4269,9 @@ def proof_walk(root: Path) -> tuple[dict[str, tuple], list[dict]]:
 
 
 def proof_of(root: Path) -> dict:
-    """{"v": 1, "complete": True, "files": [{"path", "size", "sha256"}], "problems": [{"path", "why"}]} of a folder. A
-    file that changed, came or went while everything was hashed is a problem and not in `files`."""
+    """{"v": 1, "complete": True, "files": [{"path", "size", "mtime", "sha256"}], "problems": [{"path", "why"}]} of a
+    folder (mtime in ns). A file that changed, came or went while everything was hashed is a problem and not in
+    `files`."""
     from concurrent.futures import ThreadPoolExecutor
 
     before, problems = proof_walk(root)
@@ -4295,7 +4296,7 @@ def proof_of(root: Path) -> dict:
         if why:
             problems.append({"path": name, "why": why})
         else:
-            files.append({"path": name, "size": before[name][0], "sha256": digest})
+            files.append({"path": name, "size": before[name][0], "mtime": before[name][1], "sha256": digest})
     problems += [{"path": name, "why": "appeared while the files were checked"}
                  for name in sorted(set(after) - set(before))]
     return {"v": 1, "complete": True, "files": files, "problems": problems}
@@ -4303,11 +4304,18 @@ def proof_of(root: Path) -> dict:
 
 def cmd_proof(args) -> int:
     """SHA-256 and size of every file below output/, before the machine is deleted. Which of them have to be on the PC
-    is the PC's decision (rulz_proof.py)."""
+    is the PC's decision (rulz_proof.py). --list: the same without the hashing, for a quick look whether anything
+    changed since. `output`: whether there is such a folder at all."""
     if OUTPUT.is_symlink():
         raise Refused("output/ is a link, so what is in it cannot be proven")
-    done = proof_of(OUTPUT) if OUTPUT.is_dir() else {"v": 1, "complete": True, "files": [], "problems": []}
-    show(dict(done, base=str(OUTPUT.resolve())))
+    there = OUTPUT.is_dir()
+    done = {"v": 1, "complete": True, "files": [], "problems": []}
+    if there and args.list:
+        files, done["problems"] = proof_walk(OUTPUT)
+        done["files"] = [{"path": name, "size": st[0], "mtime": st[1]} for name, st in sorted(files.items())]
+    elif there:
+        done = proof_of(OUTPUT)
+    show(dict(done, output=there, base=str(OUTPUT.resolve())))
     return 0
 
 
@@ -4346,7 +4354,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tests", metavar="TEST_ID")
     p.add_argument("--what", action="append", choices=("logs", "probes", "samples", "maps", "loras", "best", "all", "tree", "states"))
     p.add_argument("--step", type=int, help="only this step's images and LoRA")
-    command("proof", cmd_proof)
+    p = command("proof", cmd_proof)
+    p.add_argument("--list", action="store_true")
     command("test-start", cmd_test_start)
     p = command("test-status", cmd_test_status)
     p.add_argument("test_id", nargs="?")
