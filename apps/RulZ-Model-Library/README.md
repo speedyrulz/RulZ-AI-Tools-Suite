@@ -145,6 +145,35 @@ A sortable table of all indexed model files, with filter chips, totals and a det
 
 </details>
 
+### Base model and kind
+
+**Base model** shows one clean name, such as FLUX.1 dev, SDXL or Wan 2.2 14B. The detail panel says where it and the
+kind come from, and lets you set either yourself.
+
+<details>
+<summary>More details</summary>
+
+- **Where the name comes from**, first match wins: your own choice, Civitai, the file's `modelspec` entry, the linked
+  RulZ AI Trainer run, the names and shapes of the file's layers, other header entries. If none of them is recognised,
+  the file's own text is shown as it is. The detail panel also shows that text (*In the file: ...*) when it differs.
+- Of the entries after Civitai, one that the layers prove wrong is passed over, and a later one can make the name more
+  exact: *Wan 14B* from the layers and *Wan 2.2* in the header give *Wan 2.2 14B*.
+- **It can still be wrong.** A file can carry wrong information that its layers cannot disprove. Some names
+  stay general (*Wan*, *FLUX.1*), Pony, Illustrious and NoobAI look like SDXL by their layers, and GGUF files have no
+  layer rules. The layer rules were proven on public models, not on yours. Set the right one by hand.
+- **Setting it yourself:** pick a name or a kind from the list, or type your own base model name (at most 60
+  characters) and press Enter. It is saved at once. **Automatic** goes back to what the app works out.
+- **A file needs a hash first.** Your choice belongs to the file's content (its SHA-256): it survives rename, move and
+  **Rebuild index**, and identical copies share it. **Accept** in **Problems** copies it to the new contents.
+- The filter, search, **Space** tab and **Export CSV** use the names shown. The search still finds the file's own text.
+- **Kinds** now include Style model, Model patch, Latent upscaler, Audio encoder, Hypernetwork, GLIGEN, PhotoMaker and
+  IP-Adapter, from the ComfyUI folder the file is in.
+- Your choices are kept in `overrides.json` in the data folder.
+- **After the update**, the first scan reads the header of every safetensors and GGUF file once more, so it takes
+  longer than usual. No file is hashed again.
+
+</details>
+
 ### Used by (workflows)
 
 The detail panel says which of your ComfyUI workflows use a model, and the **Never used** chip lists files that no
@@ -782,6 +811,10 @@ What you can find there:
   `notes.json` cannot be read, the app changes nothing in it, notes become read-only, and a message at the top of the
   page says so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
   `notes.json.broken-<date>`.
+- `overrides.json` and `overrides.json.bak`: the base models and kinds you set, and a copy of them before the last
+  change. If `overrides.json` cannot be read, the app changes nothing in it and a message at the top of the page says
+  so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
+  `overrides.json.broken-<date>`.
 - `backups.json` and `backups.json.bak`: what is in your backup folder and the last result for each backup, and the
   version before the last change.
 - `repairs.json` and `repairs.json.bak`: the repairs that are not finished. If this file cannot be read, the app leaves

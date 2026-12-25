@@ -10,6 +10,8 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
+from ..headers import file_meta
+from ..overrides import KINDS
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
     copy_path,
@@ -33,6 +35,13 @@ log = logging.getLogger(__name__)
 
 CHECK_MAX_BYTES = 32 * 1024 * 1024  # "Check a workflow": the largest file that is taken
 USED_BY_SHOWN = 20  # the detail panel names at most this many workflows
+AUTO_TEXT_SHOWN = 60  # "Automatic (X)": a longer X (a path out of a file's header) is cut
+BLUR_WAIT = 0.3  # the click that took the focus from a select arrives before the panel is drawn again
+# where the panel says a base model (`base_model_from`) or a kind (`kind_from`) comes from
+BASE_FROM = {'you': 'Set by you', 'civitai': 'From Civitai', 'modelspec': "From the file's header",
+             'header': "From the file's header", 'raw': "From the file's header",
+             'layers': 'From the layer names', 'run': 'From the linked Trainer run', '': 'Nothing says which.'}
+KIND_FROM = {'you': 'Set by you', 'folder': 'From the folder', 'header': 'From the file itself'}
 CHECK_STATUS = {'have': ('Have', 'rz-ok'), 'possible': ('Possible match', 'rz-warn'), 'missing': ('Missing', 'rz-err')}
 
 TABLE_COLUMNS: list[dict[str, Any]] = [
@@ -128,6 +137,10 @@ class LibraryTab:
         self._pics_cache: tuple[Any, list[dict[str, Any]]] | None = None
         self._pics_want: Any = None
         self._note_saving: set[str] = set()  # files whose note is being written
+        # ('base_model' or 'kind', 'focus' or 'popup') while the user is in a select of "Base model and kind"
+        self._family_busy: set[tuple[str, str]] = set()
+        self._family_locks: dict[str, asyncio.Lock] = {}  # one change of those selects at a time per file
+        self._family_saving: dict[str, int] = {}  # file -> its changes that are waiting or being saved
         self._lookups: set[str] = set()  # files whose Civitai lookup is running
         # set by the page: empties the top bar search box (the page owns that input)
         self.clear_search_box: Callable[[], None] | None = None
@@ -301,11 +314,22 @@ class LibraryTab:
         if self._chips_box is None or self._source_box is None:
             return
         facets = self.library.facets() or {}
+        scanning = bool((self._lib('scan_status', default={}) or {}).get('running'))
+        if facets.get('kinds') and not scanning:  # the list is complete: a filter value none of them has (carried over, or changed by
+            # hand) would leave an empty table under a select that says "All"
+            if self.kind and self.kind not in facets['kinds']:
+                self.kind = ''
+            if self.base_model and self.base_model not in (facets.get('base_models') or {}):
+                self.base_model = ''
         roots_by_id = {r.id: r.label for r in self.library.roots()}
         root_counts: dict[str, int] = facets.get('roots') or {}
         kind_counts: dict[str, int] = facets.get('kinds') or {}
         base_counts: dict[str, int] = facets.get('base_models') or {}
         flag_counts: dict[str, int] = facets.get('flags') or {}
+        if kind_counts and self.kind:  # while a scan runs a filter can have no file: it stays in view, with 0
+            kind_counts = {self.kind: 0, **kind_counts}
+        if base_counts and self.base_model:
+            base_counts = {self.base_model: 0, **base_counts}
 
         source_sig = (tuple(sorted(root_counts.items())), tuple(sorted(kind_counts.items())),
                       tuple(sorted((rid, roots_by_id.get(rid, rid)) for rid in root_counts)), self.root_id, self.kind)
@@ -554,6 +578,9 @@ class LibraryTab:
         # only what the panel shows of it: the first note makes notes.json (state 'missing' -> 'ok'), and that alone must
         # not redraw the panel under the user
         notes = {'read_only': bool((self._lib('notes_status', default={}) or {}).get('read_only'))} if rec else {}
+        if rec:  # why no base model or kind can be set, '' when one can (the same: only what the panel shows)
+            st = self._lib('overrides_status', default={}) or {}
+            notes['family_locked'] = str(st.get('detail') or '') if st.get('read_only') else ''
         return rec, reason, pics, hint, notes
 
     def _pics_token(self, key: str, rec: dict[str, Any]) -> Any:
@@ -609,6 +636,8 @@ class LibraryTab:
     def _has_unsaved_text(self, key: str | None, rec: dict[str, Any] | None) -> bool:
         if not key:
             return False
+        if self._family_busy:  # a list is open or a name is being typed: a redraw would take it away
+            return True
         if key in self._note_saving:
             return True
         if self._tag_drafts.get(key, '').strip():
@@ -630,6 +659,7 @@ class LibraryTab:
             return  # the user is typing in a note or tag box: the poll draws the panel after the text is saved
         self._detail_sig = copy.deepcopy(sig)  # a copy: the Library may edit its own
         self._detail_gen += 1
+        self._family_busy.clear()  # the selects it spoke of are replaced now
         self._detail_box.clear()
         if self.new_look:  # under 1240px wide the panel is a sheet from the right, open while a file is selected
             if self.selected_key:
@@ -676,7 +706,7 @@ class LibraryTab:
                 f"{rec['tensors']:,} tensors" if rec.get('tensors') is not None else '',
                 rec.get('base_model') or '',
             ]
-            ui.label(' · '.join(p for p in facts if p)).classes('text-xs rulz-muted')
+            ui.label(' · '.join(p for p in facts if p)).classes('w-full text-xs rulz-muted break-words')
 
             if not rec.get('header_ok', True):
                 err_text = rec.get('error') or 'Header could not be read.'
@@ -685,6 +715,10 @@ class LibraryTab:
                     ui.label(f'Damaged header: {err_text}').classes('text-xs rz-err')
 
             self._pickle_banner(rec)
+            if callable(getattr(self.library, 'set_override', None)):
+                ui.separator()
+                self._family_section(rec, str(notes_st.get('family_locked') or ''))
+                ui.separator()
             self._pictures(rec, pics)
 
             # Actions
@@ -827,7 +861,7 @@ class LibraryTab:
 
             # Metadata
             ui.separator()
-            meta = rec.get('meta') or {}
+            meta = file_meta(rec.get('meta') or {})  # without the keys this app added
             if self.new_look and meta:  # folded: the keys can fill several screens
                 with ui.expansion(f'Header metadata ({len(meta)})', caption='The keys the file\'s header holds') \
                         .classes('w-full rz-fold'):
@@ -1016,6 +1050,116 @@ class LibraryTab:
             if item.get('not_same_place'):
                 ui.label('Not in the same place as ComfyUI').classes('text-xs rz-warn')
             show_links(item.get('links'))
+
+    # ---- base model and kind (0.18.0)
+
+    def _family_section(self, rec: dict[str, Any], locked: str) -> None:
+        """The two selects and, under each, where its value comes from. `locked`: why the store takes no change ('' =
+        it does). Every text here can come from a file or from Civitai, so it is only ever drawn as plain text."""
+        key = rec['key']
+        ui.label('Base model and kind').classes('text-xs font-semibold rulz-muted uppercase')
+        why = ''
+        if not rec.get('override_ok'):
+            why = 'Hash this file first: the base model and kind you set belong to the content of a file.'
+        elif locked:
+            why = f'The base models and kinds you set are read-only this time: {locked}'
+
+        auto = str(rec.get('base_model_auto') or '') or 'unknown'
+        if len(auto) > AUTO_TEXT_SHOWN:
+            auto = auto[:AUTO_TEXT_SHOWN - 3] + '...'
+        chosen = str(rec.get('base_model') or '') if rec.get('base_model_from') == 'you' else ''
+        options = {'': f'Automatic ({auto})'}
+        for name in [*(self._lib('family_choices', default=[]) or []), chosen]:
+            if name:
+                options.setdefault(name, name)
+        base = ui.select(options=options, value=chosen, label='Base model', new_value_mode='add-unique') \
+            .props('dense outlined options-dense').classes('w-full')
+        self._family_select(base, key, 'base_model', why)
+        if not why:  # in words, not as a tooltip: that would lie over the open list
+            ui.label('For your own name, type it and press Enter.').classes('text-xs rulz-faint')
+        ui.label(BASE_FROM.get(rec.get('base_model_from') or '', '')).classes('text-xs rulz-muted')
+        raw = str(rec.get('base_model_raw') or '')
+        if raw and raw != rec.get('base_model'):
+            ui.label(f'In the file: {raw}').classes('text-xs rulz-muted break-all')
+
+        chosen = str(rec.get('kind') or '') if rec.get('kind_from') == 'you' else ''
+        kinds = {'': f"Automatic ({kind_label(rec.get('kind_auto') or '')})"}
+        kinds.update((k, kind_label(k)) for k in KINDS)
+        kind = ui.select(options=kinds, value=chosen, label='Kind') \
+            .props('dense outlined options-dense').classes('w-full')
+        self._family_select(kind, key, 'kind', why)
+        ui.label(KIND_FROM.get(rec.get('kind_from') or '', '')).classes('text-xs rulz-muted')
+        if why:  # in words too: a tooltip needs a mouse
+            ui.label(why).classes('text-xs rz-warn' if rec.get('override_ok') else 'text-xs rulz-muted')
+
+    def _family_select(self, box: Any, key: str, field: str, why: str) -> None:
+        """A select that takes no change (`why` says why, also as its tooltip), or one that saves at once and holds
+        the poll's redraw back while the user is in it."""
+        if why:
+            box.disable()
+            box.tooltip(why)
+            return
+        gen = self._detail_gen  # an event of a select that was replaced since says nothing about the new one
+        box.on_value_change(lambda e, k=key, g=gen: self._set_family(k, field, g, e.value))
+        for event, what, on in (('focus', 'focus', True), ('blur', 'focus', False),
+                                ('popup-show', 'popup', True), ('popup-hide', 'popup', False)):
+            box.on(event, lambda _=None, w=what, o=on, g=gen: self._family_in_use(field, w, o, g))
+
+    def _family_in_use(self, field: str, what: str, on: bool, gen: int) -> None:
+        if gen != self._detail_gen:
+            return
+        if on:
+            self._family_busy.add((field, what))
+            return
+        self._family_busy.discard((field, what))
+        if not self._family_busy:  # draw what the poll held back while the user was in the select
+            background_tasks.create(self._family_catch_up(gen), name='family-catch-up')
+
+    async def _family_catch_up(self, gen: int) -> None:
+        await asyncio.sleep(BLUR_WAIT)
+        if gen == self._detail_gen and not self._family_busy:
+            self.refresh_detail(force=False)
+
+    async def _set_family(self, key: str, field: str, gen: int, value: Any) -> None:
+        """Save one select at once (off the page's thread). A change that is refused is said once and the select goes
+        back to what is stored."""
+        if gen != self._detail_gen:
+            return
+        self._family_saving[key] = self._family_saving.get(key, 0) + 1
+        try:
+            saved = await self._save_family(key, field, value)
+        finally:
+            self._family_saving[key] -= 1
+        if saved:
+            self._render_chips()  # first: a filter on the old value is dropped before the table is filtered
+            self.refresh_table(force=False)
+        if saved is None or gen != self._detail_gen:  # nothing to save, or another file by now
+            return
+        if self._family_saving[key]:  # a newer pick is on its way: drawn now, its select would jump back
+            return
+        self._family_busy.clear()  # the choice is made: the panel may be drawn over the select
+        if saved:
+            self._redraw_detail()
+        else:
+            self.refresh_detail()  # drawn anew: a refused name is still typed in the box, and in its list
+
+    async def _save_family(self, key: str, field: str, value: Any) -> bool | None:
+        """True: saved, False: refused (said to the user), None: that is what is stored already."""
+        async with self._family_locks.setdefault(key, asyncio.Lock()):  # a second pick waits for the first
+            rec = self.library.file(key) or {}
+            old = str(rec.get(field) or '') if rec.get(f'{field}_from') == 'you' else ''
+            if value == old:
+                return None
+            if value is not None:
+                try:
+                    await run.io_bound(lambda: self.library.set_override(key, **{field: value}))
+                    return True
+                except ValueError as exc:
+                    notify_error(str(exc))
+                except Exception as exc:
+                    log.exception('set_override failed')
+                    notify_error(f'Could not save: {exc}')
+            return False
 
     # ---- pickle check (F8)
 

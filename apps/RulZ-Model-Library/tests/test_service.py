@@ -80,7 +80,8 @@ def test_scan_lists_files_with_headers_and_kinds(libs, models):
     recs = {r['name']: r for r in lib.files()}
     assert set(recs) == {'face.safetensors', 'sdxl.safetensors', 'tiny.gguf', 'bad.safetensors'}
     face = recs['face.safetensors']
-    assert face['kind'] == 'lora' and face['base_model'] == 'flux2_klein_9b' and face['format'] == 'safetensors'
+    assert face['kind'] == 'lora' and face['base_model'] == 'FLUX.2 Klein 9B' and face['format'] == 'safetensors'
+    assert face['base_model_raw'] == 'flux2_klein_9b'
     assert face['rel'] == 'loras/face.safetensors' and face['side'] == 'win' and face['tensors'] == 1
     assert face['meta']['ss_seed'] == '1' and face['header_ok'] is True and face['error'] == ''
     assert face['key'] == 'win:' + face['path'] and face['root_label'] == 'Test models'
@@ -100,14 +101,14 @@ def test_filters_facets_and_search(libs, models):
     lib = libs([win_root(models)])
     scan_and_wait(lib)
     assert [r['name'] for r in lib.files(kind='lora')] == ['face.safetensors']
-    assert [r['name'] for r in lib.files(base_model='flux2_klein_9b')] == ['face.safetensors']
+    assert [r['name'] for r in lib.files(base_model='FLUX.2 Klein 9B')] == ['face.safetensors']
     assert [r['name'] for r in lib.files(search='SDXL')] == ['sdxl.safetensors']
     assert [r['name'] for r in lib.files(search='loras face')] == ['face.safetensors']
     assert [r['name'] for r in lib.files(flag='damaged?')] == ['bad.safetensors']
     assert lib.files(root_id='other') == [] and lib.files(linked_only=True) == []
     f = lib.facets()
     assert f['kinds']['lora'] == 1 and f['kinds']['llm'] == 1 and f['roots'] == {'win-llm': 4}
-    assert f['base_models']['flux2_klein_9b'] == 1 and f['flags'] == {'damaged?': 1}
+    assert f['base_models']['FLUX.2 Klein 9B'] == 1 and f['flags'] == {'damaged?': 1}
     t = lib.totals()
     assert t['files'] == 4 and t['bytes'] > 0 and t['hashed'] == 0 and t['duplicate_bytes'] == 0
 
@@ -463,7 +464,7 @@ def test_wsl_root_scan_hash_and_paths(libs, monkeypatch):
     recs = {r['name']: r for r in lib.files()}
     lora = recs['wsl-lora.safetensors']
     assert lora['key'] == 'wsl:/home/u/ComfyUI/models/loras/wsl-lora.safetensors' and lora['side'] == 'wsl'
-    assert lora['rel'] == 'loras/wsl-lora.safetensors' and lora['kind'] == 'lora' and lora['base_model'] == 'sdxl'
+    assert lora['rel'] == 'loras/wsl-lora.safetensors' and lora['kind'] == 'lora' and lora['base_model'] == 'SDXL'
     assert lora['folder'] == '/home/u/ComfyUI/models/loras' and lora['tensors'] == 2
     assert recs['ck.safetensors']['kind'] == 'checkpoint'
     hash_and_wait(lib)

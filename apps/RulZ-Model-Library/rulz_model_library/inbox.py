@@ -37,7 +37,12 @@ CIVITAI_KINDS = {'lora': 'loras', 'locon': 'loras', 'dora': 'loras', 'lycoris': 
                  'controlnet': 'controlnet', 'upscaler': 'upscale_models'}
 HEADER_KINDS = {'lora': 'loras', 'checkpoint': 'checkpoints', 'vae': 'vae', 'text_encoder': 'text_encoders',
                 'diffusion_model': 'diffusion_models', 'clip_vision': 'clip_vision', 'controlnet': 'controlnet',
-                'upscaler': 'upscale_models', 'embedding': 'embeddings'}
+                'upscaler': 'upscale_models', 'embedding': 'embeddings',
+                # 0.18.0: a header never says these, only the user does
+                'style_model': 'style_models', 'model_patch': 'model_patches',
+                'latent_upscaler': 'latent_upscale_models', 'audio_encoder': 'audio_encoders',
+                'hypernetwork': 'hypernetworks', 'gligen': 'gligen', 'photomaker': 'photomaker',
+                'ipadapter': 'ipadapter'}
 
 MAX_SUBFOLDERS = 4  # a workflow's model name with more folders than this is not used as a destination
 NEEDED_SHOWN = 10  # an inbox row names at most this many workflows per list
@@ -752,10 +757,14 @@ def _tensor_facts(lib, rec: dict) -> dict:
 
 
 def suggest_kind(lib, rec: dict) -> tuple:
-    """(ComfyUI kind folder or '', 'civitai' | 'header' | ''). A Civitai type decides when Civitai knows the file; a
+    """(ComfyUI kind folder or '', 'you' | 'civitai' | 'header' | ''). 0.18.0: a kind the user set decides, as it is
+    (one without a folder here gives no suggestion). Then a Civitai type, when Civitai knows the file; a
     Civitai type that has no folder here (MotionModule, Hypernetwork, Other, ...) gives no suggestion at all, not a
     guess from the header. The Library's own kind (classify) is left as it is: only the suggestion reads the tensor
     names again, so a file with ss_* metadata but diffusion tensors and no LoRA marker is not suggested as a LoRA."""
+    if rec.get('kind_from') == 'you':
+        kind = HEADER_KINDS.get(rec.get('kind') or '', '')
+        return kind, 'you' if kind else ''
     civ = rec.get('civitai') or {}
     ctype = str(civ.get('type') or '').lower().replace(' ', '')
     if ctype:
@@ -910,10 +919,11 @@ def inbox_list(lib) -> list[dict]:
         elif target is None:
             why = target_why
         elif parts and not kind:
-            why = 'Neither the file nor Civitai says what kind of model it is: check the folder.'
+            why = 'The kind you set has no folder of its own: check the folder.' if rec.get('kind_from') == 'you' else \
+                'Neither the file nor Civitai says what kind of model it is: check the folder.'
         elif parts and headers.FOLDER_KINDS.get(parts[0], parts[0]) != headers.FOLDER_KINDS.get(kind, kind):
-            why = 'The workflows put it in %s, but %s says it belongs in %s: check the folder.' \
-                  % ('/'.join(parts), 'Civitai' if src == 'civitai' else 'the file', kind)
+            why = 'The workflows put it in %s, but %s it belongs in %s: check the folder.' \
+                  % ('/'.join(parts), {'you': 'you say', 'civitai': 'Civitai says'}.get(src, 'the file says'), kind)
         out.append({
             'key': rec['key'], 'name': rec['name'], 'path': rec['path'], 'size': rec['size'], 'mtime': rec['mtime'],
             'kind': rec['kind'], 'format': rec['format'],

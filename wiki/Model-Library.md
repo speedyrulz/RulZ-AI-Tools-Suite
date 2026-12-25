@@ -64,7 +64,8 @@ minute.
 ## The Library tab
 
 - **Filter chips** by source folder and kind (LoRA, checkpoint, diffusion model, VAE, text encoder, CLIP vision,
-  ControlNet, upscaler, LLM, embedding, other), a **base model** dropdown, and flags (**Damaged?**, **Copies
+  ControlNet, upscaler, LLM, embedding, other, and since 0.18.0 the kinds listed under *Base model and kind*), a
+  **base model** dropdown, and flags (**Damaged?**, **Copies
   differ**, **Hash mismatch**, **Duplicate**), plus **From a RulZ run** for LoRAs linked to a training run and
   **Clear filters**. The search box at the top matches names, base models and paths.
 - **The table** lists name, kind, base model, size, source, hash state, run and flags, and sorts on any column.
@@ -75,6 +76,38 @@ minute.
 - **The top bar** has **Rescan** (read the folders again; only new or changed files are read), **Hash all** (it
   becomes **Pause** while hashing), a dark/light theme switch and **Settings**.
 - **Export CSV** (since 0.3.0) downloads the rows the filters show, with favourite, tags and note.
+
+### Base model and kind (since 0.18.0)
+
+**Base model** shows one clean name, such as FLUX.1 dev, SDXL or Wan 2.2 14B, instead of file names, repository ids
+and other header text. Under **Base model and kind** the detail panel says where each value comes from, and lets you
+set either yourself.
+
+- **Base model:** pick a name, or type your own (at most 60 characters) and press Enter. **Automatic** goes back to
+  what the app works out.
+- **Kind:** pick from the list. **Automatic** is the kind from the folder or the file's header.
+- A file needs a hash first. Your choice belongs to the file's content, so it survives rename, move and **Rebuild
+  index**, and identical copies share it.
+- The filter, search, **Space** tab and **Export CSV** use the names shown.
+
+<details>
+<summary>Where the name comes from, and its limits</summary>
+
+- First match wins: your choice, Civitai, the file's `modelspec` entry, the linked RulZ AI Trainer run, the names and
+  shapes of the file's layers, other header entries. If none is recognised, the file's own text is shown as it is.
+- The panel shows **In the file: ...** when the file's own text differs from the name, and the search finds that text
+  too.
+- A header entry that the layers prove wrong is passed over, and a later entry can make the name more exact. An entry
+  the layers cannot disprove still counts, right or wrong. Some names stay general (*Wan*, *FLUX.1*). By their layers,
+  Pony, Illustrious and NoobAI look like SDXL. GGUF files have no layer rules. The layer rules were proven on public
+  models, not on yours. Set the right name by hand where it is wrong.
+- Kinds with a folder of their own since 0.18.0: Style model, Model patch, Latent upscaler, Audio encoder,
+  Hypernetwork, GLIGEN, PhotoMaker and IP-Adapter.
+- Your choices are kept in `overrides.json` in the data folder. If it cannot be read, nothing can be set and a message
+  at the top of the page offers **Use the backup** when the backup is good.
+- **Accept** in **Problems** copies your choice to the new contents.
+
+</details>
 
 ### Trigger words, pictures and notes (since 0.3.0)
 
@@ -628,6 +661,7 @@ library).
 - `notes.json` and `notes.json.bak` (notes, tags and favourites, since 0.3.0). If `notes.json` cannot be read, the app
   leaves it untouched, notes become read-only and a message offers **Use the backup** when the backup is good.
 - `previews`: downloaded Civitai pictures (since 0.3.0).
+- `overrides.json` and `overrides.json.bak`: the base models and kinds you set (since 0.18.0).
 - `backups.json` and `backups.json.bak`: the list of your backups and their last results (since 0.16.0).
 - `repairs.json` and `repairs.json.bak`: the repairs that are not finished (since 0.17.0). If this file cannot be read,
   the app leaves it as it is, starts no repair and says so.
@@ -706,6 +740,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.18.0:** **Base model and kind.** The base model is now one clean name (FLUX.1 dev, SDXL, Wan 2.2 14B ...), the
+  detail panel says where it comes from, and you can set it and the kind by hand. More ComfyUI folders have their own
+  kind. The first scan after the update reads the header of every safetensors and GGUF file once more; no file is hashed
+  again. The names from a file's layers were proven on public models, not on yours. See *Base model and kind* above.
 - **0.17.0:** **Repair from a healthy copy.** A file flagged **Changed on disk** can be replaced by a verified copy from
   your library or your backup. The damaged file goes to **Holding** and stays until you empty it yourself. A repair that
   is cut off is finished, undone or reported at the next start. If ComfyUI has the model loaded, restart it. Not tested
