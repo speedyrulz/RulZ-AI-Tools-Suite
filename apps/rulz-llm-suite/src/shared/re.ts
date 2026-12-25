@@ -319,15 +319,38 @@ export function starterToolsThatAsk(s: ApprovalSettings, available: NamedTool[])
   })
 }
 
-const ANSWER_RE =/^\s*\**ANSWER\**\s*:\s*(.+?)\s*$/gim
+/**
+ * What the kit's Python counts as white space, for use between [ and ] in a pattern. \s differs at a few rare
+ * characters, and here only \n ends a line, as it does there. Both apps must read an answer the same way.
+ */
+export const KIT_SPACE = '\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const TRIM_RE = new RegExp(`^[${KIT_SPACE}]+|(?<![${KIT_SPACE}])[${KIT_SPACE}]+$`, 'g')
+export const kitTrim = (s: string): string => s.replace(TRIM_RE, '')
 
-/** The value of the last `ANSWER: …` line, without wrapping quotes or backticks (as the kit reads it). */
+// Markdown bold is allowed around the label, the colon or the whole line: **ANSWER:** x, **ANSWER**: x, **ANSWER: x**,
+// and around the value as well: **ANSWER:** **x**.
+const ANSWER_RE = new RegExp(
+  `(?<![^\\n])[${KIT_SPACE}]*(\\**)ANSWER(\\**)[${KIT_SPACE}]*:(\\**)([${KIT_SPACE}]*)([^\\n]+?)[${KIT_SPACE}]*(?![^\\n])`,
+  'giu'
+)
+
+/** The value of the last `ANSWER: …` line, without wrapping quotes, backticks or bold. Port of the kit's extract_answer. */
 export function extractAnswer(text: string): string | null {
-  const matches = [...(text ?? '').matchAll(ANSWER_RE)]
-  if (!matches.length) return null
-  let answer = matches.at(-1)![1].trim()
-  while (answer.length >= 2 && answer[0] === answer.at(-1) && '`\'"'.includes(answer[0])) answer = answer.slice(1, -1).trim()
-  return answer || null
+  const last = [...(text ?? '').matchAll(ANSWER_RE)].at(-1)
+  if (!last) return null
+  const [, lead, afterLabel, stars, gap, value] = last
+  let closed = !!afterLabel
+  let afterColon = stars
+  if (lead && !closed && afterColon) {
+    // **ANSWER:** closes the label's bold
+    closed = true
+    afterColon = afterColon.slice(lead.length)
+  }
+  let answer = kitTrim(gap ? value : afterColon + value) // ANSWER:**x**: these stars open the value's bold
+  if (lead && !closed && answer.endsWith(lead)) answer = kitTrim(answer.slice(0, -lead.length)) // **ANSWER: x** closes the bold after the value
+  while (answer.length >= 2 && answer[0] === answer.at(-1) && '`\'"*'.includes(answer[0])) answer = kitTrim(answer.slice(1, -1))
+  // A label with nothing but bold after it (**ANSWER:**) is no answer.
+  return /^\**$/.test(answer) ? null : answer
 }
 
 /**

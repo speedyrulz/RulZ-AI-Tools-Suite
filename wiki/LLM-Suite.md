@@ -38,15 +38,18 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.107.0** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer)**: practice answers in bold or quotes count, and the calculator can do more. |
 | **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
 | **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
 | **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
-| **0.102.0** | **[A judge for Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model)** suggests which outputs to keep. |
 
 <details>
-<summary>Versions 0.90 to 0.106 in full</summary>
+<summary>Versions 0.90 to 0.107 in full</summary>
 
+- **0.107.0** — **Fairer grading in [Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer).** Right practice answers written in bold, or with quotes or backticks around each part, no longer fail. Tasks can also list other names for an algorithm.
+  - The [calculator](LLM-Suite-MCP-Tools#calculator) has new functions: `sorted`, `pow`, `any`, `all` and sums over a generator.
+  - Fixed: some calculations, such as `x **= 30000000`, could hang the calculator, and results wider than 64 bits showed only their last 16 hex digits.
 - **0.106.0** — **Page previews in [Chat](LLM-Suite-Chat#page-previews).** An HTML or SVG code block has an **Open preview** button that opens the page in a window of its own.
   - The page runs in a separate process that can't reach the internet, your network, your files or the app.
 - **0.105.0** — **Diagrams in [Chat](LLM-Suite-Chat#diagrams).** A finished Mermaid code block has a **Draw** button that shows the diagram in the chat, without internet.

@@ -1,2 +1,4 @@
 *.bat eol=crlf
 *.cmd text eol=crlf
+# The same bytes as the RE training kit's copy of these files.
+tests/shared/** text eol=lf

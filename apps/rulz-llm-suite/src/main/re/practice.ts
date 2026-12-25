@@ -4,13 +4,15 @@ import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { KIT_SPACE, kitTrim } from '@shared/re'
 import type { RePracticeInfo, RePracticeTask } from '@shared/types'
 
 export type TaskCheck =
   | { type: 'run'; args: string[]; expect_stdout: string; expect_code: number }
   | { type: 'config'; expect_stdout: string; expect_code: number }
   | { type: 'exact'; value: string; normalize?: 'lower' }
-  | { type: 'keyword'; accept: string; reject: string[] }
+  /** `aliases` are other names of the same thing; `word_aliases` are short ones (RLE) that count only as a whole word. Older sets have neither. */
+  | { type: 'keyword'; accept: string; aliases?: string[]; word_aliases?: string[]; reject: string[] }
   | { type: 'env'; expect_stdout: string; expect_code: number }
   | { type: 'file'; expect_stdout: string; expect_code: number }
 
@@ -275,6 +277,28 @@ export async function prunePracticeFolders(workRoot: string, now = Date.now(), m
 }
 
 const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]+/g) ?? []
+
+/** Does the answer name what the check asks for? Any name is enough, but none of the rejected ones may be there. */
+function keywordPasses(c: Extract<TaskCheck, { type: 'keyword' }>, answer: string): boolean {
+  const a = norm(answer)
+  const found = words(answer)
+  const named = [c.accept, ...(c.aliases ?? [])].some((n) => a.includes(norm(n))) || (c.word_aliases ?? []).some((n) => found.includes(norm(n)))
+  return named && !c.reject.some((r) => a.includes(norm(r)))
+}
+
+/**
+ * One part of a two-part answer without quotes, backticks or bold. Not only pairs: of `a.ini`; `k=v`, extractAnswer
+ * has already taken the outermost two.
+ */
+function part(s: string): string {
+  const wrap = ' \t`*\'"'
+  let from = 0
+  let to = s.length
+  while (from < to && wrap.includes(s[from])) from++
+  while (to > from && wrap.includes(s[to - 1])) to--
+  return s.slice(from, to)
+}
 
 function run(exe: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string }> {
   return new Promise((done) => {
@@ -285,12 +309,13 @@ function run(exe: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv)
   })
 }
 
-/** env answers: NAME=value, split at the first '='. Null when the name is not an environment variable name or the value is empty. */
+/** env answers: NAME=value, split at the first '='; each part may have its own quotes, backticks or bold. Null when the name is not an environment variable name or the value is empty. */
 export function parseEnvAnswer(answer: string): { name: string; value: string } | null {
-  const i = answer.indexOf('=')
+  const text = kitTrim(answer)
+  const i = text.indexOf('=')
   if (i < 0) return null
-  const name = answer.slice(0, i).trim()
-  const value = answer.slice(i + 1).trim()
+  const name = part(text.slice(0, i))
+  const value = part(text.slice(i + 1))
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && value && !value.includes('\0') ? { name, value } : null
 }
 
@@ -316,10 +341,12 @@ export function envForCheck(name: string, value: string, base: NodeJS.ProcessEnv
 /** Largest file a file answer may describe. */
 export const MAX_FILE_ANSWER_BYTES = 4096
 
+const HEX_GAP = new RegExp(`[${KIT_SPACE},]+`)
+
 /** file answers: hex bytes (0x prefixes, spaces and commas allowed). Null when empty, odd, not hex or over 4096 bytes. */
 export function parseHexAnswer(answer: string): Buffer | null {
   const hex = answer
-    .split(/[\s,]+/)
+    .split(HEX_GAP)
     .map((t) => t.replace(/^0x/i, ''))
     .join('')
   if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null
@@ -329,6 +356,21 @@ export function parseHexAnswer(answer: string): Buffer | null {
 
 /** Characters Windows does not allow in a file name. */
 const BAD_NAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/
+
+/**
+ * config answers: `file; key=value`; the file name, the key and the value may each have quotes, backticks or bold. Null
+ * without a `;` and a `=` after it, or when the name is not a plain file name.
+ */
+export function parseConfigAnswer(answer: string): { file: string; setting: string } | null {
+  const semi = answer.indexOf(';')
+  if (semi < 0) return null
+  const file = part(answer.slice(0, semi))
+  const rest = answer.slice(semi + 1)
+  const eq = rest.indexOf('=')
+  if (eq < 0 || !file || file === '.' || file === '..' || [...file].length > 255 || BAD_NAME_CHARS.test(file)) return null
+  return { file, setting: `${part(rest.slice(0, eq))}=${part(rest.slice(eq + 1))}` }
+}
+
 /** What writing a file into a new folder fails with when its name cannot be used; a full disk is another error. */
 const BAD_NAME_ERRORS = new Set(['EISDIR', 'ENAMETOOLONG', 'EINVAL', 'ENOENT'])
 
@@ -344,16 +386,12 @@ export async function checkAnswer(task: KitTask, answer: string | null, exe: str
       return r.code === c.expect_code && r.stdout.includes(c.expect_stdout)
     }
     case 'config': {
-      const i = answer.indexOf(';')
-      if (i < 0) return false
-      const fname = answer.slice(0, i).trim()
-      const setting = answer.slice(i + 1).trim()
-      if (!setting.includes('=') || !fname || basename(fname) !== fname) return false
-      if (fname === '.' || fname === '..' || fname.length > 255 || BAD_NAME_CHARS.test(fname)) return false
+      const parsed = parseConfigAnswer(answer)
+      if (!parsed) return false
       const tmp = await fs.mkdtemp(join(tmpdir(), 'rulz-re-'))
       try {
         try {
-          await fs.writeFile(join(tmp, fname), setting + '\n', 'utf8')
+          await fs.writeFile(join(tmp, parsed.file), parsed.setting + '\n', 'utf8')
         } catch (err) {
           if (BAD_NAME_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) return false
           throw err
@@ -387,10 +425,8 @@ export async function checkAnswer(task: KitTask, answer: string | null, exe: str
     }
     case 'exact':
       return c.normalize === 'lower' ? answer.toLowerCase() === c.value.toLowerCase() : answer === c.value
-    case 'keyword': {
-      const a = norm(answer)
-      return a.includes(norm(c.accept)) && !c.reject.some((r) => a.includes(norm(r)))
-    }
+    case 'keyword':
+      return keywordPasses(c, answer)
     default:
       throw new Error(`Unknown check type ${(c as { type: string }).type}`)
   }
