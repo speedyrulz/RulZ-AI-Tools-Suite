@@ -84,6 +84,15 @@ export function namesIn(dir: string): string[] {
   }
 }
 
+/** The same, but null when it is there and cannot be read: what is in it is not known then. */
+export function listed(dir: string): string[] | null {
+  try {
+    return readdirSync(dir).sort()
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null
+  }
+}
+
 /** The buffer of the last hashFile, for the next one: a result can have thousands of files, and a new one each would pile up. */
 let spare: Buffer | null = null
 

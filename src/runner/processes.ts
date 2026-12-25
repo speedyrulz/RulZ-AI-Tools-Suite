@@ -65,7 +65,7 @@ const JOB_DOUBT_MS = 60_000
 const START_MS = 10_000
 
 const at = (p: Proc): number => Date.parse(p.created)
-const rootOf = (p: Proc, own: boolean): Root => ({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own })
+export const rootOf = (p: Proc, own: boolean): Root => ({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own })
 const after = (child: Proc, parent: Proc): boolean => child.created >= parent.created
 
 /**

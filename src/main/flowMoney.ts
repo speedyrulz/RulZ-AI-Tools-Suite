@@ -55,9 +55,9 @@ export function moneyOf(folder: string, w: Workflow, state: RunState | null, app
   const { notes, unread, lost } = rented
   const said = approvedLimit(w, approval, copy)
   const { spent, committed, known } = totalsOf(notes, now)
-  // (a runner takes it away before it rents; whatever wrote the files, "none left" is never shown beside a machine that is there)
+  // (a runner takes it away before it rents; whatever wrote the files, "none left" is never shown beside a machine that is there, or may be)
   const look = state?.look ?? null
-  const old = look !== null && look.sure && !look.left.length && notes.some(openNote)
+  const old = look !== null && look.sure && !look.left.length && (notes.some(openNote) || unread.length > 0 || lost)
   const gone = state === null && mayHaveRented(folder, w)
   const working = state?.status === 'checking' || state?.status === 'working'
   return {

@@ -11,7 +11,7 @@ import { appsOf, nextStep, readRequest, readState, readWorkflow, requestName, sh
 import { sendPathOk } from '@shared/sendTo'
 import type { MoneyView } from '@shared/flow/window'
 import type { CatalogApp, InstalledInfo } from '@shared/types'
-import { approvalCopy, namesIn, realDisk } from '../runner/files'
+import { approvalCopy, listed, realDisk } from '../runner/files'
 import { jobOpen, readSpend, straysOf } from '../runner/ledger'
 import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
 import { listAll, stillListed, type Proc } from '../runner/processes'
@@ -274,7 +274,7 @@ export class Flow {
       const what = exists(r) ? `it still has the rented ${machineText(r)}, ${perDayText(r, open.price)}` : `it is not known whether it rented a machine with the label ${r.label}`
       return `The files of the workflow ${name} are damaged, and ${what}. ${wayOut(folder)}`
     }
-    if (file === 'whole' || (file === 'none' && !namesIn(join(folder, 'ends')).length)) return null
+    if (file === 'whole' || (file === 'none' && listed(join(folder, 'ends'))?.length === 0)) return null
     return `The files of the workflow ${name} are damaged, and it cannot be read whether it still has a rented machine. ${wayOut(folder)}`
   }
 

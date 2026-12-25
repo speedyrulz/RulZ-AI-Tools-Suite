@@ -4,7 +4,7 @@ import type { JobFile } from '@shared/flow/contract'
 import { onVast, rentalAsk, vastSteps } from '@shared/flow/approval'
 import { notesOfSpend, openNote, plainRental, settled, spendWhole, type RentalFile, type RentalNote, type Renter } from '@shared/flow/rentals'
 import { newState, readState, usedStep, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
-import { namesIn } from './files'
+import { listed } from './files'
 import { readJob } from './result'
 
 // The rentals in the files of a run folder: every `steps/*/job.json`, those of earlier attempts too, and every
@@ -21,7 +21,10 @@ export function stepOfOut(w: Workflow, name: string): JobStep | null {
 
 export interface Rentals {
   files: RentalFile[]
-  /** Result folders of steps on vast.ai whose `job.json` is there and cannot be read: a machine may be named in it. */
+  /**
+   * Result folders of steps on vast.ai whose `job.json` is there and cannot be read: a machine may be named in it. `steps`,
+   * `ends` or `jobs` when that whole folder is there and cannot be read.
+   */
   unread: string[]
 }
 
@@ -34,8 +37,12 @@ export function addJob(to: Rentals, out: string, step: JobStep | null, job: JobF
 
 export function readRentals(folder: string, w: Workflow): Rentals {
   const found: Rentals = { files: [], unread: [] }
+  // (no machine is named in `jobs`, but what was asked for is: one that cannot be read is no better than the other two)
+  if (!listed(join(folder, 'jobs'))) found.unread.push('jobs')
   for (const dir of ['steps', 'ends']) {
-    for (const name of namesIn(join(folder, dir))) {
+    const names = listed(join(folder, dir))
+    if (!names) found.unread.push(dir)
+    for (const name of names ?? []) {
       const step = dir === 'steps' ? stepOfOut(w, name) : null
       if (dir === 'steps' ? !step : !/^\d+$/.test(name)) continue
       const out = join(folder, dir, name)
@@ -73,16 +80,19 @@ export function readSpend(folder: string): Spend {
   }
 }
 
+/** Something in a folder of the run fits, or the folder cannot be read, so that nobody knows. */
+const mayHave = (folder: string, dir: string, fits: (name: string) => boolean): boolean => listed(join(folder, dir))?.some(fits) ?? true
+
 /** A machine was rented for this workflow, or may have been: whatever is left in its folder says so. */
 export function mayHaveRented(folder: string, w: Workflow): boolean {
   const vast = vastSteps(w)
   const ofVast = (name: string): boolean => vast.some((s) => s === stepOfOut(w, name))
   return (
     vast.length > 0 &&
-    (existsSync(join(folder, 'spend.jsonl')) || namesIn(join(folder, 'ends')).length > 0 ||
-      namesIn(join(folder, 'steps')).some((n) => ofVast(n) && existsSync(join(folder, 'steps', n, 'job.json'))) ||
+    (existsSync(join(folder, 'spend.jsonl')) || mayHave(folder, 'ends', () => true) ||
+      mayHave(folder, 'steps', (n) => ofVast(n) && existsSync(join(folder, 'steps', n, 'job.json'))) ||
       // (the request of a step that rents: its command was about to start)
-      namesIn(join(folder, 'jobs')).some((n) => n.endsWith('.json') && !n.endsWith('.check.json') && ofVast(n.slice(0, -5))))
+      mayHave(folder, 'jobs', (n) => n.endsWith('.json') && !n.endsWith('.check.json') && ofVast(n.slice(0, -5))))
   )
 }
 
@@ -91,7 +101,7 @@ export function mayHaveRented(folder: string, w: Workflow): boolean {
  * new, and its machines would be nobody's. Only for a workflow with a step on vast.ai.
  */
 export const wasBegun = (folder: string, w: Workflow): boolean =>
-  vastSteps(w).length > 0 && (mayHaveRented(folder, w) || namesIn(join(folder, 'steps')).some((n) => existsSync(join(folder, 'steps', n, 'job.json'))))
+  vastSteps(w).length > 0 && (mayHaveRented(folder, w) || mayHave(folder, 'steps', (n) => existsSync(join(folder, 'steps', n, 'job.json'))))
 
 /** The state is lost, and so is what was spent: nobody can say what this workflow rented and what that cost. */
 export const spendLost = (folder: string, w: Workflow, state: RunState | null, spend: Spend): boolean =>

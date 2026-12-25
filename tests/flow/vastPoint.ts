@@ -67,6 +67,7 @@ async function clickThrough(way: Way, killAt = Infinity, together = false, pause
   w.onTime = () => {
     const { length } = w.vast.billing()
     if (length > 1) throw new Error('two machines cost money at once')
+    if (new Set(w.running('--kind rental-end').map((r) => r.cmd)).size > 1) throw new Error('two commands end machines at once')
     if (length && w.look?.sure && !w.look.left.length) throw new Error('it says that none is left, and one costs money')
   }
   const ends = way.want === 'closed' ? 'close' : 'stop'
@@ -153,7 +154,10 @@ export function everyVastPoint(part: number, parts: number): void {
         const what = whole.points[at - 1]
         const often = what === 'state' || what === 'start' || what === 'net'
         type Try = [boolean, number, boolean, Trouble?]
+        // (a command was started, and nobody has saved yet which program it is)
+        const unsaved = what === 'state' && whole.points[at - 2] === 'start'
         const ways: Try[] = [
+          ...(unsaved ? ([[false, 0, true]] as Try[]) : []),
           [true, 0, false], [true, 0, false, 'lost'],
           ...(often ? ([[false, 0, false], [false, 70_000, false], [true, 0, true], [true, 0, true, 'stuck'], [true, 0, true, 'down'], [false, 0, false, 'lost']] as Try[]) : [])
         ]

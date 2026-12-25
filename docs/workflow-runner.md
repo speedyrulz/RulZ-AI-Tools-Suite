@@ -245,7 +245,8 @@ key, with the higher price of both; of two equally new ones the state's, which a
 2. Else the file written last counts. Of two written at the same moment, the one that leaves something to end.
 3. A machine is **open** until it is `stopped`, `deleted` or `none`.
 
-A `job.json` that cannot be read settles nothing (`unread`): nothing is rented, and the workflow becomes `failed` and says so.
+A `job.json` that cannot be read settles nothing (`unread`), and neither does `steps`, `ends` or `jobs` when that folder is there
+and cannot be listed: nothing is rented, and the workflow becomes `failed` and says so.
 A step's job counts as over when all its rentals are settled, also when its own `job.json` could not learn of that.
 
 ### When a machine is ended
@@ -262,7 +263,8 @@ A step's job counts as over when all its rentals are settled, also when its own 
 - What a `rental-end` cannot do is tried once more as a plain `stop`. `busy` with `retry` is tried every 30 seconds, for 30
   minutes. One that prints nothing for 30 minutes, or takes 3 hours, is stopped and then ended like any other command.
 - `after` is saved first, so a runner that is cut off here goes on here. The next one first makes sure that the old
-  `rental-end` is over (`end`), then starts another.
+  `rental-end` is over (`end`), then starts another. One that was started but whose process id was not saved yet is found by its
+  command line (the request file, the result folder, `--watch-stdin`) and by its `job.json`.
 - If a machine is still open after that, the workflow is `failed` whatever it did before, and `rentalError` names the machine
   and its price per day. **Close anyway** closes it all the same. Resume tries again first.
 - `rerun` is refused while this step or a later one has an open machine. A test that used the training's machine cannot be made

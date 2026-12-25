@@ -159,7 +159,7 @@ export interface MoneyView {
   /** False: the cost of one of them is not known, so both sums are too low. */
   known: boolean
   rentals: RentalView[]
-  /** Result folders in which a machine may be named that cannot be read. */
+  /** Result folders in which a machine may be named that cannot be read; `steps`, `ends` or `jobs` for all of that folder. */
   unread: string[]
   /**
    * What vast.ai's own list said last. Null when it was not asked, or not since a machine was asked for: say that it is not

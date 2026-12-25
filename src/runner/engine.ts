@@ -394,6 +394,7 @@ export class Engine {
 
   /** The state is lost, so nobody can go on with this workflow: its machines are ended, by what is in the other files. */
   private async endLost(): Promise<void> {
+    this.rent.lastEnd()
     if (this.rent.needed()) {
       this.event('What this workflow was doing cannot be read any more, so its rented machines are ended.', 'warning')
       const left = await this.rent.settle()

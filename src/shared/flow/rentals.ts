@@ -310,6 +310,9 @@ export interface LeftMachine {
   perDay: number | null
 }
 
+/** An entry of `unread` in a sentence: a result folder, or a whole folder of the run. */
+export const unreadName = (o: string): string => (o.includes('/') ? o : `something in the folder ${o}`)
+
 /** Why a look failed when vast.ai gave no answer: the one reason that may be over in a minute. */
 export const NO_ANSWER = 'vast.ai could not be reached.'
 

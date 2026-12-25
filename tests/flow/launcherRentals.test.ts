@@ -175,6 +175,9 @@ describe('a workflow whose files are damaged or lost', () => {
     rmSync(join(first, 'spend.jsonl'))
     mkdirSync(join(first, 'ends', '1'), { recursive: true })
     expect(await start()).toMatch(/cannot be read whether it still has a rented machine/)
+    rmSync(join(first, 'ends'), { recursive: true })
+    writeFileSync(join(first, 'ends'), 'no folder')
+    expect(await start()).toMatch(/cannot be read whether it still has a rented machine/)
     runner = null
     expect((await f.leftRentals()).map((l) => [l.name, l.state])).toEqual([['first', 'broken']])
     // the way out
@@ -230,6 +233,16 @@ describe('a workflow whose files are damaged or lost', () => {
     expect(await f.money(first, w, s, false)).toMatchObject({ look: { sure: true } })
     job(first, rental('running'), 'started')
     expect(await f.money(first, w, s, false)).toMatchObject({ look: null })
+    // nor when it cannot be told whether there is one
+    writeFileSync(join(first, 'steps', '7-train', 'job.json'), '{')
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: null, unread: ['steps/7-train'], rentals: [] })
+    rmSync(join(first, 'steps'), { recursive: true })
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: { sure: true } })
+    writeFileSync(join(first, 'spend.jsonl'), 'rubbish\n\n')
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: null, known: false, unread: [] })
+    // one that is not sure is shown as it is
+    s.look = { at: NOW, sure: false, left: [], why: 'x' }
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: { sure: false } })
   })
 
   it('of one that was cut off, only what nobody works on is to be ended', async () => {

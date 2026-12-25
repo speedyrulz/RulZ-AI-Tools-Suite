@@ -3,6 +3,7 @@ import type * as Fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openNote } from '@shared/flow/rentals'
 import type { RunState } from '@shared/flow/run'
+import { mayHaveRented, readRentals, wasBegun } from '../../src/runner/ledger'
 import { EIGHT, RENTAL, rented, World } from './world'
 
 // (in memory: thousands of small writes would slow down every other test file. service.test.ts and real.test.ts use the disk)
@@ -558,6 +559,31 @@ describe('what is unknown, missing or contradicts itself', () => {
     const spent = async (): Promise<number> => (w.ask({ request: 'stop' }), (await w.engine()).state!.rentals![0].last!.spent)
     w.now -= 7 * 3_600_000
     expect(await spent()).toBeCloseTo(0.7 * 4.5 + 0.5, 3)
+  })
+
+  it('a folder that is there and cannot be listed is not an empty one', async () => {
+    w = new World(rented('delete'), 8)
+    writeFileSync(w.path('ends'), 'no folder')
+    w.asNew = true
+    const s = await click('start')
+    w.asNew = false
+    expect(s.steps['7-train'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/cannot be read whether something in the folder ends still has a rented machine, so nothing is rented/) as string })
+    expect(w.vast.rented).toEqual([])
+    expect(s).toMatchObject({ status: 'failed', unread: ['ends'], look: { sure: false } })
+    expect(w.events()).not.toContain('No rentals of this workflow are left on vast.ai.')
+    rmSync(w.path('ends'))
+    expect((await click('resume')).status).toBe('done')
+    for (const dir of ['steps', 'ends', 'jobs']) {
+      w.remove()
+      w = new World(rented('delete'), 8)
+      rmSync(w.path(dir), { recursive: true, force: true })
+      expect(readRentals(w.folder, w.workflow).unread, dir).toEqual([])
+      expect(mayHaveRented(w.folder, w.workflow), dir).toBe(false)
+      writeFileSync(w.path(dir), 'no folder')
+      expect(readRentals(w.folder, w.workflow).unread, dir).toEqual([dir])
+      // (and a state.json that is not there may have been lost)
+      expect([mayHaveRented(w.folder, w.workflow), wasBegun(w.folder, w.workflow)], dir).toEqual([true, true])
+    }
   })
 
   it('more than 20 machines are all ended, 20 at a time', async () => {

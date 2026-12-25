@@ -2,16 +2,16 @@ import { join } from 'node:path'
 import { approvedLimit, endOf, onVast, rentalAsk, sameValue, vastSteps } from '@shared/flow/approval'
 import { ending, obj, REQUEST_MAX, requestOk, type JobEvent, type Problem } from '@shared/flow/contract'
 import {
-  changeText, costOf, CUT, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, usd, worstOf,
+  changeText, costOf, CUT, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, unreadName, usd, worstOf,
   type EndHow, type LeftMachine, type RentalNote
 } from '@shared/flow/rentals'
 import { jobRequest, usedStep, type CommandId, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
 import type { JobApp } from './apps'
 import type { CommandEnd, Running } from './command'
 import type { EngineDeps } from './engine'
-import { logFile, namesIn, readJson } from './files'
+import { listed, logFile, readJson } from './files'
 import { readRentals, readSpend, renterOf, spendLost, straysOf, type Spend } from './ledger'
-import { endLeftover } from './leftover'
+import { endLeftover, endUnnamed } from './leftover'
 import { endTree, type Root } from './processes'
 import { readJob, readResult } from './result'
 import type { VastEyes, VastMachine } from './vastList'
@@ -183,7 +183,7 @@ export class RentedMachines {
 
   /** The step rented or used a machine that is not ended, in whatever attempt, or that cannot be told. */
   openOf(step: string): boolean {
-    return this.open().some((n) => this.usedBy(n, step)) || !!this.h.state().unread?.some((o) => this.isOut(o, step))
+    return this.open().some((n) => this.usedBy(n, step)) || !!this.h.state().unread?.some((o) => !o.includes('/') || this.isOut(o, step))
   }
 
   /** The machine that is held for this step, which has not taken it over yet. */
@@ -233,7 +233,7 @@ export class RentedMachines {
     const ask = rentalAsk(step)
     if (!ask) return { mostCost: 0 }
     const s = this.h.state()
-    if (s.unread?.length) return no(`It cannot be read whether ${s.unread.join(' and ')} still has a rented machine, so nothing is rented.`)
+    if (s.unread?.length) return no(`It cannot be read whether ${s.unread.map(unreadName).join(' and ')} still has a rented machine, so nothing is rented.`)
     if (readSpend(this.h.folder).file === 'unreadable') return no('The record of what this workflow spent (spend.jsonl) cannot be read, so nothing is rented.')
     const { spent, committed, known } = totalsOf(this.notes, this.now)
     if (!known) return no('It is not known what an earlier machine of this workflow cost, so nothing is rented.')
@@ -387,7 +387,9 @@ export class RentedMachines {
     const { d, folder, w } = this.h
     const s = this.h.state()
     const dir = join(folder, 'ends')
-    const n = Math.max(0, ...namesIn(dir).map((x) => Number(/^(\d+)/.exec(x)?.[1] ?? 0))) + 1
+    const names = listed(dir)
+    // (when the numbers that were used cannot be read, one that never was: the machine is ended all the same)
+    const n = names ? Math.max(0, ...names.map((x) => Number(/^(\d+)/.exec(x)?.[1] ?? 0))) + 1 : Math.floor(this.now / 1000)
     const file = join(dir, `${n}.json`)
     const out = join(dir, String(n))
     const not = (message: string): Ended => ({ clean: true, means: 'failed', error: { code: 'failed', message }, busy: false })
@@ -493,19 +495,27 @@ export class RentedMachines {
     return { end: got(), clean, late: askedAt !== null }
   }
 
+  /** The state is lost, and with it which rental-end ran last: the newest one there is looked for before another is started. */
+  lastEnd(): void {
+    const n = Math.max(0, ...(listed(join(this.h.folder, 'ends')) ?? []).map((x) => Number(/^(\d+)/.exec(x)?.[1] ?? 0)))
+    if (this.any && n) this.h.state().end = { n, keys: [], how: 'stop', command: null }
+  }
+
   /** The rental-end of a runner that is gone has ended for certain. Another one is started then, so its folder is left as it is. */
   private async lastEndIsOver(): Promise<boolean> {
     const s = this.h.state()
     const last = s.end!
-    if (last.command) {
-      const out = join(this.h.folder, 'ends', String(last.n))
-      const marks = [join(this.h.folder, 'ends', `${last.n}.json`), out, '--watch-stdin']
-      const { list, act, sleep, now } = this.h.d
-      const left = await endLeftover(last.command, marks, () => readJob(out), STOP_MS, { list, act, sleep, now, idle: (ms) => this.h.idle(ms) })
-      if (!left.over) {
-        if (left.known) last.command.left = left.known
-        return false
-      }
+    const out = join(this.h.folder, 'ends', String(last.n))
+    const marks = [join(this.h.folder, 'ends', `${last.n}.json`), out, '--watch-stdin']
+    const { list, act, sleep, now } = this.h.d
+    const tools = { list, act, sleep, now, idle: (ms: number) => this.h.idle(ms) }
+    // (a runner that was cut off right after the start could not save which program it is)
+    const left = last.command ? await endLeftover(last.command, marks, () => readJob(out), STOP_MS, tools) : await endUnnamed(marks, () => readJob(out), STOP_MS, tools)
+    if (!left.over) {
+      const [first] = left.known ?? []
+      if (last.command && left.known) last.command.left = left.known
+      else if (first) last.command = { pid: first.pid, startedAt: first.startedAt, startedBy: first.startedBy, program: first.program, left: left.known }
+      return false
     }
     delete s.end
     this.refresh()
@@ -577,7 +587,7 @@ export class RentedMachines {
         : `It is not known whether a machine with the label ${n.rental.label} was rented on vast.ai.`
     )
     for (const m of billing) parts.push(`vast.ai still lists the ${m.gpu} (instance ${m.instance}) as ${m.status}${m.perDay === null ? '' : `, for ${usd(m.perDay)} per day`}.`)
-    for (const o of s.unread ?? []) parts.push(`It cannot be read whether ${o} still has a rented machine.`)
+    for (const o of s.unread ?? []) parts.push(`It cannot be read whether ${unreadName(o)} still has a rented machine.`)
     if (s.end && !open.length) parts.push('It is not certain that the command that ends the machine is over.')
     if (why) parts.push(why)
     parts.push('The Rentals page of the launcher shows every machine.')
@@ -633,7 +643,7 @@ export class RentedMachines {
         else if (!gone(r)) doubts.push(`vast.ai does not list the ${machineText(r)}, and that could not be confirmed.`)
       }
     }
-    for (const o of s.unread ?? []) doubts.push(`It cannot be read whether ${o} still has a rented machine.`)
+    for (const o of s.unread ?? []) doubts.push(`It cannot be read whether ${unreadName(o)} still has a rented machine.`)
 
     const was = s.look
     s.look = { at: this.now, sure: !doubts.length, left, why: doubts[0] ?? null }
