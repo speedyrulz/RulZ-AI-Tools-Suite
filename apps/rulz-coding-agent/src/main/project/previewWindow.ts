@@ -6,7 +6,9 @@ import { app as electronApp, BrowserWindow, protocol, session as electronSession
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import type { ReadableStream } from 'node:stream/web'
+import type { PointedElement } from '@shared/pointed'
 import { isBackgroundMode } from '../backgroundMode'
+import { type PickEnd, PointPicker, type PointedPicture } from './pointPicker'
 import {
   checkRoot,
   ClickGate,
@@ -85,6 +87,22 @@ export interface PreviewState {
   /** The errors of the page shown now. */
   errors: PreviewProblem[]
 }
+
+/** The part of the page the owner clicked, or why there is none: a sentence, or null when they called it off. */
+export type PointedPart = { element: PointedElement; picture: PointedPicture | null } | { message: string | null }
+
+const NOT_PICKED: Record<PickEnd, string | null> = {
+  cancelled: null,
+  timeout: 'I waited two minutes for your click and then stopped. Press Point to try again.',
+  navigated: 'The page was loaded again or changed, so I stopped waiting for your click. Press Point to try again.',
+  crashed: 'The page crashed, so there was nothing to point at any more. Press F5 in the preview to open it again.',
+  closed: 'The preview was closed, so I stopped waiting for your click.',
+  failed: "I couldn't read that part of the page. The page may be busy: wait a moment, then press Point again.",
+  busy: 'I was still finishing the last Point. Press Point again.'
+}
+/** How long after a pick a click still counts as the second one of a double click on the part. */
+const DOUBLE_CLICK_MS = 600
+const STUCK = 'The page stopped answering, so I can\'t point at anything in it. Press F5 in the preview to open it again.'
 
 export interface PreviewDeps {
   /** The project folder. */
@@ -278,6 +296,16 @@ export class PreviewWindow {
   private loadEnded: (() => void) | null = null
   /** We end the page's process ourselves: not a crash to tell about. */
   private ending = false
+  private stuck = false
+
+  /** "Point", for the life of the window; null when its protocol could not be attached. */
+  private picker: PointPicker | null = null
+  /** The button of the click that picked an element is still down: letting go of it is not a click on the page either. */
+  private pickedDown = false
+  /** A click has picked a part; and until when the page doesn't get the mouse after that. */
+  private clicked = false
+  private quietUntil = 0
+  private kept = false
 
   /** What the page made happen in the last two seconds. */
   private events = { since: 0, count: 0 }
@@ -353,6 +381,7 @@ export class PreviewWindow {
     }
     if (overtaken()) return
 
+    this.picker?.cancel('navigated')
     this.dismissDialog()
     if (this.win) {
       await this.endStuckPage()
@@ -372,6 +401,8 @@ export class PreviewWindow {
       }
       this.bringForward()
       await this.giveBackPrompt(this.win)
+      // Also when overtaken: the later open() uses this window as it is. Closed meanwhile, it may be gone already.
+      if (this.win && this.isOpen && !this.win.isDestroyed()) this.addPicker(this.win.webContents)
       if (overtaken() || !this.win) return
     } else this.bringForward()
     // The server's files as they are now, not as they were before the agent changed them.
@@ -384,11 +415,72 @@ export class PreviewWindow {
   async reload(): Promise<void> {
     const turn = this.turn
     if (!this.isOpen || !this.pageUrl) return
+    this.picker?.cancel('navigated')
     this.dismissDialog()
     await this.endStuckPage()
     if (turn !== this.turn || !this.isOpen) return
     if (this.arrived && !this.messageUrl && !this.win!.webContents.isCrashed()) await this.load(this.pageUrl, true)
     else await this.load(this.pageUrl)
+  }
+
+  /**
+   * Waits for the owner to click a part of the page. Throws a plain sentence when there is nothing to point at now. A
+   * second call calls off the first: the app's window may have been loaded again, and lost its answer.
+   */
+  async point(): Promise<PointedPart> {
+    const { win, picker } = this
+    if (!win || !this.isOpen) throw new PreviewError('The preview is closed. Open your page again, then press Point.')
+    if (this.dialog) throw new PreviewError('The page is asking you something. Answer that in the preview first, then press Point.')
+    if (win.webContents.isCrashed()) throw new PreviewError('The page crashed, so there is nothing to point at. Press F5 in the preview to open it again.')
+    if (this.stuck) throw new PreviewError(STUCK)
+    if (this.loading) throw new PreviewError('The page is still loading. Wait a moment, then press Point again.')
+    if (!this.arrived) throw new PreviewError('The page did not load, so there is nothing to point at. Press F5 in the preview to try again.')
+    if (!picker) throw new PreviewError("I can't point at parts of this page, because the preview did not start properly. Close the preview, then run your app again.")
+    picker.cancel()
+    const picked = picker.start()
+    this.bringForward()
+    // Escape only gets to the page's window when the keyboard is there.
+    if (!this.background) win.webContents.focus()
+    const r = await picked
+    return r.ok ? { element: r.element, picture: r.picture } : { message: r.why === 'failed' && this.stuck ? STUCK : NOT_PICKED[r.why] }
+  }
+
+  cancelPoint(): void {
+    this.picker?.cancel()
+  }
+
+  private addPicker(wc: Electron.WebContents): void {
+    if (this.picker || !wc.debugger.isAttached()) return
+    this.picker = new PointPicker(wc.debugger, {
+      capture: async (rect) => {
+        // Nothing is drawn in it.
+        if (this.win?.isMinimized()) throw new Error('minimized')
+        return wc.capturePage(rect)
+      },
+      pageName: (url) => (this.app ? shownUrl(url, this.app) : ''),
+      onState: (state) => {
+        if (state === 'reading') this.clicked = true
+        if (state !== 'off') return
+        // Whatever the owner did while picking was not meant for the page.
+        this.clicks.forget()
+        if (this.clicked) this.quietUntil = Date.now() + DOUBLE_CLICK_MS
+        this.clicked = false
+      }
+    })
+  }
+
+  /**
+   * Many people double-click everything. Once a part is picked the browser no longer takes the clicks, so the second one
+   * would press the button that was only meant to be pointed at. The end of the first click goes through: the browser
+   * waits for it, and would take the next one for it.
+   */
+  private keepsFromPage(type: string): boolean {
+    if (type === 'mouseDown') this.kept = (this.picking && this.picker!.state !== 'picking') || Date.now() < this.quietUntil
+    return this.kept && (type === 'mouseDown' || type === 'mouseUp')
+  }
+
+  private get picking(): boolean {
+    return !!this.picker && this.picker.state !== 'off'
   }
 
   /** Closes the window; always, and soon, whatever the page does. Also calls off an open() that is on its way. */
@@ -463,7 +555,9 @@ export class PreviewWindow {
 
   private async load(url: string, again = false): Promise<void> {
     const win = this.win!
+    this.picker?.cancel('navigated')
     this.arrived = false
+    this.stuck = false
     this.messageUrl = null
     this.problem = undefined
     this.pageUrl = url
@@ -737,8 +831,15 @@ export class PreviewWindow {
     // Without this Electron would send the first certificate it finds.
     wc.on('select-client-certificate', (e, _url, _list, callback) => (e.preventDefault(), (callback as (c?: Electron.Certificate) => void)()))
     wc.on('select-bluetooth-device', (e, _devices, callback) => (e.preventDefault(), callback('')))
+    wc.on('before-mouse-event', (e, mouse) => {
+      if (this.keepsFromPage(mouse.type)) e.preventDefault()
+    })
     wc.on('input-event', (_e, input) => {
+      if (input.type === 'mouseDown' || input.type === 'touchStart') this.pickedDown = this.picking
       const seen = ownerInput(input)
+      // The page must not get a click's rights (a link to the browser, the clipboard) for one that only picked a part of it.
+      if (this.picking) return
+      if (seen && this.pickedDown && input.type !== 'rawKeyDown' && input.type !== 'keyDown') return
       if (seen) this.clicks.saw(seen)
     })
     this.countEvents(wc)
@@ -768,6 +869,7 @@ export class PreviewWindow {
       if (!this.arrived) wc.navigationHistory.clear()
       this.arrived = true
       this.messageUrl = null
+      this.stuck = false
       this.clicks.forget()
       this.pageUrl = url
       this.problem = undefined
@@ -789,6 +891,7 @@ export class PreviewWindow {
       this.fail(`The page could not be loaded (${plainLine(description || `error ${code}`, 80)}). Press F5 to try again.`)
     })
     wc.on('render-process-gone', (_e, d) => {
+      this.picker?.cancel('crashed')
       this.dismissDialog()
       if (this.ending || this.closing || d.reason === 'clean-exit') return
       this.arrived = false
@@ -798,6 +901,8 @@ export class PreviewWindow {
     wc.on('unresponsive', () => {
       // A page that waits for an answer to its own question is not stuck.
       if (this.dialog || this.closing) return
+      this.stuck = true
+      this.picker?.cancel('failed')
       this.problem = 'The page stopped answering: a script in it may be stuck in an endless loop. Press F5 to open it again, or close the preview.'
       win.setTitle(`${this.title} (not answering)`)
       this.tell()
@@ -807,6 +912,7 @@ export class PreviewWindow {
       if (win.getTitle() !== this.title) win.setTitle(this.title)
     }
     wc.on('responsive', () => {
+      this.stuck = false
       this.problem = undefined
       answering()
       this.tell()
@@ -826,7 +932,8 @@ export class PreviewWindow {
     wc.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || input.alt) return
       const key = input.key.toLowerCase()
-      if (key === 'f5' || (input.control && key === 'r')) void this.reload().catch(() => undefined)
+      if (key === 'escape' && this.picking) this.picker!.cancel()
+      else if (key === 'f5' || (input.control && key === 'r')) void this.reload().catch(() => undefined)
       else if (!input.control) return
       else if (key === '+' || key === '=') wc.setZoomLevel(Math.min(5, wc.getZoomLevel() + 0.5))
       else if (key === '-') wc.setZoomLevel(Math.max(-5, wc.getZoomLevel() - 0.5))
@@ -851,6 +958,7 @@ export class PreviewWindow {
     this.watchClosing(win.webContents)
     // What the page did before says nothing about how it closes.
     this.events = { since: Date.now(), count: 0 }
+    this.picker?.cancel('closed')
     this.dismissDialog()
     return this.closing
   }
@@ -864,6 +972,10 @@ export class PreviewWindow {
       if (closing.beat) clearInterval(closing.beat)
     }
     this.endWatch()
+    this.picker?.dispose()
+    this.picker = null
+    this.pickedDown = this.clicked = this.kept = false
+    this.quietUntil = 0
     this.dismissDialog()
     this.win = null
     this.closing = null
@@ -875,6 +987,7 @@ export class PreviewWindow {
     this.saving = false
     this.holder.strangers = false
     this.arrived = false
+    this.stuck = false
     this.messageUrl = null
     this.pageUrl = ''
     this.problem = undefined

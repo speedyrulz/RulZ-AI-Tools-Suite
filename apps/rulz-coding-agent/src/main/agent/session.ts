@@ -38,6 +38,7 @@ import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, reque
 import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
 import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
+import { cleanPointedList, pointedForModel, pointedLines, type PointedElement } from '@shared/pointed'
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
 import { addDraft } from '../rulz/draft'
 import { HalfWay, noBringBackText, notStarted } from '../project/bringBack'
@@ -72,7 +73,7 @@ import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResul
 import { checkSyntax } from './syntaxCheck'
 import { askTask, backgroundNote, buildPlanTask, CHECK_TASK, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, MAX_PLAN_QUESTIONS, NO_BACKGROUND_NOTE, parsePlanReply, parseProblemsLine, parseRunLine, parseShareLine, planTask, savedChecksNote, systemPrompt } from './prompt'
 import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
-import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
+import { attachmentBlock, imageBlock, pdfsForPrompt, pointedPictureBlock } from './pdfNotes'
 import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
 import { CHECK_APP_DEF, CHECK_APP_TOOL, describeCommand, describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
@@ -168,6 +169,9 @@ export interface SessionDeps {
 }
 
 const CLOSED_MESSAGE = 'That project was closed.'
+export const POINTED_NEEDS_WORDS = 'Type what I should do with the part of the page you pointed at.'
+/** The stored pictures of parts of the page. */
+const pointedPictures = (pointed: PointedElement[] | undefined): { id: string }[] => (pointed ?? []).flatMap((p) => (p.picture ? [{ id: p.picture }] : []))
 /** What the project is busy with (see busyWith) while files and the tasks' marks change together. */
 const UNDOING = 'the undo'
 const BRINGING_BACK = '"Bring it back"'
@@ -207,6 +211,8 @@ type StartOptions = {
   readOnly?: ReadOnlyMode
   /** "Build this": the plan the owner approved. The text is then what the owner typed when asking for the plan. */
   approvedPlan?: string
+  /** Parts of the page in the preview the owner pointed at. */
+  pointed?: PointedElement[]
 }
 
 /** The mode "task:start" was given: none (build), "ask" or "plan". The phone sends a missing one as null. */
@@ -732,7 +738,12 @@ export class ProjectSession {
     // PDFs are only ever attached to the message that starts a task (a note sent while a task runs has none).
     const pdfs = opts.attachments?.length ? opts.attachments : []
     const { readOnly, approvedPlan } = opts
-    if (!trimmed && !pdfs.length && !approvedPlan) return
+    // What the model gets of a picture is found out anew by each task.
+    const pointed = cleanPointedList(opts.pointed).map(({ textOnly: _, ...p }): PointedElement => p)
+    if (!trimmed && !pdfs.length && !approvedPlan) {
+      if (pointed.length) throw new Error(POINTED_NEEDS_WORDS)
+      return
+    }
     if (this.closed) throw new Error(CLOSED_MESSAGE)
     if (this.running) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     if (this.busy && !inExclusive) throw new Error(`Wait for ${this.busy} to finish first.`)
@@ -745,7 +756,7 @@ export class ProjectSession {
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [], unsent: true }
     // It can't change anything: Undo never has anything to put back for it, even if the app is closed while it runs.
     if (readOnly) task.unchanged = true
-    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || readOnly || approvedPlan || visible !== trimmed || pdfs.length) {
+    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || readOnly || approvedPlan || visible !== trimmed || pdfs.length || pointed.length) {
       task.request = {
         text: trimmed,
         howToRun: opts.howToRun,
@@ -754,7 +765,8 @@ export class ProjectSession {
         ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}),
         ...(opts.savedChecks ? { savedChecks: [...opts.savedChecks] } : {}),
         ...(readOnly ? { readOnly } : {}),
-        ...(approvedPlan ? { approvedPlan } : {})
+        ...(approvedPlan ? { approvedPlan } : {}),
+        ...(pointed.length ? { pointed } : {})
       }
     }
     if (opts.batch) task.unattended = true
@@ -765,7 +777,8 @@ export class ProjectSession {
       text: opts.howToRun ? 'How do I run this app?' : visible,
       ...(readOnly ? { mode: readOnly } : approvedPlan ? { mode: 'build' as const } : {}),
       taskId: task.id,
-      ...(pdfs.length ? { attachments: pdfs.map((p) => ({ ...p })) } : {})
+      ...(pdfs.length ? { attachments: pdfs.map((p) => ({ ...p })) } : {}),
+      ...(pointed.length ? { pointed } : {})
     }
     // The earlier tasks' step outputs are shortened to what the saved file keeps of them anyway: at full length they
     // piled up for as long as the project stayed open, until a phone could no longer take the project's state.
@@ -817,7 +830,7 @@ export class ProjectSession {
     if (this.pdfsOfTask(task.id).some(isImageAttachment)) await this.requireVision()
     const { approved } = find()
     ready?.()
-    this.start(task.request!.text, { approvedPlan: approved, shown: requestItem(this.data.timeline, task.id)?.text, attachments: this.pdfsOfTask(task.id) })
+    this.start(task.request!.text, { approvedPlan: approved, shown: requestItem(this.data.timeline, task.id)?.text, attachments: this.pdfsOfTask(task.id), pointed: requestItem(this.data.timeline, task.id)?.pointed })
   }
 
   // ---------- attached PDFs ----------
@@ -848,10 +861,11 @@ export class ProjectSession {
     return out
   }
 
-  /** Every attachment id a message of this project uses: attached to a request, or a picture marker in the history (a page screenshot). */
+  /** Every attachment id a message of this project uses, waiting in the queue or sent: attached to it, a part of the page, or a picture marker in the history (a page screenshot). */
   private usedPdfIds(): Set<string> {
     const ids = new Set<string>()
-    for (const i of this.data.timeline) if (i.kind === 'user') for (const a of i.attachments ?? []) ids.add(a.id)
+    for (const i of this.data.timeline) if (i.kind === 'user') for (const a of [...(i.attachments ?? []), ...pointedPictures(i.pointed)]) ids.add(a.id)
+    for (const q of this.data.queue ?? []) for (const a of pointedPictures(q.pointed)) ids.add(a.id)
     for (const id of imageIds(this.data.messages)) ids.add(id)
     return ids
   }
@@ -895,6 +909,37 @@ export class ProjectSession {
   /** The PDFs of a task's request message. */
   private pdfsOfTask(taskId: string): PdfAttachment[] {
     return this.data.timeline.flatMap((i) => (i.kind === 'user' && i.taskId === taskId ? (i.attachments ?? []) : []))
+  }
+
+  /** The pictures of the parts of the page that came with a task's request and with the answers to its questions. */
+  private pointedPicturesOfTask(taskId: string): { id: string }[] {
+    return this.data.timeline.flatMap((i) => (i.kind === 'user' && i.taskId === taskId ? pointedPictures(i.pointed) : []))
+  }
+
+  /** The queue let go of a request: the pictures of its parts of the page go, unless a message still uses them. */
+  async releasePointed(pointed: PointedElement[]): Promise<void> {
+    await this.releasePdfs(pointedPictures(pointed))
+  }
+
+  /**
+   * Which pictures of the pointed parts go to the model: only when it sees pictures, and only as many as still fit in one
+   * message after the owner's own. The others are marked, so the conversation says that only their text went.
+   */
+  private async picturesOfPointed(task: TaskRecord, room: number): Promise<{ number: number; id: string }[]> {
+    const pointed = task.request?.pointed ?? []
+    const out: { number: number; id: string }[] = []
+    const marked: PointedElement[] = []
+    for (const [i, p] of pointed.entries()) {
+      const goes = !!p.picture && this.taskVision && out.length < room && !!(await this.deps.pdf?.attachments.readImage(this.root, p.picture))
+      if (goes) out.push({ number: i + 1, id: p.picture! })
+      marked.push(p.picture && !goes ? { ...p, textOnly: true } : p)
+    }
+    const item = requestItem(this.data.timeline, task.id)
+    if (item && marked.some((p) => p.textOnly)) {
+      item.pointed = marked
+      this.emit({ type: 'item', item: { ...item } })
+    }
+    return out
   }
 
   /** Removes these attachments (PDFs, pictures, screenshots) from disk, except any that a remaining message still uses. */
@@ -1183,11 +1228,11 @@ export class ProjectSession {
         const how = now.noGit || now.lost ? "You undid this request. I can't bring its work back right now. Even if that changes later, it can't come back" : 'You undid this request, and its work can still be brought back, but not'
         throw new Error(`${how} after deleting it. Delete it on your computer if you are sure. Nothing was deleted.`)
       }
-      let gone: PdfAttachment[] = []
+      let gone: { id: string }[] = []
       let forgotten: UndoEntry[] = []
       if (item.kind === 'assistant') dropReply(this.data, itemId)
       else if (item.kind === 'user') {
-        gone = [...this.pdfsOfTask(item.taskId), ...this.imagesOfExchange(item.taskId)] as PdfAttachment[]
+        gone = [...this.pdfsOfTask(item.taskId), ...this.pointedPicturesOfTask(item.taskId), ...this.imagesOfExchange(item.taskId)]
         this.forgetExchange(item.taskId, item.text)
         // Their work could only come back without the request, so the way back goes with it (the window said so before).
         const undos = this.data.undos ?? []
@@ -1240,8 +1285,9 @@ export class ProjectSession {
       // The request's PDFs are kept: the new run of it uses them again.
       const pdfs = [...this.pdfsOfTask(task.id)]
       const attachments = pdfs.length ? pdfs : undefined
-      // The screenshots of the exchange that is about to be replaced go with it.
-      const shots = this.imagesOfExchange(task.id)
+      const { pointed } = item
+      // The pictures of the exchange that is about to be replaced (screenshots, parts shown in an answer) go with it.
+      const shots = [...this.imagesOfExchange(task.id), ...this.pointedPicturesOfTask(task.id)]
       // Whatever would make the start fail is checked before anything is undone or dropped, so the request is never lost.
       if (this.closed) throw new Error(CLOSED_MESSAGE)
       if (pdfs.some((p) => this.removingPdfs.has(p.id))) throw new Error('One of the attached PDFs is being removed. Attach it again.')
@@ -1262,7 +1308,7 @@ export class ProjectSession {
       this.forgetExchange(task.id, item.text, true)
       if (changed) this.notice(`Put back the files “${task.title}” changed, then ran your request again.`, 'info')
       try {
-        this.begin(request.text, { ...request.opts, attachments }, true)
+        this.begin(request.text, { ...request.opts, attachments, pointed }, true)
       } catch (e) {
         // Not expected after the checks above; if it happens anyway the request stays in the conversation as a notice.
         this.notice(`I couldn't run your request again (${(e as Error).message}). Your request was: ${(request.text || item.text).slice(0, 2000)}`, 'warn')
@@ -1441,7 +1487,8 @@ export class ProjectSession {
       // When pictures may go to the model (this message has some, or check_page could bring back screenshots), whether it sees them
       // is asked now, never taken from the cache: a model reloaded without its vision projector (same context) must not get pictures.
       // prepareModel counts a properties request that fails as "no vision".
-      const picturesPossible = images.length > 0 || (!!this.deps.pdf && !check && !readOnly && !task.re?.practice)
+      const pointed = task.request?.pointed ?? []
+      const picturesPossible = images.length > 0 || pointed.some((p) => p.picture) || (!!this.deps.pdf && !check && !readOnly && !task.re?.practice)
       if (picturesPossible) this.deps.client.forgetProps(model)
       const nCtx = await this.prepareModel(model, signal)
       this.nCtx = nCtx
@@ -1467,7 +1514,8 @@ export class ProjectSession {
       const plan = task.request?.approvedPlan
       const typed = howToRun ? HOW_TO_RUN_TASK : readOnly === 'ask' ? askTask(text) : readOnly === 'plan' ? planTask(text) : plan ? buildPlanTask(text, plan) : text
       // The model's copy of a message with PDFs starts with a note naming them; the conversation shows only what was typed.
-      const block = [attachmentBlock(pdfs), imageBlock(images)].filter(Boolean).join('\n')
+      const shown = await this.picturesOfPointed(task, MAX_IMAGES_PER_MESSAGE - images.length)
+      const block = [attachmentBlock(pdfs), imageBlock(images), pointedForModel(pointed), pointedPictureBlock(shown.map((p) => p.number), pointed.length)].filter(Boolean).join('\n')
       const body = block ? `${block}\n\n${typed || (images.length && pdfs.length > images.length ? 'The owner sent these files without a message.' : images.length ? 'The owner sent these pictures without a message.' : 'The owner sent these PDFs without a message.')}` : typed
       const content = withNotes(notes, body)
       liftReadOnlyRules(this.data.messages)
@@ -1475,7 +1523,14 @@ export class ProjectSession {
       // The history holds a marker for each picture (never its bytes); the request carries the picture itself.
       this.data.messages.push({
         role: 'user',
-        content: images.length ? [{ type: 'text', text: content }, ...images.map((a) => ({ type: 'image' as const, attachment: a.id, name: a.name }))] : content,
+        content:
+          images.length || shown.length
+            ? [
+                { type: 'text', text: content },
+                ...images.map((a) => ({ type: 'image' as const, attachment: a.id, name: a.name })),
+                ...shown.map((p) => ({ type: 'image' as const, attachment: p.id, name: 'of a part of the page the owner clicked' }))
+              ]
+            : content,
         task: task.id,
         ...(notes.length ? { notes } : {})
       })
@@ -1914,6 +1969,8 @@ export class ProjectSession {
       // The conversation shows only a button's words for "Fix this" and the like; what was asked is kept on the task.
       request: mask(task.request?.text || asked?.text || task.title),
       ...(plan ? { approvedPlan: mask(plan) } : {}),
+      // Those of the request and of the answers.
+      pointed: own.flatMap((i) => (i.kind === 'user' ? pointedLines(i.pointed ?? []) : [])).map(mask),
       said: said.map(mask),
       before: before.map(mask),
       memory: mask(this.data.memory),
@@ -3810,8 +3867,13 @@ export class ProjectSession {
         this.addItem({ id: randomUUID(), kind: 'assistant', text: question, taskId: task.id })
         const answer = await this.ask({ kind: 'question', question }, signal)
         if (!answer || answer.kind !== 'question') throw new StopTask()
-        this.addItem({ id: randomUUID(), kind: 'user', text: answer.text, taskId: task.id, answer: true })
-        return { text: `The owner answered: ${answer.text}`, isError: false }
+        // An answer goes to the model as the result of its call, which holds no pictures.
+        const pointed = cleanPointedList(answer.pointed).map((p): PointedElement => (p.picture ? { ...p, textOnly: true } : p))
+        this.addItem({ id: randomUUID(), kind: 'user', text: answer.text, taskId: task.id, answer: true, ...(pointed.length ? { pointed } : {}) })
+        const text = `The owner answered: ${answer.text}`
+        // The step shows the owner's words alone.
+        step.output = text
+        return { text: [text, pointedForModel(pointed)].filter(Boolean).join('\n\n'), isError: false }
       }
     }
     return { text: `Unknown tool "${name}".`, isError: true }

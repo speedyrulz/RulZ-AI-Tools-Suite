@@ -1,5 +1,5 @@
 // The task queue above the message box: the requests lined up for the open project, their status, and Start / Pause / Stop.
-import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight, ListOrdered, LoaderCircle, Pause, Play, Square, Trash2 } from 'lucide-react'
+import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight, ListOrdered, LoaderCircle, MousePointerClick, Pause, Play, Square, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
@@ -159,6 +159,12 @@ export function QueuePanel() {
               <span className={cn('min-w-0 flex-1 truncate', queueFinished(item) && 'text-muted')} title={item.text}>
                 {item.text}
               </span>
+              {!!item.pointed?.length && (
+                <span className="flex max-w-[45%] min-w-0 items-center gap-1 text-[12px] text-faint" title={item.pointed.map((p) => p.label).join(', ')}>
+                  <MousePointerClick size={13} className="shrink-0" aria-hidden />
+                  <span className="truncate">{item.pointed.map((p) => p.label).join(', ')}</span>
+                </span>
+              )}
               {item.taskId && (
                 <IconButton label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
                   <CornerDownRight size={14} />

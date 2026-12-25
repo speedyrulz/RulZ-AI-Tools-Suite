@@ -66,6 +66,7 @@ export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   'run:stop',
   'run:preview',
   'run:openInBrowser',
+  'run:point',
   'run:setCommand',
   'run:askAgent',
   'run:fix',

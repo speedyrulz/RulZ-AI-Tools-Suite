@@ -45,6 +45,24 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 </details>
 
+## Point and change
+
+*New in 0.42.0.* Show the agent which part of your page you mean, instead of describing it. Press **Point** in the panel, click the part in the [preview window](#preview-window), type what to change ("make this bigger"), and send.
+
+<details>
+<summary>More details</summary>
+
+- The part appears above the message box with its name and a small picture. Up to 4 parts can go with one message. Remove one with its x.
+- **Esc** or **Cancel** calls it off. It stops by itself after two minutes, or when the page is loaded again.
+- Your click only picks the part. The button or link under it does nothing, also when you double-click. On a touch screen a double tap may still press it.
+- It works with **Build**, **Just ask** and **Plan first**, and when you answer the agent's question. While the agent works, a **Build** request with a part goes into the queue.
+- The model gets the part's text, HTML and place in the page, and the picture if it can see pictures. **text only** on a part means it went without its picture.
+- What is in the page's fields isn't sent. With a filled-in field or a changed drop-down in or right next to it, a part goes without a picture. So do embedded pages from other sites (a map, a video), and a part that moves at that moment. What the page itself shows as plain text, such as "Hello Ann", is sent.
+- Addresses of links and pictures inside the part are sent as they are in the page, except for what a form put into the page's own address: only the field names are sent.
+- It works on the computer only, not on the phone.
+
+</details>
+
 ## A picture of your app on the phone
 
 *New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first, then **See my app** on the phone's **App** tab. This needs the [Android app](Coding-Agent-Android-App) 0.26.0 or later.

@@ -1,5 +1,6 @@
 // Types shared by the main process and the renderer.
 import type { PdfAttachment } from './pdf'
+import type { PointedElement } from './pointed'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -302,6 +303,8 @@ export type TimelineItem =
       answer?: boolean
       /** PDFs attached to this request (older app versions and the older phone app ignore the field). */
       attachments?: PdfAttachment[]
+      /** Parts of the page in the preview the owner pointed at (older app versions and the phone app ignore the field). */
+      pointed?: PointedElement[]
     }
   | { id: string; kind: 'assistant'; text: string; taskId: string; /** The model's thinking before this reply, when it sent any. */ reasoning?: string }
   | {
@@ -382,7 +385,7 @@ export interface TaskRecord {
   /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
   unsent?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. For `readOnly` and `approvedPlan`: the owner's own words ('' when only files were attached). */
-  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string }
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string; /** The parts of the page the owner pointed at. */ pointed?: PointedElement[] }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -508,7 +511,8 @@ export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
 
 export type PromptAnswer =
   | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
-  | { kind: 'question'; text: string }
+  /** `pointed`: parts of the page in the preview (this computer's window only). */
+  | { kind: 'question'; text: string; pointed?: PointedElement[] }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
   /** Carry on this task with another of `others` (the settings model stays as it is). A rental's or OpenRouter model needs `offMachineOk: true`. */
   | { kind: 'stuck'; decision: 'helper'; model: string; offMachineOk?: boolean }
@@ -947,6 +951,8 @@ export interface QueueItem {
   id: string
   /** The request, as typed (at most 4,000 characters). */
   text: string
+  /** Parts of the page in the preview the owner pointed at (the phone app ignores the field). */
+  pointed?: PointedElement[]
   status: QueueItemStatus
   /** The task this request started, once it started. */
   taskId?: string

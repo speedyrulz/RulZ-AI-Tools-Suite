@@ -10,11 +10,13 @@ import { PreviewWindow, registerPreviewScheme, type PreviewDeps, type PreviewSta
 
 const fake = vi.hoisted(() => ({
   sessions: new Map<string, { emitter: import('node:events').EventEmitter; handlers: Record<string, (...a: unknown[]) => unknown> }>(),
-  windows: [] as { calls: string[]; closes: boolean; destroyed: boolean; options: Electron.BrowserWindowConstructorOptions; webContents: import('node:events').EventEmitter & { answers: boolean; loads: string[] } }[],
+  windows: [] as { calls: string[]; closes: boolean; destroyed: boolean; options: Electron.BrowserWindowConstructorOptions; webContents: import('node:events').EventEmitter & { answers: boolean; loads: string[]; modes: string[]; openHandler: (d: { url: string }) => unknown; debugger: import('node:events').EventEmitter } }[],
   /** The next window's guard with this name throws. */
   breaks: '',
   /** Whether win.close() closes, or the page never answers. */
   closes: true,
+  /** Whether the window's DevTools protocol could be attached. */
+  attached: true,
   /** Seconds of processor time the page has used. */
   cpu: (): number => 0
 }))
@@ -25,7 +27,25 @@ vi.mock('electron', async () => {
     loads: string[] = []
     answers = true
     openHandler: unknown
-    debugger = { attach: (): void => undefined, sendCommand: async (): Promise<void> => undefined }
+    debugger = Object.assign(new EventEmitter(), {
+      attach: (): void => undefined,
+      isAttached: (): boolean => fake.attached,
+      sendCommand: async (method: string, params?: { mode?: string }): Promise<void> => {
+        if (method === 'Overlay.setInspectMode') this.modes.push(params!.mode!)
+      }
+    })
+    modes: string[] = []
+    reloadIgnoringCache(): void {
+      setTimeout(() => {
+        this.emit('did-navigate', {}, this.loads.at(-1), 200)
+        this.emit('did-stop-loading')
+      }, 1)
+    }
+    url = ''
+    getURL = (): string => this.url
+    getZoomLevel = (): number => 0
+    focus = (): void => undefined
+    capturePage = (): Promise<never> => Promise.reject(new Error('no picture'))
     navigationHistory = { clear: (): void => undefined }
     mainFrame = { framesInSubtree: [{ osProcessId: 7 }], executeJavaScript: (): Promise<unknown> => (this.answers ? Promise.resolve(1) : new Promise(() => undefined)) }
     loadURL = async (url: string): Promise<void> => void this.loads.push(url)
@@ -135,6 +155,7 @@ beforeEach(() => {
   fake.windows.length = 0
   fake.breaks = ''
   fake.closes = true
+  fake.attached = true
   fake.cpu = () => 0
   states.length = 0
 })
@@ -340,6 +361,179 @@ describe('the window', () => {
     expect(last().webContents.answers).toBe(true)
     // Ended by us: not told as a crash.
     expect(p.state().problem).toBeUndefined()
+    await p.close()
+  })
+})
+
+describe('Point', () => {
+  const opened: string[] = []
+  const start = async (deps: Partial<PreviewDeps> = {}): Promise<PreviewWindow> => {
+    opened.length = 0
+    const p = make({ openExternal: (url) => void opened.push(url), ...deps })
+    await p.open(page)
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ loading: false }))
+    return p
+  }
+  /** Presses Point; settles once the page is waiting for the click. */
+  const picking = async (p: PreviewWindow): Promise<{ answer: ReturnType<PreviewWindow['point']> }> => {
+    const answer = p.point()
+    await vi.waitFor(() => expect(last().webContents.modes.at(-1)).toBe('searchForNode'))
+    await new Promise((r) => setTimeout(r, 5))
+    return { answer }
+  }
+  const input = (type: string): void => void last().webContents.emit('input-event', {}, { type, button: 'left' })
+  const link = (): void => void last().webContents.openHandler({ url: 'https://example.com/' })
+
+  it('a click opens a link, and a click that picks a part does not, also when it is let go after the pick', async () => {
+    const p = await start()
+    input('mouseDown')
+    input('mouseUp')
+    link()
+    expect(opened).toEqual(['https://example.com/'])
+
+    opened.length = 0
+    const { answer } = await picking(p)
+    input('mouseDown')
+    link()
+    p.cancelPoint()
+    expect(await answer).toEqual({ message: null })
+    link()
+    input('mouseUp')
+    link()
+    expect(opened).toEqual([])
+    // The next click is the page's again.
+    input('mouseDown')
+    input('mouseUp')
+    link()
+    expect(opened).toEqual(['https://example.com/'])
+    await p.close()
+  })
+
+  it('the second click of a double click on what was picked does not reach the page; a later one does', async () => {
+    const p = await start()
+    /** Whether the page gets it. */
+    const mouse = (type: string): boolean => {
+      let reaches = true
+      last().webContents.emit('before-mouse-event', { preventDefault: () => (reaches = false) }, { type, button: 'left' })
+      return reaches
+    }
+    const click = (): boolean[] => [mouse('mouseDown'), mouse('mouseUp')]
+    expect(click()).toEqual([true, true])
+    const { answer } = await picking(p)
+    // The click that picks is the browser's to take, and letting go of it too: it would miss the next one otherwise.
+    expect(mouse('mouseDown')).toBe(true)
+    last().webContents.debugger.emit('message', {}, 'Overlay.inspectNodeRequested', { backendNodeId: 5 }, '')
+    expect(mouse('mouseUp')).toBe(true)
+    expect(click()).toEqual([false, false])
+    expect(mouse('mouseMove')).toBe(true)
+    await answer
+    expect(click()).toEqual([false, false])
+    await new Promise((r) => setTimeout(r, 700))
+    expect(click()).toEqual([true, true])
+
+    // Called off, nothing was clicked: the page has the mouse at once.
+    const second = await picking(p)
+    p.cancelPoint()
+    await second.answer
+    expect(click()).toEqual([true, true])
+    await p.close()
+  })
+
+  it('a click made before Point no longer counts after it', async () => {
+    const p = await start()
+    input('mouseDown')
+    input('mouseUp')
+    const { answer } = await picking(p)
+    p.cancelPoint()
+    await answer
+    link()
+    expect(opened).toEqual([])
+    await p.close()
+  })
+
+  it('a button pressed before and let go while picking is no click on the page', async () => {
+    const p = await start()
+    input('mouseDown')
+    const { answer } = await picking(p)
+    input('mouseUp')
+    link()
+    expect(opened).toEqual([])
+    p.cancelPoint()
+    await answer
+    await p.close()
+  })
+
+  it('brings the preview to the front, but not in the background', async () => {
+    const p = await start()
+    last().calls.length = 0
+    const { answer } = await picking(p)
+    expect(last().calls).toContain('focus')
+    p.cancelPoint()
+    await answer
+    await p.close()
+
+    const q = await start({ background: () => true })
+    last().calls.length = 0
+    const second = await picking(q)
+    expect(last().calls.filter((c) => c !== 'minimize')).toEqual([])
+    q.cancelPoint()
+    await second.answer
+    await q.close()
+  })
+
+  it('ends with a sentence when the page is loaded again, crashes, hangs or is closed', async () => {
+    const p = await start()
+    let { answer } = await picking(p)
+    const reloaded = p.reload()
+    expect(await answer).toEqual({ message: expect.stringMatching(/^The page was loaded again or changed/) })
+
+    await reloaded
+    ;({ answer } = await picking(p))
+    last().webContents.emit('unresponsive')
+    expect(await answer).toEqual({ message: expect.stringMatching(/^The page stopped answering/) })
+    await expect(p.point()).rejects.toThrow('The page stopped answering')
+    last().webContents.emit('responsive')
+
+    ;({ answer } = await picking(p))
+    last().webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(await answer).toEqual({ message: expect.stringMatching(/^The page crashed/) })
+    await expect(p.point()).rejects.toThrow(/Press F5/)
+
+    await p.open(page)
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ loading: false }))
+    ;({ answer } = await picking(p))
+    const from = Date.now()
+    await p.close()
+    expect(Date.now() - from).toBeLessThan(500)
+    expect(await answer).toEqual({ message: 'The preview was closed, so I stopped waiting for your click.' })
+    await expect(p.point()).rejects.toThrow('The preview is closed. Open your page again, then press Point.')
+  })
+
+  it('a second Point calls off the first', async () => {
+    const p = await start()
+    const first = await picking(p)
+    const second = await picking(p)
+    expect(await first.answer).toEqual({ message: null })
+    p.cancelPoint()
+    expect(await second.answer).toEqual({ message: null })
+    await p.close()
+  })
+
+  it('Escape in the preview calls it off, and is an ordinary key otherwise', async () => {
+    const p = await start()
+    const { answer } = await picking(p)
+    last().webContents.emit('before-input-event', { preventDefault: () => undefined }, { type: 'keyDown', key: 'Escape' })
+    expect(await answer).toEqual({ message: null })
+    last().webContents.emit('before-input-event', { preventDefault: () => undefined }, { type: 'keyDown', key: 'Escape' })
+    expect(p.isOpen).toBe(true)
+    await p.close()
+  })
+
+  it('says so when the page could not be connected for it; the page itself works', async () => {
+    fake.attached = false
+    const p = await start()
+    await expect(p.point()).rejects.toThrow("I can't point at parts of this page, because the preview did not start properly.")
+    p.cancelPoint()
     await p.close()
   })
 })

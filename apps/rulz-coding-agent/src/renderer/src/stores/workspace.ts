@@ -18,6 +18,7 @@ import type {
   UndoInfo
 } from '@shared/types'
 import { isReadOnlyTask } from '@shared/history'
+import type { PointedElement } from '@shared/pointed'
 import { errorMessage, invoke, on } from '../lib/api'
 
 const MAX_LIVE_OUTPUT = 40_000
@@ -62,8 +63,9 @@ interface WorkspaceState {
    * Starts a task, or answers my question when `promptId` (the question shown when the owner
    * pressed Send) is given. False when it didn't go through, so the typed text can stay.
    * `attachments` (ids of attached PDFs) go only with a message that starts a task; the text may then be empty.
+   * `pointed`, the parts of the page in the preview, go with an answer, too.
    */
-  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode) => Promise<boolean>
+  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode, pointed?: PointedElement[]) => Promise<boolean>
   setMode: (mode: ReadOnlyMode | 'build') => void
   setPlanEdit: (taskId: string, plan: string) => void
   /** "Build this": starts building the approved plan of the "Plan first" task `taskId`. */
@@ -157,16 +159,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then(
-      (run) => {
-        // Another project may have been opened while this was on its way.
-        if (isMine(path)) set({ run })
-      },
-      () => undefined
-    )
+    void askRun(path, () => invoke('run:state', path)).catch(() => undefined)
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
+
+  /**
+   * Shows the answer of a call about the running app. Each change is told as an event too, and an app that ends at once
+   * can tell so before the answer to its start is here: what was told in the meantime is newer than the answer.
+   */
+  let runTold = 0
+  const askRun = async (projectPath: string, ask: () => Promise<RunState>): Promise<void> => {
+    const before = runTold
+    const run = await ask()
+    // Another project may have been opened while this was on its way.
+    if (runTold === before && isMine(projectPath)) set({ run })
+  }
 
   // ---- Streamed text, thoughts and command output are batched, then applied in one update ----
   let pendingText = new Map<string, { text: string; reasoning: string }>()
@@ -318,6 +326,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     if (e.type === 'state') {
       // The output that came before a new state belongs to it.
       flushRun()
+      runTold++
       set({ run: e.state })
     } else {
       pendingRun += e.chunk
@@ -390,7 +399,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
-    send: async (text, promptId, attachments, readOnly) => {
+    send: async (text, promptId, attachments, readOnly, pointed) => {
       const project = get().project
       if (!project || (!text.trim() && !(attachments?.length && promptId === undefined))) return false
       const prompt = get().prompt
@@ -402,11 +411,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           toast.error(promptId ? 'That question was already answered (from your phone?). What you typed is still in the box.' : 'I asked you something meanwhile: read my question first.')
           return false
         }
-        get().answer({ kind: 'question', text: text.trim() })
+        get().answer({ kind: 'question', text: text.trim(), ...(pointed?.length ? { pointed } : {}) })
         return true
       }
       try {
-        if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
+        if (pointed?.length) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly, pointed)
+        else if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
         else if (attachments?.length) await invoke('task:start', project.path, text, attachments)
         else await invoke('task:start', project.path, text)
         return true
@@ -524,7 +534,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:start', project.path) })
+        await askRun(project.path, () => invoke('run:start', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       } finally {
@@ -537,7 +547,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:stop', project.path) })
+        await askRun(project.path, () => invoke('run:stop', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -567,7 +577,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:preview', project.path) })
+        await askRun(project.path, () => invoke('run:preview', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -577,7 +587,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:openInBrowser', project.path) })
+        await askRun(project.path, () => invoke('run:openInBrowser', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -675,7 +685,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return false
       try {
-        set({ run: await invoke('run:setCommand', project.path, command), runCommand: command?.trim() || null })
+        await askRun(project.path, () => invoke('run:setCommand', project.path, command))
+        if (isMine(project.path)) set({ runCommand: command?.trim() || null })
         return true
       } catch (e) {
         toast.error(errorMessage(e))

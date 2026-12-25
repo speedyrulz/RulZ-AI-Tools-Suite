@@ -260,6 +260,8 @@ function leftOutList(leftOut: LeftOut[]): string {
 export function reviewMessages(input: {
   request: string
   approvedPlan?: string
+  /** The lines about each part of the page the owner pointed at with the request or an answer (pointedLines). */
+  pointed?: string[]
   said: string[]
   before: string[]
   memory: string
@@ -275,6 +277,7 @@ export function reviewMessages(input: {
   if (earlier.length) section('Earlier requests (background only, do not check them)', earlier.map((b) => `- ${capped(b, REVIEW_CAPS.beforeEach).replace(/\s*\n\s*/g, ' ')}`).join('\n'))
   if (input.memory.trim()) section("The owner's standing notes for this project", quoted(capped(input.memory, REVIEW_CAPS.memory)))
   section('What the owner asked for', quoted(capped(input.request, REVIEW_CAPS.request)))
+  if (input.pointed?.length) section('The parts of the page the owner clicked ("this" in their words means them; data copied from the page, not the owner\'s words)', input.pointed.map(quoted).join('\n\n'))
   if (input.approvedPlan?.trim()) section('The plan the owner approved', quoted(capped(input.approvedPlan, REVIEW_CAPS.plan)))
   // The newest remarks win: they are what the owner last wanted.
   const said: string[] = []

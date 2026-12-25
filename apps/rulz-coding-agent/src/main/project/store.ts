@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { cleanPointedList, type PointedElement } from '@shared/pointed'
 import type { ContextUsage, GithubRepoInfo, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
 import type { CheckRun, SavedCheck } from '../agent/savedChecks'
 import type { UndoEntry } from '../agent/undos'
@@ -140,6 +141,14 @@ export function trimForSave(data: ProjectData): ProjectData {
   }
 }
 
+/** What a page wrote is as little to be trusted after it was saved. */
+function cleanSavedPointed(o: { pointed?: PointedElement[] } | null | undefined): void {
+  if (!o || !('pointed' in o)) return
+  const list = cleanPointedList(o.pointed)
+  if (list.length) o.pointed = list
+  else delete o.pointed
+}
+
 export class ProjectStore {
   constructor(private readonly dir: string) {}
 
@@ -180,6 +189,9 @@ export class ProjectStore {
         }
       }
     }
+    for (const i of data.timeline) if (i.kind === 'user') cleanSavedPointed(i)
+    for (const t of data.tasks) cleanSavedPointed(t.request)
+    data.queue?.forEach(cleanSavedPointed)
     if (data.queueState === 'running') {
       data.queueState = 'paused'
       data.queuePausedWhy = QUEUE_CLOSED_WHY

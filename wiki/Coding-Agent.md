@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| **0.42.0** | [Point and change](Coding-Agent-Run-and-Share#point-and-change): click a part of your page and say what to change. |
 | **0.41.0** | [Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps): the agent opens the Electron app it made and uses it, after your OK. |
 | **0.40.0** | [Bring it back](Coding-Agent-Projects-and-Tasks#undo-and-history): returns what the newest Undo removed. |
 | **0.39.0** | [Preview window](Coding-Agent-Run-and-Share#preview-window): your web pages open in a safe window of the app, with the page's errors beside **Fix this**. |
@@ -54,6 +55,7 @@ The full text of each version is in the box.
 
 | Version | Highlights |
 | --- | --- |
+| **0.42.0** | **[Point and change](Coding-Agent-Run-and-Share#point-and-change):** click a part of your page in the preview and say what to change. The agent gets that part with your message, so you don't have to describe it. |
 | **0.41.0** | **[Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps):** the agent opens the Electron app it made, clicks and types in it, and reads what happens. **Check my app** does too. It asks you every time. |
 | **0.40.0** | **[Bring it back](Coding-Agent-Projects-and-Tasks#undo-and-history):** a button on the newest Undo notice returns what that Undo removed. It never overwrites newer work: if files changed since, it names them and changes nothing. |
 | **0.39.0** | **[Preview window](Coding-Agent-Run-and-Share#preview-window):** your web pages open in a safe window of the app instead of your browser. It lists the page's errors with **Fix this**, and shows the new version after each task. **Open in browser** is one click away. |
