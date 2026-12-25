@@ -55,6 +55,7 @@ KINDS = ("crawl", "prepare", "caption", "dataset-check", "train", "lora-test", "
 ERRORS = ("bad-request", "missing", "nothing-left", "busy", "no-offer", "over-limit", "rental-unclear", "rental-left",
           "files-missing", "job-lost", "failed")
 RENTAL_STATES = ("asked", "unclear", "none", "starting", "running", "stopped", "deleted")
+RENTALS_MAX = 20  # in one job.json
 RESERVED = ("items.jsonl", "job.json", "job.lock", "result.json", "stop", ".work")
 _NO_INPUT = ("crawl", "rental-end")
 _NO_SOURCE = ("crawl", "train", "lora-test")
@@ -240,7 +241,7 @@ def _rental_ok(r: dict) -> bool:
             and (_int(_get(r, "instance"), 1, 1e15) if exists else _get(r, "instance") is None)
             and _text(_get(r, "gpu"), 60) and _num(_get(r, "pricePerHour"), 0, 100) and r["pricePerHour"] > 0
             and (disk is None or _num(disk, 0, 1000)) and _num(_get(r, "mostTraffic"), 0, 1000)
-            and (not exists if began is None else _int(began, 1e12, 1e14))
+            and (r["state"] == "none" if began is None else _int(began, 1e12, 1e14))
             and (r["state"] != "running" if timer is None else _int(timer, 1e12, 1e14))
             and _maybe(r, "held", lambda h: h is True and r["state"] == "running"))
 
@@ -347,22 +348,23 @@ def result_ok(r) -> bool:
     return len(s) == 0
 
 
-def _may_hold(by: dict) -> bool:
-    """The request was approved to leave its machine for the next step."""
-    w = _get(by, "where")
+def _may_hold(by) -> bool:
+    """The request was approved to leave its machine for the next step. False for what is no request."""
+    w = _get(by, "where") if isinstance(by, dict) else None
     r = _get(w, "rental") if isinstance(w, dict) else None
-    return _get(by, "kind") == "train" and _get(w, "place") == "vast" and isinstance(r, dict) and _get(r, "then") == "hold"
+    return isinstance(r, dict) and by.get("kind") == "train" and _get(w, "place") == "vast" and _get(r, "then") == "hold"
 
 
 def job_ok(j, by: dict | None = None) -> bool:
-    """A job.json: the truth about a long job and its rentals. `by` is the request it was started with; without it no
-    rental may be held."""
+    """A job.json: the truth about a long job and its rentals. `by` is the request it was started with; without it, or
+    with anything else, no rental may be held."""
     return (isinstance(j, dict) and _is_one(_get(j, "contract")) and _match(_KEY, _get(j, "key"))
             and _one(_get(j, "state"), ("asked", "started", "ended"))
             and _list(_get(j, "programs"), 0, 20, lambda p: isinstance(p, dict) and _int(_get(p, "pid"), 1, 2 ** 32)
                       and _int(_get(p, "startedAt"), 1e12, 1e14) and out_name_ok(_get(p, "exe")))
-            and _list(_get(j, "rentals"), 0, 20, lambda r: isinstance(r, dict) and _rental_ok(r))
-            and sum("held" in r for r in j["rentals"]) <= (1 if by is not None and _may_hold(by) else 0)
+            and _list(_get(j, "rentals"), 0, RENTALS_MAX, lambda r: isinstance(r, dict) and _rental_ok(r))
+            and len({r["key"] for r in j["rentals"]}) == len(j["rentals"])
+            and all("held" not in r or (r["key"] == j["key"] and _may_hold(by)) for r in j["rentals"])
             and (j["state"] != "ended" or all("held" in r or r["state"] in ("stopped", "deleted", "none") for r in j["rentals"])))
 
 
@@ -927,13 +929,16 @@ class Long:
     def ask(self, **app) -> str:
         """A new long job: a new key and the state `asked`, saved before anything is started. `app` is kept for the
         app (the run's folder) and comes back as `long.app`. The rentals of the job before stay listed: they cost
-        money, and a stopped one still does. Answers the key."""
+        money, and a stopped one still does. JobError when they leave no room for one more. Answers the key."""
         with self._lock:
             if self.open:
                 raise RuntimeError("job.json names an open job: follow it, do not start a second one")
             rentals = self.rentals
             if any("held" in r for r in rentals):
                 raise RuntimeError("job.json names a machine that is held for the next step: this step is over")
+            if len(rentals) >= RENTALS_MAX:  # (before the new job is saved: it would stay open and could never rent)
+                raise JobError("failed", f"This step has rented {RENTALS_MAX} machines already and cannot rent another one. "
+                                         "Make the step again.")
             key = "rulz-flow-" + secrets.token_hex(8)
             self._save({"contract": 1, "key": key, "state": "asked", "programs": [], "rentals": rentals,
                         **({"app": app} if app else {})})
@@ -1079,7 +1084,8 @@ class Job:
     def rental(self, key: str, **changes) -> dict:
         """A rental of the long job began or changed: first into job.json, then the `rental` line. Call it before the rent
         is sent (state="asked", with every field) and at every change (only the fields that changed). The fields have the
-        contract's names; `held=True` leaves the machine for the next step, `held=False` takes that back. Raises, and
+        contract's names; `held=True` leaves the machine for the next step, `held=False` takes that back. Only the machine
+        rented under this job's own key (job.long.key) can be held. Raises, and
         prints nothing, when it does not fit the contract or cannot be saved: then do not rent. Answers the whole rental."""
         rental = self.long.rental(key, **changes)
         _say("rental", **{k: v for k, v in rental.items() if k in _RENTAL})
