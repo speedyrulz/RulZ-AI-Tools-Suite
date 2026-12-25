@@ -27,6 +27,9 @@ export async function endUnnamed(marks: string[], job: () => JobFile | 'none' | 
       const left = marked.filter((p) => p.created).map((p) => rootOf(p, true))
       const r = await endLeftover({ pid: 0, startedAt: 0, startedBy: 0, program: '', left }, marks, job, ms, t)
       if (!r.over) return r
+      // (one that Windows lists without its start time cannot be told from another, so it is only waited for)
+      if (t.now() - from >= ms && (await t.list(marks))?.some((p) => p.marked) !== false) return { over: false, procs: marked }
+      await t.idle(5000)
       continue
     }
     const j = job()

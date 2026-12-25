@@ -48,6 +48,14 @@ describe('a command that nobody saved', () => {
     expect(await endUnnamed(['x'], none, 60_000, pc(null).tools)).toEqual({ over: false, procs: [] })
   })
 
+  it('one that is listed without its start time is waited for, not for ever, and never ended', async () => {
+    const p = pc([proc(7, { marked: true, created: '' })])
+    expect(await endUnnamed(['x'], none, 60_000, p.tools)).toMatchObject({ over: false, procs: [{ pid: 7 }] })
+    expect(p.killed).toEqual([])
+    expect(p.now()).toBeLessThan(T + 120_000)
+    expect(await endUnnamed(['x'], none, 60_000, pc([proc(7, { marked: true, created: '' })], { endsAt: T + 20_000 }).tools)).toEqual({ over: true })
+  })
+
   it('a program that its job.json names is waited for, and never ended', async () => {
     const job = (startedAt: number) => (): JobFile => ({ key: 'rulz-flow-0000000000000001', state: 'started', programs: [{ pid: 7, startedAt, exe: 'python.exe' }], rentals: [] })
     const p = pc([proc(7)])
