@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from storage_hub import StorageHub, big, commit, sha, small, stored  # noqa: E402
 
 from rulz_hf_manager import bulk, config, hub, purge, remote_agent, repo_guard, storage, transfers, vast  # noqa: E402
-from rulz_hf_manager.jobs import Job, JobCancelled  # noqa: E402
+from rulz_hf_manager.jobs import JobCancelled  # noqa: E402
 from rulz_hf_manager.purge import NoAnswer, NothingSent, Order, Result  # noqa: E402
 
 A = vast.Conn(host='1.1.1.1', port=40001, instance_id=111, label='A 111')
@@ -64,6 +64,7 @@ class World:
         monkeypatch.setattr(vast, 'shared_jobs', self._shared_jobs)
         self.said: list[str] = []
         self.gap = lambda: True  # about_to_send
+        self.note = lambda close: close() or ''  # (the list on the disk is in test_1260_guard.py)
         self.closing = threading.Event()
         self.stopped = threading.Event()
         self.shown = self.look()
@@ -85,7 +86,8 @@ class World:
         order = order or self.order(*contents, **more)
         result = Result(order.shown.kind, order.shown.repo_id, order.chosen)
         purge.run(order, result, lambda: self.jobs, lambda: self.stopped.is_set() or self.closing.is_set(),
-                  self.closing.is_set, lambda text, n, m: self.said.append(text), lambda: self.gap())
+                  self.closing.is_set, lambda text, n, m: self.said.append(text), lambda: self.gap(),
+                  lambda close: self.note(close))
         assert not repo_guard._purges  # whatever happened, the repo is free again
         return result
 
@@ -464,7 +466,8 @@ def test_a_write_that_began_while_the_report_was_made(world, what):
                 w.saves = [save()] if what == 'save' else vast.VastError('gone')
     order = w.order()
     result = Result('model', 'u/r', order.chosen)
-    purge.run(order, result, lambda: w.jobs, lambda: False, lambda: False, begin, lambda: True)
+    purge.run(order, result, lambda: w.jobs, lambda: False, lambda: False, begin, lambda: True,
+              lambda close: close() or '')
     assert ended and not result.sent and not w.fake.batches
     assert {'write': 'writing to u/other', 'job': 'still busy', 'save': 'instance is saving',
             'silent': 'did not say'}[what] in result.stopped
@@ -636,7 +639,7 @@ def test_the_looks_end_after_a_time(world, monkeypatch):
     w = world()
     w.fake.later = 99
     monkeypatch.setattr(purge, 'AFTER_WAITS', (0.0,) * 50)
-    monkeypatch.setattr(purge, 'AFTER_LIMIT', 0.0)
+    monkeypatch.setattr(purge, 'AFTER_LIMIT', -1.0)  # (0 is not over yet within one step of a coarse clock)
     n = w.fake.asked.count('lfs-files')
     r = w.run()
     assert names(r.unknown) == [sha('old')] and w.fake.asked.count('lfs-files') - n <= 3  # the new report, and a look
@@ -917,8 +920,8 @@ def test_whatever_happens_after_it_was_sent_the_repo_stays_closed(world, monkeyp
 def test_there_is_no_moment_in_between(world, monkeypatch):
     """Closed before ``purging`` lets go."""
     w = world()
-    seen, real = [], repo_guard.close
-    monkeypatch.setattr(repo_guard, 'close', lambda *a, **kw: seen.append(list(repo_guard._purges)) or real(*a, **kw))
+    seen, real = [], repo_guard.settle
+    monkeypatch.setattr(repo_guard, 'settle', lambda *a, **kw: seen.append(list(repo_guard._purges)) or real(*a, **kw))
     slow(w)
     assert seen == [[('model', 'u/r')]]
 
@@ -946,6 +949,28 @@ def test_a_report_that_does_not_list_them_any_more_opens_it(world):
     held_back()  # nobody has looked
     w.look()
     write()
+
+
+def test_a_report_without_a_file_in_use_does_not_open_it(world):
+    """It is not complete, so the others can be missing from it too."""
+    w = world()
+    slow(w)
+    before, w.fake.lfs = w.fake.lfs, []
+    assert w.look().missing == 1
+    held_back()
+    w.fake.lfs = [r for r in before if r['fileOid'] != sha('old')]
+    w.look()
+    write()
+
+
+def test_a_result_without_a_file_in_use_does_not_either(world):
+    w = world()
+    repo_guard.close('model', 'u/r', None, w.shown.uid, frozenset({sha('older')}))  # (an earlier one)
+    w.fake.instead['batch'] = lambda: w.fake.lfs.clear() or setattr(w.fake, 'later', 99)
+    r = w.run('old')
+    assert [c.shas for c in repo_guard._closed] == [{sha('older')}, {sha('old')}]
+    assert 'until a storage report without a warning does not list the chosen files' in r.summary()
+    assert r.closed_until in r.summary() and not r.all_good
 
 
 def test_a_report_that_was_not_finished_does_not(world):
@@ -983,19 +1008,13 @@ def test_another_name_of_a_closed_repo(world, name, says):
 
 # ---------------------------------------------------------------- after a restart
 
-def earlier(**more) -> Job:
-    now = time.time()
-    return Job(1, 'x', earlier=True, **{
-        'status': 'interrupted', 'started': now - 900, 'alive': now - 60, 'writes': ('model', 'u/r'), **more})
+def hold(what: str, left: float, **more) -> dict:
+    return {'what': what, 'kind': 'model', 'repo': 'u/r', 'uid': '', 'shas': None, 'until': time.time() + left, **more}
 
 
-@pytest.mark.parametrize('more, left', [
-    ({}, 9), ({'status': 'error', 'finished': -300}, 5), ({'status': 'cancelled', 'finished': -300}, 5),
-    ({'finished': -601}, None), ({'alive': -601}, None), ({'alive': None}, None), ({'settled': True}, None),
-    ({'started': None}, None), ({'writes': None}, None), ({'finished': 5000}, 10)])  # (a clock that was set back)
-def test_a_write_of_the_last_run_that_ended_badly(world, more, left):
-    more = {k: time.time() + v if k in ('alive', 'finished') and v else v for k, v in more.items()}
-    purge.take_over([earlier(**more)])
+@pytest.mark.parametrize('ends, left', [(300, 5), (-1, None), (99999, 10)])  # (a clock that was set back)
+def test_a_write_of_the_last_run_that_ended_badly(world, ends, left):
+    purge.take_over([hold('write', ends)])
     if left is None:
         assert not repo_guard.busy('model', 'u/r') and world().run().all_good
     else:
@@ -1004,28 +1023,33 @@ def test_a_write_of_the_last_run_that_ended_badly(world, more, left):
     write()  # (another write is not held back by it)
 
 
-@pytest.mark.parametrize('more, left', [
-    ({}, 59), ({'status': 'error', 'finished': -600}, 50), ({'alive': -3601}, None), ({'started': None}, None),
-    ({'status': 'error', 'finished': -600, 'settled': True}, None)])
-def test_a_deletion_of_the_last_run_closes_the_repo(world, more, left):
-    more = {k: time.time() + v if k in ('alive', 'finished') and v else v for k, v in more.items()}
+@pytest.mark.parametrize('ends, left', [(3000, 50), (-1, None), (99999, 60)])
+@pytest.mark.parametrize('known', [True, False])
+def test_a_deletion_of_the_last_run_closes_the_repo(world, ends, left, known):
     w = world(others=('model:u/other',))
     w.fake.moved['model:u/before'] = 'model:u/r'
-    purge.take_over([earlier(no_retry='purge', **more)])
+    what = {'uid': w.shown.uid, 'shas': [sha('old')]} if known else {}
+    purge.take_over([hold('purge', ends, **what)])
     if left is None:
         write()
         return
     text = held_back()
-    assert text == f'Old files may still be being deleted from u/r. Wait until {text[-6:]}'
     assert left <= minutes_until(text) <= left + 2
+    assert text.startswith('Old files may still be being deleted from u/r. Wait until ')
+    assert text.endswith('until its storage report does not list them any more.') is known
     assert 'u/before may be the same repo' in held_back('u/before')
     w.fake.fail['GET', 'model:u/x'] = 500, 'broken'
     held_back('u/x')
-    write('u/other')
+    if known:
+        write('u/other')
     write('u/gone')  # (the Hub has no such repo)
     w.look()
-    held_back()  # which files it was is not known
-    assert w.run().all_good  # another deletion is not held back
+    held_back()
+    assert w.run().all_good  # another deletion is not held back, and its look at the result counts here too
+    if known:
+        write()
+    else:
+        held_back()  # which files it was is not known
 
 
 def test_one_deletion_per_repo():

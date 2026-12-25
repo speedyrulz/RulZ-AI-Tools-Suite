@@ -3,13 +3,16 @@ can be in use again a moment later: an upload of the same content sends nothing,
 
 ``writing`` stands around every write of this app into a model, dataset or Space, ``purging`` around a deletion. A
 transfer writes in a process of its own, so for it ``writing`` stands in the app, around that process. When it is not
-certain that a deletion is over, ``close`` keeps the repo closed to writes for a while. Only this process is seen here;
-what else can write is asked about by purge.py, which also takes over what an earlier run of the app left.
+certain that a deletion is over, ``close`` keeps the repo closed to writes for a while, and a write that ended badly
+keeps deletions away. Both must outlive the app: ``holds`` gives them for transfers.json, ``on_change`` says when they
+changed, and purge.py brings them back at the next start. Only this process is seen here; what else can write is asked
+about by purge.py.
 
 Also loaded by ``hub`` and by a transfer's own process: it imports nothing of the app."""
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from collections import Counter
@@ -74,15 +77,46 @@ _closed: list[_Closed] = []
 _writes: Counter[Key] = Counter()
 _ended_badly: dict[Key, float] = {}  # -> until when (monotonic) something of it may still come
 _names: dict[Key, str] = {}  # as it was written last
+on_change: Callable[[], None] | None = None  # called whenever ``holds`` has other content, in any thread
 
 
 def _key(kind: str, repo_id: str) -> Key:
     return kind, repo_id.casefold()
 
 
-def clock(left: float) -> str:
+def clock(left: float, form: str = '%H:%M') -> str:
     """'14:05', the minute in which ``left`` seconds are surely over."""
-    return time.strftime('%H:%M', time.localtime(time.time() + left + 59))
+    return time.strftime(form, time.localtime(time.time() + left + 59))
+
+
+@contextmanager
+def _state() -> Iterator[None]:
+    """Under the lock, and without what is over. Tells ``on_change`` afterwards, when no lock is held."""
+    try:
+        with _lock:
+            before, now = (list(_closed), dict(_ended_badly)), time.monotonic()
+            _closed[:] = [c for c in _closed if c.until > now]
+            for key in [k for k, until in _ended_badly.items() if until <= now]:
+                del _ended_badly[key]
+            try:
+                yield
+            finally:
+                changed = before != (_closed, _ended_badly)
+    finally:
+        if changed and on_change is not None:
+            on_change()
+
+
+def holds() -> list[dict]:
+    """What outlives the app, with the time of day: 'purge' for a repo that is closed to writes, 'write' for one that is
+    closed to deletions."""
+    with _lock:
+        now, ahead = time.monotonic(), time.time() - time.monotonic()
+        return [{'what': 'purge', 'kind': c.key[0], 'repo': c.name, 'uid': c.uid,
+                 'shas': None if c.shas is None else sorted(c.shas), 'until': c.until + ahead}
+                for c in _closed if c.until > now] + [
+                {'what': 'write', 'kind': key[0], 'repo': _names[key], 'uid': '', 'shas': None, 'until': until + ahead}
+                for key, until in _ended_badly.items() if until > now]
 
 
 @contextmanager
@@ -96,10 +130,9 @@ def writing(kind: str, repo_id: str, repeats: bool = False) -> Iterator[None]:
     key = _key(kind, repo_id)
     others: set[_Purge] = set()  # of the same kind under another name, and not of this repo
     while True:
-        with _lock:
+        with _state():
             if key in _purges:
                 _purges[key].refuse()
-            _closed[:] = [c for c in _closed if c.until > time.monotonic()]
             for closed in _closed:
                 if closed.key == key:
                     closed.refuse()
@@ -147,9 +180,9 @@ def ended_badly(kind: str, repo_id: str, left: float = LATE) -> None:
     if kind not in KINDS or left <= 0:
         return
     key = _key(kind, repo_id)
-    with _lock:
-        _ended_badly[key] = max(_ended_badly.get(key, 0.0), time.monotonic() + min(left, LATE))
+    with _state():
         _names.setdefault(key, repo_id)
+        _ended_badly[key] = max(_ended_badly.get(key, 0.0), time.monotonic() + min(left, LATE))
 
 
 def late(kind: str, repo_id: str) -> float:
@@ -159,18 +192,32 @@ def late(kind: str, repo_id: str) -> float:
 
 
 def close(kind: str, repo_id: str, is_it: Callable[[str], bool] | None = None, uid: str = '',
-          shas: frozenset[str] | None = None, left: float = CLOSED) -> None:
+          shas: frozenset[str] | None = None, left: float = CLOSED) -> _Closed | None:
     """Old files of this repo may still be being deleted: nothing is written to it for ``left`` seconds, or until
     ``looked`` finds that none of ``shas`` is there any more (None: not known which, so only the time counts). Another
-    deletion is not held back. ``is_it``: as for ``purging``."""
-    if left > 0:
-        with _lock:
-            _closed.append(_Closed(kind, repo_id, is_it, uid, shas, time.monotonic() + min(left, CLOSED)))
+    deletion is not held back. ``is_it``: as for ``purging``. What it returns is for ``settle``."""
+    if left <= 0:
+        return None
+    closed = _Closed(kind, repo_id, is_it, uid, shas, time.monotonic() + min(left, CLOSED))
+    with _state():
+        _closed.append(closed)
+    return closed
+
+
+def settle(closed: _Closed, shas: frozenset[str]) -> None:
+    """The result was looked at: only ``shas`` may still go, and their time begins now. None of them: it is open."""
+    with _state():
+        _closed[:] = [c for c in _closed if c is not closed]
+        if shas:
+            again = copy.copy(closed)
+            again.shas, again.until = shas, time.monotonic() + CLOSED
+            _closed.append(again)
 
 
 def looked(kind: str, uid: str, listed: frozenset[str]) -> None:
-    """The whole list of large files of the repo with this id (the Hub's own) was read, and this is in it."""
-    with _lock:
+    """The whole list of large files of the repo with this id (the Hub's own) was read, and this is in it. Not to be
+    called when a file in use is missing from it: then others can be missing too."""
+    with _state():
         _closed[:] = [c for c in _closed if not (c.key[0] == kind and uid and c.uid == uid and c.shas is not None
                                                  and not c.shas & listed)]
 
@@ -178,20 +225,17 @@ def looked(kind: str, uid: str, listed: frozenset[str]) -> None:
 def busy(kind: str, repo_id: str) -> str:
     """Why old files of this repo cannot be deleted now, as far as this app's own writes go: '' or a sentence."""
     key = _key(kind, repo_id)
-    with _lock:
+    with _state():
         if _writes[key]:
             return f'This app is writing to {repo_id} right now. Wait until that has ended.'
-        left = _ended_badly.get(key, 0.0) - time.monotonic()
-        if left <= 0:
-            _ended_badly.pop(key, None)
+        if key not in _ended_badly:
             return ''
+        left = _ended_badly[key] - time.monotonic()
     return (f'The last write of this app to {repo_id} failed or was cut off, and the Hub may still save part of it. '
             f'Wait until {clock(left)}.')
 
 
 def others(kind: str) -> list[str]:
     """The names of all repos of this kind that ``busy`` has something to say about."""
-    with _lock:
-        now = time.monotonic()
-        keys = {*_writes, *(k for k, until in _ended_badly.items() if until > now)}
-        return sorted(_names[k] for k in keys if k[0] == kind)
+    with _state():
+        return sorted(_names[k] for k in {*_writes, *_ended_badly} if k[0] == kind)

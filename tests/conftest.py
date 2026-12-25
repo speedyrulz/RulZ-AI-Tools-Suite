@@ -47,7 +47,7 @@ def nothing_remembered(monkeypatch, tmp_path):
     app = str(Path(__file__).resolve().parents[1])
     if app not in sys.path:
         sys.path.insert(0, app)
-    from rulz_hf_manager import depcheck, hub, jobs, vast
+    from rulz_hf_manager import depcheck, hub, jobs, repo_guard, vast
     from rulz_hf_manager.ui import follows
     monkeypatch.setattr(depcheck, 'STAMP', tmp_path / 'depcheck-stamp')
     hub._listings_changed()
@@ -56,6 +56,9 @@ def nothing_remembered(monkeypatch, tmp_path):
     follows._asking = None
     jobs.manager.store._follows.clear()
     jobs.manager.store._over.clear()
+    for name in ('_purges', '_writes', '_ended_badly', '_names', '_closed'):
+        monkeypatch.setattr(repo_guard, name, type(getattr(repo_guard, name))())
+    monkeypatch.setattr(repo_guard, 'on_change', None)
 
 
 @pytest.fixture(autouse=True)

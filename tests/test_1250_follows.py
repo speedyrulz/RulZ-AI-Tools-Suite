@@ -893,7 +893,7 @@ def test_nothing_private_is_kept():
 
 
 def test_what_is_written_is_read_again():
-    items, whole, found = unfinished._parse(content(GOOD, BY_ADDRESS), 2000.0)
+    items, whole, found, _holds = unfinished._parse(content(GOOD, BY_ADDRESS), 2000.0)
     assert items == {} and whole and list(found.values()) == [GOOD, BY_ADDRESS]
 
 
@@ -903,7 +903,7 @@ def test_what_is_written_is_read_again():
     {**GOOD, 'kind': 'other'}, {**GOOD, 'since': 'x'}, {**GOOD, 'since': None}, {**BY_ADDRESS, 'port': None},
     {**BY_ADDRESS, 'host': ''}, {**BY_ADDRESS, 'user': None}, {k: v for k, v in GOOD.items() if k != 'since'}])
 def test_a_damaged_one_is_left_out_and_the_rest_stays(bad):
-    items, whole, found = unfinished._parse(content(bad, BY_ADDRESS), 2000.0)
+    items, whole, found, _holds = unfinished._parse(content(bad, BY_ADDRESS), 2000.0)
     assert whole and list(found.values()) == [BY_ADDRESS]
 
 
@@ -939,7 +939,7 @@ def test_one_that_ended_before_the_file_could_be_read_does_not_come_back(retried
 
 
 def test_a_file_without_follows_is_read_and_written_as_before():
-    items, whole, found = unfinished._parse(b'{"v":%d,"items":[]}' % unfinished.VERSION, 1.0)
+    items, whole, found, _holds = unfinished._parse(b'{"v":%d,"items":[]}' % unfinished.VERSION, 1.0)
     assert (items, whole, found) == ({}, True, {})
     assert 'follows' not in unfinished.Store()._content([], [])
     assert unfinished._parse(b'{"v":%d,"items":[],"follows":7}' % unfinished.VERSION, 1.0)[2] == {}

@@ -9,7 +9,8 @@ This is the one thing in the app that nothing brings back, so:
 - the history stays as it is, so every branch, tag and pull request keeps its commit;
 - it is sent once. Whatever the answer was, the Hub is asked afterwards what is there, and only a file that its list
   does not show any more is called gone. While one may still go, the app writes nothing to the repo: an upload of the
-  same content would only name the file that disappears."""
+  same content would only name the file that disappears. That is on the disk before anything is sent, so it also holds
+  when the app ends at any moment after it."""
 
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Any
 
 from huggingface_hub.utils import get_session, hf_raise_for_status
@@ -65,22 +65,30 @@ class Result:
     unclear: str = ''  # it gave no clear answer
     unchecked: str = ''  # why the (last) look at the result failed
     seen: bool = False  # one look came through: what follows is from the last one that did
+    doubtful: bool = False  # the list misses a file in use: so what else is not in it may be there all the same
     gone: list[BigFile] = field(default_factory=list)  # not in the Hub's list any more
     left: list[BigFile] = field(default_factory=list)  # refused, and still in the list
     unknown: list[BigFile] = field(default_factory=list)  # still in the list, which may change
     warnings: list[Alarm] = field(default_factory=list)  # something may be lost that should not be
     notes: list[str] = field(default_factory=list)  # good to know
-    closed_until: str = ''  # '14:05': until then the app writes nothing to the repo, because of ``pending``
+    closed_until: str = ''  # until then the app writes nothing to the repo, because of ``pending``. With the day: the
+    # card in Activity says it for weeks.
 
     @property
     def pending(self) -> list[BigFile]:
         """The files that the Hub may still delete."""
-        return [f for f in self.files if f not in self.gone] if self.sent and not self.refusal else []
+        if not self.sent or self.refusal:
+            return []
+        return [f for f in self.files if self.doubtful or f not in self.gone]
 
     @property
     def keep_off(self) -> str:
         if not self.pending:
             return ''
+        if self.doubtful:
+            return ('The Hub\'s list is not complete, so more may still be deleted. Do not upload or copy anything to '
+                    'this repo until a storage report without a warning does not list the chosen files. This app '
+                    f'refuses to do it until then, or until {self.closed_until}.')
         return ('Do not upload or copy anything to this repo until its storage report does not list '
                 f'{"this file" if len(self.pending) == 1 else "these files"} any more: a new copy of the same content '
                 f'could be deleted too. This app refuses to do it until then, or until {self.closed_until}.')
@@ -163,44 +171,38 @@ def why_not_these(report: Report, chosen: Iterable[BigFile]) -> str:
     return ''
 
 
-def _same_repo(shown: Report, other: str) -> str | None:
-    """Whether ``other``, a repo of the same kind, is this one: None when it is not. Else what to say about that. The
-    Hub takes an old name too, so a job that began before a rename writes here."""
-    if other.casefold() == shown.repo_id.casefold():
+def _same_repo(kind: str, name: str, uid: str, other: str) -> str | None:
+    """Whether ``other``, a repo of the same kind, is the one with this name and id: None when it is not. Else what to
+    say about that. The Hub takes an old name too, so a job that began before a rename writes here."""
+    if other.casefold() == name.casefold():
         return ''
     try:
-        uid = hub.look_at(shown.kind, other).uid
+        its = hub.look_at(kind, other).uid
     except Exception as e:  # noqa: BLE001
         if bulk._status(e) == 404:
             return None
         return f' ({other} may be this repo under another name. That could not be looked up: {bulk.reason(e)})'
-    known = bool(uid and shown.uid)
-    if known and uid != shown.uid:
+    known = bool(its and uid)
+    if known and its != uid:
         return None
     return f' ({other} {"is" if known else "may be"} this repo under another name.)'
 
 
-def _may_be_same(kind: str, name: str, other: str) -> bool:
-    """``_same_repo`` without a report: only the name is known."""
-    try:
-        uids = {hub.look_at(kind, n).uid for n in (name, other)}
-    except Exception as e:  # noqa: BLE001
-        return bulk._status(e) != 404
-    return len(uids) == 1 or not all(uids)
+def _means(kind: str, name: str, uid: str) -> Callable[[str], bool]:
+    """For repo_guard: whether another name means this repo, or may."""
+    return lambda other: _same_repo(kind, name, uid, other) is not None
 
 
-def take_over(jobs: Iterable[Any]) -> None:
-    """What the Hub may still be doing for jobs of an earlier run of the app (``earlier``): held back as if it had been
-    this run."""
-    for job in jobs:
-        if not job.started or not job.writes or job.settled:
-            continue
-        kind, name = job.writes
-        ago = max(0.0, time.time() - (job.finished or job.alive or job.started))
-        if job.no_retry == 'purge':
-            repo_guard.close(kind, name, partial(_may_be_same, kind, name), left=repo_guard.CLOSED - ago)
+def take_over(holds: Iterable[dict]) -> None:
+    """What an earlier run of the app held back (``repo_guard.holds``, read from the file) is held back again. No longer
+    than it can be: this computer's clock may have been set back."""
+    for h in holds:
+        kind, name, left = h['kind'], h['repo'], h['until'] - time.time()
+        if h['what'] == 'purge':
+            shas = None if h['shas'] is None else frozenset(h['shas'])
+            repo_guard.close(kind, name, _means(kind, name, h['uid']), h['uid'], shas, left)
         else:
-            repo_guard.ended_badly(kind, name, repo_guard.LATE - ago)
+            repo_guard.ended_badly(kind, name, left)
 
 
 def look_for_writers(order: Order, jobs: Callable[[], Iterable[Any]], stop: Stop) -> None:
@@ -213,7 +215,7 @@ def look_for_writers(order: Order, jobs: Callable[[], Iterable[Any]], stop: Stop
         if stop():
             raise Stopped
         if other not in names:
-            names[other] = _same_repo(shown, other)
+            names[other] = _same_repo(shown.kind, shown.repo_id, shown.uid, other)
         return names[other]
 
     for other in (shown.repo_id, *repo_guard.others(shown.kind)):
@@ -298,17 +300,23 @@ def _changed(before: dict[str, str], now: dict[str, str]) -> list[str]:
 # --------------------------------------------------------------------------------------------------
 
 def run(order: Order, result: Result, jobs: Callable[[], Iterable[Any]], stop: Stop, closing: Stop, tell: Tell,
-        about_to_send: Callable[[], bool]) -> None:
+        about_to_send: Callable[[], bool], note: Callable[[Callable[[], None]], str]) -> None:
     """Do it, and fill ``result``. Never raises. ``stop``: the user cancelled it, or the app is closing; ``closing``:
     only the latter, which is all that ends the look at the result. ``about_to_send``: from here on it cannot be
-    cancelled; False when it already was."""
+    cancelled; False when it already was. ``note(close)``: does ``close()``, and returns when that and the fact that it
+    may have been sent are on the disk: ''. Else why they are not."""
     shown = order.shown
+    means, closed = _means(shown.kind, shown.repo_id, shown.uid), []
+
+    def close() -> None:
+        closed.append(repo_guard.close(shown.kind, shown.repo_id, means, shown.uid,
+                                       frozenset(f.sha for f in order.chosen)))
     try:
         ident = hub.whoami()
         if why := (why_not(shown, ident.namespaces if ident else [], ident.token_role if ident else '')
                    or why_not_these(shown, order.chosen)):
             raise NothingSent(why)
-        with repo_guard.purging(shown.kind, shown.repo_id, lambda other: _same_repo(shown, other) is not None):
+        with repo_guard.purging(shown.kind, shown.repo_id, means):
             tell('Looking whether something writes to the repo', 0, 0)
             look_for_writers(order, jobs, stop)
             fresh = storage.look(shown.kind, shown.repo_id, stop, tell)
@@ -319,13 +327,20 @@ def run(order: Order, result: Result, jobs: Callable[[], Iterable[Any]], stop: S
                 raise NothingSent('The repo changed while it was looked at. Press "Check again" and choose anew.')
             if not about_to_send():
                 raise Stopped
-            result.sent = True  # before it is: whatever happens from here on, it may have arrived
             try:
+                if why := note(close):
+                    raise NothingSent(why)
+                if closing():  # (that took a moment)
+                    raise Stopped
+                result.sent = True  # before it is: whatever happens from here on, it may have arrived
                 tell('Deleting', 0, 0)
                 error = _send(fresh, [f.sha for f in order.chosen])
                 _look_after(fresh, result, error, closing, tell)
-            finally:
-                _keep_closed(shown, result)  # before writes are let in again
+            finally:  # before writes are let in again
+                if result.pending:
+                    result.closed_until = repo_guard.clock(repo_guard.CLOSED, '%Y-%m-%d %H:%M')
+                for c in closed:
+                    repo_guard.settle(c, frozenset(f.sha for f in result.pending))
     except Exception as e:  # noqa: BLE001
         if result.sent:  # a fault of the app
             log.warning('Old files of %s: the look at the result failed', shown.repo_id, exc_info=True)
@@ -336,13 +351,6 @@ def run(order: Order, result: Result, jobs: Callable[[], Iterable[Any]], stop: S
             known = isinstance(e, (NothingSent, storage.NoReport, repo_guard.RepoBusy))
             log.info('Old files of %s: nothing sent: %s', shown.repo_id, e, exc_info=not known)
             result.stopped = str(e) if known else bulk.reason(e)
-
-
-def _keep_closed(shown: Report, result: Result) -> None:
-    if result.pending:
-        result.closed_until = repo_guard.clock(repo_guard.CLOSED)
-        repo_guard.close(shown.kind, shown.repo_id, lambda other: _same_repo(shown, other) is not None, shown.uid,
-                         frozenset(f.sha for f in result.pending))
 
 
 def _send(repo: Report, shas: list[str]) -> Exception | None:
@@ -413,12 +421,14 @@ def _state(before: Report, closing: Stop) -> tuple[frozenset[str], dict[str, str
     name, uid, refs = storage.refs_now(before.kind, before.repo_id, closing)
     if uid != before.uid:
         raise _Replaced
-    repo_guard.looked(before.kind, uid, listed)
+    if before.in_use <= listed:
+        repo_guard.looked(before.kind, uid, listed)
     return listed, refs, name
 
 
 def _look_at_used(before: Report, result: Result, listed: frozenset[str]) -> None:
     lost = sorted(before.places[sha] + (sha,) for sha in before.in_use - listed)
+    result.doubtful = bool(lost)
     if lost:
         result.warnings.append((
             f'{count(len(lost), "file")} in use {"is" if len(lost) == 1 else "are"} not in the Hub\'s list of large '

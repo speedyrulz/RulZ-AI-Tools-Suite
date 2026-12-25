@@ -382,10 +382,12 @@ def look(kind: str, repo_id: str, stop: Stop, tell: Tell) -> Report:
         else:
             old.append(f)
     listed = check.names()
-    repo_guard.looked(kind, seen.uid, listed)
+    missing = len(places.keys() - listed)
+    if not missing:
+        repo_guard.looked(kind, seen.uid, listed)
     old.sort(key=lambda f: (-f.size, f.name, f.sha))
     return Report(kind, seen.id, seen.uid, now, refs, counts, len(gone), old, Amount.of(files), Amount.of(used),
-                  Amount.of(young), sum(f.pushed is None for f in young), len(places.keys() - listed), again.size,
+                  Amount.of(young), sum(f.pushed is None for f in young), missing, again.size,
                   listed, places)
 
 
