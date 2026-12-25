@@ -20,7 +20,7 @@ EVERY_SECONDS = 5.0
 
 def wanted() -> bool:
     """A follow of a transfer on a vast.ai instance does not count: it goes on there while this PC sleeps."""
-    return config.get().keep_awake and any(j.active and j.limited for j in list(manager.jobs))
+    return config.get().keep_awake and any(j.works_here for j in list(manager.jobs))
 
 
 class KeepAwake:

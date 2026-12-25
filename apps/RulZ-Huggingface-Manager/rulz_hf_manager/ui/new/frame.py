@@ -271,10 +271,12 @@ class NewFrame:
 
     def _show_running(self) -> None:
         active = [j for j in manager.jobs if j.active]
-        # What can be tried again keeps the way to the panel open. The rest that failed does so until it was seen there.
-        left = [] if active else [j for j in manager.jobs if j.can_retry or (j.status in ('error', 'interrupted')
-                                                                             and not j.seen)]
-        cancelled = all(j.status == 'cancelled' for j in left)  # the user's own doing: nothing to warn of
+        # What can be tried again keeps the way to the panel open. The rest that failed does so until it was seen there,
+        # and so does a job with a list of results: the tab that started it may be closed.
+        left = [] if active else [j for j in manager.jobs if j.can_retry or (
+            (j.status in ('error', 'interrupted') or j.report is not None) and not j.seen)]
+        ended_badly = [j for j in left if j.status != 'done']
+        cancelled = all(j.status == 'cancelled' for j in ended_badly)  # the user's own doing: nothing to warn of
         on = bool(active or left)
         if self._run_card is not None and self._run_card.visible != on:
             self._run_card.set_visibility(on)
@@ -287,8 +289,10 @@ class NewFrame:
         for _box, ring, _tip in self._rings:
             ring.props(f'color={"primary" if not left else "grey" if cancelled else "warning"}')
         if left:
-            n = len(left)
-            if cancelled:
+            n = len(ended_badly or left)
+            if not ended_badly:
+                title = '1 job finished' if n == 1 else f'{n} jobs finished'
+            elif cancelled:
                 title = '1 job cancelled' if n == 1 else f'{n} jobs cancelled'
             else:
                 title = '1 job did not finish' if n == 1 else f'{n} jobs did not finish'

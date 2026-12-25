@@ -151,7 +151,7 @@ def rulz_status() -> dict:
     try:
         from .jobs import manager
 
-        titles = [j.title for j in list(manager.jobs) if j.active and j.limited]
+        titles = [j.title for j in list(manager.jobs) if j.works_here]
     except Exception:  # noqa: BLE001
         titles = []
     if not titles:

@@ -87,6 +87,8 @@ class Job:
     seen: bool = False  # it ended badly, has no Retry, and the Activity list was opened since
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
     warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
+    report: Any = field(default=None, repr=False)  # of a bulk action: what became of each repo (see bulk.py)
+    repo: tuple[str, str] | None = None  # (kind, id) of the repo it changes, or that was open where it was started
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
@@ -165,6 +167,11 @@ class Job:
     @property
     def active(self) -> bool:
         return self.status in {'queued', 'running'}
+
+    @property
+    def works_here(self) -> bool:
+        """Ending the app cuts it off. (A follow only watches a transfer that goes on at a vast.ai instance.)"""
+        return self.active and (self.limited or self.report is not None)
 
     @property
     def can_cancel(self) -> bool:
@@ -257,7 +264,8 @@ class JobManager:
 
     def saw(self) -> None:
         """The Activity list is open: what ended badly and has no Retry needs no further word outside it."""
-        new = [j for j in self.jobs if j.status in ('error', 'interrupted') and not j.can_retry and not j.seen]
+        new = [j for j in self.jobs if (j.status in ('error', 'interrupted') or j.report is not None and not j.active)
+               and not j.can_retry and not j.seen]
         for j in new:
             j.seen = True
             j.save(seen=True)

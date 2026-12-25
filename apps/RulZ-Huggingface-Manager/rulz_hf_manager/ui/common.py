@@ -232,9 +232,11 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
         if changes:
             refresh_repo(*changes, but=client if after_cancel else None)
 
-    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
-                          stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of,
-                          pinned=pinned)
+    job = manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
+                         stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of,
+                         pinned=pinned)
+    job.repo = changes or (_repo_pages[client.id][:2] if client.id in _repo_pages else None)
+    return job
 
 
 async def show_folder(path: Path) -> None:
@@ -519,14 +521,22 @@ async def open_location(text: str) -> None:
         notify_error(e)
 
 
-JOBS_SHOWN = 60  # the drawer lists the newest jobs; older ones stay in memory until "Clear finished"
+JOBS_SHOWN = 60  # the drawer lists so many (see _shown_jobs); the others stay in memory until "Clear finished"
 
 
 def _shown_jobs() -> tuple[list[Job], int]:
-    """The jobs the drawer lists (running first, then the rest, newest first) and how many exist in all."""
+    """The jobs the drawer lists, newest first, and how many exist in all. When there are too many: the ones that run
+    first, then results to read and what can be tried again, then what waits (the next to start first), then what ended
+    last."""
     jobs = list(manager.jobs)
-    shown = [j for j in jobs if j.active] + [j for j in jobs if not j.active]
-    return sorted(shown[:JOBS_SHOWN], key=lambda j: -j.id), len(jobs)
+    if len(jobs) <= JOBS_SHOWN:
+        return sorted(jobs, key=lambda j: -j.id), len(jobs)
+
+    def place(j: Job) -> tuple[int, int]:
+        if j.status == 'queued':
+            return 2, j.id
+        return (0 if j.active else 1 if j.report is not None or j.can_retry else 3), -j.id
+    return sorted(jobs, key=place)[:JOBS_SHOWN], len(jobs)
 
 
 def _result_folder(job: Job) -> Path | None:
@@ -585,6 +595,12 @@ async def _retry(job: Job) -> None:
     await retry(job)
 
 
+def _show_report(job: Job) -> None:
+    from .bulk import show_report  # here: that module imports this one
+
+    show_report(ui.context.client, job.report)
+
+
 _ENDED_ICON = {'done': ('check_circle', 'positive'), 'error': ('error', 'negative'),
                'interrupted': ('pause_circle', 'warning')}
 
@@ -600,7 +616,7 @@ def _job_list(refs: dict | None = None) -> None:
         return
     shown, total = _shown_jobs()
     if total > JOBS_SHOWN:
-        ui.label(f'Showing the newest {JOBS_SHOWN} of {total}. "Clear finished" tidies up.') \
+        ui.label(f'Showing {JOBS_SHOWN} of {total}. "Clear finished" tidies up.') \
             .classes('text-xs rulz-muted')
     for job in shown:
         ref = refs[job.id] = {}
@@ -622,6 +638,10 @@ def _job_list(refs: dict | None = None) -> None:
                     button.props['aria-label'] = f'Cancel {job.title}'
                 elif job.status == 'running' and job.cancelling:
                     ui.label('Cancelling...').classes('text-xs rulz-muted')
+                if job.report is not None and not job.active:
+                    button = ui.button('Show result', on_click=lambda j=job: _show_report(j), color=None) \
+                        .props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                    button.props['aria-label'] = f'Show the result of {job.title}'
                 if job.can_retry:
                     button = ui.button('Retry', on_click=lambda j=job: _retry(j)) \
                         .props('outline dense no-caps size=sm').classes('px-2')
@@ -641,7 +661,7 @@ def _job_list(refs: dict | None = None) -> None:
                              + ('' if job.status in ('cancelled', 'interrupted') else ' ellipsis w-full'))
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
-            if job.no_retry and job.status in ('error', 'cancelled', 'interrupted'):
+            if job.no_retry and job.report is None and job.status in ('error', 'cancelled', 'interrupted'):
                 ui.label(unfinished.NO_RETRY[job.no_retry]).classes('text-xs rulz-muted')
             if (result := _result_folder(job)) is not None:
                 with ui.row().classes('items-center gap-1'):

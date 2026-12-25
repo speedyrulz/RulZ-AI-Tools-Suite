@@ -25,9 +25,9 @@ from .. import alerts, config, hub, safetensors_info, search, space, transfers, 
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
-                     confirm, delete_when_hidden, discard_dialog, esc_was_used, fmt_ago, fmt_date, frame, name_error,
-                     notify_error, notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job, shows_repo,
-                     start_early, warning_row)
+                     confirm, delete_when_hidden, discard_dialog, esc_was_used, fmt_ago, fmt_date, frame, in_client,
+                     name_error, notify_error, notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job,
+                     shows_repo, start_early, warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .search_view import SearchView, amount, content, count_box, is_count
@@ -410,15 +410,17 @@ async def check_room(client: Client, title: str, folder: Path,
         room = disk_room(folder)
         return (measure(), room) if room else None
 
-    with client.content:
-        notice = ui.notification('Checking free space...', spinner=True, timeout=None)
+    notice = None
+    if not client.is_deleted:
+        with client.content:
+            notice = ui.notification('Checking free space...', spinner=True, timeout=None)
     try:
         found = await run.io_bound(look)
     except Exception as e:  # noqa: BLE001  (the download itself reports what is wrong)
         log.info('Free space not checked: %s', e)
         found = None
     finally:
-        if not client.is_deleted:
+        if notice and not client.is_deleted:
             notice.dismiss()
     if not found:
         return True, 0, ''
@@ -446,18 +448,44 @@ def _refresh_after(changes: tuple[str, str] | None) -> dict:
     return {'on_success': refresh, 'on_cancel': refresh}
 
 
-def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable, **kw) -> None:
+def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable, quiet: bool = False, **kw) -> None:
     """``run_job`` in the tab's page, with what the download still needs (``room``: bytes, drive) noted on the job, for
-    the check before the next one. Without the page (it was left during the check) the job runs all the same."""
-    if client.is_deleted:
+    the check before the next one. Without the page (it was left during the check) the job runs all the same, and so it
+    does with ``quiet`` (one of many: a message for each would cover the page)."""
+    if quiet or client.is_deleted:
         job = manager.submit(title, fn, **{k: v for k, v in kw.items() if k in (
             'icon', 'stoppable', 'dropped', 'redo', 'no_retry', 'instead_of', 'pinned')},
+                             on_error=lambda job: in_client(client, lambda: notify_error(
+                                 job.error, prefix=f'{title} failed: ')),
                              **_refresh_after(kw.get('changes')))
+        if job:
+            job.repo = kw.get('changes')
     else:
         with client.content:
             job = run_job(title, fn, **kw)
     if job:
         job.need_bytes, job.volume = room
+
+
+def download_folder(kind: str, repo_id: str) -> Path:
+    """Where the files of a repo go on this computer."""
+    namespace, name = repo_id.split('/')
+    return config.get().effective_download_dir() / f'{kind}s' / namespace / name
+
+
+def download_to_folder(client: Client, room: tuple[int, str], fs: hub.RemoteFS, entries: list[hub.Entry],
+                       target: Path, title: str, quiet: bool = False) -> None:
+    """Start the job that downloads ``entries`` of a repo into ``target``. Its room was looked at before."""
+    where = fs.kind, fs.repo_id, fs.revision
+    what = transfers.make('download', *where, entries=entries, target=target)
+
+    def work(job: Job) -> Path:
+        transfers.run(what, job)
+        return target
+    run_download(client, room, title, work, quiet=quiet, icon='download', stoppable=True,
+                 success=lambda job: f'Saved to {job.result}',
+                 redo=unfinished.make('download', *where, paths=unfinished.paths_of(entries),
+                                      target=str(target.absolute()), since=time.time()))
 
 
 @ui.page('/browse/{kind}/{namespace}/{name}')
@@ -1580,22 +1608,12 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             run_download(page_client, (need_bytes, volume), title, work, icon='download', stoppable=True,
                          success=f'{label} is downloading in your browser', after=deliver, no_retry='zip')
             return
-        target = settings.effective_download_dir() / f'{kind}s' / repo_id.split('/')[0] / repo_id.split('/')[1]
+        target = download_folder(kind, repo_id)
         measure = space.bucket_need if is_bucket else space.repo_need
         go_on, need_bytes, volume = await check_room(page_client, f'Download {label}', target,
                                                      lambda: measure(fs.files_for_download(entries), target))
-        if not go_on:
-            return
-
-        what = spec('download', entries=entries, target=target)
-
-        def work_local(job: Job) -> Path:
-            transfers.run(what, job)
-            return target
-        run_download(page_client, (need_bytes, volume), f'Download {label}', work_local, icon='download',
-                     stoppable=True, success=lambda job: f'Saved to {job.result}',
-                     redo=redo('download', paths=unfinished.paths_of(entries), target=str(target.absolute()),
-                               since=time.time()))
+        if go_on:
+            download_to_folder(page_client, (need_bytes, volume), fs, entries, target, f'Download {label}')
 
     async def download_selected(via_browser: bool) -> None:
         if results.found and not ticked_rows():

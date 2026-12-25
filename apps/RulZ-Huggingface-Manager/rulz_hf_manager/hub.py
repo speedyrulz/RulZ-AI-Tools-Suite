@@ -28,6 +28,7 @@ import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator
 from urllib.parse import quote, unquote, urlparse
@@ -70,6 +71,7 @@ _SKIP_DIRS = {'.git', '__pycache__', '.ipynb_checkpoints'}  # and .cache/hugging
 HTTP_CONNECT_LIMIT = 15
 HTTP_POOL_LIMIT = 60
 HTTP_READ_LIMIT = 30  # waiting for an answer: only for requests that change nothing (see make_limits_hook)
+HTTP_CHANGE_LIMIT = 120  # and for the changes inside only_this_repo, whose outcome is looked up afterwards
 
 
 def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
@@ -84,7 +86,8 @@ def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_REA
     def hook(request: httpx2.Request) -> None:
         limits = dict(request.extensions.get('timeout') or {})
         reads = request.method in ('GET', 'HEAD') or (request.method == 'POST' and '/paths-info/' in request.url.path)
-        for key, value in (('connect', connect), ('pool', pool), ('read', read if reads else None)):
+        wait = read if reads else HTTP_CHANGE_LIMIT if _exact.on else None
+        for key, value in (('connect', connect), ('pool', pool), ('read', wait)):
             if limits.get(key) is None and value is not None:
                 limits[key] = value
         request.extensions['timeout'] = limits
@@ -92,15 +95,61 @@ def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_REA
     return hook
 
 
+class OtherRepo(Exception):
+    """The Hub answered a change with a redirect: the repo has another name now, and nothing was changed."""
+
+
+class _Exact(threading.local):
+    on = False
+
+
+_exact = _Exact()
+
+
+@contextlib.contextmanager
+def only_this_repo() -> Iterator[None]:
+    """What this thread changes inside it reaches the repo with exactly the given name, or nothing. After a rename the
+    Hub answers requests for the old name with a redirect (307, which keeps the method and the body), and the library
+    follows it: "make public" sent to an old name would publish the repo that has the new one."""
+    before, _exact.on = _exact.on, True
+    try:
+        yield
+    finally:
+        _exact.on = before
+
+
+def _refuse_redirect(response: httpx2.Response) -> None:
+    if _exact.on and response.request.method not in ('GET', 'HEAD') and response.has_redirect_location:
+        raise OtherRepo('It has another name on the Hub now.')
+
+
+_hub_clock: float | None = None  # what the Hub's clock showed when time.monotonic() was 0, from its last answer
+
+
+def _read_clock(response: httpx2.Response) -> None:
+    global _hub_clock
+    if '/api/' in response.request.url.path:  # (files come from other servers)
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            _hub_clock = parsedate_to_datetime(response.headers['date']).timestamp() - time.monotonic()
+
+
+def hub_time(at: float) -> float:
+    """What the Hub's clock showed at ``at`` (of time.monotonic()), or up to a second or two less. For comparing with
+    the Hub's own times: the clock of this PC can be minutes off."""
+    return at + (time.time() - time.monotonic() if _hub_clock is None else _hub_clock)
+
+
 def install_http_limits(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
                         pool: float = HTTP_POOL_LIMIT) -> None:
     """Make huggingface_hub's shared client the library's own default one plus the limits hook (tests pass tiny
-    limits, then call this again without arguments)."""
+    limits, then call this again without arguments), the one for ``only_this_repo`` and the one for ``hub_time``."""
     hook = make_limits_hook(connect, read, pool)
 
     def factory() -> httpx2.Client:
         client = default_client_factory()  # keeps the library's own request hook
         client.event_hooks['request'] = [*client.event_hooks.get('request', []), hook]
+        client.event_hooks['response'] = [*client.event_hooks.get('response', []), _read_clock,
+                                          _refuse_redirect]
         return client
 
     set_client_factory(factory)
@@ -564,6 +613,11 @@ class RepoRow:
     files: int | None = None
 
 
+class Listing(list):
+    """The rows of a namespace, and when the Hub was asked for them (by its own clock)."""
+    read_at: float | None = None
+
+
 _listing_lock = threading.Lock()
 _listing_changes = 0  # counts the repos this app created, deleted, renamed...: a listing from before one is out of date
 _early_listing: tuple[str | None, int, float, Future] | None = None  # (token, changes, when, the listing)
@@ -622,15 +676,16 @@ def prefetch() -> None:
         threading.Thread(target=fn, name='hf-prefetch', daemon=True).start()
 
 
-def _take_early_listing() -> Future | None:
-    """The listing asked for at the start, once, while it is fresh, for the same token and before any change."""
+def _take_early_listing() -> tuple[Future, float] | None:
+    """The listing asked for at the start and when that was, once, while it is fresh, for the same token and before any
+    change."""
     global _early_listing
     with _listing_lock:
         early, _early_listing = _early_listing, None
         if early is None or early[:2] != (configured_token(), _listing_changes) or time.monotonic() - early[2] > 30:
             return None
-    future = early[3]
-    return None if future.done() and future.exception() is not None else future
+    asked, future = early[2:]
+    return None if future.done() and future.exception() is not None else (future, asked)
 
 
 def _bucket_updated(bucket: Any) -> datetime | None:
@@ -644,7 +699,12 @@ def _bucket_updated(bucket: Any) -> datetime | None:
 
 def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoRow]:
     """List repos and buckets in a user/org namespace."""
-    a = api()
+    a, asked = api(), time.monotonic()
+
+    def listing(rows: list[RepoRow], asked: float = asked) -> Listing:
+        out = Listing(rows)
+        out.read_at = hub_time(asked)
+        return out
     ident = None
     try:
         ident = whoami()
@@ -654,14 +714,13 @@ def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoR
     if ident and (namespace == ident.name or namespace in ident.orgs):
         early = _take_early_listing() if namespace == ident.name else None
         try:
-            found = early.result() if early else a.list_user_repos(
+            found = early[0].result() if early else a.list_user_repos(
                 namespace=None if namespace == ident.name else namespace)
-            rows = [
+            return listing([
                 RepoRow(kind=r.type, id=r.id, visibility=r.visibility, updated=r.updated_at, size=r.storage)
                 for r in found
                 if r.type in kinds
-            ]
-            return rows
+            ], early[1] if early else asked)
         except hf_errors.HfHubHTTPError:
             pass  # e.g. org member without admin rights -> fall back to the public listing APIs
 
@@ -692,14 +751,14 @@ def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoR
     listers = {'model': models, 'dataset': datasets, 'space': spaces, 'bucket': buckets}
     # All at once: the wait is the slowest listing, not the sum of the four. Collected in the order of ``kinds``.
     with ThreadPoolExecutor(max_workers=len(listers), thread_name_prefix='hf-list') as pool:
-        for listing in [pool.submit(listers[kind]) for kind in kinds]:
+        for answer in [pool.submit(listers[kind]) for kind in kinds]:
             try:
-                rows.extend(listing.result())
+                rows.extend(answer.result())
             except Exception as e:  # noqa: BLE001  (one failing type must not hide the others)
                 errors.append(e)
     if errors and not rows:
         raise errors[0]
-    return rows
+    return listing(rows)
 
 
 def repo_summary(kind: str, repo_id: str) -> dict[str, Any]:
@@ -718,6 +777,35 @@ def repo_summary(kind: str, repo_id: str) -> dict[str, Any]:
         'created': getattr(info, 'created_at', None), 'sha': info.sha,
         'gated': getattr(info, 'gated', None),
     }
+
+
+@dataclass(frozen=True)
+class Seen:
+    """One repo as the Hub has it now."""
+    id: str  # its name now: another one than was asked for after a rename
+    uid: str  # the Hub's own id: a repo that was deleted and made anew has another one
+    visibility: str  # public | private | protected, '' when the Hub does not say clearly
+    created: datetime | None = None
+    size: int | None = None
+
+
+def look_at(kind: str, repo_id: str) -> Seen:
+    """Look one repo up. The listing of a namespace has neither the uid nor news of a rename."""
+    a = api()
+    if kind == 'bucket':
+        info = a.bucket_info(repo_id)
+        size = info.size
+    else:
+        getter = {'model': a.model_info, 'dataset': a.dataset_info, 'space': a.space_info}[kind]
+        # Only Spaces can be "protected" (the code is private, the app is open), and only they are asked for it.
+        info = getter(repo_id, expand=['private', 'createdAt', 'usedStorage',
+                                       *(['visibility'] if kind == 'space' else [])])
+        size = getattr(info, 'used_storage', None)
+    private, visibility = getattr(info, 'private', None), getattr(info, 'visibility', None)
+    if visibility not in ('public', 'private', 'protected'):
+        # "private" is also what a protected Space may say of itself: without the word it stays open which one it is.
+        visibility = 'public' if private is False else 'private' if private is True and kind != 'space' else ''
+    return Seen(info.id, str(getattr(info, '_id', None) or ''), visibility, getattr(info, 'created_at', None), size)
 
 
 @contextlib.contextmanager
