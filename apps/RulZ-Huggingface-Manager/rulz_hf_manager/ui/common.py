@@ -676,8 +676,8 @@ def _job_list(refs: dict | None = None) -> None:
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
             if job.no_retry and job.report is None and (
-                    job.status in ('error', 'cancelled', 'interrupted') if job.no_retry != 'purge' else
-                    job.status == 'interrupted' and job.started):  # (else its own text says what is known)
+                    job.status == 'interrupted' or job.status in ('error', 'cancelled')
+                    and job.no_retry not in ('purge', 'purge_sent')):  # (its own text says what is known)
                 ui.label(unfinished.NO_RETRY[job.no_retry]).classes('text-xs rulz-muted')
             if (result := _result_folder(job)) is not None:
                 with ui.row().classes('items-center gap-1'):

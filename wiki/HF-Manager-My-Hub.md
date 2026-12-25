@@ -90,7 +90,8 @@ Since version 1.26.0. You need a token that may write to the repo.
   report, it deletes nothing and says why.
 - **Uploads:** the app does not delete while it, or the attached vast.ai instance, writes to the repo, and it writes
   nothing to the repo while it deletes. When one of these uploads was cut off and may still arrive, the app waits 10
-  minutes. It cannot see other computers, notebooks or other instances, so stop those uploads yourself.
+  minutes. It cannot see other computers, notebooks, other instances or a second copy of this app, so stop those
+  uploads yourself.
 - **The history is not rewritten.** Commit IDs, branches, tags, pull requests and your clones stay as they are.
 - **Cancel** works until the app sends the deletion. After that, it can only be watched.
 - **The result** lists what is gone, and says whether every branch, tag and pull request still has the same commit. Open

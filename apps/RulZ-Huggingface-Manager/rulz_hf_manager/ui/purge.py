@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 from nicegui import Client, ui
 
-from .. import hub, purge, storage, unfinished, vast
+from .. import hub, purge, storage, vast
 from ..jobs import Job, JobCancelled, manager, own_thread
 from ..purge import NoAnswer, NothingSent, Order, Result, amount, count
 from ..storage import BigFile
@@ -25,7 +25,8 @@ _once = OnceGuard()
 _pages: dict[str, tuple[Client, Callable[[str, str], bool], Callable[[], None]]] = {}  # see watch
 _asker: list[Client] = []  # the page that shows the result of the last deletion (there is one at a time)
 
-ALONE = 'Nothing else is uploading to this repo: no other computer, notebook or vast.ai instance.'
+ALONE = ('Nothing else is uploading to this repo: no other computer, notebook, vast.ai instance or second copy of '
+         'this app.')
 
 
 async def start(client: Client, report: storage.Report, chosen: list[BigFile]) -> None:
@@ -73,6 +74,9 @@ async def _start(client: Client, report: storage.Report, chosen: tuple[BigFile, 
         return
     if not _one_at_a_time(client):
         return
+    if why := _why_not_noted():  # said here only to say it before the question: see write_down in _run
+        _say(client, why)
+        return
     order = Order(report, chosen, vast.attached())
     waiting = None
     if order.conn is not None:
@@ -97,6 +101,11 @@ async def _start(client: Client, report: storage.Report, chosen: tuple[BigFile, 
     _run(client, Order(report, chosen, order.conn, bool(silent)))
 
 
+def _why_not_noted() -> str:
+    """Why this app cannot write down that files are being deleted. Without that nothing is sent."""
+    return manager.store.why_not() if manager.store else 'This app keeps no list in which it could note that.'
+
+
 def _other_jobs(but: Job | None = None) -> Callable[[], list[Job]]:
     return lambda: [j for j in list(manager.jobs) if j is not but]
 
@@ -111,16 +120,25 @@ def _run(client: Client, order: Order) -> None:
             manager.bump()
             return not (job.cancelling or manager.closing)
 
+        def write_down(close: Callable[[], None]) -> str:
+            if why := _why_not_noted():
+                return why
+            with manager.store.at_once():  # the card never says "nothing was deleted" of a repo that is closed
+                close()
+                job.no_retry = 'purge_sent'
+                job.save(no_retry=job.no_retry)
+            return manager.store.flush()
+
         purge.run(order, result, _other_jobs(job), lambda: job.cancelling or manager.closing, lambda: manager.closing,
                   lambda text, n, m: job.set(n / m if m else 0, text, f'{n:,} of {count(m, "commit")}' if m else ''),
-                  about_to_send)
+                  about_to_send, write_down)
+        if not result.sent:
+            job.no_retry = 'purge'
         if result.cancelled:
             raise JobCancelled(result.summary(), changed=False)
         if not result.all_good:
             job.message = job.detail = ''  # the error says it
-            error = hub.FriendlyError(result.summary())
-            error.clear_no = not result.pending  # (see repo_guard)
-            raise error
+            raise hub.FriendlyError(result.summary())
         job.set(message=result.summary(), detail='')
 
     def ended(job: Job) -> None:

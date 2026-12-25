@@ -4,8 +4,10 @@ result. The real pages and the real huggingface_hub over a Hub on this computer.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,7 +21,8 @@ from test_1240_storage_ui import StorageTab, looks  # noqa: E402
 from test_audit_1213_ui import fresh_settings, fresh_warnings, no_ui_warnings  # noqa: E402,F401
 from test_ui_new_look import new_look  # noqa: E402
 
-from rulz_hf_manager import alerts, bulk, hub, jobs, purge, repo_guard, storage, unfinished, vast  # noqa: E402
+from rulz_hf_manager import (alerts, bulk, hub, jobs, platform_utils, purge, repo_guard, storage,  # noqa: E402
+                             unfinished, vast)
 from rulz_hf_manager.jobs import Job, manager  # noqa: E402
 from rulz_hf_manager.purge import Result  # noqa: E402
 from rulz_hf_manager.ui import bulk as bulk_ui  # noqa: E402
@@ -28,6 +31,13 @@ from rulz_hf_manager.ui import purge as purge_ui  # noqa: E402
 
 A = vast.Conn(host='1.1.1.1', port=40001, instance_id=111, label='A 111')
 B = vast.Conn(host='2.2.2.2', port=40002, instance_id=222, label='B 222')
+
+
+def waits(what, limit: float = 10) -> bool:
+    end = time.monotonic() + limit
+    while not what() and time.monotonic() < end:
+        time.sleep(0.01)
+    return what()
 
 
 class PurgeTab(StorageTab):
@@ -44,6 +54,10 @@ class PurgeTab(StorageTab):
         for name, value in {'_purges': {}, '_writes': type(repo_guard._writes)(), '_ended_badly': {}, '_names': {},
                             '_closed': []}.items():
             monkeypatch.setattr(repo_guard, name, value)
+        self.store = unfinished.Store()
+        self.store.start(lambda items: None)
+        assert waits(lambda: not self.store.why_not())
+        monkeypatch.setattr(manager, 'store', self.store)
         self.conn, self.saves = None, []
         monkeypatch.setattr(vast, 'attached', lambda: self.conn)
         monkeypatch.setattr(vast, 'shared_jobs', self._jobs)
@@ -157,6 +171,7 @@ def tab(monkeypatch):
         if page.button('Check again'):
             page.view().stop()
         page.fake.close()
+        page.store.close(10)
 
 
 def run(main) -> None:
@@ -228,7 +243,8 @@ def test_the_question_lists_what_is_sent_and_must_be_answered_in_full(tab, look,
                      'Commit IDs, branches, tags and pull requests do not change.',
                      'Copies you have made elsewhere are not touched.', 'can lag behind', 'Type "u/r" to confirm:',
                      'The names are the ones the Hub gives. A file may have had others too.',
-                     'Nothing else is uploading to this repo: no other computer, notebook or vast.ai instance.'):
+                     'Nothing else is uploading to this repo: no other computer, notebook, vast.ai instance or second copy of '
+                     'this app.'):
             assert said in text, said
         assert 'did not say' not in text and 'other vast.ai instances' not in text
         table = next(e for e in dialog.descendants() if isinstance(e, ui.table))
@@ -344,10 +360,9 @@ def test_the_page_goes_on_while_the_instance_is_asked(tab, monkeypatch):
 def test_saves_on_other_instances_that_the_app_remembers(tab, monkeypatch):
     async def main():
         page = tab()
-        store = unfinished.Store()
+        store = page.store
         for conn, job_id, title, saves in ((A, 'a', 'Save A', True), (B, 'b', 'Save B', True), (B, 'c', 'Send', False)):
             store._follows[follows._key(conn, job_id)] = follows._note(conn, job_id, title, saves, 1.0)
-        monkeypatch.setattr(manager, 'store', store)
         page.conn = A
         await page.begin()
         text = page.texts(await page.ask())
@@ -391,7 +406,7 @@ def test_the_whole_way(tab, look, no_ui_warnings, monkeypatch):  # noqa: F811
         await page.begin()
         job = await page.go()
         assert job.title == 'Delete 1 old file for good: u/r' and job.status == 'done' and not job.can_retry
-        assert job.repo == ('model', 'u/r') and job.no_retry == 'purge' and job.redo is None and not job.limited
+        assert job.repo == ('model', 'u/r') and job.no_retry == 'purge_sent' and job.redo is None and not job.limited
         assert job.message == 'Gone for good: 1 file, 4.9 KB.'
         text = page.result()
         assert '1 old file is gone for good' in text and 'has the same commit as before' in text
@@ -689,8 +704,8 @@ def test_a_check_that_runs_is_stopped_when_it_starts_anew(tab):
 
 
 @pytest.mark.parametrize('status, started, no_retry, shown', [
-    ('interrupted', 5.0, 'purge', True), ('interrupted', None, 'purge', False), ('error', 5.0, 'purge', False),
-    ('cancelled', 5.0, 'purge', False)])
+    ('interrupted', 5.0, 'purge_sent', True), ('interrupted', 5.0, 'purge', False),
+    ('interrupted', None, 'purge', False), ('error', 5.0, 'purge_sent', None), ('cancelled', 5.0, 'purge', None)])
 def test_the_card_warns_only_when_it_may_have_been_sent(tab, status, started, no_retry, shown):
     async def main():
         page = tab()
@@ -699,7 +714,9 @@ def test_the_card_warns_only_when_it_may_have_been_sent(tab, status, started, no
         await page.open(_nothing)
         with page.client.content:
             common._job_list()
-        assert ('It may have been sent before the app ended.' in page.texts(page.client.content)) is shown
+        text = page.texts(page.client.content)
+        assert ('It may have been sent before the app ended.' in text) is (shown is True)
+        assert ('Nothing was deleted: it was not sent yet.' in text) is (shown is False)  # (None: its own text says it)
     run(main)
 
 
@@ -741,44 +758,209 @@ def test_a_change_that_began_while_the_question_stood_there(tab):
     run(main)
 
 
-@pytest.mark.parametrize('sent', [True, False])
-def test_after_a_restart(tab, monkeypatch, tmp_path, sent):
-    """The app ended in the middle of it. Whatever had been sent by then, the text is true, and there is no Retry."""
-    monkeypatch.setattr(unfinished, 'config_dir', lambda: tmp_path)
+def saved_list() -> dict:
+    return json.loads((platform_utils.config_dir() / 'transfers.json').read_bytes())
 
+
+async def next_start(page, monkeypatch, data: bytes | None = None) -> None:
+    """The app ends (``data``: killed when this was the file) and starts again."""
+    await asyncio.to_thread(page.store.close, 10)
+    if data is not None:
+        (platform_utils.config_dir() / 'transfers.json').write_bytes(data)
+    repo_guard._closed.clear()
+    repo_guard._ended_badly.clear()
+    found: list = []
+    page.store = unfinished.Store()
+    page.store.start(found.extend)
+    await page.until(lambda: not page.store.why_not())
+    monkeypatch.setattr(manager, 'store', page.store)
+    monkeypatch.setattr(manager, 'jobs', [])
+    manager._add_earlier(found)
+
+
+def closed() -> bool:
+    try:
+        with repo_guard.writing('model', 'u/r'):
+            return False
+    except repo_guard.RepoBusy as e:
+        assert 'may still be being deleted' in str(e)
+        return True
+
+
+@pytest.mark.parametrize('sent', [True, False])
+def test_after_a_restart(tab, monkeypatch, sent):
+    """The app was killed in the middle of it. What the card says is true, what the app does fits it, and there is no
+    Retry."""
     async def main():
         page = tab()
-        store = unfinished.Store()
-        store.start(lambda items: None)
-        monkeypatch.setattr(manager, 'store', store)
         await page.begin()
+        page.store.flush()
         left = []
 
         def killed():
-            if not left:
-                store.close(10)
-                left.append((tmp_path / 'transfers.json').read_bytes())
+            left.append((platform_utils.config_dir() / 'transfers.json').read_bytes())
         page.fake.instead['batch' if sent else 'tree'] = killed
         await page.go()
-        (tmp_path / 'transfers.json').write_bytes(left[0])
-        found, read = [], threading.Event()
-        again = unfinished.Store()
-        again.start(lambda items: found.extend(items) or read.set())
-        assert await asyncio.to_thread(read.wait, 10)
-        later = jobs.JobManager(store=again)
-        later._add_earlier(found)
-        (job,) = later.jobs
+        page.fake.instead.clear()
+        page.fake.lfs.append(stored('old', size=5000))  # (it may have been killed before the Hub did it)
+        await next_start(page, monkeypatch, left[0])
+        (job,) = manager.jobs
         assert job.status == 'interrupted' and job.title == 'Delete 1 old file for good: u/r' and not job.can_retry
-        monkeypatch.setattr(manager, 'jobs', [job])
         with page.client.content:
             common._job_list()
+        text = page.texts(page.client.content)
         assert ('It may have been sent before the app ended. Open the storage report to see which files are gone, and '
-                'upload nothing to this repo before that.'
-                in page.texts(page.client.content)) and not page.button('Retry')
-        assert job.writes == ('model', 'u/r') and not job.settled
-        with pytest.raises(repo_guard.RepoBusy, match='may still be being deleted'), repo_guard.writing('model', 'u/r'):
-            pass
-        again.close(10)
+                'upload nothing to this repo before that.' in text) is sent and not page.button('Retry')
+        assert ('Nothing was deleted: it was not sent yet.' in text) is not sent
+        assert closed() is sent
+        page.store.flush()
+        assert [(h['what'], h['repo'], h['shas']) for h in saved_list().get('holds', [])] == (
+            [('purge', 'u/r', [sha('old')])] if sent else [])
+        page.fake.drop([sha('old')])
+        storage.look('model', 'u/r', lambda: False, lambda *a: None)
+        assert not closed()
+    run(main)
+
+
+@pytest.mark.parametrize('how', ['clear', 'dismiss', 'many'])
+def test_a_card_that_goes_does_not_open_the_repo_after_a_restart(tab, monkeypatch, how):
+    async def main():
+        page = tab()
+        page.fake.later = 99
+        await page.begin()
+        job = await page.go()
+        if how == 'clear':
+            manager.clear_finished()
+        elif how == 'dismiss':
+            manager.dismiss(job)
+        else:
+            monkeypatch.setattr(unfinished, 'MAX_ITEMS', 0)
+            assert not page.store.flush() and not saved_list()['items']
+        await next_start(page, monkeypatch)
+        assert not manager.jobs and closed()
+        page.fake.later = 0
+        page.fake._due.clear()
+        page.fake.drop([sha('old')])
+        storage.look('model', 'u/r', lambda: False, lambda *a: None)
+        assert not closed()
+        await next_start(page, monkeypatch)
+        assert not closed()
+    run(main)
+
+
+def test_what_the_card_says_after_a_restart_is_still_true(tab, monkeypatch):
+    async def main():
+        page = tab()
+        page.fake.later = 99
+        await page.begin()
+        await page.go()
+        await next_start(page, monkeypatch)
+        (job,) = manager.jobs
+        assert job.status == 'error' and 'This app refuses to do it until then, or until ' in job.error and closed()
+        until = time.mktime(time.strptime(job.error.split('or until ')[1], '%Y-%m-%d %H:%M.'))  # with the day
+        assert 3500 < until - time.time() < 3700
+    run(main)
+
+
+@pytest.mark.parametrize('later', [0, 99])
+def test_the_card_and_the_closed_repo_change_in_one_write(tab, monkeypatch, later):
+    """And the request goes out only when that is in the file."""
+    async def main():
+        page = tab()
+        page.fake.later = later
+        written, sent = [], []
+        real = unfinished.write_private
+
+        def write(path, text):
+            time.sleep(0.05)  # the request does not overtake it
+            real(path, text)
+            data = json.loads(text)
+            written.append((next((i['no_retry'] for i in data['items'] if i['status'] == 'running'), None),
+                            bool(data.get('holds'))))
+        monkeypatch.setattr(unfinished, 'write_private', write)
+        change = page.store.change
+
+        def slowly(mark, **fields):  # (time for a write between the two)
+            time.sleep(0.2 if 'no_retry' in fields else 0)
+            change(mark, **fields)
+        monkeypatch.setattr(page.store, 'change', slowly)
+
+        def look():
+            data = saved_list()
+            sent.append((data['items'][0]['no_retry'], [h['shas'] for h in data['holds']]))
+        page.fake.instead['batch'] = look
+        await page.begin()
+        await page.go()
+        page.store.flush()
+        assert sent == [('purge_sent', [[sha('old')]])]
+        running = [w for w in written if w[0]]
+        assert running[0] == ('purge', False) and ('purge_sent', True) in running
+        assert ('purge', True) not in running
+        assert running.index(('purge_sent', True)) == [w[0] for w in running].index('purge_sent')
+        assert written[-1] == (None, bool(later))  # at the end it holds only what may still go
+    run(main)
+
+
+@pytest.mark.parametrize('how', ['disk', 'copy', 'none'])
+def test_nothing_is_sent_when_it_cannot_be_noted(tab, monkeypatch, how):
+    async def main():
+        page = tab()
+        await page.begin()
+        dialog = await page.ask()
+        says = {'disk': 'No space left on device.', 'copy': 'Another copy of this app runs on the same settings and '
+                'must be closed first.', 'none': 'keeps no list'}[how]
+        second = None
+        if how == 'disk':
+            monkeypatch.setattr(unfinished, 'write_private', lambda *a: (_ for _ in ()).throw(
+                OSError(28, 'No space left on device')))
+        elif how == 'copy':
+            second = unfinished.Store()
+            second.start(lambda items: None)
+            assert await asyncio.to_thread(waits, lambda: 'Another copy' in second.why_not())
+            monkeypatch.setattr(manager, 'store', second)
+        else:
+            monkeypatch.setattr(manager, 'store', None)
+        page.fill(dialog)
+        await page.answer(dialog, 'Delete for good')
+        await page.pressed
+        await page.done()
+        job = manager.jobs[0]
+        assert job.status == 'error' and job.error.startswith('Nothing was deleted.') and says in job.error
+        assert not page.fake.batches and not closed() and job.no_retry == 'purge'
+        if second:
+            second.close(10)
+    run(main)
+
+
+def test_a_second_copy_of_the_app_says_so_before_the_question(tab, monkeypatch):
+    async def main():
+        page = tab()
+        await page.begin()
+        second = unfinished.Store()
+        second.start(lambda items: None)
+        monkeypatch.setattr(manager, 'store', second)
+        assert await asyncio.to_thread(waits, lambda: 'Another copy' in second.why_not())
+        await page.press(page.delete)
+        assert 'Another copy of this app runs on the same settings and must be closed first.' in page.said[-1]
+        assert not page.dialogs() and not manager.jobs
+        second.close(10)
+    run(main)
+
+
+def test_the_app_closes_while_it_is_noted(tab, monkeypatch):
+    async def main():
+        page = tab()
+        await page.begin()
+        flush = page.store.flush
+
+        def quit_now():
+            monkeypatch.setattr(manager, '_closing', True)
+            return flush()
+        monkeypatch.setattr(page.store, 'flush', quit_now)
+        job = await page.go()
+        assert job.message == 'Nothing was deleted. The app was closing.' and not page.fake.batches and not closed()
+        await next_start(page, monkeypatch)
+        assert [(j.status, j.no_retry) for j in manager.jobs] == [('interrupted', 'purge')] and not closed()
     run(main)
 
 
@@ -789,7 +971,7 @@ def test_the_report_of_a_repo_renamed_meanwhile_is_not_taken_for_it(tab):
         order = purge.Order(replace(page.view().report, repo_id='u/before'), tuple(page.view().report.old[:1]))
         page.fake.moved['model:u/before'] = 'model:u/r'
         result = Result('model', 'u/before', order.chosen)
-        purge.run(order, result, list, lambda: False, lambda: False, lambda *a: None, lambda: True)
+        purge.run(order, result, list, lambda: False, lambda: False, lambda *a: None, lambda: True, lambda close: '')
         assert 'is called u/r now' in result.stopped and not page.fake.batches
     run(main)
 
