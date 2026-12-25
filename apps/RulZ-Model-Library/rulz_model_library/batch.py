@@ -21,6 +21,7 @@ import time
 from . import fsops, headers, inbox, previews, verify
 from .fileops import OpFailed
 from .index import same_stat
+from .runs import score_value
 
 log = logging.getLogger(__name__)
 
@@ -907,6 +908,152 @@ def file_number(name: str, folder: str = '', job: str = '') -> dict:
     return out
 
 
+# ------------------------------------------------------------------ likeness scores (0.19.0)
+
+# What the Trainer puts after <job> (and a race configuration's _<name>) in a LoRA's name: ckptnames.py, trainer.py.
+_SAVE_TAIL = re.compile(r'(?P<reward>_reward)?'
+                        r'(?:_(?:(?P<step>\d{6})'
+                        r'|(?P<best>best_face|best_body|best)'
+                        r'(?:_(?!r\d+(?:_|\Z))(?!finetune\Z)(?P<person>[A-Za-z0-9]+))?'  # one person's own best
+                        r'|(?P<held>holdout_best)'
+                        r'|(?P<end>final|dropped)'
+                        r'|(?P<switch>switch[12]_[A-Za-z0-9_.+-]+_\d{6})))?'
+                        r'(?:_r\d+)?(?:_finetune)?\Z')
+_EXPERT = re.compile(r'_(?:high|low)_noise\Z')
+_BEST_KEYS = {'best': 'likeness_best', 'best_face': 'likeness_best_face', 'best_body': 'likeness_best_body'}
+_SAME_SCORE = 0.06  # a header has two decimals of the value the record keeps with one
+NOTE_PEOPLE = "Weakest person's score."
+NOTE_HELD = 'Best by the held-out photos, not by likeness. This is the probe score at its step.'
+NOTE_ONE_PART = 'Best by the %s score alone. This is the probe score at its step.'
+
+
+def _header_score(value) -> float | None:
+    """A score written as text in a LoRA's header, None when it is not a plain number."""
+    try:
+        return score_value(float(value) if isinstance(value, str) and len(value) <= 32 else value)
+    except ValueError:
+        return None
+
+
+def _save_of(rest: str, names, meta: dict):
+    """(race configuration or '', match of _SAVE_TAIL) for the part of a name after the job, or None."""
+    plain = _SAVE_TAIL.match(rest)
+    if plain and plain['best'] and any(k in meta for k in _BEST_KEYS.values()):
+        return '', plain  # a best file carries its score: <job>_best is not the final save of a racer called 'best'
+    for name in sorted(names, key=len, reverse=True):
+        if rest.startswith('_' + name):
+            m = _SAVE_TAIL.match(rest[len(name) + 1:])
+            if m:
+                return name, m
+    return ('', plain) if plain and not plain['end'] else None
+
+
+def likeness_for(name: str, folder: str, meta: dict, job: str, scores: dict | None) -> tuple[dict | None, bool]:
+    """(the likeness score of one file of a run's job folder, whether it may be the run's highest).
+
+    The score is {'combined', 'face', 'body', 'step', 'from', 'person', 'note'} or None: 'from' is 'file' for the value
+    the Trainer wrote into a best file's header and 'run' for the record's smoothed probe score at the file's step.
+    combined is None for a face-only or body-only value. Nothing is guessed: a name the Trainer does not give, a
+    state_<step> folder, weights that may differ from the probed ones and a step without a probe have no score.
+    scores: runs._scores of the run's record. Never raises."""
+    ext = fsops.model_ext(name)
+    stem = _EXPERT.sub('', name[:-len(ext)] if ext else name)
+    if not job or not stem.startswith(job) or _STATE_DIR.match(posixpath.basename(folder.replace('\\', '/'))):
+        return None, False
+    meta = meta if isinstance(meta, dict) else {}
+    known = scores or {}
+    parsed = _save_of(stem[len(job):], known.get('names') or (), meta)
+    if parsed is None or parsed[1]['switch']:  # a switch file holds the pulled weights, not the probed ones
+        return None, False
+    racer, m = parsed
+    text = str(meta.get('ss_steps', ''))
+    step = int(text) if text.isascii() and text.isdigit() and len(text) <= 9 else int(m['step']) if m['step'] else None
+    race = bool(known.get('race')) or 'rulztrainer_race' in meta
+    racers = known.get('racers') or {}
+    note = NOTE_PEOPLE if known.get('people') or 'likeness_weakest' in meta else ''
+
+    def entry(combined, face, body, source, person='', why=None):
+        return {'combined': combined, 'face': face, 'body': body, 'step': step, 'from': source, 'person': person,
+                'note': note if why is None else why}
+
+    def at_step(series):
+        return (series or {}).get(step) if step is not None else None
+
+    best = m['best']
+    if m['person'] or (best and 'likeness_person' in meta):  # one person's own best: no series belongs to it
+        person = ''.join(c for c in str(meta.get('likeness_person') or '') if c.isprintable()).strip()[:40]
+        value = _header_score(meta.get(_BEST_KEYS[best]))
+        if not m['person'] or not person or value is None:
+            return None, False
+        return entry(value if best == 'best' else None, value if best == 'best_face' else None,
+                     value if best == 'best_body' else None, 'file', person, ''), False
+    if best:
+        key = _BEST_KEYS[best]
+        if key in meta:
+            own = _header_score(meta[key])
+            if own is None:
+                return None, False
+            if best != 'best':
+                return entry(None, own if best == 'best_face' else None, own if best == 'best_body' else None,
+                             'file', why=''), False
+            if not race:
+                candidates = [known.get('series') or {}]
+            else:
+                # the last one racing goes on after the race: its later probes are under 'winner'
+                candidates = [racers.get(racer) or {}, racers.get('winner') or {}] if racer else list(racers.values())
+            matches = []
+            for series in candidates:
+                found = at_step(series)
+                if found and abs(found[0] - own) <= _SAME_SCORE:
+                    matches.append(found)
+            combined, face, body = matches[0] if len(matches) == 1 else (round(own, 1), None, None)
+            # another value at that step in the record: the file was given to the wrong run
+            identified = len(matches) == 1 or bool((not race or racer) and candidates[0]
+                                                   and not any(at_step(c) for c in candidates))
+            return entry(combined, face, body, 'file'), identified
+    if race:
+        series = racers.get(racer) if racer else racers.get('winner')
+        if not racer and not at_step(series):  # the last one racing: its own probes from before the race ended
+            series = racers.get(str(meta.get('rulztrainer_race', '')).split(':', 1)[0].strip())
+    else:
+        series = known.get('series')
+    end_of_run = not (best or m['held'] or m['step'])  # a final or dropped save: written after the last probe
+    if end_of_run and ((known.get('lookahead') and not m['reward']) or (m['end'] == 'dropped' and known.get('relay'))):
+        return None, False  # Keel's lookahead pull, or a relay's hand-over, may have changed the weights since
+    if known.get('early_pull') and not best and not m['reward']:
+        return None, False  # the pull can come between the save and the probe of the same step
+    found = at_step(series)
+    if not found:
+        return None, False
+    if m['held']:
+        return entry(*found, 'run', why=f'{NOTE_HELD} {note}'.strip()), False
+    if best and best != 'best':  # a fine-tune's face or body best carries no value of its own
+        return entry(*found, 'run', why=f'{NOTE_ONE_PART % best[5:]} {note}'.strip()), False
+    return entry(*found, 'run'), True
+
+
+def _likeness_of_files(records: list, job: str, scores: dict | None) -> list:
+    """[(score or None, may be the highest)] for the files of one run. A copy linked by its SHA-256 has the score of
+    the same content in the run folder."""
+    out, by_sha = [], {}
+    if scores and any(k in (r.get('meta') or {}) for r in records if (r.get('run') or {}).get('how') == 'folder'
+                      for k in ('likeness_weakest', 'likeness_person')):
+        scores = {**scores, 'people': True}  # the record alone may not show it
+    for r in records:
+        found = (None, False)
+        if (r.get('run') or {}).get('how') == 'folder':
+            try:
+                found = likeness_for(r['name'], r.get('folder') or '', r.get('meta'), job, scores)
+            except Exception:  # a score never takes the view down
+                log.exception('reading the likeness score of %s failed', r.get('path'))
+            sha = r.get('sha256')
+            if sha and found[0] and (sha not in by_sha or (found[1] and not by_sha[sha][1])):
+                by_sha[sha] = found
+        out.append(found)
+    return [by_sha.get(r.get('sha256'), (None, False)) if (r.get('run') or {}).get('how') == 'hash' else found
+            for r, found in zip(records, out)]
+
+
 def _samples_by_step(job_dir: str, wanted: set) -> dict:
     """step -> sample pictures in <job_dir>/samples named step<step:06d>_<i>.png (the Trainer's layout), in order of
     i; the folder itself must be a plain folder, each picture a plain file the page may show. Only the steps in wanted:
@@ -986,7 +1133,9 @@ def runs_view(lib) -> list:
     'preview' (a picture next to the file, or ''), 'samples' (the run's sample pictures of that step, only for the
     Trainer's own <job>_<step:06d> names), 'found' ('in the run folder' for how 'folder', 'same file elsewhere' for
     how 'hash': a copy outside the run folder with the same SHA-256), 'shared_folder' (the job folder holds several
-    runs: the file was given to this run by its modified time)}]}. Read only."""
+    runs: the file was given to this run by its modified time)}]}. A file with a likeness score also has 'likeness'
+    (see likeness_for) and 'likeness_top' (it has the highest combined score of the run's files that may have it;
+    every file with that value does). Read only."""
     records, _ = lib._assemble()
     by_run: dict = {}
     for r in records:
@@ -1010,8 +1159,15 @@ def runs_view(lib) -> list:
         if folder_runs is None and jd:
             folder_runs = _folder_runs(lib)
         shared = bool(jd) and (folder_runs or {}).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
+        try:
+            scores = lib._run_record(rid).get('scores')
+        except Exception:
+            log.exception('reading the likeness scores of run %s failed', rid)
+            scores = None
+        likeness = _likeness_of_files(g['files'], run.get('job') or '', scores)
+        top = max((s['combined'] for s, ranked in likeness if ranked), default=None)
         files = []
-        for r, num in zip(g['files'], numbers):
+        for r, num, (score, ranked) in zip(g['files'], numbers, likeness):
             files.append({'key': r['key'], 'name': r['name'], 'path': r['path'], 'side': r['side'],
                           'size': r['size'], 'mtime': r['mtime'], 'epoch': num['epoch'], 'step': num['step'],
                           'how': (r.get('run') or {}).get('how') or '',
@@ -1019,6 +1175,8 @@ def runs_view(lib) -> list:
                           'shared_folder': shared and (r.get('run') or {}).get('how') == 'folder',
                           'preview': _preview_next_to(lib, r['side'], r['path'], listed),
                           'samples': list(samples.get(num['step'], [])) if num['trainer'] else []})
+            if score:
+                files[-1].update(likeness=score, likeness_top=ranked and score['combined'] == top)
         big = float('inf')
         files.sort(key=lambda f: (f['step'] if f['step'] is not None else (f['epoch'] if f['epoch'] is not None
                                                                            else big), float(f['mtime'] or 0), f['key']))

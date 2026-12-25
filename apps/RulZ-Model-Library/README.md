@@ -321,6 +321,30 @@ ticked) and use **Move the others to Holding**.
 Each run lists its files in step order: step or epoch, size, date, the picture next to the file and the run's sample
 pictures. The tab only shows runs the app could link to the Trainer's run history, and only reads the pictures it lists.
 
+Since 0.19.0 each file also shows the likeness score the Trainer recorded for it, and the highest of its run has the
+badge **Highest likeness**.
+
+<details>
+<summary>More details</summary>
+
+- The scores are the smoothed probe scores of the Trainer's likeness chart, the ones it picks its best file by.
+  Compare them only within one run: they are not percentages, and the scale can differ from run to run.
+- A file has a score only when the Trainer probed at its step. There is no nearest step and no guess, so many files have
+  none, and so do the files in a `state_` folder.
+- A `_best` file shows the value the Trainer wrote into it. Face-only, body-only and one person's own best files are
+  labelled as such and never get the badge; neither does the held-out best, which shows the probe score at its step.
+- In a race each file uses its own configuration's scores. With several people the score is the weakest person's, and
+  the line says so.
+- No score where the file's weights may differ from the probed ones: the LoRA saved at a timestep switch, the last save
+  of a run with Keel's lookahead (every save when the lookahead follows the held-out photos or probes run on a second
+  GPU), and a racer dropped by hand in a relay race. The app cannot see this for a run whose probes your PC rendered for
+  a rented machine.
+- For a fine-tune the score is the fine-tuned model's; the LoRAs taken from it can differ a little.
+- A copy of a run's file elsewhere (same SHA-256) has the same score. Ties all get the badge.
+- Nothing is ticked, unticked or moved because of a score.
+
+</details>
+
 ### Backup
 
 Since 0.16.0 you can keep checked copies of chosen models in a folder on another drive, and copy them back.
