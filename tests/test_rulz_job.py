@@ -225,10 +225,10 @@ def rent(job):
     if job.long.rentals and job.long.rentals[-1].get("held"):
         return
     key = job.long.ask()
-    job.rental(key, label="rulz-trainer-1a2b3c4d", state="asked", instance=None, gpu="RTX 4090", pricePerHour=0.71,
-               diskPerDay=None, mostTraffic=0.5, startedAt=None, timerEndsAt=None)
     now = int(time.time() * 1000)
-    job.rental(key, state="starting", instance=123456, startedAt=now)
+    job.rental(key, label="rulz-trainer-1a2b3c4d", state="asked", instance=None, gpu="RTX 4090", pricePerHour=0.71,
+               diskPerDay=None, mostTraffic=0.5, startedAt=now, timerEndsAt=None)
+    job.rental(key, state="starting", instance=123456)
     job.long.started()
     job.rental(key, state="running", diskPerDay=0.5, timerEndsAt=now + 30600000)
     if plan["rent"] == "hold":
@@ -740,8 +740,8 @@ def vast(then="hold") -> dict:
 
 
 ASKED = {"label": "rulz-trainer-1a2b3c4d", "state": "asked", "instance": None, "gpu": "RTX 4090", "pricePerHour": 0.71,
-         "diskPerDay": None, "mostTraffic": 0.5, "startedAt": None, "timerEndsAt": None}
-RUNS = {"state": "running", "instance": 123456, "startedAt": 1797780000000, "timerEndsAt": 1797810600000}
+         "diskPerDay": None, "mostTraffic": 0.5, "startedAt": 1797780000000, "timerEndsAt": None}
+RUNS = {"state": "running", "instance": 123456, "timerEndsAt": 1797810600000}
 
 
 def long_job(out: Path, then="hold") -> rj.Long:
@@ -827,7 +827,7 @@ def test_a_rental_is_saved_before_it_is_printed(tmp_path, monkeypatch):
     job.rental(key, **RUNS)
     assert seen == ["asked", "running"]
     before = (out / "job.json").read_bytes()
-    for bad in ({"pricePerhour": 1}, {"timerEndsAt": None}, {"instance": 5}, {"instance": None}, {"label": "rulz-trainer-00000000"},
+    for bad in ({"pricePerhour": 1}, {"timerEndsAt": None}, {"startedAt": None}, {"instance": 5}, {"instance": None}, {"label": "rulz-trainer-00000000"},
                 {"diskPerDay": -1}, {"held": 1}, {"state": "gone"}):
         with pytest.raises(ValueError):
             job.rental(key, **bad)
@@ -877,6 +877,37 @@ def test_a_new_job_of_the_step_keeps_the_rentals_of_the_old_one(tmp_path):
     long.rental(second, **{**ASKED, "label": "rulz-trainer-5e6f7a8b"})
     long.rental(first, state="deleted")
     assert [(r["key"], r["state"]) for r in long_job(tmp_path / "out").rentals] == [(first, "deleted"), (second, "asked")]
+
+
+def test_only_the_machine_of_the_job_itself_is_held(tmp_path):
+    long = long_job(tmp_path / "out")
+    first = long.ask()
+    long.rental(first, **{**ASKED, **RUNS})
+    long.rental(first, state="stopped")
+    long.ended()
+    second = long.ask()
+    long.rental(first, state="running")  # started again, to fetch its files
+    with pytest.raises(ValueError):
+        long.rental(first, held=True)  # (the test would look for `second`)
+    assert "held" not in long_job(tmp_path / "out").rentals[0]
+    long.rental(first, state="stopped")
+    long.rental(second, **{**ASKED, **RUNS, "label": "rulz-trainer-5e6f7a8b", "instance": 123457}, held=True)
+    long.ended()
+    assert [r["key"] for r in long_job(tmp_path / "out").rentals if r.get("held")] == [second]
+
+
+def test_no_new_job_without_room_for_its_rental(tmp_path):
+    long = long_job(tmp_path / "out")
+    for n in range(rj.RENTALS_MAX):
+        key = long.ask()
+        long.rental(key, **{**ASKED, **RUNS, "label": f"rulz-trainer-{n:08x}", "instance": n + 1})
+        long.rental(key, state="deleted")
+        long.ended()
+    before = (tmp_path / "out" / "job.json").read_bytes()
+    with pytest.raises(rj.JobError) as e:
+        long.ask()
+    assert e.value.code == "failed" and "20 machines" in e.value.message
+    assert (tmp_path / "out" / "job.json").read_bytes() == before and not long.open and len(long.rentals) == 20
 
 
 @needs_windows
