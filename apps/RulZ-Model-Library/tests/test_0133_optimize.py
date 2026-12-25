@@ -394,7 +394,8 @@ def test_hidden_cards_are_drawn_when_their_tab_opens_and_busy_only_toggles_butto
         assert _ids(prob)
         page._switch_tab('duplicates')
         ids = _ids(dup)
-        assert ids and len(dup._del_btns) == 6 and all(b.enabled and not t.visible for b, t in dup._del_btns)
+        # 0.20.0: 6 Delete this copy and 3 Keep these on purpose
+        assert ids and len(dup._del_btns) == 9 and all(b.enabled and not t.visible for b, t in dup._del_btns)
         dup.set_busy(True)
         assert all(not b.enabled and t.visible for b, t in dup._del_btns) and not dup._keep_btn.enabled
         lib._index._bump()

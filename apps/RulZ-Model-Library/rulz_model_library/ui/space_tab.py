@@ -217,15 +217,20 @@ class SpaceTab:
         with ui.card().classes('w-full rulz-card p-4 gap-2'):
             self._title('content_copy', 'Duplicates')
             groups = int(dup.get('groups') or 0)
-            if not groups:
+            kept = int(dup.get('kept') or 0)
+            if not groups and not kept:
                 ui.label('No duplicate files found. Hash all compares files by SHA-256 across all folders.') \
                     .classes('text-xs rulz-muted')
                 return
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                 ui.label(f"{groups:,} duplicate group{'' if groups == 1 else 's'} waste "
-                         f"{fmt_size(dup.get('bytes') or 0)}").classes('text-sm')
+                         f"{fmt_size(dup.get('bytes') or 0)}" if groups else 'No extra copies to sort out.') \
+                    .classes('text-sm')
                 ui.button('Open the Duplicates tab', icon='content_copy', on_click=lambda _=None: self._goto('duplicates'),
                           color=None).props('flat dense no-caps size=sm')
+            if kept:
+                ui.label(f"{kept:,} group{' you keep on purpose is' if kept == 1 else 's you keep on purpose are'} "
+                         'not counted here. The files are still in the total.').classes('text-xs rulz-muted kept-note')
             for g in dup.get('top') or []:
                 with ui.row().classes('w-full items-center justify-between gap-2 no-wrap rz-file-row py-1'):
                     ui.label(g.get('name') or '').classes('text-sm truncate min-w-0 flex-1')

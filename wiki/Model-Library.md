@@ -171,6 +171,28 @@ their SHA-256; those files are not checked.
 
 </details>
 
+### Keeping copies on purpose (since 0.20.0)
+
+On the **Duplicates** tab, **Keep these on purpose** marks a group whose copies you want, so it no longer counts as
+waste.
+
+<details>
+<summary>More details</summary>
+
+- A kept group has no **Duplicate** flag, is not in the duplicate figures of the Library and **Space** or in the count
+  on **Duplicates**, and **Keep one copy of each** skips it. The total size still includes its files: they use the disk.
+- Kept groups are listed under **Kept on purpose**, closed until you open it, with **Stop keeping**. **Delete this
+  copy** works there too, and the file's panel in the Library says **Extra copies kept on purpose**.
+- The mark is for the places the files are in now. A copy in any other place, new, moved or renamed (also with the app's
+  own **Move** and **Rename**), brings the whole group back; mark it again if you still want it. On Windows a change of
+  capital letters only is the same place.
+- Deleting or restoring one of the kept copies, turning its source off and on, or a link to it does not bring the group
+  back. A group you mark while a source is off does not include the copies there: it shows again with that source.
+- A group cannot be marked while a file action runs.
+- Keeping changes no file.
+
+</details>
+
 ## The Space tab (since 0.6.0)
 
 Shows where your disk space goes: the total, then size and file count by source, by kind and by base model, the 20
@@ -668,6 +690,9 @@ library).
   leaves it untouched, notes become read-only and a message offers **Use the backup** when the backup is good.
 - `previews`: downloaded Civitai pictures (since 0.3.0).
 - `overrides.json` and `overrides.json.bak`: the base models and kinds you set (since 0.18.0).
+- `keep-both.json` and `keep-both.json.bak`: the duplicate groups you keep on purpose (since 0.20.0). If
+  `keep-both.json` cannot be read, the app leaves it untouched, no group counts as kept and a message offers **Use the
+  backup** when the backup is good.
 - `backups.json` and `backups.json.bak`: the list of your backups and their last results (since 0.16.0).
 - `repairs.json` and `repairs.json.bak`: the repairs that are not finished (since 0.17.0). If this file cannot be read,
   the app leaves it as it is, starts no repair and says so.
@@ -746,6 +771,9 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.20.0:** **Keep copies on purpose.** A duplicate group whose copies you want can be marked on the **Duplicates**
+  tab. It then has no **Duplicate** flag, is not counted as waste, and **Keep one copy of each** skips it. A new, moved
+  or renamed copy brings the group back. No model file is changed. See *Keeping copies on purpose* above.
 - **0.19.0:** **Likeness scores on the Runs tab.** Each file of a Trainer run shows the likeness score the Trainer
   recorded for it, and the highest of the run has a badge. No file is ticked or moved because of it. The scores were
   checked against records and files made by hand from the Trainer's code, not yet against real training runs. See
