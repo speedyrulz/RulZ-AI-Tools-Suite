@@ -47,8 +47,10 @@ export interface EngineDeps {
 export interface EngineOptions {
   /** Only ends the rented machines that nobody works on. Every request but a stop or a close is left for the next engine. */
   endsOnly?: boolean
-  /** The state of the workflow cannot be read: every machine is ended, and nothing is saved over it. */
+  /** The state of the workflow is missing or cannot be read: every machine is ended, and nothing is saved over it. */
   lost?: boolean
+  /** Requests from before an engine that only ends machines: they are dropped with a word, besides a stop or a close. */
+  old?: ReadonlySet<string>
 }
 
 /** The state could not be saved for a minute: the runner must end, since nobody could tell what it did. */
@@ -75,6 +77,7 @@ const EVENTS_MAX = 20 * 1024 * 1024
 /** This many notes of one command are passed on; the log has them all. */
 const NOTES_MAX = 1000
 
+const LOST = 'What this workflow was doing cannot be read any more, so it cannot be resumed, stopped or closed as usual. Only its rented machines are ended.'
 const UNSURE = 'This step could not be stopped for certain.'
 const NO_VAST = 'This step needs vast.ai, which workflows cannot use for it yet.'
 const NOT_HERE = 'This step needs vast.ai, which only the installed launcher may use.'
@@ -133,10 +136,14 @@ export class Engine {
   /** Carries out what was asked until there is nothing left to do. */
   async run(): Promise<void> {
     try {
-      if (this.s) this.rent.load()
+      let known = this.s !== null
+      if (known) this.rent.load()
       for (;;) {
         const go = await this.poll()
         if (!this.s) return
+        // (whatever the folder knows of money counts for a state that was only just made, too)
+        if (!known) this.rent.load()
+        known = true
         this.live = true
         try {
           if (this.o.lost) return await this.endLost()
@@ -273,8 +280,14 @@ export class Engine {
         }
         if (x === undefined) continue
         const r = readRequest(x)
-        if (this.o.lost || (this.o.endsOnly && r && r.request !== 'stop' && r.request !== 'close')) continue
-        const answer = r
+        const ends = r?.request === 'stop' || r?.request === 'close'
+        const old = this.o.old?.has(name) === true
+        if (!this.o.lost && this.o.endsOnly && r && !ends && !old) continue
+        const answer = this.o.lost
+          ? { no: LOST }
+          : r && this.o.endsOnly && !ends
+          ? { no: `An older request (${r.request}) was still waiting. It was not carried out. Ask for it again if you still want it.` }
+          : r
           ? answerRequest(this.w, this.s, r, {
               live: this.live,
               openJob: (id) => this.openJob(this.w.steps.find((s) => s.id === id)!),
@@ -379,12 +392,14 @@ export class Engine {
     await this.rest(s.after ?? s.status)
   }
 
-  /** The state is damaged, so nobody can go on with this workflow: its machines are ended, by what is in the other files. */
+  /** The state is lost, so nobody can go on with this workflow: its machines are ended, by what is in the other files. */
   private async endLost(): Promise<void> {
-    if (!this.rent.unsettled()) return
-    this.event('What this workflow was doing cannot be read any more, so its rented machines are ended.', 'warning')
-    const left = await this.rent.settle()
-    if (left !== null) this.event(left, 'error')
+    if (this.rent.needed()) {
+      this.event('What this workflow was doing cannot be read any more, so its rented machines are ended.', 'warning')
+      const left = await this.rent.settle()
+      if (left !== null) this.event(left, 'error')
+    }
+    if (this.rent.spendLost()) this.event('It is not known which machines this workflow rented, and what they cost. Look at the Rentals page of the launcher.', 'error')
   }
 
   private fail(step: Step, error: Problem, problems: Problem[] = []): Promise<false> {

@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { obj, type Obj } from '@shared/flow/contract'
+import { NO_ANSWER } from '@shared/flow/rentals'
 import { createKeyStores } from '../main/keys'
 import { readJson, type Disk } from './files'
 
@@ -22,8 +23,8 @@ export interface VastMachine {
   label: string
   /** As vast.ai says it, in lower case. */
   status: string
-  /** It costs its full price, or will in a moment. */
-  billing: boolean
+  /** It costs its full price, or will in a moment. Null: what vast.ai says of it does not tell. */
+  billing: boolean | null
   gpu: string
   /** With the disk in it; null when it is not said. */
   pricePerHour: number | null
@@ -34,7 +35,10 @@ export interface VastMachine {
 export interface VastEyes {
   /** Every machine of the account, or why that is not known. */
   list(): Promise<{ ok: VastMachine[] } | { error: string }>
-  /** vast.ai itself says that it knows no such machine. Null when it gave no answer that counts. */
+  /**
+   * vast.ai itself says that it knows no such machine: a 404, or an answer with nothing in it. Null when it gave no answer
+   * that counts. It proves something only together with two whole lists without the machine.
+   */
   gone(instance: number): Promise<boolean | null>
   /** The key that is used now has seen this machine in a list. Another key would never list it, which proves nothing. */
   seen(instance: number): boolean
@@ -57,7 +61,6 @@ export interface VastListDeps {
 
 const NO_KEY = 'There is no vast.ai API key on this PC.'
 const REFUSED = 'vast.ai refused the API key.'
-const NO_ANSWER = 'vast.ai could not be reached.'
 const UNREADABLE = 'vast.ai sent an answer that could not be read whole.'
 
 /** Its text is always one of the sentences above. */
@@ -69,6 +72,8 @@ const num = (v: unknown): number | null => {
 }
 const line = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\p{C}+/gu, ' ').trim().slice(0, max) : '')
 const ON_THE_WAY = ['loading', 'created', 'scheduling', 'connecting', '']
+/** Only these are known to cost nothing but the disk (as in vastmodel.py), and only while vast.ai does not mean to run it. */
+const RESTS = ['exited', 'stopped', 'offline', 'inactive']
 
 /** The fields above of one row; null when it has no id. Nothing else of the row is looked at. */
 export function machineOf(row: unknown): VastMachine | null {
@@ -82,7 +87,7 @@ export function machineOf(row: unknown): VastMachine | null {
     id,
     label: line(row.label, 120),
     status: actual || 'unknown',
-    billing: actual === 'running' || (intended === 'running' && ON_THE_WAY.includes(actual)),
+    billing: actual === 'running' || (intended === 'running' && ON_THE_WAY.includes(actual)) ? true : RESTS.includes(actual) && intended !== 'running' ? false : null,
     gpu: line(row.gpu_name, 60),
     pricePerHour: num(row.dph_total),
     // (storage_total_cost is per hour for the whole disk)
@@ -202,8 +207,10 @@ export class VastList implements VastEyes {
       const r = await this.get(`/v0/instances/${instance}/`, await this.key())
       // (a 404 that is not vast.ai's own JSON, a proxy's page for one, says nothing)
       if (r.status === 404) return obj(r.json) ? true : null
-      VastList.answer(r)
-      return false
+      const { instances } = VastList.answer(r)
+      // (what the Trainer sees of a machine that was deleted)
+      if (instances === null || (Array.isArray(instances) && !instances.length)) return true
+      return instances === undefined ? null : false
     } catch {
       return null
     }

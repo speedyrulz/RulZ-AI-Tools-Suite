@@ -14,12 +14,15 @@ import { only, rented } from './world'
 /** Called right before the pipe is given back. */
 let beforeRelease: (() => void) | null = null
 let noPipe = false
+/** What each runner says of itself to whoever asks the pipe. */
+let infos: lock.RunnerInfo[] = []
 vi.mock('../../src/runner/lock', async (original) => {
   const real = await original<typeof lock>()
   return {
     ...real,
     takeLock: async (...a: Parameters<typeof real.takeLock>) => {
       if (noPipe) throw new Error('no pipes today')
+      infos.push(a[1])
       const l = await real.takeLock(...a)
       return l && { release: () => (beforeRelease?.(), l.release()) }
     }
@@ -37,6 +40,7 @@ beforeEach(() => {
   writeFileSync(join(folder, 'workflow.json'), JSON.stringify(only('1-collect')))
   beforeRelease = null
   noPipe = false
+  infos = []
 })
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))))
@@ -102,7 +106,11 @@ describe('the runner from its start to its end', () => {
   })
 
   it('a runner that only ends machines leaves what the user asks to the turn after it', async () => {
-    ask('start')
+    // (what is asked while it works)
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
     expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
     expect(status()).toBe('failed')
     expect(readdirSync(join(folder, 'requests'))).toEqual([])
@@ -110,6 +118,32 @@ describe('the runner from its start to its end', () => {
     const before = readFileSync(join(folder, 'state.json'), 'utf8')
     expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
     expect(readFileSync(join(folder, 'state.json'), 'utf8')).toBe(before)
+  })
+
+  it('a request from before a runner that only ends machines is reported, and never carried out by it', async () => {
+    ask('start')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(status()).toBeNull()
+    expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    expect(readFileSync(join(folder, 'events.jsonl'), 'utf8')).toMatch(/An older request \(start\) was still waiting\. It was not carried out/)
+    // one that the user makes meanwhile is, and only that one
+    ask('close')
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
+    await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })
+    expect(status()).toBe('closed')
+  })
+
+  it('says to whoever asks that it only ends machines', async () => {
+    // and no longer once it goes on with what was asked meanwhile
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
+    await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })
+    expect(infos.map((i) => i.endsOnly)).toEqual([true, undefined])
   })
 
   it('ends the machines of a workflow whose state is damaged, and never writes over it', async () => {
@@ -142,6 +176,19 @@ describe('the runner from its start to its end', () => {
     }
     // once: after that the files say that it is gone
     expect(asked.map((a) => a.slice(0, 3))).toEqual([['run', '--kind', 'rental-end']])
+    // without any state.json it is no new workflow: the machine is ended, whatever is asked, and nothing is written
+    for (const request of [null, 'stop', 'close', 'start']) {
+      rmSync(join(folder, 'state.json'), { force: true })
+      rmSync(join(folder, 'ends'), { recursive: true })
+      rmSync(join(folder, 'spend.jsonl'))
+      asked.length = 0
+      if (request) ask(request)
+      expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps: can, endsOnly: request === null, log: () => undefined }), String(request)).toBe(EXIT.unreadable)
+      expect(asked.map((a) => a.slice(0, 3)), String(request)).toEqual([['run', '--kind', 'rental-end']])
+      expect(status()).toBeNull()
+      expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    }
+    expect(readFileSync(join(folder, 'events.jsonl'), 'utf8')).not.toMatch(/"Stopped\."|was closed|Nothing is running/)
     expect(JSON.parse(readFileSync(join(folder, 'ends', '1.json'), 'utf8'))).toMatchObject({ settings: { then: 'delete', rentals: [{ key: rental.key, steps: [out] }] } })
   })
 

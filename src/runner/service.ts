@@ -2,7 +2,7 @@ import { statfs } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { vastSteps } from '@shared/flow/approval'
-import { appsOf, newState, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
+import { appsOf, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
 import { actOnProcesses } from '../main/process'
 import { findJobApp } from './apps'
 import { readKeepAwake, startHelper, Waker } from './awake'
@@ -10,7 +10,8 @@ import { startCommand } from './command'
 import { Engine, SaveError, type EngineDeps } from './engine'
 import { approvalCopy, hashFile, logFile, namesIn, readJson, realDisk } from './files'
 import { readCards } from './gpu'
-import { pipeName, takeLock } from './lock'
+import { stateFrom } from './ledger'
+import { pipeName, takeLock, type RunnerInfo } from './lock'
 import { listAll } from './processes'
 import { realVast } from './vastList'
 
@@ -63,11 +64,9 @@ function load(folder: string): { workflow: Workflow; state: RunState | null; los
       if (!vastSteps(workflow).length) throw e
       x = null
     }
-    if (x === undefined) return { workflow, state: null }
-    const state = readState(x, workflow)
-    if (typeof state !== 'string') return { workflow, state }
-    const why = `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.`
-    return vastSteps(workflow).length ? { workflow, state: newState(workflow), lost: why } : why
+    const { state, lost } = stateFrom(folder, workflow, x)
+    if (lost === undefined) return { workflow, state }
+    return vastSteps(workflow).length ? { workflow, state, lost } : lost
   } catch (e) {
     return `The workflow cannot be read: ${e instanceof Error ? e.message : String(e)}`
   }
@@ -79,7 +78,10 @@ export interface ServeOptions {
   version: string
   /** It may use vast.ai. */
   rent?: boolean
-  /** Only ends rented machines that nobody works on; what is asked meanwhile is done after that. */
+  /**
+   * Only ends rented machines that nobody works on. What the user asks from now on is done after that; an old request that
+   * nobody took is never carried out by it, besides a stop or a close.
+   */
   endsOnly?: boolean
   lockMs?: number
   /** Tests only. */
@@ -123,6 +125,9 @@ export async function serve(o: ServeOptions): Promise<number> {
 
 async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => void): Promise<number> {
   const dealt = new Set<string>()
+  const waiting = (): string[] => namesIn(join(o.folder, 'requests')).filter((n) => REQUEST_NAME.test(n) && !dealt.has(n))
+  // (the launcher asks nothing before this runner answers, so what is there now is left from another time)
+  const old = new Set(o.endsOnly ? waiting() : [])
   for (let endsOnly = o.endsOnly === true; ; endsOnly = false) {
     // (before the lock: who asks the pipe is told which apps the workflow uses)
     const first = load(o.folder)
@@ -130,7 +135,7 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
       log(first)
       return EXIT.unreadable
     }
-    const info = { pid: process.pid, version: o.version, folder: o.folder, apps: appsOf(first.workflow) }
+    const info: RunnerInfo = { pid: process.pid, version: o.version, folder: o.folder, apps: appsOf(first.workflow), ...(endsOnly ? { endsOnly: true } : {}) }
     const lock = await takeLock(pipeName(o.userData), info, o.lockMs ?? LOCK_MS)
     if (!lock) {
       log('Another workflow is running.')
@@ -143,7 +148,7 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
         log(now)
         return EXIT.unreadable
       }
-      await new Engine(o.folder, now.workflow, now.state, deps, dealt, { endsOnly, lost: now.lost !== undefined }).run()
+      await new Engine(o.folder, now.workflow, now.state, deps, dealt, { endsOnly, lost: now.lost !== undefined, old }).run()
       if (now.lost !== undefined) {
         log(now.lost)
         return EXIT.unreadable
@@ -152,7 +157,7 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
       await lock.release()
     }
     // A request written just before the pipe was given back found a runner alive, so nobody else will carry it out.
-    if (!namesIn(join(o.folder, 'requests')).some((n) => REQUEST_NAME.test(n) && !dealt.has(n))) return EXIT.ok
+    if (!waiting().length) return EXIT.ok
   }
 }
 

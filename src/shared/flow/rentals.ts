@@ -76,6 +76,8 @@ export interface RentalNote {
   price: number
   /** When the runner first knew that it is stopped or gone; null while it is neither. */
   settledAt: number | null
+  /** The most that was ever counted as spent for it, and the latest time it was counted. Neither ever goes down. */
+  last?: { at: number; spent: number }
   /** vast.ai does not list it any more, and it was not this workflow that deleted it. */
   vanished?: true
   /** The files that are not on this PC, as the last rental-end named them (at most MISSING_MAX), and how many there are. */
@@ -90,12 +92,13 @@ const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const isMoney = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const orNull = (v: unknown, ok: (x: unknown) => boolean): boolean => v === null || ok(v)
 const flag = (v: unknown): boolean => v === undefined || v === true
+const lastOk = (v: unknown): boolean => v === undefined || (obj(v) && isTime(v.at) && isMoney(v.spent))
 
 export function noteOk(v: unknown): v is RentalNote {
   return (
     obj(v) && obj(v.rental) && rentalOk(v.rental) && isTime(v.at) && orNull(v.step, (x) => typeof x === 'string') &&
     Array.isArray(v.outs) && v.outs.length <= OUTS_MAX && v.outs.every((o) => typeof o === 'string' && /^steps\/[a-z0-9-]+$/.test(o)) &&
-    orNull(v.hours, isMoney) && isMoney(v.price) && orNull(v.settledAt, isTime) && flag(v.vanished) &&
+    orNull(v.hours, isMoney) && isMoney(v.price) && orNull(v.settledAt, isTime) && lastOk(v.last) && flag(v.vanished) &&
     (v.missing === undefined || (Array.isArray(v.missing) && v.missing.length <= MISSING_MAX && v.missing.every((m) => typeof m === 'string'))) &&
     (v.missingCount === undefined || isTime(v.missingCount))
   )
@@ -132,8 +135,35 @@ export function foldNotes(old: RentalNote[], files: RentalFile[], w: Renter, now
     }
     if (was?.vanished) note.vanished = true
     if (was?.missing && !gone(rental)) Object.assign(note, { missing: was.missing, missingCount: was.missingCount ?? was.missing.length })
-    return note
+    if (was?.last) note.last = was.last
+    return counted(note, now)
   })
+}
+
+/** The note with what was spent by now, so that no later clock and no later file can make it less. */
+export function counted(n: RentalNote, now: number): RentalNote {
+  const cost = exists(n.rental) ? costOf(n, now) : null
+  if (!cost) return n
+  const at = Math.max(n.last?.at ?? 0, settled(n.rental) ? (n.settledAt ?? now) : now)
+  return { ...n, last: { at, spent: Math.max(n.last?.spent ?? 0, cost.spent) } }
+}
+
+/** Written behind a line that a runner did not get to finish, by the next one: that line is no damage. */
+export const CUT = '\n{"cut":true}\n'
+
+/** Every line of `spend.jsonl` can be read, besides one that was cut off when the PC went off. */
+export function spendWhole(text: string): boolean {
+  const lines = text.split('\n')
+  const read = lines.map((line): 'note' | 'cut' | 'empty' | 'bad' => {
+    if (!line.trim()) return 'empty'
+    try {
+      const x = JSON.parse(line) as unknown
+      return obj(x) && x.cut === true ? 'cut' : obj(x) && noteOk(x.note) ? 'note' : 'bad'
+    } catch {
+      return 'bad'
+    }
+  })
+  return read.every((r, i) => r !== 'bad' || i === lines.length - 1 || read[i + 1] === 'cut')
 }
 
 /** The record in `spend.jsonl`: of each rental the last line that can be read. */
@@ -150,10 +180,34 @@ export function notesOfSpend(text: string): RentalNote[] {
   return [...last.values()]
 }
 
-/** The record as it was saved, and what only `spend.jsonl` still knows. */
-export const joinNotes = (saved: RentalNote[], spend: RentalNote[]): RentalNote[] => [
-  ...saved, ...spend.filter((n) => !saved.some((s) => s.rental.key === n.rental.key))
-]
+/**
+ * Two notes of one rental: the newer one counts, and no cost of the other is lost. Of two equally new ones `a`, the state's:
+ * only that has the files that are missing.
+ */
+function joinTwo(a: RentalNote, b: RentalNote): RentalNote {
+  const [ga, gb] = [gone(a.rental), gone(b.rental)]
+  const [n, o] = (ga !== gb ? ga : a.at >= b.at) ? [a, b] : [b, a]
+  const most = (x: number | null, y: number | null): number | null => (x === null ? y : y === null ? x : Math.max(x, y))
+  const outs = [...new Set([...n.outs, ...o.outs])]
+  const last = n.last && o.last ? { at: Math.max(n.last.at, o.last.at), spent: Math.max(n.last.spent, o.last.spent) } : (n.last ?? o.last)
+  return {
+    ...n, step: n.step ?? o.step, outs: outs.slice(0, OUTS_MAX), hours: most(n.hours, o.hours), price: Math.max(n.price, o.price),
+    settledAt: settled(n.rental) ? most(n.settledAt, o.settledAt) : null,
+    ...(last ? { last } : {})
+  }
+}
+
+/** The record as the state and as `spend.jsonl` have it. The state may be the older one: it is saved after the other. */
+export function joinNotes(saved: RentalNote[], spend: RentalNote[]): RentalNote[] {
+  const other = (n: RentalNote, list: RentalNote[]): RentalNote | undefined => list.find((x) => x.rental.key === n.rental.key)
+  return [
+    ...saved.map((n) => {
+      const s = other(n, spend)
+      return s ? joinTwo(n, s) : n
+    }),
+    ...spend.filter((n) => !other(n, saved))
+  ]
+}
 
 export const openNote = (n: RentalNote): boolean => !settled(n.rental)
 
@@ -166,22 +220,29 @@ export interface Cost {
   committed: number
 }
 
+/** The clock of a PC is set right by a little now and then. More than this, and its times contradict each other. */
+const CLOCK_MS = 5 * 60_000
+
 /**
  * What a rental has cost and may still cost. Null when that cannot be said: unknown is never 0. The price per hour has the
- * disk in it; what the disk of a stopped machine costs has no end, so it is not counted here but shown per day.
+ * disk in it; what the disk of a stopped machine costs has no end, so it is not counted here but shown per day. Never less
+ * than was counted before; and when the clock was set back, so that nobody knows how long it ran, the most it can cost.
  */
 export function costOf(n: RentalNote, now: number): Cost | null {
   const r = n.rental
-  if (r.state === 'none') return { spent: 0, committed: 0 }
+  const before = n.last?.spent ?? 0
+  if (r.state === 'none') return { spent: before, committed: 0 }
   if (r.startedAt === null) return null
-  const timer = r.timerEndsAt === null ? null : (r.timerEndsAt - r.startedAt) / HOUR_MS
+  const timer = r.timerEndsAt === null || r.timerEndsAt <= r.startedAt ? null : (r.timerEndsAt - r.startedAt) / HOUR_MS
   if (n.hours === null && timer === null) return null
   const most = dollars(n.price * Math.max(n.hours === null ? 0 : n.hours + RESERVE_HOURS, timer ?? 0) + r.mostTraffic)
   // (not known whether it was rented: all of it may still come)
-  if (r.state === 'asked' || r.state === 'unclear') return { spent: 0, committed: most }
-  const ran = Math.max(0, (settled(r) ? (n.settledAt ?? now) : now) - r.startedAt) / HOUR_MS
-  const spent = Math.min(most, dollars(n.price * ran + r.mostTraffic))
-  return { spent, committed: settled(r) ? 0 : dollars(most - spent) }
+  if (r.state === 'asked' || r.state === 'unclear') return { spent: before, committed: Math.max(0, dollars(most - before)) }
+  const end = settled(r) ? (n.settledAt ?? now) : now
+  const setBack = end < Math.max(r.startedAt, n.last?.at ?? 0) - CLOCK_MS
+  const ran = Math.max(0, end - r.startedAt) / HOUR_MS
+  const spent = Math.max(before, setBack ? most : Math.min(most, dollars(n.price * ran + r.mostTraffic)))
+  return { spent, committed: settled(r) ? 0 : Math.max(0, dollars(most - spent)) }
 }
 
 export interface Totals extends Cost {
@@ -243,11 +304,14 @@ export interface LeftMachine {
   gpu: string
   /** As vast.ai says it, such as "running" or "exited". */
   status: string
-  /** It costs its full price. */
-  billing: boolean
+  /** It costs its full price. Null: vast.ai says something of it that does not tell, so the look is not sure. */
+  billing: boolean | null
   /** In dollars; null when it is not known. */
   perDay: number | null
 }
+
+/** Why a look failed when vast.ai gave no answer: the one reason that may be over in a minute. */
+export const NO_ANSWER = 'vast.ai could not be reached.'
 
 /** What vast.ai's own list said about the machines of this workflow. */
 export interface LastLook {
@@ -262,7 +326,7 @@ export interface LastLook {
 
 const leftOk = (v: unknown): boolean =>
   obj(v) && startKey(v.key) && Number.isInteger(v.instance) && typeof v.label === 'string' && typeof v.gpu === 'string' &&
-  typeof v.status === 'string' && typeof v.billing === 'boolean' && orNull(v.perDay, isMoney)
+  typeof v.status === 'string' && (v.billing === null || typeof v.billing === 'boolean') && orNull(v.perDay, isMoney)
 
 export const lookOk = (v: unknown): v is LastLook =>
   obj(v) && isTime(v.at) && typeof v.sure === 'boolean' && Array.isArray(v.left) && v.left.every(leftOk) && orNull(v.why, (x) => typeof x === 'string')

@@ -6,13 +6,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { findApp } from '@shared/catalog'
 import { approveRent, vastSteps, withoutCost } from '@shared/flow/approval'
 import { jobOk, obj, type JobFile, type Obj } from '@shared/flow/contract'
-import { exists, machineText, openNote, perDayText } from '@shared/flow/rentals'
-import { appsOf, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
+import { exists, machineText, NO_ANSWER, openNote, perDayText } from '@shared/flow/rentals'
+import { appsOf, nextStep, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import { sendPathOk } from '@shared/sendTo'
 import type { MoneyView } from '@shared/flow/window'
 import type { CatalogApp, InstalledInfo } from '@shared/types'
-import { approvalCopy, realDisk } from '../runner/files'
-import { jobOpen, readSpend } from '../runner/ledger'
+import { approvalCopy, namesIn, realDisk } from '../runner/files'
+import { jobOpen, readSpend, straysOf } from '../runner/ledger'
 import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
 import { listAll, stillListed, type Proc } from '../runner/processes'
 import { moneyOf, rentedOf } from './flowMoney'
@@ -63,6 +63,9 @@ const NO_RENT = 'Only the installed launcher may use vast.ai, so a step on a ren
 
 /** The runner is only asked to end something: allowed whatever else is unsettled. */
 const onlyEnds = (r: FlowRequest): boolean => r.request === 'stop' || r.request === 'close' || r.request === 'rental'
+
+/** What the user can do about a workflow that no runner can work on any more. */
+const wayOut = (folder: string): string => `End what is left of it on the Rentals page, then move the folder ${folder} somewhere else or delete it.`
 
 const same = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
 
@@ -224,7 +227,11 @@ export class Flow {
     for (const other of await this.runs()) {
       if (same(other, folder)) continue
       const run = await this.load(other)
-      if (!run) continue
+      if (!run) {
+        const no = rents ? this.brokenRental(other) : null
+        if (no) return no
+        continue
+      }
       const { state, workflow } = run
       const rented = rentedOf(other, workflow, state, this.now())
       if (rents) {
@@ -236,7 +243,10 @@ export class Flow {
             : `It is not known whether the workflow ${workflow.name} rented a machine with the label ${r.label}. Settle that first.`
         }
         // (one that was closed all the same: the user was told, and there is nothing left there to do)
-        if (rented?.unread.length && state?.status !== 'closed') return `It cannot be read whether the workflow ${workflow.name} still has a rented machine. Close it first.`
+        if (rented?.unread.length && state?.status !== 'closed') {
+          return `It cannot be read whether the workflow ${workflow.name} still has a rented machine. ${state ? 'Close it first.' : wayOut(other)}`
+        }
+        if (rented?.lost && state?.status !== 'closed') return `It is not known which machines the workflow ${workflow.name} rented, because its files are lost or damaged. ${state ? 'Close it first.' : wayOut(other)}`
         if (state?.end || state?.asked) return `The workflow ${workflow.name} is still ending a rented machine. Try again after that.`
       }
       if (!state) continue
@@ -252,6 +262,20 @@ export class Flow {
       }
     }
     return null
+  }
+
+  /** Why nothing may be rented beside a workflow whose workflow.json cannot be read; null when nothing says that it rented. */
+  private brokenRental(folder: string): string | null {
+    const { notes, file } = readSpend(folder)
+    const name = basename(folder)
+    const open = notes.find(openNote)
+    if (open) {
+      const r = open.rental
+      const what = exists(r) ? `it still has the rented ${machineText(r)}, ${perDayText(r, open.price)}` : `it is not known whether it rented a machine with the label ${r.label}`
+      return `The files of the workflow ${name} are damaged, and ${what}. ${wayOut(folder)}`
+    }
+    if (file === 'whole' || (file === 'none' && !namesIn(join(folder, 'ends')).length)) return null
+    return `The files of the workflow ${name} are damaged, and it cannot be read whether it still has a rented machine. ${wayOut(folder)}`
   }
 
   // ---------- Requests ----------
@@ -289,7 +313,8 @@ export class Flow {
       const ends = (request.request === 'stop' || request.request === 'close') && before !== null && same(before.folder, folder)
       if (!ends && apps.some((id) => this.o.isHeld?.(id))) return HELD
       if (before && !same(before.folder, folder)) return otherRuns(before)
-      if (!before) {
+      // (one that only ends machines is no permission to go on: it would do that, and rent, right after them)
+      if (!before || before.endsOnly) {
         // (an interrupted one can always be stopped or closed, also when there are two of them)
         const other = onlyEnds(request) ? null : await this.unsettled(folder, rents)
         if (other) return other
@@ -363,17 +388,20 @@ export class Flow {
       const run = await this.load(folder)
       if (!run) {
         // (its workflow.json is damaged, so no runner can work on it: the user can only be told)
-        const notes = readSpend(folder)
-        if (notes.some(openNote)) left.push({ folder, name: basename(folder), notes, state: 'broken' })
+        if (this.brokenRental(folder)) left.push({ folder, name: basename(folder), notes: readSpend(folder).notes, state: 'broken', toEnd: false, offline: false, mark: '' })
         continue
       }
       const rented = rentedOf(folder, run.workflow, run.state, this.now())
       if (!rented) continue
       const { state } = run
       const begun = state !== null && !state.after && shownStatus(state, false) === 'interrupted'
-      const { notes, unread } = rented
-      if (notes.some(openNote) || state?.end || state?.asked) left.push({ folder, name: run.workflow.name, notes, state: begun ? 'interrupted' : 'left' })
-      else if (unread.length && state?.status !== 'closed') left.push({ folder, name: run.workflow.name, notes, state: begun ? 'interrupted' : 'broken' })
+      const { notes, unread, lost } = rented
+      const what = { folder, name: run.workflow.name, notes, offline: state?.look?.why === NO_ANSWER, mark: state?.handled.at(-1) ?? '' }
+      if (notes.some(openNote) || state?.end || state?.asked) {
+        // (of an interrupted one the machine that its own step works on stays: only what nobody works on is ended)
+        const toEnd = !begun || !!state.end || straysOf(folder, state, notes, nextStep(run.workflow, state), false).length > 0
+        left.push({ ...what, state: begun ? 'interrupted' : 'left', toEnd })
+      } else if ((unread.length || lost) && state?.status !== 'closed') left.push({ ...what, state: begun ? 'interrupted' : 'broken', toEnd: false })
     }
     return left
   }

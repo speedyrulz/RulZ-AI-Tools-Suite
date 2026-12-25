@@ -83,6 +83,11 @@ describe('the list of the machines', () => {
 
   it('says of a machine only what is needed, and unknown for what is not said', () => {
     expect(machineOf(row(3, { dph_total: undefined, storage_total_cost: null, actual_status: null }))).toMatchObject({ status: 'unknown', billing: true, pricePerHour: null, diskPerDay: null })
+    // only a state that is known to rest costs nothing but the disk
+    const billing = (actual_status: unknown, intended_status: unknown): unknown => machineOf(row(3, { actual_status, intended_status }))!.billing
+    expect([billing('running', 'stopped'), billing('loading', 'running')]).toEqual([true, true])
+    for (const s of ['exited', 'stopped', 'offline', 'inactive']) expect(billing(s, 'stopped'), s).toBe(false)
+    for (const [is, wants] of [['paused', 'stopped'], ['exited', 'running'], ['loading', 'stopped'], [null, null], ['something new', 'running']]) expect(billing(is, wants), String(is)).toBeNull()
     for (const bad of [null, 1, {}, { id: 0 }, { id: 'x' }, { id: 1.5 }]) expect(machineOf(bad)).toBeNull()
   })
 })
@@ -91,7 +96,7 @@ describe('a machine that is not in the list', () => {
   it('is gone only by the word of vast.ai itself', async () => {
     const at = '/v0/instances/7/'
     const cases: [unknown, boolean | null][] = [
-      [[404, { success: false }], true], [[404, '<html>not found'], null], [{ instances: row(7) }, false], [[401, {}], null], [[500, {}], null], [new Error('x'), null]
+      [[404, { success: false }], true], [[404, '<html>not found'], null], [{ instances: row(7) }, false], [{ instances: null }, true], [{ instances: [] }, true], [{}, null], [[401, {}], null], [[500, {}], null], [new Error('x'), null]
     ]
     for (const [a, want] of cases) {
       answers = { [at]: a }

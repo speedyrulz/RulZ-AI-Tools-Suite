@@ -6,6 +6,7 @@ import { cleanError, cleanLines } from '@shared/flow/redact'
 import { attemptName, newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
 import { runIdOf } from '../runner/files'
+import { wasBegun } from '../runner/ledger'
 import { insideRoot, readResult } from '../runner/result'
 
 // The run folders as the Workflows window sees them (src/shared/flow/window.ts): a RunId for each folder of runs.json,
@@ -39,7 +40,7 @@ export interface LoadedRun {
   workflow: Workflow
   /** Null when the runner never took the start, or it cannot be read. */
   state: RunState | null
-  /** state.json is there and cannot be used (damaged or newer). */
+  /** state.json cannot be used (damaged or newer), or is not there although a workflow that may rent was begun. */
   damaged: boolean
 }
 
@@ -48,11 +49,12 @@ export async function loadRun(folder: string): Promise<LoadedRun | null> {
   const workflow = readWorkflow(await readJsonFile(join(folder, 'workflow.json'), 64 * 1024 * 1024))
   if (!workflow) return null
   let x: unknown
-  let there = true
+  let there: boolean
   try {
     x = JSON.parse(await readFile(join(folder, 'state.json'), 'utf8')) as unknown
+    there = true
   } catch (e) {
-    there = (e as NodeJS.ErrnoException).code !== 'ENOENT'
+    there = (e as NodeJS.ErrnoException).code !== 'ENOENT' || wasBegun(folder, workflow)
     x = undefined
   }
   const state = x === undefined ? null : readState(x, workflow)
@@ -69,7 +71,7 @@ export function stateOf(run: LoadedRun): RunState {
   if (!run.damaged) return { ...s, status: 'stopped' }
   const first = s.steps[s.step]
   first.state = 'failed'
-  first.error = { code: 'failed', message: 'The files of this workflow are damaged, or from a newer version of the launcher.' }
+  first.error = { code: 'failed', message: 'The files of this workflow are damaged or missing, or from a newer version of the launcher.' }
   return { ...s, status: 'failed' }
 }
 

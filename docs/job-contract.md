@@ -277,7 +277,7 @@ user approved:
 
 - `pricePerHour` and `hours` are the approved maximum; `hours` counts all the time one rental runs, also after a second
   start. `mostCost` is what is **still free** of the user's limit. The runner works it out right before the step: the limit,
-  less what was spent, less the worst case of every other rental: price and disk up to its timer, and its traffic. `then`:
+  less what was spent, less the worst case of every other rental: its price (the disk is in it) up to its timer, and its traffic. `then`:
   `delete`, `stop` or, for `train` only, `hold`.
 - `mostTraffic` is the most the uploads and downloads of one rental may cost, in dollars, 0 to 1000. It is counted inside the
   worst case. An offer whose price per GB times the planned GB is above it is not taken.
@@ -293,8 +293,9 @@ user approved:
   names it in `use`. Not even a review may come between, since the machine costs money meanwhile. A `use` that names
   anything else is refused.
 - **The command picks the offer** right before the rent: within the approval, never from the ignored list, a favorite first
-  when it costs at most 15% more. The worst case must fit into `mostCost`: price and disk for `hours` and the 30 minutes
-  below, plus `mostTraffic`. A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look
+  when it costs at most 15% more. The worst case must fit into `mostCost`: the price for `hours` and the 30 minutes
+  below, plus `mostTraffic`. vast.ai's price per hour has the disk in it. What the disk of a stopped machine costs is shown
+  per day and is outside the limit. A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look
   again, for `lookHours` at most, then `no-offer`.
 - **The machine ends its own GPU time.** A timer of `hours` and 30 minutes starts with the machine itself, not at the first
   contact. The command ends the work at `hours`; the 30 minutes are there to fetch the files, and every price shown to the

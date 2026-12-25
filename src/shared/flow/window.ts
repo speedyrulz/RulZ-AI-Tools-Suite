@@ -161,7 +161,11 @@ export interface MoneyView {
   rentals: RentalView[]
   /** Result folders in which a machine may be named that cannot be read. */
   unread: string[]
-  /** What vast.ai's own list said last. "None left" may be shown only when `sure` is true and `left` is empty. */
+  /**
+   * What vast.ai's own list said last. Null when it was not asked, or not since a machine was asked for: say that it is not
+   * known yet, never that none is left. "None left" may be shown only when `sure` is true and `left` is empty. A machine in
+   * `left` whose `billing` is null has a status that does not tell whether it costs its full price.
+   */
   look: LastLook | null
   /** The runner is ending a machine now. */
   ending: boolean

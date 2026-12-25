@@ -30,6 +30,8 @@ export class PretendVast {
   rented: number[] = []
   /** vast.ai does not answer. */
   down = false
+  /** vast.ai says this of every machine, which does not tell whether it costs money. */
+  odd: string | null = null
   /** No machine is seen as this key's: another key is used. */
   otherKey = false
   lists = 0
@@ -76,7 +78,7 @@ export class PretendVast {
     if (this.otherKey) return { ok: [] }
     for (const m of this.machines) this.known.add(m.id)
     return {
-      ok: this.machines.map((m) => ({ id: m.id, label: m.label, status: m.status, billing: m.status === 'running', gpu: 'RTX 4090', pricePerHour: m.price, diskPerDay: 0.5 }))
+      ok: this.machines.map((m) => ({ id: m.id, label: m.label, status: this.odd ?? m.status, billing: this.odd === null ? m.status === 'running' : null, gpu: 'RTX 4090', pricePerHour: m.price, diskPerDay: 0.5 }))
     }
   }
 

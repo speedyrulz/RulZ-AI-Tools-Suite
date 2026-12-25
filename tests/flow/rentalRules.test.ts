@@ -6,6 +6,7 @@ import {
 } from '@shared/flow/rentals'
 import { answerRequest, newState, readRequest, readState, readWorkflow, type Around, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import { jobOpen, stepOfOut } from '../../src/runner/ledger'
+import { CUT, spendWhole } from '@shared/flow/rentals'
 import { RENTAL, rented } from './world'
 
 const AT = 1_797_780_000_000
@@ -70,6 +71,30 @@ describe('the record of the rentals', () => {
     expect(joinNotes([{ ...n, price: 9 }], [n])).toMatchObject([{ price: 9 }])
   })
 
+  it('of two notes the newer one counts, whichever record has it, with the higher price', () => {
+    const [n] = fold([file(5, rental('running'))])
+    const later = { ...n, at: 9, price: 0.6, rental: rental('stopped'), settledAt: AT + 2 * HOUR }
+    for (const [saved, spend] of [[n, later], [later, n]]) {
+      expect(joinNotes([saved], [spend])).toMatchObject([{ at: 9, price: 0.7, settledAt: AT + 2 * HOUR, rental: { state: 'stopped' } }])
+    }
+    // of two equally new ones the state's, which alone has the files that are missing
+    const missing = { ...n, missing: ['a'], missingCount: 1 }
+    expect(joinNotes([missing], [{ ...n, price: 0.9 }])).toEqual([{ ...missing, price: 0.9 }])
+    expect(joinNotes([n], [missing])).toEqual([n])
+    // gone is final, whenever it was written
+    const over = { ...n, at: 1, rental: rental('deleted'), settledAt: AT + HOUR }
+    for (const [saved, spend] of [[n, over], [over, n]]) expect(joinNotes([saved], [spend])).toMatchObject([{ rental: { state: 'deleted' } }])
+    // and what was counted for either stays counted
+    const most = { ...n, at: 1, last: { at: AT + 3 * HOUR, spent: 2.6 } }
+    for (const [saved, spend] of [[n, most], [most, n]]) expect(joinNotes([saved], [spend])[0].last).toEqual(most.last)
+  })
+
+  it('is whole only when every line can be read, besides one that a runner did not get to finish', () => {
+    const line = JSON.stringify({ at: 1, note: fold([file(1, rental('running'))])[0] })
+    for (const good of ['', `${line}\n`, `${line}\n{"at":3,"no`, `${line}\n{"at":3,"no${CUT}${line}\n`]) expect(spendWhole(good), good).toBe(true)
+    for (const bad of [`${line}\nrubbish\n${line}\n`, `{"at":3,"no\n${line}\n`, `{"at":1}\n${line}\n`]) expect(spendWhole(bad), bad).toBe(false)
+  })
+
   it('knows the step of a folder, also of a later attempt', () => {
     const w = flow()
     expect(['7-train', '7-train-2', '7-train-12', '9-x', '7-train-b'].map((n) => stepOfOut(w, n)?.id ?? null)).toEqual(['7-train', '7-train', '7-train', null, null])
@@ -93,8 +118,25 @@ describe('what they cost', () => {
   it('counts a rent without an answer in full, a stopped machine up to its end, and one that never was as nothing', () => {
     for (const s of ['asked', 'unclear'] as const) expect(cost(rental(s))).toEqual({ spent: 0, committed: 3.65 })
     expect(cost(rental('stopped'))).toEqual({ spent: 1.2, committed: 0 })
-    expect(cost(rental('deleted'), AT + 9 * HOUR, { settledAt: AT + HOUR })).toEqual({ spent: 1.2, committed: 0 })
+    // (first seen to be over after an hour, and looked at again much later)
+    expect(costOf(fold([file(1, rental('deleted'))], [], AT + HOUR)[0], AT + 9 * HOUR)).toEqual({ spent: 1.2, committed: 0 })
     expect(cost(rental('none', { startedAt: null }))).toEqual({ spent: 0, committed: 0 })
+  })
+
+  it('never less than was counted before, and all it can cost when the clock contradicts itself', () => {
+    const [ran] = fold([file(1, rental('running'))], [], AT + 4 * HOUR)
+    expect(costOf(ran, AT + 4 * HOUR)).toMatchObject({ spent: 3.3 })
+    // set back by three hours: nobody knows how long it runs
+    expect(costOf(ran, AT + HOUR)).toEqual({ spent: 3.65, committed: 0 })
+    const [over] = fold([file(2, rental('stopped'))], [ran], AT + HOUR)
+    expect(costOf(over, AT + 9 * HOUR)).toEqual({ spent: 3.65, committed: 0 })
+    // a clock that is set right by a minute is no contradiction, and lowers nothing
+    expect(costOf(ran, AT + 4 * HOUR - 60_000)).toEqual({ spent: 3.3, committed: 0.35 })
+    // it ended before it began, or its timer did
+    expect(costOf({ ...over, last: undefined, settledAt: AT - HOUR }, AT + HOUR)).toEqual({ spent: 3.65, committed: 0 })
+    expect(cost(rental('running', { timerEndsAt: AT - HOUR }))).toEqual({ spent: 1.2, committed: 2.45 })
+    // a price that is lower now changes nothing of what was spent
+    expect(costOf({ ...ran, price: 0.1 }, AT + 4 * HOUR)!.spent).toBe(3.3)
   })
 
   it('never takes unknown for nothing', () => {

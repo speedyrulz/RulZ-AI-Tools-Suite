@@ -3,7 +3,8 @@ import type { Notice } from './flowNotices'
 
 // Rented machines that a workflow left behind, because the PC went off or the runner was ended: at the start of the launcher
 // a runner is started that only ends them, and the user is told which machine it is and what it costs per day. Such a runner
-// never rents (`--ends-only`, docs/workflow-runner.md). What could not be ended is tried again every half hour.
+// never rents (`--ends-only`, docs/workflow-runner.md). What could not be ended is tried again every half hour until it is,
+// and sooner while vast.ai cannot be reached.
 
 /** A workflow that has a rented machine while no runner works on it. */
 export interface LeftRental {
@@ -15,6 +16,12 @@ export interface LeftRental {
    * machine: only Resume, Stop or Close know what to do with that. `broken`: its files are damaged, so nothing can be done.
    */
   state: 'left' | 'interrupted' | 'broken'
+  /** There is something that a runner can end: of an interrupted one, a machine that its own step does not work on. */
+  toEnd: boolean
+  /** The last time vast.ai could not be reached. */
+  offline: boolean
+  /** Another one once the user asked something of the workflow, so that one that is cut off again is looked after again. */
+  mark: string
 }
 
 export interface TenderDeps {
@@ -27,9 +34,12 @@ export interface TenderDeps {
   log?(line: string): void
   firstMs?: number
   everyMs?: number
+  soonMs?: number
 }
 
 const EVERY_MS = 30 * 60_000
+/** The first try again after vast.ai could not be reached; each one after that waits twice as long, up to EVERY_MS. */
+const SOON_MS = 2 * 60_000
 /** The start of the launcher has other things to do first. */
 const FIRST_MS = 10_000
 
@@ -38,11 +48,12 @@ export function leftNotice(l: LeftRental, how: 'now' | 'tried' | { no: string })
   const what = l.notes
     .filter(openNote)
     .map((n) => (exists(n.rental) ? `The ${machineText(n.rental)} on vast.ai is not ended, ${perDayText(n.rental, n.price)}.` : `It is not known whether vast.ai rented a machine with the label ${n.rental.label}.`))
+  const interrupted = l.state === 'interrupted'
   const then =
     l.state === 'broken' ? 'The files of the workflow are damaged: end it on the Rentals page.'
-    : l.state === 'interrupted' ? 'Resume, stop or close the workflow.'
-    : how === 'now' ? 'It is being ended now.'
-    : how === 'tried' ? 'Open Workflows, or the Rentals page.'
+    : interrupted && !l.toEnd ? 'Resume, stop or close the workflow.'
+    : how === 'now' ? (interrupted ? 'What nobody works on is being ended now. Resume, stop or close the workflow.' : 'It is being ended now.')
+    : how === 'tried' ? `Ending it failed. The launcher tries again until it is ended.${interrupted ? ' You can also resume, stop or close the workflow.' : ''} Open Workflows, or the Rentals page.`
     : `It cannot be ended now: ${how.no} The launcher tries again every half hour.`
   if (!what.length) return { title: `${l.name} may have a rented machine`, body: ['It cannot be read from its files.', then].join(' ') }
   return { title: `${l.name} has a rented machine`, body: [...what, then].join(' ') }
@@ -53,7 +64,10 @@ export class RentalTender {
   private over = false
   private busy = false
   private readonly told = new Set<string>()
-  private readonly once = new Set<string>()
+  /** Interrupted workflows with nothing to end that were looked at, each with its mark. */
+  private readonly once = new Map<string, string>()
+  /** How long the next try waits after vast.ai could not be reached; null when it was not that. */
+  private soon: number | null = null
 
   constructor(private readonly d: TenderDeps) {}
 
@@ -63,7 +77,7 @@ export class RentalTender {
   }
 
   private again(ms: number): void {
-    this.timer = setTimeout(() => void this.tick().finally(() => void (this.over || this.again(this.d.everyMs ?? EVERY_MS))), ms)
+    this.timer = setTimeout(() => void this.tick().finally(() => void (this.over || this.again(this.soon ?? this.d.everyMs ?? EVERY_MS))), ms)
     this.timer.unref?.()
   }
 
@@ -74,7 +88,7 @@ export class RentalTender {
   }
 
   private tell(l: LeftRental, how: Parameters<typeof leftNotice>[1]): void {
-    const key = [l.folder, l.state, typeof how === 'string' ? how : 'no', ...l.notes.filter(openNote).map((n) => `${n.rental.key} ${n.rental.state}`)].join('|')
+    const key = [l.folder, l.state, l.mark, typeof how === 'string' ? how : 'no', ...l.notes.filter(openNote).map((n) => `${n.rental.key} ${n.rental.state}`)].join('|')
     if (this.told.has(key)) return
     this.told.add(key)
     this.d.notify(leftNotice(l, how))
@@ -83,26 +97,31 @@ export class RentalTender {
   async tick(): Promise<void> {
     if (this.busy) return
     this.busy = true
+    let offline = false
     try {
       for (const l of await this.d.left()) {
         if (this.over) return
         // (told first where nothing is ended: that notice waits for nothing)
-        if (l.state !== 'left') this.tell(l, 'now')
+        if (!l.toEnd) this.tell(l, 'now')
         if (l.state === 'broken') continue
         // (its machine stays with its job: looked at once, so that the user finds what vast.ai says of it)
-        if (l.state === 'interrupted' && this.once.has(l.folder)) continue
+        if (!l.toEnd && this.once.get(l.folder) === l.mark) continue
         const no = await this.d.tend(l.folder)
-        if (l.state === 'left') this.tell(l, no ? { no } : 'now')
+        if (l.toEnd) this.tell(l, no ? { no } : 'now')
         if (no) {
           this.d.log?.(`Rented machines of ${l.name}: ${no}`)
           continue
         }
-        if (l.state === 'interrupted') this.once.add(l.folder)
-        else this.once.delete(l.folder)
         await this.d.idle(l.folder)
+        // (only what is there now says whether it is ended: that a runner was started does not)
         const still = (await this.d.left()).find((x) => x.folder === l.folder)
-        if (still?.state === 'left') this.tell(still, 'tried')
+        if (still && !still.toEnd) this.once.set(still.folder, still.mark)
+        if (!still?.toEnd) continue
+        this.tell(still, 'tried')
+        offline ||= still.offline
       }
+      const every = this.d.everyMs ?? EVERY_MS
+      this.soon = offline ? Math.min(every, this.soon === null ? (this.d.soonMs ?? SOON_MS) : this.soon * 2) : null
     } catch (e) {
       this.d.log?.(`Rented machines: ${String(e)}`)
     } finally {

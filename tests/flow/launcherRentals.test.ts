@@ -1,11 +1,12 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Rental } from '@shared/flow/contract'
 import { newState, readWorkflow, type RunState } from '@shared/flow/run'
 import { Flow, type FlowOptions } from '../../src/main/flow'
 import { leftNotice, RentalTender, type LeftRental, type TenderDeps } from '../../src/main/flowRentals'
+import { loadRun } from '../../src/main/flowFiles'
 import { FlowService, type FlowServiceDeps } from '../../src/main/flowService'
 import { FlowSettingsStore } from '../../src/main/flowSettings'
 import { approvalCopy, runIdOf } from '../../src/runner/files'
@@ -154,6 +155,105 @@ describe('another workflow', () => {
   })
 })
 
+describe('a workflow whose files are damaged or lost', () => {
+  const spent = (r: Rental): string => `${JSON.stringify({ at: 1, note: { rental: r, step: '7-train', outs: ['steps/7-train'], at: 1, hours: 4, price: 0.7, settledAt: null } })}\n`
+  const two = async (f: Flow): Promise<string[]> => [await f.create(dir, { ...WORK, name: 'first' }, 5), await f.create(dir, { ...WORK, name: 'second' }, 5)]
+
+  it('keeps every other one from renting while it may have a machine, and says how to go on', async () => {
+    const f = flow()
+    const [first, second] = await two(f)
+    const local = await f.create(dir, LOCAL)
+    writeFileSync(join(first, 'workflow.json'), '{')
+    const start = (folder = second): Promise<string | null> => ((runner = null), f.send(folder, { request: 'start' }))
+    writeFileSync(join(first, 'spend.jsonl'), spent(rental('running')))
+    const no = await start()
+    expect(no).toMatch(/^The files of the workflow first are damaged, and it still has the rented RTX 4090 \(instance 5\).*\$16\.80 per day/)
+    expect(no).toContain(`Rentals page, then move the folder ${first} somewhere else or delete it.`)
+    expect(await start(local)).toBeNull()
+    writeFileSync(join(first, 'spend.jsonl'), 'rubbish\n\n')
+    expect(await start()).toMatch(/cannot be read whether it still has a rented machine/)
+    rmSync(join(first, 'spend.jsonl'))
+    mkdirSync(join(first, 'ends', '1'), { recursive: true })
+    expect(await start()).toMatch(/cannot be read whether it still has a rented machine/)
+    runner = null
+    expect((await f.leftRentals()).map((l) => [l.name, l.state])).toEqual([['first', 'broken']])
+    // the way out
+    rmSync(first, { recursive: true })
+    expect(await start()).toBeNull()
+  })
+
+  it('one that lost its state and its record blocks too, and its money is not known', async () => {
+    const f = flow()
+    const [first, second] = await two(f)
+    const w = readWorkflow(json(join(first, 'workflow.json')))!
+    expect(await f.money(first, w, null, false)).toMatchObject({ known: true, error: null })
+    mkdirSync(join(first, 'jobs'))
+    writeFileSync(join(first, 'jobs', '7-train.check.json'), '{}')
+    expect(await f.send(second, { request: 'start' })).toBeNull()
+    runner = null
+    writeFileSync(join(first, 'jobs', '7-train.json'), '{}')
+    expect(await f.send(second, { request: 'start' })).toMatch(/^It is not known which machines the workflow first rented.*Rentals page, then move the folder/)
+    expect(await f.money(first, w, null, false)).toMatchObject({ known: false, error: expect.stringMatching(/cannot be read any more/) as string })
+    expect((await f.leftRentals()).map((l) => [l.name, l.state])).toEqual([['first', 'broken']])
+    // with the record its machine is known, and a runner ends it
+    writeFileSync(join(first, 'spend.jsonl'), spent(rental('running')))
+    expect(await f.leftRentals()).toMatchObject([{ name: 'first', state: 'left', toEnd: true }])
+    expect(await f.money(first, w, null, false)).toMatchObject({ known: true, rentals: [{ instance: 5 }] })
+    writeFileSync(join(first, 'spend.jsonl'), `rubbish\n${spent(rental('running'))}`)
+    expect(await f.money(first, w, null, false)).toMatchObject({ known: false, rentals: [{ instance: 5 }] })
+    // the window shows it as failed, not as one that was never started
+    expect((await loadRun(first))!.damaged).toBe(true)
+    expect((await loadRun(second))!.damaged).toBe(false)
+  })
+
+  it('a runner that only ends machines there is no permission to go on', async () => {
+    const f = flow()
+    const [first, second] = await two(f)
+    setState(first, (s) => (s.status = 'failed'))
+    job(first, rental('running'), 'started')
+    setState(second, (s) => (s.status = 'stopped'))
+    runner = { pid: 1, version: '1', folder: second, apps: [], endsOnly: true }
+    expect(await f.send(second, { request: 'resume' })).toMatch(/^The workflow first still has the rented/)
+    expect(readdirSync(join(second, 'requests'))).toEqual([])
+    expect(await f.send(second, { request: 'stop' })).toBeNull()
+    // one that is at work was allowed before
+    runner = { pid: 1, version: '1', folder: second, apps: [] }
+    expect(await f.send(second, { request: 'resume' })).toBeNull()
+  })
+
+  it('"none left" is never shown beside a machine that is there', async () => {
+    const f = flow()
+    const [first] = await two(f)
+    const w = readWorkflow(json(join(first, 'workflow.json')))!
+    const s = newState(w)
+    s.look = { at: NOW, sure: true, left: [], why: null }
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: { sure: true } })
+    job(first, rental('running'), 'started')
+    expect(await f.money(first, w, s, false)).toMatchObject({ look: null })
+  })
+
+  it('of one that was cut off, only what nobody works on is to be ended', async () => {
+    const f = flow()
+    const [first] = await two(f)
+    const working = (more: (s: RunState) => void = () => undefined): void =>
+      setState(first, (s) => {
+        s.status = 'working'
+        s.handled = ['a', 'b']
+        Object.assign(s.steps['1-collect'], { state: 'done', attempt: 1, out: 'steps/1-collect' })
+        Object.assign(s.steps['7-train'], { state: 'running', attempt: 1, out: 'steps/7-train' })
+        s.step = '7-train'
+        more(s)
+      })
+    working()
+    job(first, rental('running'), 'started')
+    expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: false, offline: false, mark: 'b' }])
+    // held for a step that nobody comes to
+    working((s) => (s.look = { at: NOW, sure: false, left: [], why: 'vast.ai could not be reached.' }))
+    job(first, rental('running', { held: true }))
+    expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: true, offline: true }])
+  })
+})
+
 describe('machines that were left behind', () => {
   it('are found whatever became of the workflow, and handed to a runner that only ends them', async () => {
     const f = flow()
@@ -204,7 +304,7 @@ describe('machines that were left behind', () => {
 
 describe('the notice of a machine that was left behind', () => {
   const left = (state: LeftRental['state'], r = rental('running')): LeftRental => ({
-    folder: 'D:\\x', name: 'mira', state, notes: [{ rental: r, step: '7-train', outs: [], at: 1, hours: 4, price: 0.7, settledAt: null }]
+    folder: 'D:\\x', name: 'mira', state, toEnd: state === 'left', offline: false, mark: 'a', notes: [{ rental: r, step: '7-train', outs: [], at: 1, hours: 4, price: 0.7, settledAt: null }]
   })
 
   it('names the machine and what it costs per day', () => {
@@ -246,6 +346,60 @@ describe('the notice of a machine that was left behind', () => {
     now = []
     await t.tick()
     expect(told).toHaveLength(5)
+  })
+
+  it('the held machine of one that was cut off is tried until it is ended, and one that is cut off again too', async () => {
+    let now: LeftRental[] = [{ ...left('interrupted'), toEnd: true }]
+    const told: string[] = []
+    let tended = 0
+    const t = new RentalTender({ left: () => Promise.resolve(now), tend: () => Promise.resolve((tended++, null)), idle: () => Promise.resolve(), notify: (n) => void told.push(n.body) })
+    await t.tick()
+    await t.tick()
+    expect(tended).toBe(2)
+    expect(told).toEqual([
+      expect.stringMatching(/What nobody works on is being ended now\. Resume, stop or close the workflow\.$/),
+      expect.stringMatching(/Ending it failed\. The launcher tries again until it is ended\./)
+    ])
+    // ended: what is left is the job of the step itself, which is looked at once
+    now = [left('interrupted')]
+    await t.tick()
+    await t.tick()
+    expect(tended).toBe(3)
+    // resumed, and cut off again before anybody looked
+    now = [{ ...left('interrupted'), mark: 'b' }]
+    await t.tick()
+    await t.tick()
+    expect(tended).toBe(4)
+    expect(told).toHaveLength(3)
+  })
+
+  it('is tried again sooner while vast.ai cannot be reached, and waits longer each time', async () => {
+    vi.useFakeTimers()
+    try {
+      let now: LeftRental[] = [{ ...left('left'), offline: true }]
+      let tended = 0
+      const t = new RentalTender({ left: () => Promise.resolve(now), tend: () => Promise.resolve((tended++, null)), idle: () => Promise.resolve(), notify: () => undefined, firstMs: 1, everyMs: 1000, soonMs: 100 })
+      t.start()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(tended).toBe(1)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(tended).toBe(2)
+      await vi.advanceTimersByTimeAsync(199)
+      expect(tended).toBe(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(tended).toBe(3)
+      // any other reason: the usual time
+      now = [left('left')]
+      await vi.advanceTimersByTimeAsync(400)
+      expect(tended).toBe(4)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(tended).toBe(4)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(tended).toBe(5)
+      t.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('begins by itself, and stops with the launcher', async () => {

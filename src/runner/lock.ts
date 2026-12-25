@@ -12,6 +12,8 @@ export interface RunnerInfo {
   folder: string
   /** The apps its workflow uses. */
   apps: string[]
+  /** It only ends rented machines now, so whatever else is asked of it still has to be allowed. */
+  endsOnly?: true
 }
 
 export function pipeName(userData: string): string {

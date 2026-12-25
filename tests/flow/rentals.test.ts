@@ -1,8 +1,12 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { afterEach, describe, expect, it } from 'vitest'
+import type * as Fs from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openNote } from '@shared/flow/rentals'
 import type { RunState } from '@shared/flow/run'
 import { EIGHT, RENTAL, rented, World } from './world'
+
+// (in memory: thousands of small writes would slow down every other test file. service.test.ts and real.test.ts use the disk)
+vi.mock('node:fs', async (real) => (await import('./memoryFs')).memoryFs(await real<typeof Fs>()))
 
 let w: World
 afterEach(() => w?.remove())
@@ -205,6 +209,9 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
     expect(s.look).toMatchObject({ sure: true, left: [{ status: 'exited', billing: false, perDay: 0.5 }] })
     expect(w.events().join('\n')).toMatch(/One file of the RTX 4090 \(instance 501\) is not on this PC, so it was not deleted\./)
     expect(w.events().join('\n')).not.toMatch(/No rentals of this workflow are left/)
+
+    // (the next runner still knows them)
+    expect(note(await click('close'))).toMatchObject({ missing: ['saves/0002.safetensors'], missingCount: 1 })
 
     // Deleting it all the same is the user's own word, and names the machine.
     for (const wrong of [{ instance: 999 }, { label: 'other' }, { key: `rulz-flow-${'0'.repeat(16)}` }]) {
@@ -443,6 +450,155 @@ describe('files that are damaged or gone', () => {
     expect(w.vast.billing()).toEqual([])
     expect(w.vast.rented).toHaveLength(1)
     expect(JSON.stringify(w.state())).toBe(saved)
+  })
+})
+
+describe('what is unknown, missing or contradicts itself', () => {
+  /** A training that a runner left on its machine when it was ended. */
+  async function cutOff(then: 'hold' | 'delete' = 'delete'): Promise<void> {
+    w = new World(rented(then), 8)
+    w.together = true
+    w.plans = { 'run train': [{ longMs: 3_600_000 }] }
+    w.ask({ request: 'start' })
+    await w.engine(Infinity, () => note2()?.state === 'running')
+    expect(w.vast.billing()).toHaveLength(1)
+  }
+
+  it('without state.json every machine is ended, and nobody is told that nothing runs or that it was closed', async () => {
+    for (const request of [null, 'stop', 'close', 'resume', 'start']) {
+      await cutOff()
+      w.loseState()
+      const before = w.events().length
+      if (request) w.ask({ request })
+      else w.options = { endsOnly: true }
+      await w.engine()
+      expect(w.vast.billing(), String(request)).toEqual([])
+      expect(w.vast.rented, String(request)).toHaveLength(1)
+      expect(w.state()).toBeNull()
+      const said = w.events().slice(before).join('\n')
+      expect(said, String(request)).toMatch(/cannot be read any more, so its rented machines are ended/)
+      expect(said, String(request)).not.toMatch(/^Stopped|was closed|Nothing is running|has not been started/m)
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('without state.json and the spending record nobody knows what it rented, and that is said', async () => {
+    await cutOff()
+    w.loseState()
+    rmSync(w.path('spend.jsonl'))
+    rmSync(w.path('steps', '7-train', 'job.json'))
+    w.ask({ request: 'start' })
+    await w.engine()
+    expect(w.vast.rented).toHaveLength(1)
+    expect(w.events().at(-1)).toMatch(/^It is not known which machines this workflow rented.*Rentals page/)
+  })
+
+  it('the spending record counts for a state that was only just made, too', async () => {
+    await cutOff()
+    w.ask({ request: 'stop' })
+    await w.engine()
+    const [line] = readFileSync(w.path('spend.jsonl'), 'utf8').trim().split('\n').slice(-1)
+    w.remove()
+    w = new World(rented('delete'), 4.2)
+    writeFileSync(w.path('spend.jsonl'), `${line}\n`)
+    w.asNew = true
+    const s = await click('start')
+    expect(s.steps['7-train'].error?.message).toMatch(/of your limit of \$4\.20 is left/)
+    expect(w.vast.rented).toEqual([])
+  })
+
+  it('nothing is rented while the spending record cannot be read, and a line that was cut off is no damage', async () => {
+    w = new World(rented('delete'), 8)
+    writeFileSync(w.path('spend.jsonl'), 'rubbish\n{"at":1}\n')
+    w.asNew = true
+    expect((await click('start')).steps['7-train'].error).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/spend\.jsonl\) cannot be read/) as string })
+    expect(w.vast.rented).toEqual([])
+    w.remove()
+    await cutOff()
+    writeFileSync(w.path('spend.jsonl'), `${readFileSync(w.path('spend.jsonl'), 'utf8')}{"at":5,"no`)
+    expect((await click('stop')).status).toBe('stopped')
+    // (its next runner wrote on, and the record is whole)
+    w.plans = {}
+    expect((await click('resume')).status).toBe('done')
+    expect(w.vast.rented).toHaveLength(2)
+  })
+
+  it('a request that is not the approved one is never started', async () => {
+    type Ask = { kind: string; workflow: string; input: { leaveOut: string[] }; settings: Record<string, unknown>; where: { rental: Record<string, unknown> } }
+    const cases: [string, (r: Ask) => void][] = [
+      ['kind', (r) => (r.kind = 'lora-test')], ['price', (r) => (r.where.rental.pricePerHour = 5)], ['hours', (r) => (r.where.rental.hours = 24)], ['what comes after', (r) => (r.where.rental.then = 'stop')],
+      ['input', (r) => (r.input.leaveOut = ['0001'])], ['settings', (r) => (r.settings.name = 'other')], ['workflow', (r) => (r.workflow = 'other')]
+    ]
+    for (const [name, act] of cases) {
+      w = new World(rented('delete'), 50)
+      let did = false
+      w.onTime = () => {
+        if (did || !existsSync(w.path('jobs', '7-train.json'))) return
+        did = true
+        const r = asked('7-train.json') as unknown as Ask
+        act(r)
+        writeFileSync(w.path('jobs', '7-train.json'), JSON.stringify(r))
+      }
+      const s = await click('start')
+      expect(did, name).toBe(true)
+      expect(s.steps['7-train'].error, name).toMatchObject({ code: 'over-limit', message: expect.stringMatching(/not what you approved/) as string })
+      expect([runs('train'), w.vast.rented.length], name).toEqual([0, 0])
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('a clock that was set back never makes what was spent less', async () => {
+    await cutOff()
+    await w.pass(1_800_000)
+    w.ask({ request: 'resume' })
+    const from = w.now
+    await w.engine(Infinity, () => w.now - from > 120_000)
+    const spent = async (): Promise<number> => (w.ask({ request: 'stop' }), (await w.engine()).state!.rentals![0].last!.spent)
+    w.now -= 7 * 3_600_000
+    expect(await spent()).toBeCloseTo(0.7 * 4.5 + 0.5, 3)
+  })
+
+  it('more than 20 machines are all ended, 20 at a time', async () => {
+    await cutOff()
+    const first = note()
+    w.change((s) => {
+      for (let n = 1; n < 45; n++) {
+        const key = `rulz-flow-${n.toString(16).padStart(16, '0')}`
+        const m = w.vast.rent(`rulz-trainer-${n}`, key, 0.7, 4 * 3_600_000)
+        const r = { ...first.rental, key, label: m.label, instance: m.id }
+        w.vast.sends.set(key, r)
+        s.rentals!.push({ ...first, rental: r })
+      }
+    })
+    expect(w.vast.billing()).toHaveLength(45)
+    expect((await click('close')).status).toBe('closed')
+    expect(w.vast.billing()).toEqual([])
+    expect(runs('rental-end')).toBeGreaterThanOrEqual(3)
+  })
+
+  it('a status that does not tell makes the last look unsure', async () => {
+    w = new World(rented('stop'), 8)
+    w.vast.odd = 'something new'
+    const s = await click('start')
+    expect(s.look).toMatchObject({ sure: false, left: [{ status: 'something new', billing: null, perDay: null }], why: expect.stringMatching(/does not tell/) as string })
+    expect(s.status).toBe('failed')
+    expect(w.events()).not.toContain('No rentals of this workflow are left on vast.ai.')
+  })
+
+  it('what vast.ai said before counts no more once another machine is asked for', async () => {
+    await cutOff()
+    let s = await click('stop')
+    // (stopped, and then deleted by the user on the Rentals page)
+    w.vast.machines = []
+    s = await click('stop')
+    expect(s.look).toMatchObject({ left: [] })
+    w.change((x) => (x.look = { at: w.now, sure: true, left: [], why: null }))
+    w.ask({ request: 'resume' })
+    await w.engine(Infinity, () => w.vast.billing().length > 0)
+    expect(w.vast.rented).toHaveLength(2)
+    expect(w.state()!.look).toBeUndefined()
   })
 })
 

@@ -1,16 +1,16 @@
 import { join } from 'node:path'
-import { approvedLimit, endOf, onVast, rentalAsk, vastSteps } from '@shared/flow/approval'
-import { ending, REQUEST_MAX, requestOk, type JobEvent, type Problem } from '@shared/flow/contract'
+import { approvedLimit, endOf, onVast, rentalAsk, sameValue, vastSteps } from '@shared/flow/approval'
+import { ending, obj, REQUEST_MAX, requestOk, type JobEvent, type Problem } from '@shared/flow/contract'
 import {
-  changeText, costOf, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, usd, worstOf,
+  changeText, costOf, CUT, dollars, exists, foldNotes, gone, HOUR_MS, joinNotes, machineText, MISSING_MAX, openNote, perDay, perDayText, settled, totalsOf, usd, worstOf,
   type EndHow, type LeftMachine, type RentalNote
 } from '@shared/flow/rentals'
-import { usedStep, type CommandId, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
+import { jobRequest, usedStep, type CommandId, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
 import type { JobApp } from './apps'
 import type { CommandEnd, Running } from './command'
 import type { EngineDeps } from './engine'
 import { logFile, namesIn, readJson } from './files'
-import { jobOpen, readRentals, readSpend, renterOf } from './ledger'
+import { readRentals, readSpend, renterOf, spendLost, straysOf, type Spend } from './ledger'
 import { endLeftover } from './leftover'
 import { endTree, type Root } from './processes'
 import { readJob, readResult } from './result'
@@ -54,6 +54,10 @@ const LOOK_TRIES = 3
 export const GONE_MS = 60_000
 const SPOT_MS = 5 * 60_000
 const NOTES_MAX = 1000
+/** So many machines fit into one request (docs/job-contract.md). */
+const ENDS_MAX = 20
+/** What was spent goes into `spend.jsonl` this often while a machine runs, besides at every change. */
+const COUNT_MS = 30 * 60_000
 
 const NOT_HERE = 'Only the installed launcher may use vast.ai.'
 export const NO_MACHINE: Problem = { code: 'missing', message: 'The machine of the training is not there any more. Make the training again.' }
@@ -73,6 +77,10 @@ export class RentedMachines {
   dirty = false
   private spotAt = -Infinity
   private spotting = false
+  /** The spending record as it was found. */
+  private before: Spend = { notes: [], file: 'none', cut: false }
+  /** The time of what was counted last in `spend.jsonl`, by start key. */
+  private readonly written = new Map<string, number>()
 
   constructor(private readonly h: Host) {
     this.any = vastSteps(h.w).length > 0
@@ -88,10 +96,14 @@ export class RentedMachines {
 
   // ---------- the record ----------
 
-  /** What an earlier runner knew and the state does not have any more. */
+  /** What an earlier runner knew and the state does not have, or has older. */
   load(): void {
     if (!this.any) return
-    const all = joinNotes(this.notes, readSpend(this.h.folder))
+    const spend = readSpend(this.h.folder)
+    this.before = spend
+    if (spend.cut) this.write(CUT)
+    const all = joinNotes(this.notes, spend.notes)
+    for (const n of spend.notes) this.written.set(n.rental.key, n.last?.at ?? 0)
     if (all.length) this.h.state().rentals = all
     this.refresh()
   }
@@ -113,8 +125,12 @@ export class RentedMachines {
     for (const n of notes) {
       const was = old.find((o) => o.rental.key === n.rental.key)
       const facts = (x: RentalNote): string => JSON.stringify([x.rental, x.price, x.settledAt === null, x.vanished])
-      if (was && facts(was) === facts(n)) continue
+      const same = was && facts(was) === facts(n)
+      if (same && (n.last?.at ?? 0) - (this.written.get(n.rental.key) ?? 0) < COUNT_MS) continue
       this.spend(n)
+      if (same) continue
+      // (what vast.ai said before knows nothing of a machine that is new, or runs again)
+      if (openNote(n) && (!was || !openNote(was))) delete this.h.state().look
       const r = n.rental
       if (!was || was.rental.state !== r.state || was.rental.held !== r.held) {
         const step = this.h.w.steps.find((x) => x.id === n.step)
@@ -124,8 +140,13 @@ export class RentedMachines {
   }
 
   private spend(n: RentalNote): void {
+    this.written.set(n.rental.key, n.last?.at ?? this.now)
+    this.write(`${JSON.stringify({ at: this.now, ...(costOf(n, this.now) ?? { spent: null, committed: null }), note: n })}\n`)
+  }
+
+  private write(text: string): void {
     try {
-      this.h.d.disk.append(join(this.h.folder, 'spend.jsonl'), `${JSON.stringify({ at: this.now, ...(costOf(n, this.now) ?? { spent: null, committed: null }), note: n })}\n`)
+      this.h.d.disk.append(join(this.h.folder, 'spend.jsonl'), text)
     } catch (e) {
       this.h.d.log(`spend.jsonl: ${String(e)}`)
     }
@@ -145,6 +166,11 @@ export class RentedMachines {
   unsettled(): boolean {
     const s = this.h.state()
     return this.any && (this.open().length > 0 || !!s.unread?.length || !!s.end)
+  }
+
+  /** Of a workflow whose state is lost: its record of what it rented is lost too. */
+  spendLost(): boolean {
+    return spendLost(this.h.folder, this.h.w, null, this.before)
   }
 
   private usedBy(n: RentalNote, step: string): boolean {
@@ -168,11 +194,7 @@ export class RentedMachines {
 
   /** What is still to be ended and does not belong to this step: neither its own nor, with `keep`, held for it. */
   private strays(step: Step | null, keep: boolean): RentalNote[] {
-    const out = step && this.h.state().steps[step.id].out
-    // (its command finds its own machine by a job that is open. Without one it would rent a second machine beside this one.)
-    const own = out && jobOpen(readJob(join(this.h.folder, ...out.split('/')), step), step, this.notes) ? out : null
-    const heldBy = step && keep ? [step.id, usedStep(step)] : []
-    return this.open().filter((n) => !(own && n.outs.includes(own)) && !(n.rental.held && heldBy.includes(n.step)))
+    return straysOf(this.h.folder, this.h.state(), this.notes, step, keep)
   }
 
   // ---------- before a step ----------
@@ -212,6 +234,7 @@ export class RentedMachines {
     if (!ask) return { mostCost: 0 }
     const s = this.h.state()
     if (s.unread?.length) return no(`It cannot be read whether ${s.unread.join(' and ')} still has a rented machine, so nothing is rented.`)
+    if (readSpend(this.h.folder).file === 'unreadable') return no('The record of what this workflow spent (spend.jsonl) cannot be read, so nothing is rented.')
     const { spent, committed, known } = totalsOf(this.notes, this.now)
     if (!known) return no('It is not known what an earlier machine of this workflow cost, so nothing is rented.')
     const free = Math.max(0, dollars(said.limit - spent - committed))
@@ -224,24 +247,39 @@ export class RentedMachines {
   }
 
   /**
-   * Right before every start of the command of a step on vast.ai: what is still free of the limit is worked out again and
-   * written into its request, the one number there that changes. A machine it is to use must still be there.
+   * The request file says what the approved workflow and the state say now, besides `mostCost`: the run folder may come from
+   * elsewhere, and the app rents by this file alone.
+   */
+  private sameRequest(step: JobStep, x: unknown): x is { where: { rental: { mostCost: number } } } {
+    const s = this.h.state()
+    const rental = obj(x) && obj(x.where) && obj(x.where.rental) ? x.where.rental : null
+    if (!rental) return false
+    const from = usedStep(step)
+    if (from !== null && !this.notes.some((n) => n.rental.key === rental.use && n.step === from && n.outs.includes(String(s.steps[from].out)))) return false
+    const now = from === null ? { mostCost: rental.mostCost as number } : { use: rental.use as string }
+    return sameValue(JSON.parse(JSON.stringify(jobRequest(this.h.w, s, step, this.h.folder, false, now))), x)
+  }
+
+  /**
+   * Right before every start of the command of a step on vast.ai: its request must still be the approved one, and what is
+   * still free of the limit is worked out again and written into it, the one number there that changes. A machine it is to
+   * use must still be there. What vast.ai said before counts no more from here on.
    */
   ready(step: JobStep, file: string, out: string): Problem | null {
     if (!onVast(step)) return null
     this.refresh()
-    if (usedStep(step) !== null) {
-      // (one that began has the machine in its own job.json, and its app knows what became of it)
-      if (this.heldFor(step) || readJob(out, step) !== 'none') return null
-      return NO_MACHINE
-    }
     const free = this.budget(step)
     if ('code' in free) return free
+    // (one that began has the machine in its own job.json, and its app knows what became of it)
+    if (usedStep(step) !== null && !this.heldFor(step) && readJob(out, step) === 'none') return NO_MACHINE
     try {
       const request = readJson(file, REQUEST_MAX)
-      const { where } = request as { where: { rental: { mostCost: number } } }
-      if (where.rental.mostCost === free.mostCost) return null
-      where.rental.mostCost = free.mostCost
+      if (!this.sameRequest(step, request)) {
+        return { code: 'over-limit', message: 'What this step would be started with is not what you approved, so it was not started and nothing is rented. Set this workflow up again.' }
+      }
+      delete this.h.state().look
+      if (usedStep(step) !== null || request.where.rental.mostCost === free.mostCost) return null
+      request.where.rental.mostCost = free.mostCost
       if (!requestOk('run', request)) throw new Error('it does not fit any more')
       this.h.d.disk.writeJson(file, request)
       return null
@@ -300,17 +338,19 @@ export class RentedMachines {
   private async end(notes: RentalNote[], how?: EndHow): Promise<string | null> {
     const s = this.h.state()
     if (s.end && !(await this.lastEndIsOver())) return 'It is not certain that the last try to end it is over.'
-    let why: string | null = null
+    const reasons: string[] = []
     const groups = new Map<string, RentalNote[]>()
     for (const n of notes) {
       const g = `${n.step} ${how ?? endOf(this.h.w, n.step)}`
       groups.set(g, [...(groups.get(g) ?? []), n])
     }
-    for (const group of groups.values()) {
+    const parts = [...groups.values()].flatMap((g) => Array.from({ length: Math.ceil(g.length / ENDS_MAX) }, (_, i) => g.slice(i * ENDS_MAX, (i + 1) * ENDS_MAX)))
+    for (const group of parts) {
+      let why: string | null = null
       const keys = group.map((n) => n.rental.key)
       const app = this.appOf(group[0])
       if (typeof app === 'string') {
-        why = app
+        reasons.push(app)
         continue
       }
       const now = (): RentalNote[] => this.notes.filter((n) => keys.includes(n.rental.key))
@@ -322,7 +362,8 @@ export class RentedMachines {
         await this.h.save()
         if (r.error) why = r.error.message
         else if (r.means !== 'done') why = `${app.name} did not end it as agreed.`
-        if (!r.clean) break
+        // (it may still run: nothing else is started beside it)
+        if (!r.clean) return why
         const left = now().filter(openNote)
         if (!left.length) {
           why = null
@@ -336,8 +377,9 @@ export class RentedMachines {
         const searched = r.means === 'failed' && left.every((n) => !exists(n.rental))
         next = how || searched || next === 'stop' ? null : 'stop'
       }
+      if (why) reasons.push(why)
     }
-    return why
+    return reasons[0] ?? null
   }
 
   /** One `rental-end`, each in a folder of its own. A runner that was cut off starts another one. */
@@ -349,7 +391,7 @@ export class RentedMachines {
     const file = join(dir, `${n}.json`)
     const out = join(dir, String(n))
     const not = (message: string): Ended => ({ clean: true, means: 'failed', error: { code: 'failed', message }, busy: false })
-    const rentals = notes.slice(0, 20).map((x) => ({
+    const rentals = notes.map((x) => ({
       key: x.rental.key,
       steps: (x.outs.length ? x.outs : [`steps/${x.step ?? vastSteps(w)[0].id}`]).map((o) => join(folder, ...o.split('/')))
     }))
@@ -495,7 +537,7 @@ export class RentedMachines {
     const why = todo.length || s.end ? await this.end(todo) : null
     await this.look()
     await this.h.save()
-    const billing = s.look?.left.filter((m) => m.billing && !this.open().some((n) => n.rental.key === m.key)) ?? []
+    const billing = s.look?.left.filter((m) => m.billing !== false && !this.open().some((n) => n.rental.key === m.key)) ?? []
     if (!this.unsettled() && !billing.length) return null
     return this.sentence(this.open(), why, billing)
   }
@@ -550,7 +592,7 @@ export class RentedMachines {
     if (!this.notes.length && !s.unread?.length) return
     const eyes = this.h.d.rent
     const of = (list: VastMachine[], n: RentalNote): VastMachine[] => list.filter((m) => m.id === n.rental.instance || (m.label !== '' && m.label === n.rental.label))
-    const behind = (list: VastMachine[]): boolean => this.notes.some((n) => settled(n.rental) && of(list, n).some((m) => m.billing || gone(n.rental)))
+    const behind = (list: VastMachine[]): boolean => this.notes.some((n) => settled(n.rental) && of(list, n).some((m) => m.billing !== false || gone(n.rental)))
     const missing = (list: VastMachine[]): RentalNote[] => this.notes.filter((n) => exists(n.rental) && !gone(n.rental) && !of(list, n).length)
 
     let a: Awaited<ReturnType<VastEyes['list']>> = eyes ? await eyes.list() : { error: NOT_HERE }
@@ -581,7 +623,8 @@ export class RentedMachines {
         const r = n.rental
         const found = of(list, n)
         for (const m of found) {
-          const day = m.billing ? (m.pricePerHour === null ? perDay({ ...r, state: 'running' }, n.price) : dollars(m.pricePerHour * 24)) : (m.diskPerDay ?? r.diskPerDay)
+          if (m.billing === null) doubts.push(`vast.ai says "${m.status}" of the ${machineText(r)}, which does not tell whether it costs its full price.`)
+          const day = m.billing === null ? null : m.billing ? (m.pricePerHour === null ? perDay({ ...r, state: 'running' }, n.price) : dollars(m.pricePerHour * 24)) : (m.diskPerDay ?? r.diskPerDay)
           left.push({ key: r.key, instance: m.id, label: r.label, gpu: m.gpu || r.gpu, status: m.status, billing: m.billing, perDay: day === null ? null : dollars(day) })
         }
         if (found.length || r.state === 'none') continue

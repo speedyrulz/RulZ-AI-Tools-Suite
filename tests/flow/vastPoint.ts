@@ -5,7 +5,7 @@ import { rented, World } from './world'
 
 // As everyPoint.ts, for a workflow that rents: the runner is ended before every single thing it does. Whatever comes after
 // that, one machine is rented and not a second one beside it, and none is left that runs with nobody knowing of it.
-// (Its run folders are kept in memory, see memoryFs.ts. rentals.test.ts has the same engine with files on the disk.)
+// (Its run folders are kept in memory, see memoryFs.ts. service.test.ts and real.test.ts have files on the disk.)
 
 /** What the user does with the workflow, and when. */
 interface Way {
@@ -34,14 +34,40 @@ interface Told {
   again: number
 }
 
-async function clickThrough(way: Way, killAt = Infinity, together = false, pauseMs = 0, tended = false): Promise<Told> {
+/**
+ * What else goes wrong once the runner was ended: no command can end a machine, vast.ai cannot be reached, or state.json is
+ * gone. The first two last for one run of a launcher that starts; the next one, half an hour later, has to make it good.
+ */
+type Trouble = 'stuck' | 'down' | 'lost'
+
+/** Nobody can go on without the state: whatever is asked, all machines are ended and none is rented. */
+async function withoutState(w: World): Promise<void> {
+  const before = w.vast.rented.length
+  w.loseState()
+  w.options = { endsOnly: true }
+  await w.engine()
+  w.options = {}
+  expect(w.vast.billing(), 'a machine of a workflow without its state').toEqual([])
+  for (const request of ['resume', 'stop', 'close']) {
+    w.ask({ request })
+    await w.engine()
+    expect(w.vast.billing(), request).toEqual([])
+    // (one that had not begun may begin now)
+    if (before) expect(w.vast.rented.length, request).toBe(before)
+    else expect(w.vast.rented.length, request).toBeLessThan(2)
+  }
+}
+
+async function clickThrough(way: Way, killAt = Infinity, together = false, pauseMs = 0, tended = false, trouble: Trouble | null = null): Promise<Told> {
   const w = new World(rented(way.then), 5)
   w.together = together
   w.plans = { 'run crawl': [{ items: 1 }], 'run train': [{ longMs: 30_000 }], ...(way.want === 'failed' ? { 'run lora-test': [{ error: 'failed' }] } : {}) }
   // Never two at a time, whoever is alive.
   // (a plain look: this runs at every tick of the clock, and `expect` is slow)
   w.onTime = () => {
-    if (w.vast.billing().length > 1) throw new Error('two machines cost money at once')
+    const { length } = w.vast.billing()
+    if (length > 1) throw new Error('two machines cost money at once')
+    if (length && w.look?.sure && !w.look.left.length) throw new Error('it says that none is left, and one costs money')
   }
   const ends = way.want === 'closed' ? 'close' : 'stop'
   w.ask({ request: 'start' })
@@ -65,16 +91,28 @@ async function clickThrough(way: Way, killAt = Infinity, together = false, pause
     if (r.how === 'killed') {
       kills++
       if (pauseMs) await w.pass(pauseMs)
-      if (tended) {
+      if (trouble === 'lost') {
+        await withoutState(w)
+        return { w, points, kills, dismissed, again }
+      }
+      for (const wrong of tended ? (trouble ? [trouble, null] : [null]) : []) {
         // The launcher starts again: a runner that only ends what nobody works on, and rents nothing.
         const before = w.vast.rented.length
+        const { plans } = w
+        if (wrong === 'stuck') w.plans = { ...plans, 'run rental-end': [{ stuck: true }] }
+        w.vast.down = wrong === 'down'
         w.options = { endsOnly: true }
         await w.engine()
         w.options = {}
+        w.vast.down = false
+        w.plans = plans
         expect(w.vast.rented.length).toBe(before)
         const s = w.state()
         const held = w.vast.billing().filter((m) => !s || !stillWorks(s, m.id))
-        expect(held, 'a machine that nobody works on').toEqual([])
+        // (what could not be ended is still known, so that the next one tries again)
+        if (wrong === 'stuck' && held.length) expect(s?.rentals?.some(openNote), 'a machine that was forgotten').toBe(true)
+        else expect(held, 'a machine that nobody works on').toEqual([])
+        if (wrong === 'down' && s?.look) expect(s.look.sure && s.look.at > w.now - 1000, 'sure without an answer').toBe(false)
       }
     }
     const s = w.state()
@@ -114,13 +152,21 @@ export function everyVastPoint(part: number, parts: number): void {
       for (let at = part; at <= whole.points.length; at += parts) {
         const what = whole.points[at - 1]
         const often = what === 'state' || what === 'start' || what === 'net'
-        const ways: [boolean, number, boolean][] = [[true, 0, false], ...(often ? ([[false, 0, false], [false, 70_000, false], [true, 0, true]] as [boolean, number, boolean][]) : [])]
-        for (const [together, pauseMs, tended] of ways) {
-          const where = `ended before point ${at} (${what}), ${together ? 'with' : 'without'} its command, ${pauseMs} ms before the next${tended ? ', with a launcher that starts first' : ''}`
-          const { w, kills, dismissed, again } = await clickThrough(way, at, together, pauseMs, tended).catch((e: unknown) => {
+        type Try = [boolean, number, boolean, Trouble?]
+        const ways: Try[] = [
+          [true, 0, false], [true, 0, false, 'lost'],
+          ...(often ? ([[false, 0, false], [false, 70_000, false], [true, 0, true], [true, 0, true, 'stuck'], [true, 0, true, 'down'], [false, 0, false, 'lost']] as Try[]) : [])
+        ]
+        for (const [together, pauseMs, tended, trouble] of ways) {
+          const where = `ended before point ${at} (${what}), ${together ? 'with' : 'without'} its command, ${pauseMs} ms before the next${tended ? ', with a launcher that starts first' : ''}${trouble ? `, ${trouble}` : ''}`
+          const { w, kills, dismissed, again } = await clickThrough(way, at, together, pauseMs, tended, trouble).catch((e: unknown) => {
             throw new Error(where, { cause: e })
           })
           expect(kills, where).toBe(1)
+          if (trouble === 'lost') {
+            w.remove()
+            continue
+          }
           expect(w.vast.rented.length, where).toBeLessThanOrEqual(1 + again)
           if (way.want === 'done' || way.want === 'failed') expect(w.vast.rented.length, where).toBe(1 + again)
           expect(again, where).toBeLessThanOrEqual(1)

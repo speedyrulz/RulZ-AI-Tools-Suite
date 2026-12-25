@@ -12,6 +12,7 @@ import type { JobApp } from '../../src/runner/apps'
 import type { KeepAwake } from '../../src/runner/awake'
 import type { CommandEnd, CommandSpec, Running } from '../../src/runner/command'
 import { Engine, type EngineDeps, type EngineOptions } from '../../src/runner/engine'
+import { stateFrom } from '../../src/runner/ledger'
 import type { Disk } from '../../src/runner/files'
 import type { Card } from '../../src/runner/gpu'
 import type { Proc } from '../../src/runner/processes'
@@ -123,6 +124,10 @@ export class World {
   mayRent = false
   /** The launcher's own copy of the approval. */
   copy: unknown = undefined
+  /** What vast.ai said last, as state.json has it now. */
+  look: RunState['look'] | null = null
+  /** The next engine takes the workflow for a new one, whatever its folder holds. */
+  asNew = false
   /** How the next engines are started. */
   options: EngineOptions = {}
 
@@ -178,6 +183,13 @@ export class World {
     const s = this.state() ?? newState(this.workflow)
     act(s)
     this.saved = JSON.stringify(s)
+    this.look = s.look ?? null
+  }
+
+  /** state.json is not there any more. */
+  loseState(): void {
+    this.saved = null
+    this.look = null
   }
 
   events(): string[] {
@@ -278,6 +290,7 @@ export class World {
           if (!file.endsWith('state.json')) return writeFileSync(file, JSON.stringify(data))
           if (this.full) throw new Error('ENOSPC')
           this.saved = JSON.stringify(data)
+          this.look = (data as RunState).look ?? null
         }),
       append: (file, text) => point('append', () => (file.endsWith('events.jsonl') ? void this.told.push(text) : appendFileSync(file, text))),
       touch: (file) => point('write', () => writeFileSync(file, '')),
@@ -333,7 +346,9 @@ export class World {
     }
     let how: Ended['how'] | null = null
     let error: unknown = null
-    new Engine(this.folder, this.workflow, this.options.lost ? newState(this.workflow) : this.state(), deps, new Set(), this.options).run().then(
+    // (as service.ts finds the state)
+    const { state, lost } = this.options.lost ? { state: newState(this.workflow), lost: 'damaged' } : this.asNew ? { state: null, lost: undefined } : stateFrom(this.folder, this.workflow, this.saved === null ? undefined : JSON.parse(this.saved))
+    new Engine(this.folder, this.workflow, state, deps, new Set(), { ...this.options, lost: lost !== undefined }).run().then(
       () => (how = 'rest'),
       (e: unknown) => {
         if (!dead) error = e

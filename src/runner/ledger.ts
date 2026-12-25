@@ -1,9 +1,9 @@
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { JobFile } from '@shared/flow/contract'
-import { onVast, rentalAsk } from '@shared/flow/approval'
-import { notesOfSpend, plainRental, settled, type RentalFile, type RentalNote, type Renter } from '@shared/flow/rentals'
-import { usedStep, type JobStep, type Step, type Workflow } from '@shared/flow/run'
+import { onVast, rentalAsk, vastSteps } from '@shared/flow/approval'
+import { notesOfSpend, openNote, plainRental, settled, spendWhole, type RentalFile, type RentalNote, type Renter } from '@shared/flow/rentals'
+import { newState, readState, usedStep, type JobStep, type RunState, type Step, type Workflow } from '@shared/flow/run'
 import { namesIn } from './files'
 import { readJob } from './result'
 
@@ -53,13 +53,70 @@ export function readRentals(folder: string, w: Workflow): Rentals {
   return found
 }
 
-export function readSpend(folder: string): RentalNote[] {
+export interface Spend {
+  /** What can be read of it. */
+  notes: RentalNote[]
+  /** `unreadable`: it is there, and something in it or all of it cannot be read. What was spent is not known then. */
+  file: 'none' | 'whole' | 'unreadable'
+  /** Its last line was cut off. */
+  cut: boolean
+}
+
+export function readSpend(folder: string): Spend {
+  const file = join(folder, 'spend.jsonl')
   try {
-    const file = join(folder, 'spend.jsonl')
-    return statSync(file).size > FILE_MAX ? [] : notesOfSpend(readFileSync(file, 'utf8'))
-  } catch {
-    return []
+    if (statSync(file).size > FILE_MAX) return { notes: [], file: 'unreadable', cut: false }
+    const text = readFileSync(file, 'utf8')
+    return { notes: notesOfSpend(text), file: spendWhole(text) ? 'whole' : 'unreadable', cut: text !== '' && !text.endsWith('\n') }
+  } catch (e) {
+    return { notes: [], file: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unreadable', cut: false }
   }
+}
+
+/** A machine was rented for this workflow, or may have been: whatever is left in its folder says so. */
+export function mayHaveRented(folder: string, w: Workflow): boolean {
+  const vast = vastSteps(w)
+  const ofVast = (name: string): boolean => vast.some((s) => s === stepOfOut(w, name))
+  return (
+    vast.length > 0 &&
+    (existsSync(join(folder, 'spend.jsonl')) || namesIn(join(folder, 'ends')).length > 0 ||
+      namesIn(join(folder, 'steps')).some((n) => ofVast(n) && existsSync(join(folder, 'steps', n, 'job.json'))) ||
+      // (the request of a step that rents: its command was about to start)
+      namesIn(join(folder, 'jobs')).some((n) => n.endsWith('.json') && !n.endsWith('.check.json') && ofVast(n.slice(0, -5))))
+  )
+}
+
+/**
+ * Something of this workflow was begun, so a `state.json` that is not there was lost: without this the workflow would look
+ * new, and its machines would be nobody's. Only for a workflow with a step on vast.ai.
+ */
+export const wasBegun = (folder: string, w: Workflow): boolean =>
+  vastSteps(w).length > 0 && (mayHaveRented(folder, w) || namesIn(join(folder, 'steps')).some((n) => existsSync(join(folder, 'steps', n, 'job.json'))))
+
+/** The state is lost, and so is what was spent: nobody can say what this workflow rented and what that cost. */
+export const spendLost = (folder: string, w: Workflow, state: RunState | null, spend: Spend): boolean =>
+  spend.file === 'unreadable' || (state === null && spend.file === 'none' && mayHaveRented(folder, w))
+
+/**
+ * The state in `x`, the JSON value of `state.json`: undefined when it is not there, null when it is no JSON. `lost`: why it
+ * cannot be used. The state is an empty one then.
+ */
+export function stateFrom(folder: string, w: Workflow, x: unknown): { state: RunState | null; lost?: string } {
+  if (x === undefined) return wasBegun(folder, w) ? { state: newState(w), lost: 'state.json is missing, and this workflow was begun.' } : { state: null }
+  const state = readState(x, w)
+  if (typeof state !== 'string') return { state }
+  return { state: newState(w), lost: `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.` }
+}
+
+/**
+ * The machines that are still to be ended and do not belong to this step: neither its own nor, with `keep`, held for it. The
+ * command of the step finds its own machine by a job that is open; without one it would rent a second machine beside this one.
+ */
+export function straysOf(folder: string, s: RunState, notes: RentalNote[], step: Step | null, keep: boolean): RentalNote[] {
+  const out = step && s.steps[step.id].out
+  const own = out && jobOpen(readJob(join(folder, ...out.split('/')), step), step, notes) ? out : null
+  const heldBy = step && keep ? [step.id, usedStep(step)] : []
+  return notes.filter((n) => openNote(n) && !(own && n.outs.includes(own)) && !(n.rental.held && heldBy.includes(n.step)))
 }
 
 /**
