@@ -40,6 +40,15 @@ class JobCancelled(Exception):
         self.changed = changed
 
 
+class JobInterrupted(Exception):
+    """The job stopped watching work that goes on elsewhere, and does not know how that ends. Neither a success nor a
+    failure: no alert, and the card says the text. ``detail``: why."""
+
+    def __init__(self, text: str, detail: str = '') -> None:
+        super().__init__(text)
+        self.detail = detail
+
+
 def _quit_was_given() -> bool:
     """The server was told to stop (Quit, Ctrl+C). It first waits for its open requests, and a big file on its way to
     the browser can take minutes; only then do the shutdown hooks run, and with them ``JobManager.close``."""
@@ -51,12 +60,16 @@ class Job:
     id: int
     title: str
     icon: str = 'sync'
-    status: str = 'queued'  # queued | running | done | error | cancelled | interrupted (in an earlier run of the app)
+    # queued | running | done | error | cancelled | interrupted (see JobInterrupted; also one of an earlier run)
+    status: str = 'queued'
     progress: float | None = None
     message: str = ''
     detail: str = ''
     error: str = ''
     created: float = field(default_factory=time.time)
+    # The same moment, to tell what came first: time.time can be set back, and on Windows it and time.monotonic move in
+    # steps of 16 ms.
+    clock: float = field(default_factory=time.perf_counter, repr=False)
     started: float | None = None
     finished: float | None = None
     result: Any = None
@@ -88,6 +101,10 @@ class Job:
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
     warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
     report: Any = field(default=None, repr=False)  # of a bulk action: what became of each repo (see bulk.py)
+    took: float | None = None  # a follow: how long the transfer itself ran; it can be older than this job
+    removed: Callable[[], None] | None = field(default=None, repr=False)  # the user took this job out of the list
+    unsure: bool = False  # interrupted, but the work went on elsewhere and may well have ended (see JobInterrupted)
+    ended: Callable[[], None] | None = field(default=None, repr=False)  # it has run and ended, however it did
     repo: tuple[str, str] | None = None  # (kind, id) of the repo it changes, or that was open where it was started
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
@@ -160,6 +177,8 @@ class Job:
 
     @property
     def elapsed(self) -> float:
+        if self.took is not None:
+            return self.took
         if not self.started:
             return 0.0
         return (self.finished or time.time()) - self.started
@@ -193,8 +212,8 @@ def token_mark(token: str | None) -> str:
     return hashlib.sha256(token.encode('utf-8', 'surrogatepass')).hexdigest() if token else ''
 
 
-async def _own_thread(fn: Callable[[Job], Any], job: Job) -> Any:
-    """Run ``fn(job)`` in a thread of its own. An unlimited job (a follow that lasts as long as a transfer, hours) must
+async def own_thread(fn: Callable[[], Any], name: str) -> Any:
+    """Run ``fn()`` in a thread of its own. An unlimited job (a follow that lasts as long as a transfer, hours) must
     not sit in NiceGUI's shared io_bound pool: a few of them would leave no worker for the rest of the app."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
@@ -208,14 +227,15 @@ async def _own_thread(fn: Callable[[Job], Any], job: Job) -> Any:
             future.set_result(result)
 
     def target() -> None:
+        result, error = None, None
         try:
-            result = fn(job)
+            result = fn()
         except BaseException as e:  # noqa: BLE001  (handed to the awaiting coroutine)
-            loop.call_soon_threadsafe(settle, None, e)
-        else:
-            loop.call_soon_threadsafe(settle, result, None)
+            error = e
+        with contextlib.suppress(RuntimeError):  # the loop is closed: the app ended already
+            loop.call_soon_threadsafe(settle, result, error)
 
-    threading.Thread(target=target, name=f'job-{job.id}', daemon=True).start()
+    threading.Thread(target=target, name=name, daemon=True).start()
     return await future
 
 
@@ -223,6 +243,7 @@ class JobManager:
     def __init__(self, max_concurrent: int = 3, store: unfinished.Store | None = None) -> None:
         self.jobs: list[Job] = []
         self.store = store
+        self.on_restored: Callable[[], Any] | None = None  # called on the event loop when the file has been read
         self.news = 0  # how many interrupted jobs were found that no page has mentioned yet
         self.version = 0
         self._next_id = 1
@@ -239,9 +260,13 @@ class JobManager:
         return sum(1 for j in self.jobs if j.active)
 
     def clear_finished(self) -> None:
+        ended = [j for j in self.jobs if not j.active]
         self.jobs = [j for j in self.jobs if j.active]
         if self.store:
             self.store.keep_only({j.mark for j in self.jobs})
+        for j in ended:
+            if j.removed is not None:
+                j.removed()
         self.bump()
 
     def dismiss(self, job: Job) -> None:
@@ -251,6 +276,8 @@ class JobManager:
         self.jobs = [j for j in self.jobs if j is not job]
         if self.store:
             self.store.drop(job.mark)
+        if job.removed is not None:
+            job.removed()
         self.bump()
 
     def mention(self) -> int:
@@ -306,6 +333,8 @@ class JobManager:
         # Off the loop, and not in the store's thread: a download folder on a network drive may be asleep.
         threading.Thread(target=lambda: [transfers.clear_after_crash(j) for j in jobs], name='leftovers',
                          daemon=True).start()
+        if self.on_restored is not None:
+            self.on_restored()
 
     def _saver(self, job: Job) -> Callable[..., None]:
         return lambda **fields: self.store.change(job.mark, **fields) if self.store else None
@@ -460,7 +489,8 @@ class JobManager:
             self._keep(job)
             self.bump()
             try:
-                job.result = await (run.io_bound(work, job) if limited else _own_thread(work, job))
+                job.result = await (run.io_bound(work, job) if limited
+                                    else own_thread(lambda: work(job), f'job-{job.id}'))
                 job.status = 'done'
                 job.progress = 1.0
                 callback = on_success
@@ -469,6 +499,10 @@ class JobManager:
             except JobCancelled as e:
                 self._cancelled(job, str(e))
                 callback = on_cancel if e.changed else None
+            except JobInterrupted as e:
+                job.status, job.message, job.detail = 'interrupted', str(e), e.detail
+                job.unsure = True
+                callback = on_error
             except Exception as e:  # noqa: BLE001
                 log.warning('Job "%s" failed:\n%s', job.title, traceback.format_exc())
                 failure = e
@@ -481,6 +515,8 @@ class JobManager:
                 self._keep(job)
                 self.bump()
         alerts.job_finished(job, failure)  # here, not in a page's callback: every tab may be closed
+        if job.ended is not None:
+            job.ended()
         if callback:
             try:
                 result = callback(job)

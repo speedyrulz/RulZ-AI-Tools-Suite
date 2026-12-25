@@ -1,14 +1,14 @@
 """Setup kits: saved Send dialogs (sources, layout, filters, destination folder) for a new vast.ai instance.
 
 A kit holds no token, no instance address and no planned commit: it works on any instance and, since a source names a
-branch, fetches the files as they are on the day it is sent."""
+branch, fetches the files as they are on the day it is sent. It can hold a place for single files (see places.py)."""
 
 from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
 
-from . import config, hub, vast
+from . import config, hub, places, vast
 
 VERSION = 1
 # A kit with a source that has a base (search results: the files keep their folders). 1.18.0 to 1.21.0 would send its
@@ -28,7 +28,9 @@ class Kit:
     include: str = ''  # the filter boxes' text, as typed (vast.split_patterns reads it)
     exclude: str = ''
     dest: str = ''  # empty: no folder of its own (the cache layout's HF_HOME differs from instance to instance)
-    overrides: list[dict] = field(default_factory=list)  # reserved for a destination per file: not supported yet
+    # A place for single files (see places.py). 1.18.0 to 1.24.0 say that a kit with any is of a newer version, and
+    # leave it alone; one without stays readable for them.
+    overrides: list[dict] = field(default_factory=list)
     v: int = VERSION
 
     def to_dict(self) -> dict:
@@ -61,13 +63,12 @@ class Kit:
             if not isinstance(value, str):
                 raise ValueError(f'This kit is damaged ({key}).')
             texts[key] = value.strip()
-        overrides = data.get('overrides', [])
-        if not isinstance(overrides, list) or not all(isinstance(o, dict) for o in overrides):
-            raise ValueError('This kit is damaged (overrides).')
-        if overrides:  # sent without them, files would land elsewhere than saved; saved again, they would be lost
-            raise ValueError('This kit was saved by a newer version of the app.')
+        try:
+            overrides = places.read(data.get('overrides', []))
+        except ValueError as e:  # sent without them, files would land elsewhere than saved
+            raise ValueError(f'This kit is damaged (overrides): {e}') from e
         # One bad source fails the whole kit: sending the rest would look like the whole setup.
-        kit = cls(name, [_source(s) for s in sources], layout, **texts)
+        kit = cls(name, [_source(s) for s in sources], layout, **texts, overrides=overrides)
         if (v == WITH_BASE) != any(s.base is not None for s in kit.sources):  # not written by this version
             raise ValueError('This kit was saved by a newer version of the app.')
         return kit
@@ -203,9 +204,11 @@ def rename_ref(kind: str, old_id: str, new_id: str) -> None:
         if _read(item) is None:  # a newer version's kit may not mean what these keys mean here
             return item
         out = copy.deepcopy(item)  # the stored dicts are never changed in place: a failed save puts the old list back
-        for ref in out['sources']:
-            if ref.get('kind') == kind and ref.get('repo_id') == old_id:
-                ref['repo_id'] = new_id
+        refs = [ref for ref in out['sources'] if ref.get('kind') == kind and ref.get('repo_id') == old_id]
+        for ref in refs:
+            ref['repo_id'] = new_id
+        if refs and out.get('overrides'):
+            out['overrides'] = places.renamed(out['overrides'], kind, old_id, new_id)
         return out
 
     with config.lock():

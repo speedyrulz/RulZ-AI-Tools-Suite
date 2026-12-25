@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from huggingface_hub import errors as hf_errors
 
-from . import __version__, config, hub, remote_agent
+from . import __version__, config, hub, places, remote_agent
 from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 
 if TYPE_CHECKING:
@@ -584,7 +584,8 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
     """The instance's transfer list (``Remote.call('jobs')``), blocking: run it in a worker thread. ``fresh=False``
     (a timer refresh) reuses a result fetched less than JOBS_SHARE_SECONDS ago, or waits for a call that is already
     running, instead of starting an ssh call. ``fresh=True`` (the user or an action asked) always makes a new call
-    that starts now, never joins an earlier one, and its result refreshes the shared entry."""
+    that starts now, never joins an earlier one, and its result refreshes the shared entry. ``asked`` in the result:
+    when its call began (perf_counter, see ``Job.clock``)."""
     key = (conn.host.lower(), int(conn.port), conn.user)
     mine: Future = Future()
     with _jobs_lock:
@@ -606,7 +607,8 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
     if joined is not None:
         return copy.deepcopy(joined.result())
     try:
-        result = Remote(conn).call('jobs', timeout=timeout)
+        asked = time.perf_counter()
+        result = {**Remote(conn).call('jobs', timeout=timeout), 'asked': asked}
     except BaseException as e:
         with _jobs_lock:
             if entry['call'] is mine:
@@ -1084,6 +1086,10 @@ class Plan:
     items: list[PlanItem]
     skipped_by_filter: int = 0
     layout: str = 'keep'
+    # Files with a place chosen by hand (see places.py) that are not in the plan: not there any more, or left out by
+    # the filter.
+    places_gone: set[places.Key] = field(default_factory=set)
+    places_filtered: set[places.Key] = field(default_factory=set)
 
     @property
     def total(self) -> int:
@@ -1099,6 +1105,12 @@ class Plan:
                 clashes.append(i.dest)
             seen[i.dest] = i
         return sorted(set(clashes))
+
+    def in_the_way(self) -> list[str]:
+        """Files whose place is a folder of another file's: there can be only one of the two."""
+        if self.layout == 'cache':
+            return []
+        return sorted({i.dest for i in self.items} & _folders_of([(i.dest,) for i in self.items]))
 
 
 def _relative_to(source: Source) -> Callable[[str], str]:
@@ -1287,12 +1299,21 @@ def layout_dest(source: Source, rel: str, layout: str) -> str:
 
 
 def build_plan(sources: list[Source], layout: str, include: list[str] | None = None,
-               exclude: list[str] | None = None, listed: dict[int, list[tuple]] | None = None) -> Plan:
+               exclude: list[str] | None = None, listed: dict[int, list[tuple]] | None = None,
+               overrides: dict[places.Key, str] | None = None) -> Plan:
     """Turn sources into a list of files with their destination paths. ``listed`` reuses file lists already fetched
     (keyed by the source's position) so changing the layout or filter does not ask the Hub again: rows of
-    ``list_source_files`` (path, size, rel, checksum), or (path, size, rel) without a checksum."""
+    ``list_source_files`` (path, size, rel, checksum), or (path, size, rel) without a checksum. ``overrides``: places
+    chosen for single files (``places.as_table``), instead of the layout's. The cache layout has its own places and uses
+    none."""
     if layout not in LAYOUTS:
         raise ValueError(f'Unknown layout {layout!r}')
+    chosen = {} if layout == 'cache' else overrides or {}
+    for (*_repo, path), dest in chosen.items():
+        if why := places.problem(dest, path):
+            raise ValueError(f'{dest}: {why}')
+    used: set[places.Key] = set()
+    left_out: set[places.Key] = set()
     items: list[PlanItem] = []
     filtered = 0
     for n, src in enumerate(sources):
@@ -1303,20 +1324,26 @@ def build_plan(sources: list[Source], layout: str, include: list[str] | None = N
         for row in files:
             path, size, rel = row[:3]
             checksum = (row[3] if len(row) > 3 else None) or {}
-            if path.startswith('.cache/') or path in {'.gitattributes'} and layout == 'flat':
+            place = places.key(src.kind, src.repo_id, src.revision, path)
+            if (path.startswith('.cache/') or path in {'.gitattributes'} and layout == 'flat'
+                    or (include and not matches(path, include)) or (exclude and matches(path, exclude))):
                 filtered += 1
+                left_out.add(place)
                 continue
-            if (include and not matches(path, include)) or (exclude and matches(path, exclude)):
-                filtered += 1
-                continue
-            items.append(PlanItem(src.kind, src.repo_id, src.revision, path, size, layout_dest(src, rel, layout),
+            if place in chosen:
+                used.add(place)
+                dest = chosen[place]
+            else:
+                dest = layout_dest(src, rel, layout)
+            items.append(PlanItem(src.kind, src.repo_id, src.revision, path, size, dest,
                                   sha256=checksum.get('sha256'), blob_id=checksum.get('blob_id'),
                                   # the cache layout keeps the branch: a download by commit writes no refs/<branch>
                                   commit=None if layout == 'cache' else checksum.get('commit')))
     unique: dict[tuple, PlanItem] = {}  # a repo and one of its folders in the basket list a file twice
     for i in items:
         unique.setdefault((*_identity(i), i.dest), i)
-    return Plan(list(unique.values()), filtered, layout)
+    lost = chosen.keys() - used
+    return Plan(list(unique.values()), filtered, layout, lost - left_out, lost & left_out)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1376,6 +1403,8 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
     if clashes := plan.collisions():
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
+    if blocked := plan.in_the_way():
+        raise VastError(f'"{blocked[0]}" is a file and also the folder of another file. Choose another place for one.')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
     job = {'id': _new_job_id(), 'title': title, 'dest': dest, 'mode': layout,
            'workers': workers or transfer_workers(plan.items), 'items': [_job_item(i) for i in plan.items]}
@@ -1829,6 +1858,20 @@ def already_there(st: dict) -> str:
     if replaced:
         parts.append(f'{replaced} replaced')
     return '; '.join(parts)
+
+
+def is_known(st: dict) -> bool:
+    """Whether the instance has this transfer. Asked for one it does not have (removed from its list, or the instance
+    was rebuilt), the helper answers "stopped" and nothing else: that is no outcome."""
+    return st.get('state') != 'stopped' or any(st.get(k) for k in ('created', 'error', 'files_total'))
+
+
+def transfer_seconds(st: dict) -> float | None:
+    """How long an ended transfer ran, by the instance's own clock (None: it does not say)."""
+    begin, end = st.get('started') or st.get('spawned') or st.get('created'), st.get('finished')
+    if not isinstance(begin, (int, float)) or not isinstance(end, (int, float)):
+        return None
+    return max(0.0, end - begin)
 
 
 def describe_outcome(st: dict) -> str:

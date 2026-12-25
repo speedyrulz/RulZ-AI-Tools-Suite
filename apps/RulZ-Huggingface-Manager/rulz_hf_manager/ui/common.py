@@ -224,7 +224,11 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             refresh_repo(*changes, but=client if after else None)
 
     def failed(job: Job) -> None:
-        in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
+        if job.status == 'interrupted':  # how it ends is not known: not called a failure
+            in_client(client, lambda: ui.notify(f'{title}: {job.message}', type='warning', multi_line=True,
+                                                close_button=True, timeout=10000))
+        else:
+            in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
         if after_failed:
             _in_repo_page(client, lambda: after_failed(job))
             if changes:

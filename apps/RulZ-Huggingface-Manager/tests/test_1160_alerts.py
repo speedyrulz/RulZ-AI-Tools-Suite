@@ -193,6 +193,17 @@ def test_more_than_three_become_one_summary(kinds, expected):
     assert len(rulz_tray.notifications(new[:3], 'App')) == 3
 
 
+def test_a_warning_is_never_lost_in_the_summary():
+    """After a restart many transfers can end at once: "NOT saved" must still say what is missing."""
+    warning = alert(5, 'warning', 'Some files were NOT saved', 'out: finished, but NOT saved: ckpt-2')
+    st = rulz_tray.parse_status(json.dumps({'alerts': [*(alert(n) for n in range(1, 5)), warning, alert(6, 'error')]}))
+    assert rulz_tray.notifications(st['alerts'], 'App') == [('4 transfers finished, 1 failed', 'App'),
+                                                            (warning['text'], warning['title'])]
+    many = [{**warning, 'id': n} for n in range(1, 6)]
+    assert rulz_tray.notifications([*many, alert(6)], 'App') == [(warning['text'], warning['title'])] * 5 + [
+        ('x', 'Transfer finished')]
+
+
 def a_tray(visible=True, notify=None):
     tray = rulz_tray.Tray(SimpleNamespace(name='App', port=1, log='unused.log'))
     shown, logged = [], []

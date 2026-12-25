@@ -456,7 +456,7 @@ def test_the_alert_of_a_save_with_files_missing_says_so(monkeypatch):
     job.warning = 'NOT saved: 1 newer file, made or finished after the list was made: out/ckpt-2.'
     alerts.job_finished(job)
     (alert,) = alerts.recent()
-    assert alert['title'] == 'Some files were NOT saved' and alert['kind'] == 'error'
+    assert alert['title'] == 'Some files were NOT saved' and alert['kind'] == 'warning'
     assert alert['text'].startswith('From vast.ai: out: finished, but NOT saved: 1 newer file')
     assert 'ckpt-2' in alert['text']
 

@@ -5,6 +5,9 @@ Kept from the start of a job until it ended well, was cleared or dismissed. What
 transfer's spec that could simply run again: ui/retry.py looks at the Hub and the disk anew and asks before it starts.
 There is never a token in it, only the name of the account.
 
+Beside them stand the transfers on a vast.ai instance that the app follows (ui/follows.py), under "follows": 1.20 to
+1.24 read only "items" and leave them out when they write the file.
+
 This module does not import NiceGUI. All reading and writing happens in one thread of its own."""
 
 from __future__ import annotations
@@ -222,12 +225,46 @@ def _read_item(raw: Any) -> dict | None:
             'mentioned': raw.get('mentioned') is True, 'seen': raw.get('seen') is True}
 
 
+FOLLOW_KINDS = ('send', 'save')
+
+
+def follow(kind: str, transfer: str, title: str, instance: int | None, host: str | None, port: int | None,
+           user: str | None, since: float) -> dict:
+    """What is kept of a followed transfer. The instance is named by vast.ai's id; the address is kept only when there
+    is none, since that is all that tells then whether it is the same machine."""
+    if instance:
+        host = port = user = None
+    return {'kind': kind, 'id': transfer, 'title': without_tokens(title)[:1000], 'instance': instance or None,
+            'host': host.lower() if host else None, 'port': port, 'user': user, 'since': since}
+
+
+def follow_key(f: dict) -> tuple:
+    return f['instance'], f['host'], f['port'], f['user'], f['id']
+
+
+def _read_follow(raw: Any) -> dict | None:
+    """A followed transfer of the file; None for one that is not exactly what ``follow`` builds: nothing is guessed
+    about the machine."""
+    try:
+        f = {k: raw[k] for k in ('kind', 'id', 'title', 'instance', 'host', 'port', 'user', 'since')}
+    except (TypeError, KeyError):
+        return None
+    by_id = _count(f['instance'], 1) and f['host'] is f['port'] is f['user'] is None
+    by_address = (f['instance'] is None and _text(f['host'], 300) and f['host'] and _count(f['port'], 1)
+                  and _text(f['user'], 100) and f['user'])
+    if not (f['kind'] in FOLLOW_KINDS and _text(f['id'], 200) and re.fullmatch(r'[\w-][\w.-]*', f['id'])
+            and _text(f['title']) and f['title'] and _time(f['since']) and (by_id or by_address)):
+        return None
+    return {**f, 'title': _shown(f['title'])}
+
+
 class _Newer(Exception):
     """The file was written by a newer version of the app."""
 
 
-def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool]:
-    """(the items by mark, whether all of the file could be used). Any exception but _Newer: it is damaged."""
+def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, dict]]:
+    """(the items by mark, whether all of them could be used, the followed transfers). Any exception but _Newer: it is
+    damaged."""
     content = json.loads(data)
     version = content['v']  # first: a newer version may keep its items in another shape
     if not isinstance(version, (int, float)) or isinstance(version, bool) or not version >= VERSION:
@@ -243,7 +280,13 @@ def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool]:
             whole = False
         if i is not None and _when(i) >= now - MAX_AGE:
             items[i['mark']] = i
-    return items, whole
+    raws = content.get('follows')
+    follows = [f for f in map(_read_follow, raws if isinstance(raws, list) else []) if f and _young(f, now)]
+    return items, whole, {follow_key(f): f for f in follows}
+
+
+def _young(f: dict, now: float) -> bool:
+    return f['since'] >= now - MAX_AGE
 
 
 def _when(i: dict) -> float:
@@ -303,9 +346,12 @@ class Store:
 
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}  # an item is replaced, never changed
+        self._follows: dict[tuple, dict] = {}  # by follow_key
+        self._over: set[tuple] = set()  # follows dropped before the file was read: what it says of them is old
         self._texts: dict[str, tuple[dict, str]] = {}  # mark -> an item and its JSON
         self._cond = threading.Condition()
         self._dirty = self._ending = False
+        self._loaded = False  # the file has been read
         self._thread: threading.Thread | None = None
         self._told: set[str] = set()
 
@@ -337,6 +383,22 @@ class Store:
                 self.items = {k: v for k, v in self.items.items() if k in marks}
                 self._changed()
 
+    def follows(self) -> dict[tuple, dict]:
+        with self._cond:
+            return dict(self._follows)
+
+    def put_follow(self, f: dict) -> None:
+        with self._cond:
+            self._follows[follow_key(f)] = f
+            self._changed()
+
+    def drop_follow(self, key: tuple) -> None:
+        with self._cond:
+            if not self._loaded:
+                self._over.add(key)
+            if self._follows.pop(key, None) is not None:
+                self._changed()
+
     def _changed(self) -> None:
         self._dirty = True
         self._cond.notify_all()
@@ -365,16 +427,19 @@ class Store:
                         lock = _take(path.with_suffix('.lock'))
                         if lock is None:
                             self._say_once('Another copy of the app keeps the list of unfinished transfers')
-                    earlier = None if lock is None else self._read(path)
+                    earlier, follows = (None, {}) if lock is None else self._read(path)
                 except _Newer:
                     log.warning('%s is of a newer version of the app: left as it is, and nothing is saved', path)
                     return
                 except OSError as e:
                     self._say_once('Unfinished transfers cannot be saved now: %s', e)
-                    earlier = None
+                    earlier, follows = None, {}
                 with self._cond:
                     if earlier is not None:
                         self.items = {**earlier, **self.items}
+                        self._dirty = self._dirty or not self._over.isdisjoint(follows)
+                        self._follows = {**{k: f for k, f in follows.items() if k not in self._over}, **self._follows}
+                        self._loaded = True
                         break
                     if self._ending or self._cond.wait_for(lambda: self._ending, AGAIN_AFTER):
                         return
@@ -386,18 +451,18 @@ class Store:
             if lock is not None:
                 _let_go(lock)
 
-    def _read(self, path: Path) -> dict[str, dict]:
+    def _read(self, path: Path) -> tuple[dict[str, dict], dict[tuple, dict]]:
         try:
             data = path.read_bytes()
         except FileNotFoundError:
-            return {}
+            return {}, {}
         try:
-            items, whole = _parse(data, time.time())
+            items, whole, follows = _parse(data, time.time())
         except _Newer:
             raise
         except Exception as e:  # noqa: BLE001  (whatever is wrong with it: the next start would find the same)
             log.warning('%s is damaged (%r): kept aside, starting a new one', path, e)
-            items, whole = {}, False
+            items, whole, follows = {}, False, {}
         if items and not whole:
             log.warning('Part of %s is damaged: a copy is kept aside, and the rest goes on', path)
             with contextlib.suppress(OSError):  # a copy: until the rest is written again, this file is all there is
@@ -406,7 +471,9 @@ class Store:
                 self._dirty = True  # at once
         elif not whole:
             path.replace(aside(path, 'broken'))
-        return items
+            with self._cond:
+                self._dirty = self._dirty or bool(follows)  # they were only in the file that is aside now
+        return items, follows
 
     def _write_changes(self, path: Path) -> None:
         failed = False
@@ -419,9 +486,9 @@ class Store:
                 if not self._dirty and not failed:
                     return  # the app ends, and everything is written
                 self._dirty = False
-                items, last = list(self.items.values()), self._ending
+                items, follows, last = list(self.items.values()), list(self._follows.values()), self._ending
             try:
-                write_private(path, self._content(items))
+                write_private(path, self._content(items, follows))
                 failed = False
             except Exception as e:  # noqa: BLE001  (whatever it is, the next change is tried again)
                 self._say_once('Unfinished transfers could not be saved: %r', e)
@@ -429,7 +496,7 @@ class Store:
                 if last:
                     return
 
-    def _content(self, items: list[dict]) -> str:
+    def _content(self, items: list[dict], follows: list[dict]) -> str:
         """The file: one item a line, no more than it may hold."""
         oldest = time.time() - MAX_AGE
         kept = [i for i in items if i['status'] in ('queued', 'running') or _when(i) >= oldest]
@@ -442,7 +509,9 @@ class Store:
         lines = [text for _i, text in texts.values()]
         if sum(len(text) + 2 for text in lines) > MAX_BYTES:
             lines = self._shorter(kept, lines)
-        return f'{{"v":{VERSION},"items":[\n' + ',\n'.join(lines) + '\n]}\n'
+        followed = sorted((f for f in follows if _young(f, time.time())), key=lambda f: -f['since'])[:MAX_ITEMS]
+        more = ',"follows":[\n' + ',\n'.join(map(_dumps, followed)) + '\n]' if followed else ''
+        return f'{{"v":{VERSION},"items":[\n' + ',\n'.join(lines) + f'\n]{more}}}\n'
 
     def _shorter(self, items: list[dict], lines: list[str]) -> list[str]:
         """When not everything fits: the first ones whole, and of the others what a card needs."""

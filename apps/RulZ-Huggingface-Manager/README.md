@@ -273,11 +273,15 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
   keep the repo's folders, files only (for ComfyUI's `loras`, `checkpoints`...), a folder named after the repo, or
   the Hugging Face cache (`HF_HOME`) for `from_pretrained()`. Optional filters (`*.safetensors`, skip `*.bin`...;
   letter case does not matter). The dialog shows the total size against the free space there.
+- **A folder for each file**: under **Where each file goes** in that dialog, tick files and put them in `vae`, `loras`,
+  `text_encoders` or a folder you type, below the one base folder. So one send can fill ComfyUI's whole `models` folder.
 - **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
   kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
   card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
   except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
   the rest. A kit is kept in the settings file on your computer, without any token.
+- **Followed again after a restart**: the app remembers which transfers on the instance it was following, and takes them
+  up again when it starts, so you still hear how they ended.
 
 </details>
 
@@ -475,6 +479,7 @@ rulz_hf_manager/
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   depcheck.py        checks the installed libraries against requirements.txt at the start
   kits.py            setup kits: saved Send dialogs
+  places.py          a folder for each file of a send
   jobs.py            background jobs with progress and Cancel
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
