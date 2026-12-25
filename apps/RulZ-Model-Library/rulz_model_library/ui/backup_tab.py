@@ -335,11 +335,7 @@ class BackupDialog(BatchDialog):
         self._starting = False
         self.actions._started()
         if self.closed:  # Cancel was pressed while the plan was made again
-            try:
-                self.library.cancel_action()
-            except Exception as exc:
-                with in_slot(self.page):
-                    notify_error(f'Could not cancel: {exc}')
+            self._cancel_late()
             return
         self.stage = 'running'
         self._render()

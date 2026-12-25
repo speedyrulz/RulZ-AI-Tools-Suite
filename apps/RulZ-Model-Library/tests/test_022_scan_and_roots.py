@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from rulz_model_library import fsops, scan, service, sources, wsl
+from rulz_model_library import fsops, headers, scan, service, sources, wsl
 from rulz_model_library.config import Root, Settings
 from rulz_model_library.index import Index
 from rulz_model_library.service import Library, find_overlap
@@ -69,7 +69,7 @@ class FakeHelper:
         d = {'type': 'file', 'root': WSL_ROOT.path, 'path': path, 'size': size, 'mtime': 1733000000.5,
              'is_link': False, 'real_path': path, 'format': 'safetensors', 'error': ''}
         if with_header:
-            d['header'] = {'metadata': {}, 'tensor_count': 2, 'tensor_hints': {}, 'sig': 's' + str(size)}
+            d['header'] = {'metadata': {'rz_v': headers.FAMILY_RULES}, 'tensor_count': 2, 'tensor_hints': {}, 'sig': 's' + str(size)}
         return d
 
     def run_agent(self, distro, args, on_line, cancel=None, idle_timeout=None, stall_timeout=None, cancel_grace=0.0,

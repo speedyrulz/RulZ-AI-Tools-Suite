@@ -1,9 +1,10 @@
 """Running file operations on either side with the same result dicts: Windows-side operations run fsops in this
 process, WSL-side ones run the agent's `fileop` command (which runs the same fsops inside the distro).
 
-Both raise OpFailed(code, message). Only copies take a cancel event, and on WSL a cancel first closes the agent's
-stdin (it stops by itself, cleaning up its own partials) and kills it only after CANCEL_GRACE seconds. Every agent
-operation prints a heartbeat, so the idle timeout only ends a helper that is really gone."""
+Both raise OpFailed(code, message). Only copies (and a repair's repair-stage, 0.17.0) take a cancel event, and on WSL a
+cancel first closes the agent's stdin (it stops by itself, cleaning up its own partials) and kills it only after
+CANCEL_GRACE seconds. Every agent operation prints a heartbeat, so the idle timeout only ends a helper that is really
+gone."""
 from __future__ import annotations
 
 import json
@@ -14,6 +15,8 @@ from typing import Callable
 from . import fsops, wsl
 
 log = logging.getLogger(__name__)
+
+COPIES = ('copy', 'repair-stage')  # long, cancellable, and they take their own partial copies away again
 
 WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s during a copy; other ops answer at once
 WSL_STALL_TIMEOUT = 900.0  # a copy's bytes must keep growing; covers the fsync of a large file
@@ -46,7 +49,7 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
     notify(kind, path, ident) its partial and folder notices (ident: a partial's (st_dev, st_ino, gen), else None)."""
     if not distro:
         raise OpFailed('unsupported', 'WSL is not available.')
-    graceful = cancel is not None and req.get('op') == 'copy' and not req.get('dry_run')
+    graceful = cancel is not None and req.get('op') in COPIES and not req.get('dry_run')
     req = dict(req, side='wsl', cancel_on_eof=graceful)
     result: dict = {}
     errors: list[dict] = []
@@ -92,7 +95,7 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
         e = errors[-1]
         msg = e.get('message') or 'error'
         stopped_here = not e.get('code')  # run_agent's own error lines (timeouts) carry no code
-        read_only = req.get('op') in ('copy', 'held-list', 'stat', 'free', 'keeper-look')
+        read_only = req.get('op') in COPIES + ('held-list', 'stat', 'free', 'keeper-look')
         if stopped_here and not read_only and not req.get('dry_run'):
             msg += ' The step may still have finished inside WSL: check the file and the Holding tab, then rescan.'
         raise OpFailed(e.get('code') or 'os', msg)

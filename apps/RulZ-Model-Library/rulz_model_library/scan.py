@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 MAX_ERRORS = 50
 WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
+RULED_FORMATS = ('safetensors', 'sft', 'gguf')  # headers.compact() gives their metadata rz_v
 WSL_STALL_TIMEOUT = 600.0  # the heartbeat carries the files done so far; one header read never takes minutes
 
 
@@ -78,15 +79,27 @@ def build_record(root: Root, path: str, size: int, mtime: float, fmt: str, is_li
 
 def _unchanged(old: dict | None, item_error: str, size, mtime) -> bool:
     """The rule to skip a header read (Windows and WSL alike): the index has a row, its header was read fine, the
-    file lists without an error and its size and mtime are the row's."""
-    return bool(old and not item_error and old.get('header_ok')
-                and same_stat(size, mtime, old.get('size'), old.get('mtime')))
+    file lists without an error and its size and mtime are the row's. 0.18.0: and a safetensors or GGUF row was read
+    with the present layer rules (rz_v), so each of those headers is read once more after an update."""
+    return bool(old and not item_error and _same_file(old, size, mtime)
+                and (old.get('format') not in RULED_FORMATS
+                     or (old.get('meta') or {}).get('rz_v') == headers.FAMILY_RULES))
+
+
+def _same_file(old: dict | None, size, mtime) -> bool:
+    return bool(old and old.get('header_ok') and same_stat(size, mtime, old.get('size'), old.get('mtime')))
+
+
+def _keep_row(old: dict | None, size, mtime, error: str) -> bool:
+    """The header of an unchanged file was only read again for the layer rules, and the file could not be opened now (in
+    use, unreachable): what the index knows stays, as if it had not been tried. The next scan tries again."""
+    return error.startswith(headers.UNREADABLE) and _same_file(old, size, mtime)
 
 
 def _from_row(root: Root, old: dict, path: str, size, mtime, fmt: str, is_link: bool, real_path: str) -> dict:
     rec = build_record(root, path, size, mtime, fmt, is_link, real_path, None, '')
-    rec.update(kind=old['kind'], base_model=old['base_model'], meta=old['meta'], tensors=old['tensors'],
-               sig=old.get('sig'))
+    rec.update(kind=headers.folder_kind(rec['rel']) or old['kind'], base_model=old['base_model'],
+               meta=old['meta'], tensors=old['tensors'], sig=old.get('sig'))
     return rec
 
 
@@ -148,6 +161,10 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
             continue
         if not error:  # a broken link has nothing to read
             header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
+            if _keep_row(old, item['size'], item['mtime'], error):
+                emit(_from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], item['is_link'],
+                               item['real_path']))
+                continue
         emit(build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], item['is_link'],
                           item['real_path'], header, error))
     return not problems
@@ -188,8 +205,12 @@ def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
                 # inbox files only: curl and wget write the final name with no partial file, so a file is
                 # finished only when its format proves the whole payload is there
                 error = headers.inbox_unfinished(item['path'], item['fmt'])
-            rec = build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], False,
-                               item['real_path'], header, error)
+            if _keep_row(old, item['size'], item['mtime'], error):
+                rec = _from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], False,
+                                item['real_path'])
+            else:
+                rec = build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], False,
+                                   item['real_path'], header, error)
         # looked at again after the header was read: a download that resumed meanwhile is not indexed
         try:
             st = os.stat(path)
@@ -219,13 +240,14 @@ def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
     def on_line(line: dict) -> None:
         t = line.get('type')
         if t == 'file':
-            if known is None or 'header' in line:  # the one-pass scan (or a helper that read the header anyway)
-                emit(full_record(line))
-                return
             size, mtime = int(line.get('size') or 0), float(line.get('mtime') or 0)
             error = line.get('error') or ''
-            old = known('wsl:' + line['path'])
-            if _unchanged(old, error, size, mtime):
+            old = known('wsl:' + line['path']) if known is not None else None
+            read = known is None or 'header' in line  # the one-pass scan, or pass 2: the header has been read
+            if read and not _keep_row(old, size, mtime, error):
+                emit(full_record(line))
+                return
+            if read or _unchanged(old, error, size, mtime):
                 emit(_from_row(root, old, line['path'], size, mtime, line.get('format') or '',
                                bool(line.get('is_link')), line.get('real_path') or line['path']))
             elif error:  # a broken link: nothing to read

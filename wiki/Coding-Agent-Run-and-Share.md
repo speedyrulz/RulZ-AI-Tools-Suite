@@ -12,9 +12,9 @@
 **Run my app** starts the project and shows its output in a panel:
 - Node projects run `npm start` or `npm run dev` (with `npm install` first if the packages aren't installed yet).
 - Python projects run `main.py` (or `app.py`, `gui.py` or `run.py`), with the project's `.venv` if it has one.
-- Websites open `index.html` (or `public/index.html` or `src/index.html`) in your web browser.
+- Websites open `index.html` (or `public/index.html` or `src/index.html`) in the [preview window](#preview-window) (since 0.39.0; in your web browser before).
 
-Web servers get an **Open in browser** button. **Stop my app** in the top bar (or **Stop app** in the panel) closes it.
+Web servers get a **Preview** and an **Open in browser** button. **Stop my app** in the top bar (or **Stop app** in the panel) closes it.
 
 If the app can't tell how to run the project, the panel says so and offers **Ask the AI to work it out**, which has the agent find the command and remembers it, or **I know the command**, where you type a PowerShell command and click **Save and run**. **Show details** in the panel shows the command in use, and **Reset how to run** forgets a saved one.
 
@@ -26,6 +26,43 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 </details>
 
+## Preview window
+
+*New in 0.39.0.* Your web pages open in a window of RulZ Coding Agent itself. **Open in browser** in the panel opens the same page in your web browser.
+
+<details>
+<summary>More details</summary>
+
+- A plain page (an `.html` file) opens in the preview when you press **Run my app**. For an app with a server, press **Preview** once it has started; it doesn't open by itself.
+- The panel lists what is wrong with the page: errors in its code, and files of your project that did not load. **Fix this** hands them to the agent, together with what the server printed.
+- When a task changed files, a page of your project is loaded again so you see the new version. For an app with a server, press F5 in the preview.
+- The page can't read files outside your project folder, or files that may hold keys or passwords. Links to other sites open in your web browser.
+- A page that reads its own `.json`, `.csv` or `.txt` file is refused, and the panel says why: the same page also fails when you double-click it in Windows. Ask the agent to put the data in a script, or to add a small server.
+- What the page saves (such as a to-do list) is kept per project, apart from your web browser.
+- The preview closes with **Stop app**, **Undo**, **Run again**, **Fix this**, **Share my app**, **Check my app**, a batch run, and when you close or switch the project.
+- If the preview can't be opened safely, the page opens in your web browser and the panel says so.
+- It is a window on this computer. **Run my app** on the phone opens a page in the computer's web browser.
+
+</details>
+
+## Point and change
+
+*New in 0.42.0.* Show the agent which part of your page you mean, instead of describing it. Press **Point** in the panel, click the part in the [preview window](#preview-window), type what to change ("make this bigger"), and send.
+
+<details>
+<summary>More details</summary>
+
+- The part appears above the message box with its name and a small picture. Up to 4 parts can go with one message. Remove one with its x.
+- **Esc** or **Cancel** calls it off. It stops by itself after two minutes, or when the page is loaded again.
+- Your click only picks the part. The button or link under it does nothing, also when you double-click. On a touch screen a double tap may still press it.
+- It works with **Build**, **Just ask** and **Plan first**, and when you answer the agent's question. While the agent works, a **Build** request with a part goes into the queue.
+- The model gets the part's text, HTML and place in the page, and the picture if it can see pictures. **text only** on a part means it went without its picture.
+- What is in the page's fields isn't sent. With a filled-in field or a changed drop-down in or right next to it, a part goes without a picture. So do embedded pages from other sites (a map, a video), and a part that moves at that moment. What the page itself shows as plain text, such as "Hello Ann", is sent.
+- Addresses of links and pictures inside the part are sent as they are in the page, except for what a form put into the page's own address: only the field names are sent.
+- It works on the computer only, not on the phone.
+
+</details>
+
 ## A picture of your app on the phone
 
 *New in 0.37.0.* The phone app can show you a picture of your web app, as a phone (390 x 844) or a computer (1280 x 800) would show it. Press **Run my app** first, then **See my app** on the phone's **App** tab. This needs the [Android app](Coding-Agent-Android-App) 0.26.0 or later.
@@ -34,7 +71,7 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 <summary>More details</summary>
 
 - The computer opens the page in a hidden window and sends a picture of the first screen. It is a fresh visit: you aren't signed in, and nothing you did in your own browser is there.
-- The page is the first local address your app prints (the one **Open in browser** uses), or the web page **Run my app** opened. An app with its own window has no page to show.
+- The page is the first local address your app prints (the one **Open in browser** uses), or the web page **Run my app** opened, in the preview window too. An app with its own window has no page to show.
 - It works while the agent is busy with a task. When the agent is checking a page itself, or starts to, the phone says so: try again in a moment. It doesn't work during a [Coding practice](Coding-Agent-Coding-Practice) run.
 - A plain HTML page can only show files from inside the project, and none with a sensitive name such as `.env` or `secret.png` (the same names as in [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone)). Such a picture is missing on the phone, even though your own browser shows it. Background scripts (web workers) of a plain HTML page don't run there either. A running app's page shows whatever the app itself serves. A plain HTML page in a network folder can't be shown.
 - The narrow picture is a narrow window, not a real phone: the page doesn't know about touch.
@@ -43,17 +80,18 @@ Since 0.19.0 the start command is checked like the agent's own commands.
 
 ## Fix this
 
-When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. It's greyed out while a task is running.
+When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. Since 0.39.0 it also appears for problems of the page in the [preview window](#preview-window). It's greyed out while a task is running.
 
 ## Check my app
 
-*New in 0.28.0.* **Check my app** makes the agent run your app, try it out and tell you in plain words what works and what is broken. It changes no files: the agent isn't even given the tools that write or delete files, nor (since 0.35.0) your tool servers. Edit its request to say what it should look at, and it stays a check.
+*New in 0.28.0.* **Check my app** makes the agent run your app, try it out and tell you in plain words what works and what is broken. It changes no files: the agent isn't even given the tools that write or delete files, nor (since 0.37.3) your tool servers. Edit its request to say what it should look at, and it stays a check.
 
 <details>
 <summary>More details</summary>
 
 - For websites it opens the pages and tries the main features: add something, click, fill in a form, reload to see what was saved.
-- For apps with their own window it starts them and reads their output for errors. It can't click buttons in those windows.
+- For desktop apps made with Electron it [tries them out in their window](#trying-out-desktop-apps) (since 0.41.0).
+- For other apps with their own window (tkinter and the like) it starts them and reads their output for errors. It can't click buttons in those windows.
 - Commands ask first, as usual.
 - When it finds problems, the conversation shows **Fix these**. That starts a normal task that fixes them.
 - If something did change while it ran (a command can do that), a warning names the files, and **Undo last task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files) are not seen or undone. Without Git for Windows (a copy restore point), changes made by commands are not seen at all, and the check says so.
@@ -85,6 +123,24 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 - Only the newest screenshot of a task goes to the model. Older ones are deleted from disk and become text.
 - **Check my app** and saved checks take no screenshots.
 - See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures) for pictures you attach yourself.
+
+## Trying out desktop apps
+
+*New in 0.41.0.* The agent can now also try out desktop apps made with Electron. Your app opens on the screen, the agent clicks and types in it, reads what happens, and closes it again. Leave that window alone while it does.
+
+<details>
+<summary>More details</summary>
+
+- It asks you every time, whatever your approval level, and there is no **Allow for this task**. The question lists every step. See [Approvals and Safety](Coding-Agent-Approvals-and-Safety).
+- The app starts with an empty data folder, so your own saved data in it isn't touched. That does not protect everything: an app that saves in Documents or sends things online does so for real. The question names such places when it finds them in the code, but it can miss some.
+- It takes at most two minutes. **Stop** closes the app sooner.
+- An app that has to be built is built first. That is a step of its own, which may ask first too.
+- If the app's files are in use by the copy you opened with **Run my app**, the agent asks you to close that one first. **Run my app** waits while the agent tries the app out.
+- Files the app writes into your project belong to the task, so **Undo last task** removes them (this needs Git for Windows).
+- It doesn't work for Python windows, Tauri, .NET or Flutter apps, or for Electron Forge apps that need a build. [Saved checks](#saved-checks) don't cover desktop apps.
+- It isn't available where nobody can answer: batch runs, coding practice, reverse engineering, **Just ask** and **Plan first**.
+
+</details>
 
 ## Saved checks
 

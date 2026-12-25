@@ -219,7 +219,8 @@ class InboxMoveDialog(BatchDialog):
             return
         self._starting = False
         self.refused_in_plan = refused  # shown in the result apart from files that stopped during the run
-        if self.closed:
+        if self.closed:  # Cancel was pressed while the plan was made again
+            self._cancel_late()
             return
         self.stage = 'running'
         self._render()
@@ -534,7 +535,7 @@ class InboxTab:
             parts.append(name)
         elif r.get('kind'):
             parts.append(kind_label(str(r['kind'])))
-        base = (civ or {}).get('base_model') or r.get('base_model')
+        base = r.get('base_model') or (civ or {}).get('base_model')  # the clean name first
         if base:
             parts.append(str(base))
         return ' · '.join(parts) if parts else 'Unknown kind'

@@ -196,7 +196,23 @@ For a long gallery, raise **Max pages** (10 by default). Next pages take turns w
   Next pages too. If you use **Only follow links containing**, include something that the Next addresses contain, such
   as `page=`.
 - Searches made or queued before 1.18.0 keep it off, also when you run them again.
-- "Load more" buttons that stay on the same page are not pressed.
+- For "Load more" buttons that stay on the same page, see [Press Load more](#press-load-more).
+
+## Press Load more
+
+Since 1.22.0, off by default, for websites. Some galleries show only a first batch of pictures and a **Load more** button.
+Tick **Press Load more and collect while scrolling** and the app presses it, up to 20 times and 90 seconds a page. It
+starts with what a normal search finds, then adds the pictures that appear while it scrolls and presses. Pages take longer.
+
+- Only a visible button with a known English label is pressed: **Load more**, **Show more photos**, **View more** and the
+  like. "Show more comments", a button in a form and a link to another address are not pressed.
+- **It is never used with a saved sign-in.** The box is off while **Use my saved sign-in** is ticked.
+- A press can't leave the page, and windows it opens are closed.
+- A button that adds no pictures is not pressed again. After three of those the app moves on.
+- It stops once the page has enough pictures for **Max images**.
+- With **Respect robots.txt** on, what the page asks for after a press is checked too.
+- Now and then a small placeholder picture is checked as well.
+- *Load more presses* under Progress counts them. Searches made or queued before 1.22.0 keep it off.
 
 ## Link patterns
 

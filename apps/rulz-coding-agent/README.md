@@ -65,15 +65,15 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   in plain words and ticks it off as it goes ("2 of 5 done"), so you can see what is left. Small tasks have none.
   A step still marked as started when the task ends was never ticked off by the agent.
 - **Files changed**: every file the task created, changed or deleted. Click one to see what changed.
-- **Run my app** starts the project, with its output in a panel and an **Open in browser** button for web servers.
-  When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
+- **Run my app** starts the project, with its output in a panel and **Preview** and **Open in browser** buttons for web
+  servers. When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
 
   <details>
   <summary>How it starts your app</summary>
 
   - It runs `npm start` / `npm run dev` (after `npm install` when `node_modules` is missing), or `main.py`,
     `app.py`, `gui.py` or `run.py` with the project's `.venv` when it has one, or opens `index.html`,
-    `public/index.html` or `src/index.html`.
+    `public/index.html` or `src/index.html` in the preview window.
   - If it can't tell how, **Ask the AI to work it out** finds the command and remembers it, or **I know the
     command** lets you type it; **Show details → Reset how to run** forgets the saved command.
   - A command the agent would refuse is never started, whoever wrote it. A command the AI worked out is also turned
@@ -81,10 +81,26 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Point and change**: press **Point** in the panel, click a part of your page in the preview, and type what to change
+  ("make this bigger"). Up to 4 parts go with one message, an answer or a request in the queue. The model gets each part's
+  text, HTML and place in the page, marked as data and not instructions, and a small picture when it can see pictures. What
+  is in the page's fields isn't sent: no picture is taken with a filled-in field in or right next to the part. The page
+  itself doesn't get the click (on a touch screen a double tap may still press it). Not on the phone.
+- **Preview window**: your web pages open in a window of the app, with **Open in browser** one click away. The panel
+  lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files, a
+  page of your project is loaded again. The page can't read files outside the project folder, or files that may hold keys
+  or passwords, and links to other sites open in your browser. A page that reads its own `.json`, `.csv` or `.txt` file
+  is refused there, because that also fails when you double-click the page; the panel says so. A phone's
+  **Run my app** opens a page in the computer's browser instead.
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
   A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
   still takes the very last task).
   Without [Git for Windows](https://git-scm.com), what the agent's commands change can't be undone.
+- **Bring it back**, on the newest Undo notice, returns what that Undo removed: the files, the saved checks and the
+  Second look reports. Several undos come back one at a time, newest first, also after a restart. If you changed files
+  since, or something is in the way, it names them and changes nothing. It is gone once a new task that can change files
+  starts, and after **Run again**. An undo that failed halfway and was finished later has no way back. It needs Git for
+  Windows and is only in this window, not on the phone.
 - **History** lists the project's latest 60 tasks, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
@@ -96,8 +112,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   <summary>What it tries, and what it can't see</summary>
 
   - For websites it opens the pages and tries the main features (add, click, fill in, reload to see what was saved);
-    for apps with their own window it starts them and reads their output for errors, but it can't click buttons in
-    those windows.
+    for desktop apps made with Electron it does the same in the app's own window. Other apps with a window (tkinter
+    and the like) it starts and reads their output for errors, but it can't click buttons in them.
   - Commands ask first, as usual.
   - When it finds problems, the conversation shows **Fix these**, which starts a normal task that fixes them.
   - If something did change while it ran (a command can), a warning names the files and **Undo last task** puts them
@@ -161,6 +177,10 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   project and answers, and changes and runs nothing. **Plan first** reads your project, asks you up to three questions and
   writes a plan; **Review plan** opens it in a box you can edit, and **Build this** builds it. Both can only read files, so
   they need no restore point and **Undo last task** passes over them. **Build** works as always.
+- **Second look**: under a finished task that changed files, one press makes the model read what it changed again, in a
+  fresh request without the conversation. The report says what was done, what is missing and likely bugs, and names the
+  files it left out (`.env` and other private files are never sent). It only reads and can be wrong; **Fix these** starts a
+  normal task that checks each point first.
 - **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
   done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
   practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says
@@ -605,8 +625,8 @@ here.
 
 </details>
 
-**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a practice batch or a coding
-practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
+**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a **Second look**, a practice
+batch or a coding practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
 awake while phone access is on** (off at first, and only changed here) keeps it awake the whole time phone access is on, so
 the phone can always connect; that uses more power. The display may still turn off. Neither wakes a computer that is
 already asleep, nor stops a sleep you choose (the Start menu, the power button, closing the lid).
@@ -693,8 +713,8 @@ else is open.
 
   The tools are `list_files`, `find_files`, `search_text`, `read_file`, `write_file`, `edit_file`, `delete_path`,
   `run_command`, `start_background_command`, `check_background_command`, `stop_background_command`, `check_page`,
-  `set_plan` and `ask_user`, plus, when they apply, `read_pdf`, `save_check`, `load_skill`, `find_tools` and
-  `load_tools`.
+  `set_plan` and `ask_user`, plus, when they apply, `check_app` (in an Electron project), `read_pdf`,
+  `save_check`, `load_skill`, `find_tools` and `load_tools`.
 
   </details>
 
@@ -749,6 +769,23 @@ else is open.
     the step's tool results.
   - Only the newest screenshot of a task is sent to the model; older ones are deleted from disk and become text.
   - "Check my app" and saved checks take none.
+
+  </details>
+
+- **Trying out desktop apps**: in an Electron project the agent also gets `check_app`. It opens the project's own app
+  in its real window with an empty data folder, runs the same steps as `check_page`, reports, and ends the app and
+  everything it started. It asks every time, at every approval level, without **Allow for this task**.
+
+  <details>
+  <summary>More about trying out desktop apps</summary>
+
+  - The question names the places outside that folder the code seems to use (Documents, Windows' settings, web
+    addresses…). That look can miss things.
+  - An app that has to be built is built first, as a step of its own with the usual command rules.
+  - If the code changes while the question is open, the app is not started.
+  - Not offered in batch runs, practice, reverse engineering, **Just ask** and **Plan first**.
+  - Python windows, Tauri, .NET, Flutter and Electron Forge apps that need a build are not supported, nor are saved
+    checks of desktop apps.
 
   </details>
 

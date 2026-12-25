@@ -28,6 +28,14 @@ KIND_LABELS: dict[str, str] = {
     'upscaler': 'Upscaler',
     'llm': 'LLM',
     'embedding': 'Embedding',
+    'style_model': 'Style model',
+    'model_patch': 'Model patch',
+    'latent_upscaler': 'Latent upscaler',
+    'audio_encoder': 'Audio encoder',
+    'hypernetwork': 'Hypernetwork',
+    'gligen': 'GLIGEN',
+    'photomaker': 'PhotoMaker',
+    'ipadapter': 'IP-Adapter',
     'other': 'Other',
 }
 

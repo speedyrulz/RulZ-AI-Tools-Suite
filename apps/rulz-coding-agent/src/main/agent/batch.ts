@@ -71,6 +71,8 @@ export interface BatchDeps {
   broadcast: (state: BatchState) => void
   /** Throws when something else holds the lock (the queue, a coding practice run, a save to GitHub); checked again after the last await of start(). */
   othersIdle?: () => void
+  /** Closes the preview of the owner's app: a run needs the project to itself. */
+  closePreview?: () => Promise<void>
   /** Milliseconds in a "minute per task"; tests make it small. */
   msPerMinute?: number
   now?: () => number
@@ -171,7 +173,9 @@ export class BatchRunner {
     const tasks = overview.practice.tasks
     const items = planBatch(tasks, opts, new Set(tasks.filter((t) => t.solved > 0).map((t) => t.id)))
     if (!items.length) throw new Error('No tasks match.')
-    // The overview took a moment: check again that nothing else got in.
+    // Only now that the run is about to start.
+    await this.deps.closePreview?.()
+    // That took a moment: check again that nothing else got in.
     if (this.activeId) throw new Error('A batch run is already going.')
     this.deps.othersIdle?.()
     if (session.isRunning || this.deps.session() !== session) throw new Error('A task is already running. Wait for it to finish or press Stop.')

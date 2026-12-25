@@ -10,7 +10,9 @@ import { SKIP_DIRS } from '../agent/fileTools'
 import { toRel } from '../agent/pathGuard'
 import { findProgram } from '../agent/syntaxCheck'
 import { writeJsonAtomic } from '../util/jsonFile'
+import { allBack, ASIDE_DIR, codeOf, dropWaiting, holds, inTheWay, noBringBackText, notAsAfterUndo, notStarted, putBack, stillToDo, tryLinks, type Change, type NoBringBack } from './bringBack'
 
+export type { NoBringBack }
 export type Snapshot = NonNullable<TaskRecord['snapshot']>
 
 /** Never put into restore points: installed packages, build output, caches. */
@@ -41,7 +43,9 @@ export const SNAPSHOT_EXCLUDES = [
   '.svelte-kit/',
   '.nuxt/',
   '.angular/',
-  '.terraform/'
+  '.terraform/',
+  // Our own: files that wait there while an undo is brought back.
+  `${ASIDE_DIR}/`
 ]
 
 /** Folder names the project walk doesn't go into: the excluded folders above. */
@@ -58,6 +62,13 @@ const PLAIN_ATTRIBUTES = '* -text -eol -filter -ident -working-tree-encoding\n'
 /** Files bigger than this (videos, models…) are left out of restore points. */
 const BIG_FILE_BYTES = 50 * 1024 * 1024
 
+/** What one undo changed: the whole project just before it and just after it, as commits kept by a ref each. */
+export interface UndonePoint {
+  id: string
+  before: string
+  after: string
+}
+
 export interface Snapshotter {
   readonly kind: 'git' | 'copy'
   begin(taskId: string, label: string): Promise<Snapshot>
@@ -73,7 +84,13 @@ export interface Snapshotter {
    * much of its start is kept in memory (a big file may be needed only to say it is too big).
    */
   fileBefore(snapshot: Snapshot, rel: string, maxBytes?: number): Promise<Buffer | null | undefined>
-  restore(snapshot: Snapshot, label: string): Promise<void>
+  /** Resolves to what "Bring it back" needs, or null when that isn't possible (the files are put back all the same). */
+  restore(snapshot: Snapshot, label: string): Promise<UndonePoint | null>
+  /** Only with git: see GitSnapshots. */
+  whyNotBringBack?(point: UndonePoint): Promise<NoBringBack | null>
+  bringBack?(point: UndonePoint): Promise<void>
+  hasUndone?(point: UndonePoint): Promise<boolean>
+  forgetUndone?(point: UndonePoint): Promise<void>
 }
 
 /** The value of a settled promise, or its error thrown. */
@@ -114,6 +131,8 @@ async function isUnreadable(abs: string): Promise<boolean> {
     return ['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')
   }
 }
+
+const someOf = (files: string[]): string => files.slice(0, 5).join(', ') + (files.length > 5 ? ` and ${files.length - 5} more` : '')
 
 /**
  * What a restore point did not cover: `leftOut` existed when it was made but isn't in it (files and
@@ -162,6 +181,29 @@ async function inBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise
   return out
 }
 
+const undoneRef = (id: string): string => `refs/rulz/undone/${id}`
+const afterUndoRef = (id: string): string => `refs/rulz/after-undo/${id}`
+
+/** The time of the last undo: two in the same millisecond must not share a ref. */
+let lastUndo = 0
+
+/** Where a look at the project keeps its own files, in the git folder. */
+const TMP_DIR = 'rulz-tmp'
+
+/**
+ * A look at the project which leaves the restore points' own index alone. With `large` also their exclude list, as a
+ * task may be using that: the very large files it found, and the list that names them.
+ */
+interface Look {
+  index: string
+  large?: { exclude: string; big: Set<string> }
+}
+
+/** What makes git leave out the very large files such a look found. */
+const lookExcludes = (look?: Look): string[] => (look?.large ? [`--exclude-from=${look.large.exclude}`] : [])
+
+const excludeLine = (rel: string): string => `/${rel.replace(/([*?[\]!#])/g, '\\$1')}`
+
 /** Git folders whose leftover lock files were cleared since the app started. */
 const unlocked = new Map<string, Promise<void>>()
 
@@ -179,8 +221,21 @@ function clearStaleLocks(gitDir: string): Promise<void> {
     }
   }
   let done = unlocked.get(gitDir)
-  if (!done) unlocked.set(gitDir, (done = walk(gitDir)))
+  // What a look left behind when the app ended in the middle of it goes too.
+  const tidy = async (): Promise<void> => {
+    await walk(gitDir)
+    await fs.rm(join(gitDir, TMP_DIR), { recursive: true, force: true }).catch(() => undefined)
+  }
+  if (!done) unlocked.set(gitDir, (done = tidy()))
   return done
+}
+
+const dropTmp = (dir: string): Promise<void> => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined)
+
+/** Whether a point read from a saved project is one: its parts go into git commands and paths. */
+export function isPoint(p: UndonePoint): boolean {
+  const commit = /^([0-9a-f]{40}|[0-9a-f]{64})$/
+  return /^\d{1,20}$/.test(String(p?.id)) && commit.test(String(p?.before)) && commit.test(String(p?.after))
 }
 
 export class GitSnapshots implements Snapshotter {
@@ -192,12 +247,35 @@ export class GitSnapshots implements Snapshotter {
     private readonly workTree: string
   ) {}
 
-  private fullArgs(args: string[]): string[] {
+  /**
+   * The restore points of undos that began and did not end, one on a line. Until the project is back at one (or at an
+   * earlier one), part of what was undone there is gone already and in no state an undo saves.
+   */
+  private get unfinished(): string {
+    return join(this.gitDir, 'rulz-unfinished-undo')
+  }
+
+  /** Those of them that going back to `commit` includes, and the others. Anything unclear counts as included. */
+  private async unfinishedAt(commit: string): Promise<{ included: string[]; others: string[] }> {
+    const text = await fs.readFile(this.unfinished, 'utf8').catch((e: unknown) => {
+      if (codeOf(e) === 'ENOENT') return ''
+      return commit
+    })
+    const included: string[] = []
+    const others: string[] = []
+    for (const point of new Set(text.split('\n').filter(Boolean))) {
+      const common = await this.git(['merge-base', commit, point]).then((out) => String(out).trim(), () => commit)
+      ;(common === commit ? included : others).push(point)
+    }
+    return { included, others }
+  }
+
+  private fullArgs(args: string[], workTree = this.workTree): string[] {
     return [
       '--git-dir',
       this.gitDir,
       '--work-tree',
-      this.workTree,
+      workTree,
       '-c',
       'core.autocrlf=false',
       '-c',
@@ -228,13 +306,19 @@ export class GitSnapshots implements Snapshotter {
     return git
   }
 
-  private async git(args: string[], opts: { buffer?: boolean; input?: string } = {}): Promise<string | Buffer> {
+  private async git(args: string[], opts: { buffer?: boolean; input?: string; index?: string; workTree?: string } = {}): Promise<string | Buffer> {
     const program = await this.program()
     return new Promise((resolve, reject) => {
       const child = execFile(
         program,
-        this.fullArgs(args),
-        { cwd: this.workTree, windowsHide: true, maxBuffer: 256 * 1024 * 1024, encoding: opts.buffer ? 'buffer' : 'utf8' },
+        this.fullArgs(args, opts.workTree),
+        {
+          cwd: opts.workTree ?? this.workTree,
+          windowsHide: true,
+          maxBuffer: 256 * 1024 * 1024,
+          encoding: opts.buffer ? 'buffer' : 'utf8',
+          ...(opts.index ? { env: { ...process.env, GIT_INDEX_FILE: opts.index } } : {})
+        },
         (err, stdout, stderr) => {
           if (err) reject(new Error(`git ${args[0]} failed: ${String(stderr || err.message).trim()}`))
           else resolve(stdout)
@@ -300,7 +384,7 @@ export class GitSnapshots implements Snapshotter {
    */
   private async writeExcludes(): Promise<{ big: string[]; nested: string[] }> {
     const { big, nested } = await scanProject(this.workTree)
-    const lines = ['# Managed by RulZ Coding Agent', ...SNAPSHOT_EXCLUDES, ...big.map((p) => `/${p.replace(/([*?[\]!#])/g, '\\$1')}`)]
+    const lines = ['# Managed by RulZ Coding Agent', ...SNAPSHOT_EXCLUDES, ...big.map(excludeLine)]
     await fs.mkdir(join(this.gitDir, 'info'), { recursive: true })
     await fs.writeFile(join(this.gitDir, 'info', 'exclude'), lines.join('\n') + '\n', 'utf8')
     await fs.writeFile(join(this.gitDir, 'info', 'attributes'), PLAIN_ATTRIBUTES, 'utf8')
@@ -315,62 +399,70 @@ export class GitSnapshots implements Snapshotter {
   }
 
   /** Takes files out of the next commit, whatever is on the disk. */
-  private async forget(paths: string[]): Promise<void> {
-    if (paths.length) await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: paths.join('\0') + '\0' })
+  private async forget(paths: string[], index?: string): Promise<void> {
+    if (paths.length) await this.git(['update-index', '-z', '--force-remove', '--stdin'], { index, input: paths.join('\0') + '\0' })
   }
 
   /**
    * After a `git add` that failed for some files: when all it couldn't take are files that can't be read now, those are
    * left out of the commit (an older version of one must not pass for its content) and returned. Null: something else is wrong.
    */
-  private async leaveUnreadable(nested: string[]): Promise<string[] | null> {
-    const left = [...new Set(splitZ(await this.git(['ls-files', '--others', '--modified', '--exclude-standard', '-z'])))].filter(
+  private async leaveUnreadable(nested: string[], index?: string): Promise<string[] | null> {
+    const left = [...new Set(splitZ(await this.git(['ls-files', '--others', '--modified', '--exclude-standard', '-z'], { index })))].filter(
       (p) => !nested.some((dir) => p === `${dir}/` || p.startsWith(`${dir}/`))
     )
     if (!left.length) return null
     const locked = await inBatches(left, (p) => isUnreadable(join(this.workTree, p)))
     if (locked.includes(false)) return null
-    await this.forget(left)
+    await this.forget(left, index)
     return left
   }
 
-  /** `unread`: the files of `leftOut` that are left out because they couldn't be read. */
-  private async commitAll(message: string): Promise<{ commit: string; coverage: Coverage; unread: string[] }> {
+  /**
+   * Commits the project as it is. With a look: on top of HEAD but without moving it, and with the look's index.
+   * `unread`: the files of `leftOut` that are left out because they couldn't be read.
+   */
+  private async commitAll(message: string, look?: Look): Promise<{ commit: string; coverage: Coverage; unread: string[] }> {
     const { big, nested } = await this.writeExcludes()
+    const index = look?.index
     const leftOut = [...big]
     const unread: string[] = []
     // Everything git takes by itself: changed and deleted files, and new ones neither the
     // project's .gitignore nor our list leaves out. (Folders with a repository of their own are
     // left out here: git refuses one without commits and stores one with commits as a bare link.)
     const add = ['add', '--all', `--pathspec-from-file=${this.specPath}`]
-    await this.git([...add.slice(0, 2), '--ignore-errors', ...add.slice(2)]).catch(async () => {
-      const locked = await this.leaveUnreadable(nested)
+    await this.git([...add.slice(0, 2), '--ignore-errors', ...add.slice(2)], { index }).catch(async () => {
+      const locked = await this.leaveUnreadable(nested, index)
       if (locked) unread.push(...locked)
-      else await this.git(add)
+      else await this.git(add, { index })
     })
     // Then the rest, file by file: new files only the project's .gitignore leaves out, and the
     // files of those folders (their own .git is never touched).
     const inNested = (await Promise.all(nested.map((rel) => filesUnder(this.workTree, rel, { leftOut })))).flatMap((f) => f ?? [])
-    const tracked = nested.length ? splitZ(await this.git(['ls-files', '-z', '--', ...nested.map((rel) => `:(literal)${rel}`)])) : []
+    const tracked = nested.length ? splitZ(await this.git(['ls-files', '-z', '--', ...nested.map((rel) => `:(literal)${rel}`)], { index })) : []
     // What was one file (or a bare link to a repository) and is such a folder now: git can't hold both.
     const nestedSet = new Set(nested)
     const replaced = tracked.filter((p) => nestedSet.has(p))
-    await this.forget(replaced)
-    const paths = [...new Set([...(await this.ignoredKept(leftOut)), ...inNested, ...tracked.filter((p) => !nestedSet.has(p))])]
-    const take = (files: string[]): Promise<unknown> => this.git(['update-index', '--add', '--remove', '-z', '--stdin'], { input: files.join('\0') + '\0' })
+    await this.forget(replaced, index)
+    const paths = [...new Set([...(await this.ignoredKept(leftOut, look)), ...inNested, ...tracked.filter((p) => !nestedSet.has(p))])]
+    const take = (files: string[]): Promise<unknown> => this.git(['update-index', '--add', '--remove', '-z', '--stdin'], { index, input: files.join('\0') + '\0' })
     if (paths.length) {
       await take(paths).catch(async (e) => {
         // One file that can't be read fails them all: go on without those that can't.
         const locked = await inBatches(paths, (p) => isUnreadable(join(this.workTree, p)))
         if (!locked.includes(true)) throw e
         const out = paths.filter((_p, i) => locked[i])
-        await this.forget(out)
+        await this.forget(out, index)
         unread.push(...out)
         const rest = paths.filter((_p, i) => !locked[i])
         if (rest.length) await take(rest)
       })
     }
     leftOut.push(...unread)
+    if (look) {
+      const tree = String(await this.git(['write-tree'], { index })).trim()
+      return { commit: String(await this.git(['commit-tree', '-p', 'HEAD', '-m', message, tree])).trim(), coverage: { leftOut, kept: nested }, unread }
+    }
     await this.git(['commit', '--quiet', '--allow-empty', '--no-verify', '-m', message])
     return { commit: String(await this.git(['rev-parse', 'HEAD'])).trim(), coverage: { leftOut, kept: nested }, unread }
   }
@@ -381,9 +473,11 @@ export class GitSnapshots implements Snapshotter {
    * things out, except that a whole ignored folder that is big (build output such as bin/ or
    * Library/) stays out, as before. What stays out is added to `leftOut`.
    */
-  private async ignoredKept(leftOut: string[] = []): Promise<string[]> {
-    const ignored = splitZ(await this.git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))
-    const big = await this.bigFiles()
+  private async ignoredKept(leftOut: string[] = [], look?: Look): Promise<string[]> {
+    const ignored = splitZ(
+      await this.git(['ls-files', '--others', '--ignored', '--exclude-standard', ...lookExcludes(look), '--directory', '-z'], { index: look?.index })
+    )
+    const big = look?.large?.big ?? (await this.bigFiles())
     const out: string[] = []
     // Git also names a folder in which only some patterns ignore everything (*.png), next to its files.
     const listedInside = new Set(ignored.map((e) => e.replace(/[^/]*\/?$/, '')))
@@ -426,19 +520,22 @@ export class GitSnapshots implements Snapshotter {
     coverage.at = at
     coverage.ids = (await inBatches(coverage.leftOut, (rel) => diskId(join(this.workTree, rel)))).filter((id) => id !== null)
     // Without this file (it couldn't be written, or an older version made the restore point), Undo is only more careful.
-    await fs
-      .mkdir(dirname(this.coveragePath(commit)), { recursive: true })
-      .then(() => fs.writeFile(this.coveragePath(commit), JSON.stringify(coverage), 'utf8'))
-      .catch(() => undefined)
+    await this.saveCoverage(commit, coverage).catch(() => undefined)
     return { kind: 'git', commit }
+  }
+
+  private async saveCoverage(commit: string, coverage: Coverage): Promise<void> {
+    await fs.mkdir(dirname(this.coveragePath(commit)), { recursive: true })
+    await fs.writeFile(this.coveragePath(commit), JSON.stringify(coverage), 'utf8')
   }
 
   private coveragePath(commit: string): string {
     return join(this.gitDir, 'rulz-left-out', `${commit}.json`)
   }
 
-  /** What a restore point left out, or null when that isn't known. */
-  private async coverageOf(commit: string): Promise<Coverage | null> {
+  /** What a restore point left out, or null when that isn't known. `sure`: an error when it only can't be read now. */
+  private async coverageOf(commit: string, sure = false): Promise<Coverage | null> {
+    if (sure) await this.notLocked(this.coveragePath(commit))
     try {
       const c = JSON.parse(await fs.readFile(this.coveragePath(commit), 'utf8')) as Coverage
       return Array.isArray(c.leftOut) && Array.isArray(c.kept) ? c : null
@@ -454,12 +551,18 @@ export class GitSnapshots implements Snapshotter {
     await this.ensure()
     // The exclude list was written when the restore point was made; refreshing it walks the project.
     if (opts.rescan ?? true) await this.writeExcludes()
+    return this.changesFrom(snapshot.commit)
+  }
+
+  /** The files that are not as in this commit, apart from what it left out. */
+  private async changesFrom(commit: string, look?: Look): Promise<ChangedFile[]> {
+    const index = look?.index
     // Three looks that don't depend on each other, at the same time: this runs after every command, and starting git is
     // slow on Windows. All are waited for, also when one fails, so none still runs when the next restore point begins.
     const [diffRead, othersRead, keptRead] = await Promise.allSettled([
-      this.git(['diff', '--name-status', '--no-renames', '-z', snapshot.commit]),
-      this.git(['ls-files', '--others', '--exclude-standard', '-z']),
-      this.ignoredKept()
+      this.git(['diff', '--name-status', '--no-renames', '-z', commit], { index }),
+      this.git(['ls-files', '--others', '--exclude-standard', ...lookExcludes(look), '-z'], { index }),
+      this.ignoredKept([], look)
     ])
     const out: ChangedFile[] = []
     const diff = String(settled(diffRead)).split('\0')
@@ -477,7 +580,7 @@ export class GitSnapshots implements Snapshotter {
     }
     for (const path of settled(keptRead)) out.push({ path, change: 'created' })
     // What the restore point left out was there before, so it isn't new (it may have shrunk, or no longer be ignored).
-    const coverage = await this.coverageOf(snapshot.commit)
+    const coverage = await this.coverageOf(commit, !!look)
     const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
     return out.filter((f) => f.change !== 'created' || !wasLeftOut(f.path)).sort((a, b) => a.path.localeCompare(b.path))
   }
@@ -493,27 +596,256 @@ export class GitSnapshots implements Snapshotter {
     }
   }
 
-  async restore(snapshot: Snapshot, label: string): Promise<void> {
+  async restore(snapshot: Snapshot, label: string): Promise<UndonePoint | null> {
     if (snapshot.kind !== 'git') throw new Error('This restore point was not made with git.')
     await this.ensure()
     // Keep the current state too, so an undo can itself be recovered by hand.
-    const { commit: current, unread } = await this.commitAll(`Before undo: ${label}`)
-    await this.git(['update-ref', `refs/rulz/undone/${Date.now()}`, current])
+    // A file the restore point has is written over. One that can't be read now is not saved, so its content would be lost.
+    const had = new Set(splitZ(await this.git(['ls-tree', '-r', '--name-only', '-z', snapshot.commit])))
+    let before = await this.commitAll(`Before undo: ${label}`)
+    // A virus scanner often holds a file open just for a moment.
+    for (const wait of [200, 600]) {
+      if (!before.unread.some((p) => had.has(p))) break
+      await new Promise((r) => setTimeout(r, wait))
+      before = await this.commitAll(`Before undo: ${label}`)
+    }
+    const { commit: current, coverage, unread } = before
+    const open = unread.filter((p) => had.has(p))
+    if (open.length) {
+      throw new Error(`Nothing was undone: I can't read these files, so I can't save how they are now: ${someOf(open)}. Another program may have them open. Close that program and undo again.`)
+    }
+    const id = String((lastUndo = Math.max(Date.now(), lastUndo + 1)))
+    await this.git(['update-ref', undoneRef(id), current])
     // The reset deletes every file git follows now that the restore point doesn't have. That is right for what
     // the task created, but not for what was there before and was left out: git forgets those first, so the
     // reset leaves them as they are.
     const keep = await this.notKnownAsNew(snapshot.commit, current)
+    const unfinished = await this.unfinishedAt(snapshot.commit)
+    await fs.writeFile(this.unfinished, [...unfinished.included, ...unfinished.others, snapshot.commit].join('\n')).catch(() => undefined)
     await this.forget(keep)
     await this.git(['reset', '--quiet', '--hard', snapshot.commit])
-    if (!unread.length) return
-    // The reset put back (or failed on) the locked files the restore point has. A new one was left alone: say so.
-    const coverage = await this.coverageOf(snapshot.commit)
-    const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
-    const had = new Set(splitZ(await this.git(['ls-tree', '-r', '--name-only', '-z', snapshot.commit])))
-    const still = unread.filter((p) => !had.has(p) && !wasLeftOut(p))
-    if (!still.length) return
-    const names = still.slice(0, 5).join(', ') + (still.length > 5 ? ` and ${still.length - 5} more` : '')
-    throw new Error(`The other files were put back, but these new files are still there, because another program has them open: ${names}. Close that program and undo again.`)
+    // Files that were left out of the restore point as well are not this undo's business.
+    const restored = await this.coverageOf(snapshot.commit)
+    const wasLeftOut = restored ? leftOutTest(restored) : () => false
+    const still = unread.filter((p) => !wasLeftOut(p))
+    if (still.length) {
+      throw new Error(`The other files were put back, but these new files are still there, because another program has them open: ${someOf(still)}. Close that program and undo again.`)
+    }
+    await (unfinished.others.length ? fs.writeFile(this.unfinished, unfinished.others.join('\n')) : fs.rm(this.unfinished, { force: true })).catch(() => undefined)
+    // Part of what the tasks did was taken away by an earlier try: it would silently stay behind.
+    if (unfinished.included.length) return null
+    // The project as it is now, by which "Bring it back" knows later that nothing changed since. The undo itself is
+    // done: when this fails, there is only no way to bring it back. (The state before it keeps its ref even then.)
+    let dir: string | null = null
+    try {
+      dir = await this.newTmp()
+      // Not in the restore points' own index: git would follow the left-out files the undo kept from now on, and
+      // save them in later restore points however large they grow.
+      const index = join(dir, 'index')
+      await this.copyIndex(index)
+      const after = await this.commitAll(`After undo: ${label}`, { index })
+      if (after.unread.some((p) => had.has(p) || !wasLeftOut(p))) return null
+      await this.saveCoverage(current, coverage)
+      await this.saveCoverage(after.commit, after.coverage)
+      await this.git(['update-ref', afterUndoRef(id), after.commit])
+      return { id, before: current, after: after.commit }
+    } catch {
+      return null
+    } finally {
+      if (dir) await dropTmp(dir)
+    }
+  }
+
+  /**
+   * Why an undo can't be brought back now, or null when it safely can. Writes nothing in the project, and nothing
+   * that a restore point being made at the same time uses.
+   */
+  async whyNotBringBack(point: UndonePoint): Promise<NoBringBack | null> {
+    const found = await this.checkUndone(point)
+    return 'reason' in found ? found : null
+  }
+
+  /**
+   * Puts back what the undo took away, and nothing else. Checks everything itself first. An error says in plain
+   * words what stopped it and how the files are now; the state from before the undo stays saved in any case.
+   */
+  async bringBack(point: UndonePoint): Promise<void> {
+    const early = (e: unknown): never => {
+      throw notStarted(e)
+    }
+    const found = await this.checkUndone(point).catch(early)
+    if ('reason' in found) throw new Error(noBringBackText(found))
+    const dir = await this.newTmp().catch(early)
+    try {
+      const saved = await this.takeOut(found.changes, dir).catch(early)
+      await putBack(this.workTree, found.changes, saved, point.id, found.emptied)
+      await dropWaiting(this.workTree, found.all, point.id).catch(() => undefined)
+    } finally {
+      await dropTmp(dir)
+    }
+    // The index follows, so the next restore point has less to do. It finds everything by itself if this fails.
+    await this.git(['reset', '--quiet', '--mixed', point.before]).catch(() => undefined)
+  }
+
+  /** Lets go of an undo that won't be brought back (any more). */
+  async forgetUndone(point: UndonePoint): Promise<void> {
+    if (!isPoint(point)) return
+    await this.ensure()
+    for (const ref of [undoneRef(point.id), afterUndoRef(point.id)]) await this.git(['update-ref', '-d', ref])
+    for (const commit of [point.before, point.after]) await fs.rm(this.coveragePath(commit), { force: true }).catch(() => undefined)
+  }
+
+  /**
+   * Git says of a file of its own that it can't read now (another program holds it) that it isn't there. This is an
+   * error then, and none when the file is really gone, or can be read (so what git minds is that it is damaged).
+   */
+  private async notLocked(abs: string): Promise<void> {
+    await fs.open(abs).then(
+      (f) => f.close(),
+      (e: unknown) => {
+        if (!['ENOENT', 'ENOTDIR'].includes(codeOf(e))) throw e
+      }
+    )
+  }
+
+  /** The sizes of what git has of these ids; one that is gone or damaged is left out. */
+  private async sizesInGit(ids: string[]): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>()
+    if (!ids.length) return sizes
+    // "<id> blob <size>", or "<id> missing".
+    for (const line of splitZ(String(await this.git(['cat-file', '--batch-check'], { input: ids.join('\n') + '\n' })).replaceAll('\n', '\0'))) {
+      const [id, type, size] = line.split(' ')
+      if (type === 'missing') await this.notLocked(join(this.gitDir, 'objects', id.slice(0, 2), id.slice(2)))
+      else sizes.set(id, Number(size))
+    }
+    return sizes
+  }
+
+  /** What differs between two commits, or null when what git has of them is gone or damaged. */
+  private async rawDiff(from: string, to: string): Promise<string[] | null> {
+    try {
+      return splitZ(await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', from, to]))
+    } catch (e) {
+      // Git names what it could not read, but only the commit when that one's list of files is gone.
+      const lists = await this.git(['log', '--no-walk', '--format=%T', from, to]).catch(() => '')
+      const ids = new Set(`${(e as Error).message} ${String(lists)}`.match(/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/g))
+      if ((await this.sizesInGit([...ids])).size === ids.size) throw e
+      return null
+    }
+  }
+
+  /** Whether both states of an undo are still kept. Quick: the files are not looked at. */
+  async hasUndone(point: UndonePoint): Promise<boolean> {
+    if (!isPoint(point)) return false
+    await this.ensure()
+    const refs = String(await this.git(['for-each-ref', '--format=%(refname) %(objectname)', undoneRef(point.id), afterUndoRef(point.id)])).split('\n')
+    if (refs.includes(`${undoneRef(point.id)} ${point.before}`) && refs.includes(`${afterUndoRef(point.id)} ${point.after}`)) return true
+    for (const ref of [undoneRef(point.id), afterUndoRef(point.id)]) await this.notLocked(join(this.gitDir, ref))
+    return false
+  }
+
+  /**
+   * What has to be written to bring an undo back (`all`: with what a try that was cut off did, `emptied`: the folders
+   * that one emptied), or why that can't be done. An error: it could not be looked at now, which says nothing.
+   */
+  private async checkUndone(point: UndonePoint): Promise<{ changes: Change[]; all: Change[]; emptied: string[] } | NoBringBack> {
+    const missing = (files: string[] = []): NoBringBack => ({ reason: 'missing', files })
+    if (!isPoint(point)) return missing()
+    await this.ensure()
+    if (!(await this.hasUndone(point))) return missing()
+    const coverage = await this.coverageOf(point.before, true)
+    // ":100644 100644 <old id> <new id> M", then the path; an all-zero id is a file that isn't there.
+    const raw = await this.rawDiff(point.after, point.before)
+    // Without the record of the state after the undo, what that left out would pass for new files.
+    if (!raw || !coverage || !(await this.coverageOf(point.after, true))) return missing()
+    const diff: Change[] = []
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const [fromMode, toMode, from, to] = raw[i].slice(1).split(' ')
+      diff.push({ path: raw[i + 1], from: /^0+$/.test(fromMode) ? null : { mode: fromMode, id: from }, to: /^0+$/.test(toMode) ? null : { mode: toMode, id: to } })
+    }
+
+    // Files that are not in what was saved before the undo, but only because they were left out then. The undo wrote
+    // over those the restore point has: they can't come back. It never touched the others, so they stay as they are.
+    const wasLeftOut = leftOutTest(coverage)
+    const notSaved = new Set(diff.filter((c) => !c.to && wasLeftOut(c.path)).map((c) => c.path))
+    const written = new Set(notSaved.size ? splitZ(await this.git(['ls-tree', '-r', '--name-only', '-z', `${point.after}^`])).map(pathKey) : [])
+    const all = diff.filter((c) => !notSaved.has(c.path) || written.has(pathKey(c.path)))
+
+    // Also asks for the contents themselves: a damaged git folder must show before anything is written.
+    const sizes = await this.sizesInGit([...new Set(all.flatMap((c) => (c.to ? [c.to.id] : [])))])
+    const lost = all.filter(
+      (c) =>
+        // A repository that is only a link in ours: its files were never saved.
+        [c.from?.mode, c.to?.mode].includes('160000') || (c.to ? !sizes.has(c.to.id) : notSaved.has(c.path)) || c.path.includes('\ufffd')
+    )
+    if (lost.length) return missing(lost.map((c) => c.path))
+
+    const { changes, begun, emptied, strays } = (await allBack(this.workTree, all))
+      ? { changes: [], begun: new Set(all.map((c) => c.path)), emptied: [], strays: [] }
+      : await stillToDo(this.workTree, all, point.id)
+    const way = await inTheWay(this.workTree, changes, sizes, emptied)
+    const taken = new Set([...way.files, ...strays])
+    if (taken.size) return { reason: 'in-the-way', files: [...taken].sort() }
+    // Git goes by size and date where it can; what would be replaced or deleted is read in full.
+    const changed = new Set(await notAsAfterUndo(this.workTree, changes))
+    for (const f of await this.changedSinceUndo(point.after)) if (!begun.has(f.path)) changed.add(f.path)
+    if (changed.size) return { reason: 'changed', files: [...changed].sort() }
+    return { changes: changes.filter((c) => !way.there.has(c.path)), all, emptied }
+  }
+
+  private async changedSinceUndo(commit: string): Promise<ChangedFile[]> {
+    const { big } = await scanProject(this.workTree)
+    const dir = await this.newTmp()
+    try {
+      const look = { index: join(dir, 'index'), large: { exclude: join(dir, 'exclude'), big: new Set(big) } }
+      await fs.writeFile(look.large.exclude, big.map(excludeLine).join('\n') + '\n', 'utf8')
+      // With what the index knows of the files, git needs to read only those with another size or date.
+      const copied = await this.copyIndex(look.index).then(() => true, () => false)
+      // -i: the index can be of another state (the app ended after bringing back), and git must not mind changed files.
+      await this.git(['read-tree', ...(copied ? ['-m', '-i'] : []), commit], { index: look.index })
+      return await this.changesFrom(commit, look)
+    } finally {
+      await dropTmp(dir)
+    }
+  }
+
+  /** Copies the restore points' own index, to work with it without changing that. */
+  private async copyIndex(to: string): Promise<void> {
+    const own = join(this.gitDir, 'index')
+    // Git takes a file as unchanged only when it is older than the index: a copy must not look newer than it is.
+    const at = Math.floor((await fs.stat(own)).mtimeMs / 1000) - 1
+    await fs.copyFile(own, to)
+    await fs.utimes(to, at, at)
+  }
+
+  /** Writes the contents to put back into a folder of ours; gives each one's file by its path in the project. */
+  private async takeOut(changes: Change[], dir: string): Promise<Map<string, string>> {
+    const saved = new Map<string, string>()
+    const files = join(dir, 'files')
+    await fs.mkdir(files)
+    // Under names of our own, so neither their folders nor capital letters matter here. A link is a file with its target.
+    const lines: string[] = []
+    const kept: { path: string; id: string }[] = []
+    for (const { path, to } of changes) {
+      if (!to) continue
+      const name = `f${kept.length}`
+      kept.push({ path, id: to.id })
+      lines.push(`${to.mode === '100755' ? to.mode : '100644'} ${to.id}\t${name}`)
+      saved.set(path, join(files, name))
+    }
+    if (!lines.length) return saved
+    const at = { index: join(dir, 'index'), workTree: files }
+    await this.git(['update-index', '--add', '-z', '--index-info'], { ...at, input: lines.join('\0') + '\0' })
+    await this.git(['checkout-index', '--all', '--quiet'], at)
+    for (const { path, id } of kept) if (!(await holds(saved.get(path)!, { mode: '100644', id }))) throw new Error(`the saved copy of "${path}" is damaged`)
+    await tryLinks(changes, saved, dir)
+    return saved
+  }
+
+  /** An empty folder of its own in the git folder. */
+  private async newTmp(): Promise<string> {
+    await fs.mkdir(join(this.gitDir, TMP_DIR), { recursive: true })
+    return fs.mkdtemp(join(this.gitDir, TMP_DIR, 't-'))
   }
 
   /** Files in `current` but not in the restore point which the task can't be said to have created. */
@@ -801,7 +1133,7 @@ export class CopySnapshots implements Snapshotter {
     return (maxBytes === undefined ? fs.readFile(copy) : readHead(copy, maxBytes)).catch(() => undefined)
   }
 
-  async restore(snapshot: Snapshot, label = ''): Promise<void> {
+  async restore(snapshot: Snapshot, label = ''): Promise<null> {
     if (snapshot.kind !== 'copy') throw new Error('This restore point was not made by copying files.')
     const damaged = (): never => {
       throw new Error(`The backup of the task${label ? ` "${label}"` : ''} is missing or damaged, so the files that task changed were not put back.`)
@@ -823,5 +1155,6 @@ export class CopySnapshots implements Snapshotter {
         await fs.cp(join(snapshot.dir, 'files', rel), target, { recursive: true })
       }
     }
+    return null
   }
 }

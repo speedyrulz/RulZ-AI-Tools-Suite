@@ -428,7 +428,7 @@ def test_the_runs_tab_lists_its_pictures_for_the_route(tmp_path) -> None:
 
 def test_the_version() -> None:
     import rulz_model_library
-    assert rulz_model_library.__version__ == '0.16.0'
+    assert rulz_model_library.__version__ == '0.18.0'
 
 
 # ---------------------------------------------------------------- review fixes

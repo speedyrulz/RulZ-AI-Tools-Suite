@@ -19,6 +19,7 @@ import { Markdown } from '../components/Markdown'
 import { CodingSheet } from '../components/CodingSheet'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
+import { RunningLine } from '../components/RunningLine'
 import { RunView } from '../components/RunView'
 import { CostReadout, DraftReadout, FileCount, FileList, PlanList, ReviewCard, StepList, TaskPicker } from '../components/TaskViews'
 import { Badge, Button, IconButton, Sheet, Spinner, Textarea, TopBar } from '../components/ui'
@@ -419,12 +420,7 @@ function Conversation() {
     >
       <div className="space-y-4 px-4 py-4">
         {(start ? timeline.slice(start) : timeline).map((item) => <ChatItem key={item.id} item={item} streaming={running && item.id === last.id} thinking={running && status.phase === 'thinking' && item.id === last.id} />)}
-        {running && status.phase !== 'idle' && !thoughtsShown && (
-          <div className="flex items-center gap-2.5 pl-7 text-[14px] text-muted">
-            {status.phase === 'waiting' ? <span className="size-2 rounded-full bg-warn" /> : <LoaderCircle size={16} className="animate-spin text-accent" />}
-            {status.text}
-          </div>
-        )}
+        {running && status.phase !== 'idle' && <RunningLine text={thoughtsShown ? undefined : status.text} waiting={status.phase === 'waiting'} />}
         <ReviewCard />
       </div>
     </div>

@@ -24,6 +24,8 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
   ([how](Image-Crawler-Searches-and-Settings#test-on-20-pictures)).
 - **Near-duplicates:** skips resized or re-saved copies of the same picture
   ([how](Image-Crawler-Searches-and-Settings#near-duplicates)).
+- **Press Load more:** collects from galleries that show more pictures at the press of a button
+  ([how](Image-Crawler-Searches-and-Settings#press-load-more)).
 - **Link patterns:** choose which links a website search follows
   ([how](Image-Crawler-Searches-and-Settings#link-patterns)).
 - **Sign-ins:** search a site that shows its pictures only to members
@@ -68,6 +70,7 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.22.0 | **Galleries with a Load more button.** Tick the new **Press Load more and collect while scrolling** box and a website search presses buttons such as "Load more" or "Show more photos", up to 20 times a page, and keeps what appears, also on pages that drop the pictures you have scrolled past. It is off by default and never used with a saved sign-in. Two workflow searches started at the same moment can no longer end up on the same model server. |
 | 1.21.0 | **Know sooner.** **Test on 20 pictures** tries your descriptions on the first 20 pictures and shows the answer for every one, yes or no, with the confidence and the reason. Nothing is saved, and changing a confidence shows at once what would be kept. Searches now show how far they are: a folder scan or re-check has a progress bar and the time left, a website search gets them once its pages are read. Tick **Notify me when a search ends or pauses by itself** for a browser notification. |
 | 1.20.0 | **No repeats across searches.** Tick **Skip pictures already saved by past searches** and a new search leaves out every picture an earlier search already saved, whatever that search was for. A counter shows how many, with a link to each copy you already have; a larger copy than yours is still checked. Under **Past searches**, tick two or more searches and press **Export selected as one dataset** for one training dataset with each picture in it once, the largest copy. Both exports can also save a file that lists where each picture came from. |
 | 1.19.0 | **Tidy up a finished search.** **Remove** takes a wrong match out of the results: the count, the zip, the training export, **Send to Image Preparer** and a re-check all leave it out. The picture stays on your PC and **Restore** brings it back. **Sort by** orders the matches by confidence, size and more. Once you have marked at least 3 pictures Right and 3 Wrong, Review shows how well the search's confidence did and suggests a better one. |

@@ -1,13 +1,15 @@
 import { promises as fs } from 'node:fs'
-import { hostname } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
+import { REVIEW_BUSY } from '@shared/history'
+import { pageHasProblems } from '@shared/runOutput'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
-import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
+import { CHECK_SHOWN, CHECK_TASK, FIX_PAGE_SHOWN, FIX_RUN_SHOWN, fixPageTask, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
 import { ProjectSession, readOnlyArgument } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
@@ -19,21 +21,23 @@ import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
 import { Attention } from './attention'
 import { nativeDecoder } from './project/nativeImages'
-import { pdfHandlers, startArguments } from './agent/pdfHandlers'
+import { answerArgument, pdfHandlers, pointedArgument, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
-import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, WINDOW_CALLER } from './ipc'
+import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, setOwnWindow, WINDOW_CALLER } from './ipc'
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
 import { KeepAwake } from './keepAwake'
 import { phoneDiff, projectFileHandlers } from './project/projectFiles'
 import { appShotHandler } from './project/appShot'
 import { createPageGate } from './project/pageGate'
+import { checkDesktopApp, desktopCheckRunning, sweepCheckFolders } from './project/desktopDriver'
 import { checkPageInWindow } from './project/pageWindow'
+import { PreviewWindow, registerPreviewScheme } from './project/previewWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, gitUsable, type Snapshotter } from './project/snapshots'
 import { cleanupPractice, insideRoot, removeRunFolders } from './project/practiceCleanup'
 import { ProjectSwitcher } from './project/projectSwitch'
-import { ProjectStore } from './project/store'
+import { projectKey, ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
 import { findServer, normalizeUrl, RulzClient, withPlainErrors } from './rulz/client'
 import { modelAdmin } from './rulz/modelAdmin'
@@ -44,6 +48,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 /** The longest quitting waits for the running task to stop and the project to be saved. */
 const QUIT_WAIT_MS = 3000
+/** The same while a desktop app is being tried out: it is ended first (the driver gives up after 18 seconds). Usually a second is enough. */
+const APP_CHECK_QUIT_WAIT_MS = 20_000
 /** Of that, how long quitting waits for a coding practice run to wind down before the session is closed. */
 const CODING_QUIT_WAIT_MS = 1500
 
@@ -54,7 +60,17 @@ if (process.env.RULZ_AGENT_USER_DATA) app.setPath('userData', resolve(process.en
 const gotLock = app.requestSingleInstanceLock(backgroundLockData())
 if (!gotLock) app.quit()
 
+// Electron takes this only now, before it is ready. Without it "Run my app" opens pages in the browser.
+if (gotLock) {
+  try {
+    registerPreviewScheme()
+  } catch (e) {
+    console.error('[preview]', e)
+  }
+}
+
 let mainWindow: BrowserWindow | null = null
+setOwnWindow(() => mainWindow?.webContents ?? null)
 
 function isDarkTheme(theme: Theme): boolean {
   return theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors)
@@ -192,7 +208,12 @@ async function main(): Promise<void> {
   const hasGit = gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
-  void childPids.init(join(userData, 'child-pids.json')).catch(() => undefined)
+  // Apps that were being tried out are ended first; then the temporary folders such a crash left are deleted (old ones only).
+  void childPids
+    .init(join(userData, 'child-pids.json'))
+    .catch(() => undefined)
+    .then(async () => sweepCheckFolders(await fs.realpath(tmpdir())))
+    .catch(() => undefined)
 
   // ---- Connection to RulZ LLM Suite ----
   let connection: ConnectionInfo = { status: 'checking', url: '', models: [] }
@@ -235,7 +256,7 @@ async function main(): Promise<void> {
           // fail. The last working address stays; the next model poll tries again. The same when
           // idle: only a second failed attempt in a row replaces the screen the owner is typing on.
           // Failures while a task runs don't count, or the first failed poll after the task would drop it.
-          if (session?.isRunning) return connection
+          if (session?.isRunning || session?.busyWith === REVIEW_BUSY) return connection
           failedAttempts++
           if (failedAttempts < 2) return connection
         }
@@ -275,6 +296,7 @@ async function main(): Promise<void> {
   // only when the timer fires, after everything below exists.)
   const watched = (): boolean =>
     !!session?.isRunning ||
+    session?.busyWith === REVIEW_BUSY ||
     phone.status().clients.length > 0 ||
     (!!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused())
   const modelPoll = new ModelPoll(refreshModels, () => (watched() ? 5000 : 30000))
@@ -312,6 +334,9 @@ async function main(): Promise<void> {
       queue.assertIdle()
       coding.assertIdle()
       github.assertIdle()
+    },
+    closePreview: async () => {
+      await runner?.closePreview()
     },
     broadcast: (state) => broadcast('batch:changed', state)
   })
@@ -421,6 +446,8 @@ async function main(): Promise<void> {
   let shuttingDown = false
 
   // Opening and closing run one at a time (a double click, or the desktop and the phone together).
+  /** The clean-up of old practice folders at the start. */
+  let startCleanup: Promise<unknown> = Promise.resolve()
   const switcher = new ProjectSwitcher<ProjectSession, AppRunner, ProjectState>({
     current: () => ({ session, runner }),
     release: () => {
@@ -433,8 +460,11 @@ async function main(): Promise<void> {
       batch.assertIdle()
       queue.assertIdle()
       github.assertIdle()
+      // An open that waited (see settled) while the owner quit must not close the project a second time.
+      if (owner !== CODING_OWNER && shuttingDown) throw new Error('The app is closing.')
       if (owner !== CODING_OWNER) coding.assertIdle()
     },
+    settled: () => startCleanup,
     // Uploads under way for this project are cancelled (a phone's half-sent file), and PDFs and pictures a phone uploaded but never sent are removed.
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
@@ -514,6 +544,8 @@ async function main(): Promise<void> {
         } catch (err) {
           console.error('[coding] task-end:', err)
         }
+        // The page in the preview is shown as the task left it.
+        if (e.type === 'task-end' && e.task.files.length && session === created) void runner?.filesChanged()
       },
       activity: setActivity,
       models: () => connection.models,
@@ -521,6 +553,7 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: pageGate.check,
+      checkApp: checkDesktopApp,
       // The saved checks use the app "Run my app" runs, when it is this project's.
       appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
@@ -528,12 +561,29 @@ async function main(): Promise<void> {
     })
     // PDFs no message uses (never sent, or older than a day) and half-sent uploads are cleared away.
     void created.sweepPdfs()
+    void created.checkUndos()
     const info = { path: abs, name: basename(abs), lastOpened: Date.now() }
     session = created
-    runner = new AppRunner(abs, (e) => broadcast('run:event', e), async (file) => {
-      const err = await shell.openPath(file)
-      if (err) throw new Error(err)
-    })
+    runner = new AppRunner(
+      abs,
+      (e) => broadcast('run:event', e),
+      async (file) => {
+        const err = await shell.openPath(file)
+        if (err) throw new Error(err)
+      },
+      {
+        make: (changed) =>
+          new PreviewWindow({
+            root: abs,
+            projectName: basename(abs),
+            projectKey: projectKey(abs),
+            openExternal: (url) => shell.openExternal(url),
+            onState: changed,
+            background: () => isBackgroundMode()
+          }),
+        openUrl: (url) => shell.openExternal(url)
+      }
+    )
     current = info
     // The recent list is a convenience: failing to write it must not leave this (already open) project unannounced.
     // Written before the announcement, with the flag when the window asked for this project. Coding practice folders
@@ -628,7 +678,7 @@ async function main(): Promise<void> {
   // these change with a broadcast, so that is when it is looked at again.
   const awake = new KeepAwake(sleep, () => {
     const s = settings.get()
-    return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
+    return !!session?.isRunning || !!session?.isReviewing || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
   })
   onBroadcast(() => awake.sync())
   handle('remote:status', () => phone.status())
@@ -644,6 +694,8 @@ async function main(): Promise<void> {
     assertIdle: (what) => {
       assertIdle()
       if (session?.isRunning) throw new Error(`A task is running. Wait for it to finish or press Stop, then ${what}.`)
+      // Loading the model again would end the second look.
+      if (session?.busyWith === REVIEW_BUSY) throw new Error(`I am taking a second look at the last task. Wait for it to finish or press Stop, then ${what}.`)
     },
     refreshModels: () => void refreshModels()
   })
@@ -674,15 +726,16 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
-  handle('task:start', async (path, text, ids, mode) => {
+  handle('task:start', async (path, text, ids, mode, parts) => {
     assertIdle()
+    const pointed = pointedArgument(parts, currentCaller())
     const readOnly = readOnlyArgument(mode)
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
     assertIdle()
     if (s !== session) throw new Error('That project is not open.')
-    s.start(args.text, { attachments: args.attachments, readOnly })
+    s.start(args.text, { attachments: args.attachments, readOnly, pointed })
   })
   handle('task:buildPlan', async (path, taskId, plan) => {
     assertIdle()
@@ -720,7 +773,7 @@ async function main(): Promise<void> {
   })
   handle('batch:stop', (mode) => batch.stop(mode))
   handle('queue:state', (path) => queue.state(path))
-  handle('queue:add', (path, text) => queue.add(path, text))
+  handle('queue:add', (path, text, parts) => queue.add(path, text, pointedArgument(parts, currentCaller())))
   handle('queue:remove', (path, id) => queue.remove(path, id))
   handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
   // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
@@ -744,7 +797,7 @@ async function main(): Promise<void> {
     if (s !== session) throw new Error('The project was closed.')
     s.start(t.text, { shown: t.shown, re: t.info })
   })
-  handle('task:answer', (path, id, answer) => requireSession(path).answer(id, answer))
+  handle('task:answer', (path, id, answer) => requireSession(path).answer(id, answerArgument(answer, currentCaller())))
   handle('task:note', (path, text, interrupt) => requireSession(path).addNote(text, interrupt))
   handle('task:cancelNote', (path, id) => requireSession(path).cancelNote(id))
   handle('task:interrupt', (path) => requireSession(path).interrupt())
@@ -757,10 +810,18 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
+  handle('task:bringBack', async (path, noticeId) => {
+    assertIdle()
+    const s = requireSession(path)
+    const r = runner
+    await s.bringBack(noticeId, async () => void (await r?.stop()))
+    if (s === session) projectChanged()
+    return stateOf(s)
+  })
   handle('task:deleteItem', async (path, itemId) => {
     assertIdle()
     const s = requireSession(path)
-    await s.deleteItem(itemId)
+    await s.deleteItem(itemId, currentCaller() !== WINDOW_CALLER)
     if (s === session) projectChanged()
     return stateOf(s)
   })
@@ -770,9 +831,22 @@ async function main(): Promise<void> {
     const r = runner
     await s.redo(taskId, text, async () => {
       if (s.data.tasks.at(-1)?.files.length && !s.data.tasks.at(-1)?.undone) await r?.stop()
+      else await r?.closePreview()
     })
     if (s === session) projectChanged()
     return stateOf(s)
+  })
+  handle('review:start', (path, taskId) => {
+    assertIdle()
+    return requireSession(path).secondLook(String(taskId))
+  })
+  handle('review:stop', (path) => {
+    assertIdle()
+    requireSession(path).stopReview()
+  })
+  handle('review:fix', (path, taskId) => {
+    assertIdle()
+    requireSession(path).fixReview(String(taskId))
   })
   handle('files:diff', async (path, taskId, rel) => {
     // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
@@ -786,11 +860,95 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
+  const computerOnly = (): void => {
+    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
+  }
+  /**
+   * Gets the project ready for a task that needs it to itself: stops the owner's app (it holds its files and port) and
+   * closes the preview. `check` sees the app as it was, and may still refuse before anything is stopped.
+   */
+  const stopAppFor = async (path: string, check?: (before: RunState) => void): Promise<{ s: ProjectSession; before: RunState }> => {
+    assertIdle()
+    const s = requireSession(path)
+    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    // Before the app is stopped for a task that could not start anyway (a second look goes on for minutes).
+    if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+    const r = requireRunner(path)
+    const before = r.get()
+    check?.(before)
+    await r.stop()
+    // The project may have been switched while the app stopped, or other work (a save to GitHub) started.
+    if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
+    return { s, before }
+  }
+  /** Undo, "Run again" and "Bring it back" replace the files the app would run from. A second look only reads them. */
+  const assertFilesStay = (path: string): void => {
+    const s = requireSession(path)
+    if (s.busyWith && s.busyWith !== REVIEW_BUSY) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+  }
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
+    if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
-    const { runCommand, runCommandByOwner } = requireSession(path).data
-    return requireRunner(path).start(runCommand, runCommandByOwner === true)
+    assertFilesStay(path)
+    // Two copies on the screen would get in each other's way, and the owner could not tell which one is being clicked in.
+    if (desktopCheckRunning()) throw new Error("I'm trying out your app right now. Wait until its window has closed, or press Stop, then run it.")
+    const s = requireSession(path)
+    if (s.buildingApp) throw new Error("I'm building your app right now, to try it out. Wait until that is done, or press Stop, then run it.")
+    const { runCommand, runCommandByOwner } = s.data
+    // The preview is for whoever sits at this computer. From the phone a page opens in the computer's browser, which is
+    // also what the phone then says; and a batch run has the project to itself.
+    const inPreview = currentCaller() === WINDOW_CALLER && !batch.active
+    return requireRunner(path).start(runCommand, runCommandByOwner === true, inPreview)
+  })
+  handle('run:preview', (path) => {
+    computerOnly()
+    if (shuttingDown) throw new Error('The app is closing.')
+    github.assertIdle()
+    batch.assertIdle()
+    assertFilesStay(path)
+    return requireRunner(path).openPreview()
+  })
+  handle('run:openInBrowser', (path) => {
+    computerOnly()
+    return requireRunner(path).openInBrowser()
+  })
+  handle('run:point', async (path) => {
+    computerOnly()
+    if (shuttingDown) throw new Error('The app is closing.')
+    const s = requireSession(path)
+    const comeForward = (): void => {
+      if (!mainWindow || isBackgroundMode()) return
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+    const part = await requireRunner(path).point()
+    // Another project was opened: nothing here is about that one.
+    if (s !== session || s.isClosed) return { message: null }
+    if ('message' in part) {
+      // It is said in the main window, and the owner may still be looking at the page. In another program they are left alone.
+      const at = BrowserWindow.getFocusedWindow()
+      if (part.message && at && at !== mainWindow) comeForward()
+      return part
+    }
+    const { element, picture } = part
+    // Without its picture the part is still told in words.
+    const stored = picture && (await attachments.addScreenshot(s.root, { ...picture, bytes: picture.data, ext: picture.mime === 'image/png' ? 'png' : 'jpg' }, 'Part of your page').catch(() => null))
+    if (s !== session || s.isClosed) return { message: null }
+    // The owner goes on in the message box.
+    comeForward()
+    return { element: stored ? { ...element, picture: stored.id } : element }
+  })
+  handle('run:cancelPoint', (path) => {
+    computerOnly()
+    requireRunner(path).cancelPoint()
+  })
+  handle('run:pointPicture', async (path, id) => {
+    computerOnly()
+    const found = typeof id === 'string' ? await attachments.readImage(requireSession(path).root, id) : null
+    return found && `data:${found.mime};base64,${found.data.toString('base64')}`
   })
   handle('run:stop', (path) => requireRunner(path).stop())
   handle('run:setCommand', async (path, command) => {
@@ -807,38 +965,24 @@ async function main(): Promise<void> {
     return requireSession(path).start('How do I run this app?', { howToRun: true })
   })
   handle('run:fix', async (path) => {
-    assertIdle()
-    const s = requireSession(path)
-    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
-    const r = requireRunner(path)
-    const before = r.get()
-    // A running app holds its files open.
-    if (before.running) await r.stop()
-    // The project may have been switched while the app stopped, or other work (a save to GitHub) started.
-    if (s !== session || s.isClosed) throw new Error('The project was closed.')
-    assertIdle()
-    s.start(fixRunTask(before), { shown: FIX_RUN_SHOWN })
+    const { s, before } = await stopAppFor(path)
+    // The page in the preview often shows what the error in the output did: one task gets both.
+    s.start(pageHasProblems(before.preview) ? fixPageTask({ ...before, ...before.preview }) : fixRunTask(before), { shown: FIX_RUN_SHOWN })
+  })
+  handle('run:fixPage', async (path) => {
+    computerOnly()
+    const { s, before } = await stopAppFor(path, ({ preview }) => {
+      if (!preview?.open) throw new Error('The preview is closed. Open your page again, then press Fix this.')
+      if (!pageHasProblems(preview)) throw new Error('The page shows no problems any more.')
+    })
+    s.start(fixPageTask({ ...before, ...before.preview! }), { shown: FIX_PAGE_SHOWN })
   })
   handle('run:share', async (path) => {
-    assertIdle()
-    const s = requireSession(path)
-    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
-    // A running app holds its files open, and packaging rebuilds them.
-    const r = requireRunner(path)
-    if (r.get().running) await r.stop()
-    if (s !== session || s.isClosed) throw new Error('The project was closed.')
-    assertIdle()
+    const { s } = await stopAppFor(path)
     s.start(SHARE_TASK, { shown: SHARE_SHOWN, share: true })
   })
   handle('run:check', async (path) => {
-    assertIdle()
-    const s = requireSession(path)
-    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
-    // The check starts the app itself, and a running copy would hold its port and files.
-    const r = requireRunner(path)
-    if (r.get().running) await r.stop()
-    if (s !== session || s.isClosed) throw new Error('The project was closed.')
-    assertIdle()
+    const { s } = await stopAppFor(path)
     s.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
   })
   handle('run:fixCheck', (path, taskId) => {
@@ -846,7 +990,7 @@ async function main(): Promise<void> {
     requireSession(path).startFixCheck(String(taskId))
   })
   // Fine while a task runs (the owner looks at how it is coming along): only the check window itself is taken in turns.
-  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), shot: pageGate.shot })
+  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), previewPage: (path) => requireRunner(path).previewPage(), shot: pageGate.shot })
   handle('run:screenshot', (path, view) => {
     coding.assertIdle()
     return appShot(path, view)
@@ -892,9 +1036,6 @@ async function main(): Promise<void> {
   handle('github:leaveOut', (path, file, leave) => github.setLeftOut(githubTarget(path), file, leave))
 
   // ---- Coding practice: the phone reads the kit and the runs; starting, stopping and deleting is this computer's only ----
-  const computerOnly = (): void => {
-    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
-  }
   handle('coding:kit', () => coding.readKit())
   handle('coding:state', () => coding.state())
   handle('coding:start', (selection, attempts, offMachineOk) => {
@@ -916,7 +1057,7 @@ async function main(): Promise<void> {
   await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
   // Practice folders older than 30 days go, with their project data and Undo snapshots. Project switches wait
   // (whileRemoving), and the open project's folder is never one of them.
-  void coding.whileRemoving(() => cleanupPractice({
+  startCleanup = coding.whileRemoving(() => cleanupPractice({
     userData,
     practiceRoot,
     now: Date.now(),
@@ -982,7 +1123,10 @@ async function main(): Promise<void> {
   // is held back while that happens; the quit that follows goes through.
   let readyToQuit = false
   const shutDown = async (): Promise<void> => {
-    const deadline = Date.now() + QUIT_WAIT_MS
+    // An app that is being tried out is ended first, with everything it started: that can take longer than the rest.
+    const deadline = Date.now() + (desktopCheckRunning() ? APP_CHECK_QUIT_WAIT_MS : QUIT_WAIT_MS)
+    // At once, not after the waits below: the owner closed the app. The runner's stop() waits for it (a second at most).
+    void runner?.closePreview()
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
     // The same for a coding practice run: it reopens nothing now (the project to go back to stays on disk for the next
@@ -999,7 +1143,12 @@ async function main(): Promise<void> {
       s.stop()
       // The task's own clean-up marks it stopped and saves; wait for that (leaving time for the
       // last save) before closing the session, which stops background commands and saves again.
-      while (s.isRunning && Date.now() < deadline - 500) await new Promise((r) => setTimeout(r, 50))
+      // An undo, or bringing one back, is waited for too: its files are changed before the project is saved with it.
+      while ((s.isRunning || s.restoring) && Date.now() < deadline - 500) {
+        // Again: "Run again" starts its task once the files are back.
+        s.stop()
+        await new Promise((r) => setTimeout(r, 50))
+      }
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.

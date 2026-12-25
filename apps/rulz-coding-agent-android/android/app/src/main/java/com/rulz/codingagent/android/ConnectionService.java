@@ -10,11 +10,16 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import com.getcapacitor.JSObject;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Keeps the app's process (and so its connection to the computer) alive while the app is in the
@@ -27,11 +32,6 @@ public class ConnectionService extends Service {
     static final String CHANNEL_WAITING = "waiting";
     static final String CHANNEL_FINISHED = "finished";
     static final int NOTIFICATION_ID = 7420;
-    static final String EXTRA_TITLE = "title";
-    static final String EXTRA_TEXT = "text";
-    static final String EXTRA_STATE = "state";
-    static final String EXTRA_PROJECT = "project";
-    static final String EXTRA_COMPUTER = "computerId";
     /** A task can't keep the phone awake longer than this. */
     private static final long MAX_BUSY_MS = 3 * 60 * 60 * 1000L;
 
@@ -44,6 +44,34 @@ public class ConnectionService extends Service {
     private static String project = "";
     /** The computer the status is about (the one that needs the owner most): tapping the notification, tile or widget opens it. */
     private static String computerId = "";
+    /** The computer a tap on the notification opens: `computerId`, except while it says how a press on Stop for another one goes. */
+    private static String tapComputerId = "";
+    /** That computer's running task: the notification's timer, bar and Stop button. Null when none runs (or nobody knows). */
+    private static Task task;
+
+    /** The running task the notification shows. */
+    private static final class Task {
+        final String computerId;
+        final String projectPath;
+        final String taskId;
+        /** By this phone's clock; 0 when not known. */
+        final long startedAt;
+        /** The agent's checklist; `total` 0 when it keeps none. */
+        final int done;
+        final int total;
+        final boolean canStop;
+
+        Task(JSObject o) {
+            computerId = o.optString("computerId", "");
+            projectPath = o.optString("projectPath", "");
+            taskId = o.optString("taskId", "");
+            startedAt = o.optLong("startedAt", 0);
+            done = o.optInt("done", 0);
+            total = o.optInt("total", 0);
+            canStop = o.optBoolean("canStop", false) && !computerId.isEmpty() && !projectPath.isEmpty() && !taskId.isEmpty();
+        }
+    }
+
     private PowerManager.WakeLock wakeLock;
     private boolean destroyed;
 
@@ -109,19 +137,113 @@ public class ConnectionService extends Service {
     }
 
     private static Notification build(Context context) {
-        return new NotificationCompat.Builder(context, CHANNEL)
+        // Caller holds ConnectionService.class. A press on Stop that the web part hasn't taken yet has the first word.
+        String shownTitle = pressToken == null ? title : pressTitle;
+        String shownText = pressToken == null ? text : pressText;
+        NotificationCompat.Builder n = new NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_rulz)
             .setColor(0xFFED000D)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(context, "status", computerId, 0))
+            .setContentTitle(shownTitle)
+            .setContentText(shownText)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(shownText))
+            .setContentIntent(openApp(context, "status", tapComputerId, 0))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build();
+            .setCategory(NotificationCompat.CATEGORY_SERVICE);
+        if (pressToken == null && task != null) {
+            // Android counts the time itself: nothing is posted for a passing second.
+            if (task.startedAt > 0) n.setWhen(task.startedAt).setShowWhen(true).setUsesChronometer(true);
+            if (task.total > 0) n.setProgress(task.total, task.done, false);
+            if (task.canStop) n.addAction(TaskAction.stopButton(context, task.computerId, task.projectPath, task.taskId));
+        }
+        markStop();
+        return n.build();
+    }
+
+    // ---------- Stop ----------
+
+    /** A press this soon after the button appeared, or moved to another task, is ignored: a tap meant for something else. */
+    private static final long STOP_GUARD_MS = 1000;
+    /** How long the web part gets to take a press over. A later one it doesn't send any more (STOP_CONFIRM_MS in src/lib/taskPress.ts). */
+    private static final long STOP_TIMEOUT_MS = 8000;
+    /** How long the notification then says that there was no answer. */
+    private static final long STOP_NOTICE_MS = 6000;
+
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    /** The task the Stop button shown now is for ("" without one), and since when (SystemClock.elapsedRealtime). */
+    private static String stopShown = "";
+    private static long stopSince;
+    /** A press the web part hasn't taken over yet, and what the notification says about it meanwhile. */
+    private static String pressToken;
+    private static String pressTitle = "";
+    private static String pressText = "";
+
+    private static String stopKey(String computerId, String projectPath, String taskId) {
+        return computerId + "\n" + projectPath + "\n" + taskId;
+    }
+
+    /** Called with every post: the second starts again only when the button appears or its task changes. */
+    private static void markStop() {
+        String now = pressToken == null && task != null && task.canStop ? stopKey(task.computerId, task.projectPath, task.taskId) : "";
+        if (now.equals(stopShown)) return;
+        stopShown = now;
+        stopSince = SystemClock.elapsedRealtime();
+    }
+
+    /** Stop was pressed (NotificationActionReceiver): handed to the web part, if it is for the task shown now. */
+    static void stopPressed(Context context, Uri data) {
+        KeepAlivePlugin plugin = KeepAlivePlugin.live();
+        String token = UUID.randomUUID().toString();
+        JSObject event = new JSObject();
+        synchronized (ConnectionService.class) {
+            // Without the app or its service this notification is going away.
+            if (plugin == null || running == null || running.destroyed) return;
+            String computer = TaskAction.param(data, "c");
+            String path = TaskAction.param(data, "p");
+            String id = TaskAction.param(data, "t");
+            // An old button (its task ended, or another one shows now, or a press is on its way), or one that just appeared under the finger.
+            if (!stopShown.equals(stopKey(computer, path, id)) || SystemClock.elapsedRealtime() - stopSince < STOP_GUARD_MS) return;
+            pressToken = token;
+            pressTitle = "Stopping…";
+            pressText = "Telling your computer.";
+            post();
+            main.postDelayed(() -> stopUnanswered(token), STOP_TIMEOUT_MS);
+            event.put("kind", "stop");
+            event.put("token", token);
+            event.put("computerId", computer);
+            event.put("projectPath", path);
+            event.put("taskId", id);
+            event.put("at", System.currentTimeMillis());
+        }
+        plugin.sendTaskAction(event, () -> stopUnanswered(token));
+    }
+
+    /** The web part didn't take the press over: said for a moment, then the normal status comes back. */
+    private static synchronized void stopUnanswered(String token) {
+        if (!token.equals(pressToken) || !"Stopping…".equals(pressTitle)) return;
+        pressTitle = "Couldn't stop it from here";
+        pressText = "No answer from the app yet. Open it to check.";
+        post();
+        main.postDelayed(() -> endPress(token), STOP_NOTICE_MS);
+    }
+
+    private static synchronized void endPress(String token) {
+        if (!token.equals(pressToken)) return;
+        pressToken = null;
+        post();
+    }
+
+    /** Shows the notification as it is now, while the service runs. */
+    private static void post() {
+        // Caller holds ConnectionService.class.
+        if (running == null || running.destroyed) return;
+        try {
+            NotificationManagerCompat.from(running).notify(NOTIFICATION_ID, build(running));
+        } catch (SecurityException e) {
+            // No permission to show notifications; the service keeps running anyway.
+        }
     }
 
     /** Whether the background connection runs now (notification buttons are offered only then). */
@@ -129,23 +251,29 @@ public class ConnectionService extends Service {
         return running != null && !running.destroyed;
     }
 
-    /** Changes what the ongoing notification says. Works while the app is in the background. */
-    static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject, String newComputerId) {
-        String computer = newComputerId == null ? "" : newComputerId;
+    /**
+     * Changes what the ongoing notification says. Works while the app is in the background. `o`: { title, text, state,
+     * project, computerId, tapComputerId?, task?, pressed? }; `task` is the running one (see Task), `pressed` the last press
+     * on Stop the web part took: from then on its own text says how that goes.
+     */
+    static synchronized boolean update(Context context, JSObject o) {
+        String newState = o.optString("state", "idle");
+        String newProject = o.optString("project", "");
+        String computer = o.optString("computerId", "");
         // The tile and the widget show only these: a new sentence in the notification changes nothing there.
         boolean surfacesChanged = !Objects.equals(state, newState) || !Objects.equals(project, newProject) || !computerId.equals(computer);
         // Kept even while the service isn't running: the next start shows it.
-        title = newTitle;
-        text = newText;
+        title = o.optString("title", "Connected");
+        text = o.optString("text", "");
         state = newState;
         project = newProject;
         computerId = computer;
+        tapComputerId = o.optString("tapComputerId", computer);
+        JSObject t = o.getJSObject("task");
+        task = t == null ? null : new Task(t);
+        if (pressToken != null && pressToken.equals(o.optString("pressed", ""))) pressToken = null;
         if (running == null || running.destroyed) return false;
-        try {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(running));
-        } catch (SecurityException e) {
-            // No permission to show notifications; the service keeps running anyway.
-        }
+        post();
         if (surfacesChanged) refreshSurfaces(context.getApplicationContext());
         return true;
     }
@@ -154,14 +282,6 @@ public class ConnectionService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
       synchronized (ConnectionService.class) {
         if (destroyed) return START_NOT_STICKY;
-        if (intent != null && intent.hasExtra(EXTRA_TITLE)) title = intent.getStringExtra(EXTRA_TITLE);
-        if (intent != null && intent.hasExtra(EXTRA_TEXT)) text = intent.getStringExtra(EXTRA_TEXT);
-        if (intent != null && intent.hasExtra(EXTRA_STATE)) state = intent.getStringExtra(EXTRA_STATE);
-        if (intent != null && intent.hasExtra(EXTRA_PROJECT)) project = intent.getStringExtra(EXTRA_PROJECT);
-        if (intent != null && intent.hasExtra(EXTRA_COMPUTER)) {
-            String c = intent.getStringExtra(EXTRA_COMPUTER);
-            computerId = c == null ? "" : c;
-        }
         createChannels(this);
         Notification notification = build(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -201,12 +321,19 @@ public class ConnectionService extends Service {
     public void onDestroy() {
         synchronized (ConnectionService.class) {
             destroyed = true;
-            if (running == this) { running = null; busy = false; }
+            if (running == this) {
+                running = null;
+                busy = false;
+                // Its Stop button went with it: the next one is a new one.
+                stopShown = "";
+                pressToken = null;
+            }
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             wakeLock = null;
         }
         // Outside the lock above: WaitingNotification takes its own lock and may ask isRunning().
         WaitingNotification.backgroundStopped(getApplicationContext());
+        TaskAction.backgroundStopped(getApplicationContext());
         // Back to "Open the app to connect" (isRunning() is false by now).
         refreshSurfaces(getApplicationContext());
         super.onDestroy();

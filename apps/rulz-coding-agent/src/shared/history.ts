@@ -1,7 +1,7 @@
 // Deleting and redoing messages in the conversation. Shared so the window can grey out the buttons
 // with the same rules the main process enforces.
 import { joinContent } from './content'
-import type { TaskRecord, TimelineItem, WireMessage } from './types'
+import type { TaskRecord, TimelineItem, UndoInfo, WireMessage } from './types'
 
 /** What the model sees in place of a reply the owner deleted (kept so roles still alternate). */
 export const DELETED_REPLY = '(The owner deleted this reply.)'
@@ -30,6 +30,12 @@ export function whyNotDelete(timeline: TimelineItem[], tasks: TaskRecord[], item
 /** A "Just ask" or "Plan first" task: it cannot change anything, so it has no restore point and every Undo passes over it. */
 export const isReadOnlyTask = (task: TaskRecord): boolean => !!task.request?.readOnly
 
+/**
+ * How many undos can no longer be brought back once this request is deleted (0: none). An older undo can only come back
+ * after the newer ones, so it goes with them.
+ */
+export const undosLostWith = (undos: UndoInfo[] | undefined, taskId: string): number => (undos?.findLastIndex((u) => u.tasks.includes(taskId)) ?? -1) + 1
+
 /** Why the request can't be edited and run again, or null when it can. Only the latest request can. */
 export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId: string, running: boolean): string | null {
   const item = timeline.find((i) => i.id === itemId)
@@ -40,6 +46,39 @@ export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId
   if (task.files.length && !task.undone && !task.snapshot) {
     return "This request changed files and has no restore point, so I can't put them back before running it again."
   }
+  return null
+}
+
+/** What the project is busy with while "Second look" reads a task's work (ProjectSession.busyWith). */
+export const REVIEW_BUSY = 'the second look'
+
+/** Under a report that can't name every changed file (ReviewReport.unlisted). */
+export const UNLISTED = "Commands ran too, and without Git on this computer I can't see which files they made or changed, so I didn't look at those."
+
+/** Why "Second look" can't look at this task, or null when it can. Only the latest task, and only one that changed files. */
+export function whyNotReview(tasks: TaskRecord[], taskId: string, running: boolean): string | null {
+  if (running) return 'Wait for the task to finish (or press Stop) first.'
+  const task = tasks.at(-1)
+  if (!task || task.id !== taskId) return 'I can only take a second look at your latest task.'
+  if (task.outcome !== 'done') return 'I can only take a second look at a task that finished.'
+  if (task.undone) return 'That task was undone, so there is nothing to look at.'
+  const r = task.request
+  if (task.unattended || task.re || isReadOnlyTask(task) || r?.check || r?.howToRun || r?.share || r?.savedChecks) {
+    return "A second look isn't possible for this kind of task."
+  }
+  if (!task.files.length) return 'That task changed no files, so there is nothing to look at.'
+  if (!task.snapshot) return "There is no restore point from before that task, so I can't see what it changed."
+  return null
+}
+
+/** Why "Fix these" under a second look can't start, or null when it can: its problems must still be about the files as they are. */
+export function whyNotFixReview(tasks: TaskRecord[], taskId: string, running: boolean): string | null {
+  if (running) return 'Wait for the task to finish (or press Stop) first.'
+  const i = tasks.findIndex((t) => t.id === taskId)
+  const task = tasks[i]
+  if (!task?.review || task.undone) return 'That report is gone.'
+  if (!task.review.findings) return 'This review lists nothing to fix.'
+  if (tasks.slice(i + 1).some((t) => t.files.length)) return 'Your files changed since that second look, so its report is out of date.'
   return null
 }
 

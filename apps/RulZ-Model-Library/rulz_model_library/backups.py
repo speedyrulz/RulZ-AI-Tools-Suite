@@ -1847,10 +1847,16 @@ def by_name(lib) -> dict:
     return out
 
 
+NEW_KINDS = ('style_model', 'model_patch', 'latent_upscaler', 'audio_encoder', 'hypernetwork', 'gligen', 'photomaker',
+             'ipadapter')  # the kinds of 0.18.0
+
+
 def for_missing(found: dict, name: str, directory: str) -> dict | None:
     """The backup of a model a workflow misses, for its row ('backup' there), or None. The kind of the folder the
     workflow names must be the backup's when both are known."""
     want = headers.FOLDER_KINDS.get((directory or '').lower())
+    if want in NEW_KINDS:
+        want = None  # a backup made before 0.18.0 has the kind its header suggested for such a file
     known = set(headers.FOLDER_KINDS.values())
     hits = [i for i in found.get(name.lower()) or []
             if not (want and i['kind'] in known and i['kind'] != want)]

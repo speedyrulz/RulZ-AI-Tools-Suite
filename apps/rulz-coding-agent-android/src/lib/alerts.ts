@@ -2,6 +2,7 @@ import type { AgentEvent, PendingPrompt, TimelineItem } from '@shared/types'
 import { baseName } from './format'
 import { detailLine, MAX_ALLOW_DETAIL, waitingButtons, type WaitingButtons } from './notificationAnswer'
 import type { RunEnd } from './runWatch'
+import { stepsText, type RunningWork } from './taskProgress'
 
 // Which agent events become phone notifications. Kept free of the phone's plugins so it can be tested.
 
@@ -44,9 +45,19 @@ export function isWaitingId(id: number): boolean {
 
 export type AlertChannel = 'waiting' | 'finished'
 
+/** The finished task a notification's Reply is about: the reply starts the next task in the same project on the same computer. */
+export interface ReplyTo {
+  computerId: string
+  projectPath: string
+  taskId: string
+}
+
 export type AlertAction =
-  /** `buttons`: a waiting notification that can be answered from its buttons (only while the app stays connected in the background). */
-  | { kind: 'show'; id: number; channel: AlertChannel; title: string; body: string; buttons?: WaitingButtons }
+  /**
+   * `buttons`: a waiting notification that can be answered from its buttons. `reply`: a finished task's notification with
+   * Reply. Both only while the app stays connected in the background.
+   */
+  | { kind: 'show'; id: number; channel: AlertChannel; title: string; body: string; buttons?: WaitingButtons; reply?: ReplyTo }
   | { kind: 'cancel'; id: number }
 
 export interface AlertContext {
@@ -56,7 +67,7 @@ export interface AlertContext {
   timeline: TimelineItem[]
   /** Counts finished notifications, for their ids. */
   finishedCount: number
-  /** Given while the app stays connected in the background: waiting notifications get answer buttons. */
+  /** Given while the app stays connected in the background: waiting notifications get answer buttons, finished ones Reply. */
   answerFrom?: { computerId: string; projectPath: string }
   /** The computer's notification ids (`Computer.slot`); 0 when left out. */
   slot?: number
@@ -64,7 +75,7 @@ export interface AlertContext {
   computer?: string
 }
 
-const clip = (s: string, n = 180): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
+export const clip = (s: string, n = 180): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
 /**
  * Markdown to one line of plain text. Only real formatting goes: a name (old_data_file.txt, __init__.py), a pattern
@@ -106,6 +117,8 @@ export interface StatusInput {
   /** What the agent says it is doing ("Installing the pieces your app needs"). */
   doing?: string
   prompt: PendingPrompt | null
+  /** The running task's time, steps and checklist: only while connected with the computer's whole state read. */
+  work?: RunningWork
 }
 
 /** What the ongoing notification says: what the agent is doing right now. */
@@ -117,7 +130,11 @@ export function statusLine(s: StatusInput): { title: string; text: string } {
   if (p?.kind === 'approval') return { title: `Waiting for your OK${where}`, text: clip(plainText(p.action), 200) }
   if (p?.kind === 'question') return { title: `Question for you${where}`, text: clip(plainText(p.question), 200) }
   if (p?.kind === 'stuck') return { title: `Paused${where}`, text: clip(plainText(p.message), 200) }
-  if (s.running) return { title: `Working on “${clip(s.task ?? 'your task', 50)}”`, text: clip(s.doing || 'Working…', 200) }
+  if (s.running) {
+    const steps = stepsText(s.work?.steps ?? 0)
+    // The steps come after the cut, so a long sentence never hides them.
+    return { title: `Working on “${clip(s.task ?? 'your task', 50)}”`, text: `${clip(s.doing || 'Working…', 200)}${steps ? ` · ${steps}` : ''}` }
+  }
   return { title: `Connected to ${s.computer}`, text: 'Nothing running. You’ll get a notification when a task finishes or needs you.' }
 }
 
@@ -150,7 +167,8 @@ export function alertFor(e: AgentEvent, ctx: AlertContext): AlertAction[] {
     const failed = e.task.outcome === 'error'
     const title = `${failed ? 'Didn’t finish' : 'Done'}${on}: ${clip(e.task.title, 60)}`
     const body = said ? clip(plainText(said.text)) : failed ? `Something went wrong in ${project}.` : `Finished in ${project}.`
-    actions.push({ kind: 'show', id: finishedId(ctx.finishedCount, ctx.slot), channel: 'finished', title, body })
+    const reply = ctx.answerFrom && { ...ctx.answerFrom, taskId: e.task.id }
+    actions.push({ kind: 'show', id: finishedId(ctx.finishedCount, ctx.slot), channel: 'finished', title, body, ...(reply ? { reply } : {}) })
     return actions
   }
   return []

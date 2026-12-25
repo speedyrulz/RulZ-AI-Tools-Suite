@@ -452,6 +452,9 @@ def cmd_fileop(args) -> int:
                 state['total'] = 2 * sizes + side_sizes
             except Exception:  # only for the progress total: the real run reports any problem properly
                 pass
+        elif req.get('op') == 'repair-stage' and not req.get('dry_run'):  # read, copy, read back (0.17.0)
+            size = (req.get('ident') or {}).get('size') if isinstance(req.get('ident'), dict) else None
+            state['total'] = 3 * size if isinstance(size, int) else 0
         result = fsops.run_op(req, progress=progress, cancel=cancel, notify=notify)
         out = dict(result, type='result')
     except fsops.OpError as e:
