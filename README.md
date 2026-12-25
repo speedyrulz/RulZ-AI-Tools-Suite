@@ -345,8 +345,8 @@ without counting toward Max link depth. Max pages and Max images still apply.
 ### Press Load more
 
 Since 1.22.0, for websites, off by default. Tick **Press Load more and collect while scrolling** for pages that show
-more pictures at the press of a button. Pictures are collected after every scroll step, so a list that drops the ones
-you have scrolled past loses none. Searches are slower with it.
+more pictures at the press of a button. Pictures are also collected after every scroll step, for lists that drop the
+ones you have scrolled past. Searches are slower with it.
 
 <details>
 <summary>What is pressed, and the limits</summary>
@@ -363,6 +363,15 @@ you have scrolled past loses none. Searches are slower with it.
 - A press cannot leave the page, and windows it opens are closed.
 - At most 20 presses and 90 seconds of extra time a page. A button that adds no picture is not pressed again, and after
   3 such presses the app stops pressing on that page.
+- The pictures a search without this option finds come first, also under **Max images**. Then come the others, in the
+  order they came into view, and what the page shows at the end.
+- When it isn't sure that a picture was only a placeholder, it is taken too, so an extra small or blurred one can appear.
+- Pictures can still be missed: when a page puts the next ones in the same places as it is scrolled, without a press, the
+  earlier ones can be taken for placeholders. A list that fills in only after it was scrolled past can lose some too, and
+  so can one that each press replaces, on a page with many other pictures.
+- With [Follow Next page links](#follow-next-page-links) on, a Next page whose pictures the presses most likely loaded
+  already is read as an ordinary link. That is when they added at least half as many pictures as the page had,
+  so a large box of related pictures can be mistaken for the Next page.
 - It stops early once the page has enough pictures for **Max images** (a test of 20 pictures: once a page has 60).
 - **Never with a saved sign-in:** the box is off while **Use my saved sign-in** is ticked.
 - With [Respect robots.txt](#respect-robotstxt) on, the data a page fetches or sends after a press is checked too, and

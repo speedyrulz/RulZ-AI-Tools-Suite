@@ -1569,9 +1569,9 @@ class Run:
                 links, next_page = page.links, page.next
                 if o.follow_next and page.next_loaded and depth < o.max_depth:
                     # Pressing Load more most likely loaded what the next page shows: no share of Max pages for it, but
-                    # still a link of this page (a <link rel=next> is not in the list). At the depth limit, where links
-                    # are not followed, it stays the next page, or it would never be read.
-                    links, next_page = [*links, next_page], None
+                    # still a link of this page, the first one in case it does not. At the depth limit, where links are
+                    # not followed, it stays the next page, or it would never be read.
+                    links, next_page = [next_page, *links], None
                 links_followed += queue_links(links, depth)
                 if o.follow_next:
                     led_to[final] = led_to[page_key(url)] = (links, next_page)
