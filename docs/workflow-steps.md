@@ -33,6 +33,7 @@ class Check:                          # what `check` answers
 class Step:                           # one kind of one app
     kind: str
     def needs_card(self, request: dict) -> bool            # these settings need a graphics card (default False)
+    def can_rent(self, request: dict) -> bool              # it can do this on a rented machine (default False: refused)
     def options(self) -> dict[str, list[dict]]             # name -> [{"name", "value"}]
     def check(self, request: dict, source: Source | None) -> Check     # source is None for "later" and for crawl
     def run(self, job: Job) -> dict                        # the summary
@@ -59,8 +60,12 @@ source and files are still right), `progress()`, `note()`, `check_stop()`, `wait
 `place(name, bytes or path)` (writes `.part`, flushes, renames, answers the SHA-256), `done(id, file, item, caption=...,
 problems=..., **more)` (`file` written with `place` first), `leave_out(id, reason, item)`, `work` (a private folder
 `.work` inside `--out`, deleted after `result.json` was written), and for long jobs `long`: `open`, `key`, `app`,
-`programs`, `ask(**app)` (new key, state `asked`), `started(*programs)`, `ended()`, `running()` (the programs of
-`job.json` that still run, by id, start time and program file).
+`programs`, `ask(**app)` (new key, state `asked`; the rentals of earlier jobs stay listed), `started(*programs)`, `ended()`,
+`running()` (the programs of `job.json` that still run, by id, start time and program file), and `rentals` (every rental of the
+step). `job.rental(key, **changes)` adds a rental to `job.json` or changes the one with that key, and only then prints its line:
+the first call has every field, a later one only what changed. `held=True` leaves the machine for the next step, `held=False`
+takes that back. When it raises, nothing was printed: do not rent. On a rented machine `gpu` is `None`, `needs_card` is not
+asked, and this PC's cards stay hidden.
 
 **What it reads** (`Source`): the items of the step before that are finished and not unticked, each with its id, its file and
 its caption with the user's correction already applied. `read(item)` gives the bytes after checking the SHA-256; a file

@@ -12,7 +12,7 @@ export const KINDS = ['crawl', 'prepare', 'caption', 'dataset-check', 'train', '
 const ON_VAST = ['caption', 'train', 'lora-test']
 const NO_INPUT = ['crawl', 'rental-end']
 const ERRORS = ['bad-request', 'missing', 'nothing-left', 'busy', 'no-offer', 'over-limit', 'rental-unclear', 'rental-left', 'files-missing', 'job-lost', 'failed']
-const RENTAL_STATES = ['asked', 'unclear', 'none', 'starting', 'running', 'stopped', 'deleted']
+const RENTAL_STATES = ['asked', 'unclear', 'none', 'starting', 'running', 'stopped', 'deleted'] as const
 
 export const obj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max = 2000): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max
@@ -75,11 +75,33 @@ export interface JobResult {
   summary: Obj
 }
 
+/** A rented machine, as a `rental` line and `job.json` have it. Prices are in dollars, times in ms since 1970. */
+export interface Rental {
+  key: string
+  label: string
+  state: (typeof RENTAL_STATES)[number]
+  /** Null for `asked`, `unclear` and `none`. */
+  instance: number | null
+  gpu: string
+  pricePerHour: number
+  /** Null: not known. Never 0 for that. */
+  diskPerDay: number | null
+  /** The most its uploads and downloads may cost, as approved. */
+  mostTraffic: number
+  /** When the rent was sent. */
+  startedAt: number | null
+  /** The latest the machine's own timer lets it run, with the 30 minutes for fetching. */
+  timerEndsAt: number | null
+  /** The machine stays for the next step. From the end of the job on it is the runner's to end. */
+  held?: true
+}
+
 /** A `job.json` that jobOk accepted. */
 export interface JobFile {
   key: string
   state: 'asked' | 'started' | 'ended'
   programs: { pid: number; startedAt: number; exe: string }[]
+  rentals: Rental[]
 }
 
 export type JobEvent = Obj & { event: string }
@@ -129,19 +151,22 @@ const SETTINGS: Record<string, [string[], (s: Obj) => boolean]> = {
   ]
 }
 
-function whereOk(kind: string, w: unknown): boolean {
+function whereOk(verb: string, kind: string, w: unknown): boolean {
   if (!obj(w)) return false
   if (w.place === 'this-pc') {
     return only(w, ['place', 'gpu']) && (w.gpu === null || (typeof w.gpu === 'string' && /^GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(w.gpu)))
   }
   const r = w.rental
   if (w.place !== 'vast' || !ON_VAST.includes(kind) || !only(w, ['place', 'rental']) || !obj(r)) return false
-  // (a machine an earlier step held: only the Trainer's test follows its training)
-  if ('use' in r) return kind === 'lora-test' && only(r, ['use', 'then']) && key(r.use) && one(r.then, ['delete', 'stop'])
+  // (a machine an earlier step held: only the Trainer's test follows its training. A request names it by its start key; the
+  // "step:<id>" of a workflow is for readWorkflow in run.ts. "later": nothing is rented yet, so there is no key)
+  if ('use' in r) {
+    return kind === 'lora-test' && only(r, ['use', 'then']) && (r.use === 'later' ? verb === 'check' : key(r.use)) && one(r.then, ['delete', 'stop'])
+  }
   return (
-    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'lookHours', 'mostCost', 'then']) &&
+    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'mostTraffic', 'lookHours', 'mostCost', 'then']) &&
     list(r.gpus, 1, 20, (g) => text(g, 60)) && above0(r.pricePerHour, 100) && above0(r.hours, 168) && int(r.diskGb, 1, 10000) &&
-    num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop'])
+    num(r.mostTraffic, 0, 1000) && num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop'])
   )
 }
 
@@ -158,7 +183,7 @@ export function requestOk(verb: string, r: unknown): boolean {
   if (!obj(r) || !only(r, ['contract', 'kind', 'workflow', 'input', 'where', 'settings'])) return false
   if (r.contract !== 1 || !one(r.kind, KINDS) || !name(r.workflow) || !obj(r.settings)) return false
   const [fields, ok] = SETTINGS[r.kind]
-  return only(r.settings, fields) && ok(r.settings) && inputOk(verb, r.kind, r.input) && whereOk(r.kind, r.where)
+  return only(r.settings, fields) && ok(r.settings) && inputOk(verb, r.kind, r.input) && whereOk(verb, r.kind, r.where)
 }
 
 const maybe = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v)
@@ -182,8 +207,10 @@ function rentalOk(r: Obj): boolean {
   const exists = !one(r.state, ['asked', 'unclear', 'none'])
   return (
     key(r.key) && text(r.label, 100) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&
-    above0(r.pricePerHour, 100) && num(r.diskPerDay, 0, 1000) &&
-    (r.timerEndsAt === null ? r.state !== 'running' : int(r.timerEndsAt, 1e12, 1e14))
+    above0(r.pricePerHour, 100) && (r.diskPerDay === null || num(r.diskPerDay, 0, 1000)) && num(r.mostTraffic, 0, 1000) &&
+    (r.startedAt === null ? !exists : int(r.startedAt, 1e12, 1e14)) &&
+    (r.timerEndsAt === null ? r.state !== 'running' : int(r.timerEndsAt, 1e12, 1e14)) &&
+    maybe(r.held, (h) => h === true && r.state === 'running')
   )
 }
 
@@ -240,14 +267,23 @@ export function resultOk(r: unknown): boolean {
   return Object.keys(s).length === 0
 }
 
-/** `job.json`: the truth about a long job and its rentals. */
-export function jobOk(j: unknown): boolean {
+/** The step was approved to leave its machine for the next one. */
+const mayHold = (by: { kind: string; where: Obj }): boolean =>
+  by.kind === 'train' && by.where.place === 'vast' && obj(by.where.rental) && by.where.rental.then === 'hold'
+
+/**
+ * `job.json`: the truth about a long job and its rentals. `by` is the request it was started with, or the step of the
+ * workflow. Without it no rental may be held: such a file is refused, so the job counts as one that may still run.
+ */
+export function jobOk(j: unknown, by?: { kind: string; where: Obj }): boolean {
   return (
     obj(j) && j.contract === 1 && key(j.key) && one(j.state, ['asked', 'started', 'ended']) &&
     list(j.programs, 0, 20, (p) => obj(p) && int(p.pid, 1, 2 ** 32) && int(p.startedAt, 1e12, 1e14) && outNameOk(p.exe)) &&
     list(j.rentals, 0, 20, (r) => obj(r) && rentalOk(r)) &&
-    // (an ended job leaves nothing that may still be running or is not settled)
-    (j.state !== 'ended' || (j.rentals as Obj[]).every((r) => one(r.state, ['stopped', 'deleted', 'none'])))
+    // (one machine at most: the next step finds it by this file)
+    (j.rentals as Obj[]).filter((r) => r.held).length <= (by && mayHold(by) ? 1 : 0) &&
+    // (an ended job leaves nothing that may still be running or is not settled, but for a machine that is held)
+    (j.state !== 'ended' || (j.rentals as Obj[]).every((r) => r.held || one(r.state, ['stopped', 'deleted', 'none'])))
   )
 }
 

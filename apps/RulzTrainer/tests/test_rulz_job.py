@@ -53,7 +53,7 @@ def test_result(case):
 
 @pytest.mark.parametrize("case", FIXTURE["jobs"], ids=lambda c: c["why"])
 def test_job(case):
-    assert rj.job_ok(case["job"]) is case["ok"]
+    assert rj.job_ok(case["job"], case.get("request")) is case["ok"]
 
 
 @pytest.mark.parametrize("case", FIXTURE["items"], ids=lambda c: c["why"])
@@ -219,10 +219,43 @@ class Prepare(rj.Step):
         return {}
 
 
+def rent(job):
+    # A pretend rental: nothing is rented, only told.
+    tell("env.jsonl", {k: os.environ.get(k) for k in ("CUDA_VISIBLE_DEVICES",)})
+    if job.long.rentals and job.long.rentals[-1].get("held"):
+        return
+    key = job.long.ask()
+    job.rental(key, label="rulz-trainer-1a2b3c4d", state="asked", instance=None, gpu="RTX 4090", pricePerHour=0.71,
+               diskPerDay=None, mostTraffic=0.5, startedAt=None, timerEndsAt=None)
+    now = int(time.time() * 1000)
+    job.rental(key, state="starting", instance=123456, startedAt=now)
+    job.long.started()
+    job.rental(key, state="running", diskPerDay=0.5, timerEndsAt=now + 30600000)
+    if plan["rent"] == "hold":
+        job.rental(key, held=True)
+    elif plan["rent"] == "delete":
+        job.rental(key, state="deleted")
+    job.long.ended()
+    if plan.get("wait_held"):
+        while True:
+            job.wait(0.1)
+
+
 class Train(rj.Step):
     kind = "train"
 
+    def needs_card(self, request):
+        return plan.get("card", False)
+
+    def can_rent(self, request):
+        return "rent" in plan
+
     def run(self, job):
+        if "rent" in plan:
+            rent(job)
+            job.place("final.safetensors", b"lora")
+            job.done("final", "final.safetensors")
+            return {"best": "final"}
         if not job.long.open:
             job.long.ask(folder="run-1")
             p = rj.spawn_detached([sys.executable, "-c", SLEEPER, "120"])
@@ -247,7 +280,24 @@ class Train(rj.Step):
         job.long.ended()
 
 
-rj.main([Prepare, Train], "1.2.3")
+class RentalEnd(rj.Step):
+    kind = "rental-end"
+
+    def run(self, job):
+        rentals = []
+        for r in job.settings["rentals"]:
+            with open(os.path.join(r["steps"][0], "job.json"), encoding="utf-8") as f:
+                was = next(x for x in json.load(f)["rentals"] if x["key"] == r["key"])
+            if not job.long.open:
+                job.long.ask()
+            job.rental(**{**was, "held": False})
+            job.rental(r["key"], state="deleted")
+            rentals.append({"key": r["key"], "state": "deleted", "missing": []})
+        job.long.ended()
+        return {"rentals": rentals}
+
+
+rj.main([Prepare, Train, RentalEnd], "1.2.3")
 '''
 
 needs_windows = pytest.mark.skipif(not WIN, reason="the job command runs on Windows only")
@@ -304,11 +354,12 @@ class Home:
     def plan(self, **plan):
         (self.root / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
 
-    def request(self, kind="prepare", leave=(), crop="", name="request.json", **settings):
-        base = {"prepare": {"cropAround": crop, "notFound": "leave-out", "cleanUp": "light"},
+    def request(self, kind="prepare", leave=(), crop="", name="request.json", where=None, **settings):
+        base = {"rental-end": {},
+                "prepare": {"cropAround": crop, "notFound": "leave-out", "cleanUp": "light"},
                 "train": {"config": {"name": "a", "value": {"steps": 10}}, "name": "mira", "trigger": "mira"}}[kind]
-        request = {"contract": 1, "kind": kind, "workflow": "test-1", "where": {"place": "this-pc", "gpu": None},
-                   "input": {"folder": str(self.input), "leaveOut": list(leave), "captions": {}},
+        request = {"contract": 1, "kind": kind, "workflow": "test-1", "where": where or {"place": "this-pc", "gpu": None},
+                   "input": None if kind == "rental-end" else {"folder": str(self.input), "leaveOut": list(leave), "captions": {}},
                    "settings": {**base, **settings}}
         (self.root / name).write_text(json.dumps(request), encoding="utf-8")
         return self.root / name
@@ -678,6 +729,154 @@ def test_a_long_job_stopped_when_stop_is_there_at_the_start(home):
     code, _, _ = home.run(kind="train", n=1)
     assert code == 3 and all_gone(home.told("detached.jsonl"))
     assert json.loads((home.out / "job.json").read_text(encoding="utf-8"))["state"] == "ended"
+
+
+# ---- rentals: pretend ones, nothing here knows vast.ai ----------------------------------------------------------------
+
+
+def vast(then="hold") -> dict:
+    return {"place": "vast", "rental": {"gpus": ["RTX 4090"], "pricePerHour": 0.8, "hours": 8, "diskGb": 100, "mostTraffic": 0.5,
+                                        "lookHours": 6, "mostCost": 8, "then": then}}
+
+
+ASKED = {"label": "rulz-trainer-1a2b3c4d", "state": "asked", "instance": None, "gpu": "RTX 4090", "pricePerHour": 0.71,
+         "diskPerDay": None, "mostTraffic": 0.5, "startedAt": None, "timerEndsAt": None}
+RUNS = {"state": "running", "instance": 123456, "startedAt": 1797780000000, "timerEndsAt": 1797810600000}
+
+
+def long_job(out: Path, then="hold") -> rj.Long:
+    out.mkdir(exist_ok=True)
+    return rj.Long(out, {"kind": "train", "where": vast(then)})
+
+
+@needs_windows
+def test_a_rented_machine_is_refused_unless_the_step_opts_in(home):
+    request = home.request("train", where=vast())
+    for n, verb in enumerate(("check", "run")):
+        code, events, _ = home.run(n=n, verb=verb, kind="train", request=request)
+        assert code == 2 and [e["event"] for e in events] == ["error"]
+        assert events[0]["code"] == "bad-request" and events[0]["message"] == "This step cannot be done on a rented machine yet."
+    assert not home.out.exists()
+    home.plan(rent="hold", card=True)  # (a card of this PC is not asked for)
+    code, events, _ = home.run(n=2, verb="check", kind="train", request=request)
+    assert code == 0 and events[0]["problems"] == []
+
+
+@needs_windows
+def test_a_held_machine_then_its_end(home):
+    home.plan(rent="hold", card=True)
+    code, events, _ = home.run(kind="train", request=home.request("train", where=vast()))
+    assert code == 0 and events[-1] == {"event": "done"}
+    told = [e for e in events if e["event"] == "rental"]
+    assert [(e["state"], e.get("held")) for e in told] == [("asked", None), ("starting", None), ("running", None), ("running", True)]
+    assert told[0]["diskPerDay"] is None and told[-1]["diskPerDay"] == 0.5
+    assert home.told("env.jsonl") == [{"CUDA_VISIBLE_DEVICES": "-1"}]
+    job = json.loads((home.out / "job.json").read_text(encoding="utf-8"))
+    assert job["state"] == "ended" and job["rentals"] == [{k: v for k, v in told[-1].items() if k != "event"}]
+    assert rj.job_ok(job, {"kind": "train", "where": vast()}) and not rj.job_ok(job)
+    # the runner ends it with a command of its own
+    end = home.request("rental-end", name="end.json", rentals=[{"key": job["key"], "steps": [str(home.out)]}], then="delete")
+    ends = home.root / "ends"
+    code, events, _ = home.end(home.start(args=["run", "--kind", "rental-end", "--request", str(end), "--out", str(ends)], n=1), 1)
+    assert code == 0, events
+    assert [(e["state"], e.get("held")) for e in events if e["event"] == "rental"] == [("running", None), ("deleted", None)]
+    result = json.loads((ends / "result.json").read_text(encoding="utf-8"))
+    assert result["items"] == [] and result["summary"] == {"rentals": [{"key": job["key"], "state": "deleted", "missing": []}]}
+    code, events, _ = home.run(n=2, verb="check", kind="rental-end", request=end)
+    assert code == 0 and events[0]["problems"] == []
+
+
+@needs_windows
+@pytest.mark.parametrize("then, rent", [("hold", "leave"), ("delete", "hold"), ("delete", "leave")])
+def test_not_done_while_a_machine_runs_that_nobody_holds(home, then, rent):
+    home.plan(rent=rent)
+    code, events, _ = home.run(kind="train", request=home.request("train", where=vast(then)))
+    assert code == 2 and events[-1]["code"] == "failed" and not (home.out / "result.json").exists()
+    assert job_state(home) == "started"  # still open, so the runner knows of the machine
+
+
+@needs_windows
+def test_a_stop_after_the_job_leaves_a_held_machine_to_the_runner(home):
+    home.plan(rent="hold", wait_held=True)
+    request = home.request("train", where=vast())
+    p = home.start(kind="train", request=request)
+    home.until(lambda: job_state(home) == "ended")
+    (home.out / "STOP").write_bytes(b"")
+    assert home.end(p)[0] == 3
+    assert home.run(n=1, kind="train", request=request)[0] == 3  # (STOP is there at the start)
+    job = json.loads((home.out / "job.json").read_text(encoding="utf-8"))
+    assert job["state"] == "ended" and [r["held"] for r in job["rentals"]] == [True] and home.told("ended.jsonl") == []
+
+
+def test_a_rental_is_saved_before_it_is_printed(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    job = rj.Job({"kind": "train", "settings": {}, "where": vast(), "input": None}, out, None)
+    seen = []
+
+    def say(event, **fields):
+        saved = json.loads((out / "job.json").read_text(encoding="utf-8"))["rentals"][-1]
+        assert rj.line_ok(rj.PREFIX + rj._dump({"event": event, **fields})) and saved == fields
+        seen.append(fields["state"])
+        return True
+    monkeypatch.setattr(rj, "_say", say)
+    with pytest.raises(RuntimeError):
+        job.rental("rulz-flow-9f3a51c27be04d18", **ASKED)  # before ask()
+    key = job.long.ask()
+    assert job.rental(key, **ASKED) == {"key": key, **ASKED}
+    job.rental(key, **RUNS)
+    assert seen == ["asked", "running"]
+    before = (out / "job.json").read_bytes()
+    for bad in ({"pricePerhour": 1}, {"timerEndsAt": None}, {"instance": 5}, {"instance": None}, {"label": "rulz-trainer-00000000"},
+                {"diskPerDay": -1}, {"held": 1}, {"state": "gone"}):
+        with pytest.raises(ValueError):
+            job.rental(key, **bad)
+
+    def full(*a):
+        raise OSError(28, "no space")
+    monkeypatch.setattr(rj, "_write_file", full)
+    with pytest.raises(OSError):
+        job.rental(key, state="stopped")
+    assert seen == ["asked", "running"] and (out / "job.json").read_bytes() == before
+    assert job.long.rentals[0]["state"] == "running"  # what is in memory is what is on the disk
+
+
+def test_a_held_rental_needs_the_approval(tmp_path):
+    long = long_job(tmp_path / "a", "delete")
+    key = long.ask()
+    long.rental(key, **{**ASKED, **RUNS})
+    with pytest.raises(ValueError):
+        long.rental(key, held=True)
+    with pytest.raises(ValueError):
+        long.ended()
+    assert long.open
+    long = long_job(tmp_path / "b")
+    key = long.ask()
+    long.rental(key, **{**ASKED, **RUNS}, held=True)
+    assert "held" not in long.rental(key, held=False)
+    assert long.rental(key, held=True)["held"] is True
+    assert "held" not in long.rental(key, state="stopped")  # a machine that stopped is not held any more
+    long.rental(key, state="running", held=True)
+    long.ended()
+    assert not long.open
+    with pytest.raises(RuntimeError):
+        long.ask()  # its machine still runs: not a second one beside it
+    assert long_job(tmp_path / "b").state == "ended"
+    with pytest.raises(rj.JobError):
+        rj.Long(tmp_path / "b")  # without the request nothing says that it may be held
+
+
+def test_a_new_job_of_the_step_keeps_the_rentals_of_the_old_one(tmp_path):
+    long = long_job(tmp_path / "out")
+    first = long.ask(folder="run-1")
+    long.rental(first, **{**ASKED, **RUNS})
+    long.rental(first, state="stopped")
+    long.ended()
+    second = long.ask()
+    assert second != first and [(r["key"], r["state"]) for r in long.rentals] == [(first, "stopped")]
+    long.rental(second, **{**ASKED, "label": "rulz-trainer-5e6f7a8b"})
+    long.rental(first, state="deleted")
+    assert [(r["key"], r["state"]) for r in long_job(tmp_path / "out").rentals] == [(first, "deleted"), (second, "asked")]
 
 
 @needs_windows

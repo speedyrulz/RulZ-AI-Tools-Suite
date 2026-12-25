@@ -57,12 +57,43 @@ export function readWorkflow(x: unknown): Workflow | null {
     } else return null
     ids.add(s.id)
   }
+  if (!holdsFit(steps)) return null
   // The second attempt of "a" lies in "a-2", so no other step may have that name.
   for (const i of ids) {
     const base = /^(.+)-\d+$/.exec(i)?.[1]
     if (base !== undefined && ids.has(base)) return null
   }
   return { version: 1, name: x.name, steps }
+}
+
+const rentalOf = (s: Step | undefined): Obj | null => (s?.type === 'job' && s.where.place === 'vast' && obj(s.where.rental) ? s.where.rental : null)
+
+const STEP_USED = 'step:'
+/**
+ * The training whose machine a step uses, by its id; null when it uses none. A workflow is written before anything is
+ * rented, so it says `"use": "step:<id>"`. The request of that step gets the start key instead.
+ */
+export function usedStep(s: Step): string | null {
+  const use = rentalOf(s)?.use
+  return typeof use === 'string' && use.startsWith(STEP_USED) ? use.slice(STEP_USED.length) : null
+}
+
+/**
+ * A machine is held only for the very next step, which is the test of that training and uses it: nothing else, not even a
+ * review, may come between while it costs money. And a step uses only such a machine.
+ */
+function holdsFit(steps: Step[]): boolean {
+  return steps.every((s, n) => {
+    const r = rentalOf(s)
+    const next = steps[n + 1]
+    if (r?.then === 'hold' && !(s.type === 'job' && s.kind === 'train' && next && usedStep(next) === s.id)) return false
+    if (!r || !('use' in r)) return true
+    const before = steps[n - 1]
+    return (
+      s.type === 'job' && s.kind === 'lora-test' && Object.keys(r).length === 2 && (r.then === 'delete' || r.then === 'stop') &&
+      before?.type === 'job' && usedStep(s) === before.id && s.input === before.id && rentalOf(before)?.then === 'hold'
+    )
+  })
 }
 
 /** The apps a workflow uses, each once. */
