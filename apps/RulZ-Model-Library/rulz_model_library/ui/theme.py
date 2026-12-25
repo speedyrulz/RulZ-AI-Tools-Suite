@@ -217,6 +217,23 @@ body {
 }
 '''
 
+# 0.21.0: the Library table has a checkbox column first, so its widths are set by column name. The widths here are
+# the old look's only (the new look sets its own in new/style.py); CSS above still sizes the other tables by position.
+LIBRARY_TABLE_CSS = r'''
+.rz-pick-bar { position: sticky; bottom: 8px; z-index: 5; }
+/* Quasar's panel is a scroll box of its own (it never scrolls: the page does), which holds back everything sticky in it */
+.q-panel.scroll:has(.rz-lib-table) { overflow: clip; }
+body:not(.rz-new) .rz-lib-table tbody td:first-child { min-width: 0; max-width: none; white-space: nowrap; }
+body:not(.rz-new) .rz-lib-table tbody td.rz-col-name {
+  white-space: normal; overflow-wrap: anywhere; min-width: 160px; max-width: 260px;
+}
+body:not(.rz-new) .rz-lib-table tbody td.rz-col-size { white-space: nowrap; }
+body:not(.rz-new) .rz-lib-table tbody td.rz-col-root_label,
+body:not(.rz-new) .rz-lib-table tbody td.rz-col-run_display {
+  white-space: normal;
+}
+'''
+
 _setup_done = False
 
 
@@ -239,6 +256,7 @@ def setup() -> None:
         warning='#fbbf24',
     )
     ui.add_css(CSS, shared=True)
+    ui.add_css(LIBRARY_TABLE_CSS, shared=True)
     _setup_done = True
 
 

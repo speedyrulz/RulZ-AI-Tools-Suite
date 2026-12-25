@@ -81,6 +81,10 @@ PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let 
 # keeper stat, restore), plus a margin. It does not close the index while the batch is still running after that.
 # 0.9.0: Empty of a Holding entry whose kept copy (Keep one copy of each) was never confirmed after the move
 PENDING_WARNING = "This file's kept copy was never confirmed after the move. It may be the only copy."
+# why set_notes_many left a file out
+NOTES_GONE = 'Not in the library any more.'
+NOTES_UNHASHED = 'Not hashed yet.'
+NOTES_TOO_MANY = 'It would have more than %d tags.' % notes.MAX_TAGS
 EMPTY_ALL_PENDING = ("Its kept copy was never confirmed after the move, so Empty all leaves it out. Check the kept "
                      "copy, then empty this entry on its own.")
 BATCH_CLOSE_WAIT = HASH_RELEASE_TIMEOUT + 2 * PICKLE_WAIT + 6 * fileops.WSL_IDLE_TIMEOUT + 60.0
@@ -2401,6 +2405,39 @@ class Library:
             self._bump_extra()
         return entry
 
+    def set_notes_many(self, keys, favourite: bool | None = None, add_tags: list[str] | None = None,
+                       remove_tags: list[str] | None = None) -> dict:
+        """0.21.0: set or clear the favourite flag, add and/or remove tags for many files in one save of notes.json
+        (NotesStore.set_many). Returns {'changed': files of `keys` whose notes changed, 'others': files not in `keys`
+        that changed with them because they have the same content, 'skipped': [{'key', 'name', 'reason'}]} (skipped:
+        gone, not hashed, or over the tag limit). ValueError, with a sentence, when the Library is inert, the notes
+        are read-only, a value is not accepted or the file cannot be saved; nothing is changed then."""
+        self._refuse_if_inert()
+        keys = [keys] if isinstance(keys, str) else list(dict.fromkeys(keys or []))
+        records, by_key = self._assemble()
+        wanted: dict[str, list[dict]] = {}
+        skipped = []
+        for key in keys:
+            rec = by_key.get(key)
+            if rec is None:
+                skipped.append({'key': key, 'name': str(key).replace('\\', '/').rsplit('/', 1)[-1],
+                                'reason': NOTES_GONE})
+            elif not rec.get('notes_ok') or not rec.get('sha256'):
+                skipped.append({'key': key, 'name': rec['name'], 'reason': NOTES_UNHASHED})
+            else:
+                wanted.setdefault(rec['sha256'], []).append(rec)
+        done = self._notes.set_many(list(wanted), favourite=favourite, add_tags=add_tags or (),
+                                    remove_tags=remove_tags or ())
+        for sha in done['over_limit']:
+            skipped += [{'key': r['key'], 'name': r['name'], 'reason': NOTES_TOO_MANY} for r in wanted[sha]]
+        shas = set(done['changed'])
+        if shas:
+            self._bump_extra()
+        ticked = set(keys)
+        changed = sum(len(wanted[sha]) for sha in shas)
+        others = sum(1 for r in records if r['notes_ok'] and r['sha256'] in shas and r['key'] not in ticked)
+        return {'changed': changed, 'others': others, 'skipped': skipped}
+
     # ------------------------------------------------------------------ base model and kind (0.18.0)
     #
     # Records have the final `kind` and `base_model`, what they are without the user's choice (`kind_auto`,
@@ -3410,7 +3447,9 @@ class Library:
 
     def plan_batch(self, keys, keep: dict | None = None, include_no_space=()) -> dict:
         """Dry run of a batch move to Holding (Delete only): {'items': [{key, name, path, side, size, keeper_key,
-        frees_no_space, refusal, warnings, model_ident, included}], 'total_bytes', 'fingerprint'}. keep: key to
+        frees_no_space, refusal, warnings, model_ident, included, last_copy}], 'total_bytes', 'fingerprint'}.
+        last_copy (0.21.0): '' or why no healthy copy of the file would be left ('only', 'last', 'unknown', see
+        batch._warn_last_copies); the sentence is the first of its warnings. keep: key to
         delete -> key of the copy that is kept (Keep one copy of each). A hard link of its kept copy frees no space
         and is left out unless its key is in include_no_space. Blocks (one agent run for the WSL files): call it off
         the UI loop."""

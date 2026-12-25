@@ -1,6 +1,7 @@
 """The shared batch dialog (0.9.0): many files go to Holding at once.
 
-Opened by "Keep one copy of each" (Duplicates) and by the Runs view. It shows the Library's dry run
+Opened by "Keep one copy of each" (Duplicates), by the Runs view and, since 0.21.0, for the ticked files of the
+Library. It shows the Library's dry run
 (`plan_batch`), starts `delete_many` with that plan's fingerprint, follows the batch (files done of total, Cancel)
 and ends with what was moved and what was not. Planning and starting run off the UI loop (`run.io_bound`): the
 Library can run the WSL agent for them.
@@ -35,6 +36,20 @@ def is_included(item: dict[str, Any], include_no_space: set[str]) -> bool:
     """A link is only moved when its key is in include_no_space (the dialog's tick)."""
     state = item_state(item)
     return state == 'included' or (state == 'link' and item.get('key') in include_no_space)
+
+
+def last_copy_lines(items: list[dict[str, Any]]) -> list[str]:
+    """0.21.0: said once above the list: of how many files the app knows no other healthy copy, and for how many the app
+    cannot tell (the items' last_copy, see Library.plan_batch). [] when neither."""
+    last = sum(1 for i in items if i.get('last_copy') in ('only', 'last'))
+    unknown = sum(1 for i in items if i.get('last_copy') == 'unknown')
+    out = []
+    if last:
+        out.append(f'The app knows no other healthy copy of {last:,} file{"" if last == 1 else "s"} in this list.')
+    if unknown:
+        out.append(f'{unknown:,} file{" has" if unknown == 1 else "s have"} no current hash, so the app cannot tell '
+                   f'whether another copy of {"it" if unknown == 1 else "them"} exists.')
+    return out
 
 
 def ref_name(ref: Any) -> str:
@@ -267,6 +282,13 @@ class BatchDialog:
         ui.label(f'{n} file{"" if n == 1 else "s"} to move to Holding · {fmt_size(total)} to free') \
             .classes('text-sm font-semibold').style(TABULAR)
         ui.label(HOLDING_TEXT).classes('text-xs rulz-muted')
+        lines = last_copy_lines(included)
+        if lines:
+            with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap last-copy'):
+                ui.icon('warning_amber')
+                with ui.column().classes('gap-0 min-w-0'):
+                    for line in lines:
+                        ui.label(line).classes('text-sm')
         if included:
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-72 overflow-auto'):
                 for item in included:

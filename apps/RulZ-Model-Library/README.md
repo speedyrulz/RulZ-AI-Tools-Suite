@@ -130,9 +130,23 @@ Each part below starts with what it does; open **More details** for the rest.
 
 A sortable table of all indexed model files, with filter chips, totals and a detail panel for the selected file.
 
+Since 0.21.0 you can tick several files and favourite them, tag them or move them to Holding together.
+
 <details>
 <summary>More details</summary>
 
+- **Tick several** (0.21.0): while something is ticked, a bar under the table shows how many files and how big they are,
+  with **Favourite**, **Unfavourite**, **Add tag**, **Remove tag**, **Move to Holding**, **Select all N shown** and
+  **Clear**. The box in the table's header ticks the page on screen; **Select all N shown** ticks every page. A page
+  shows at most 250 files.
+- Only files the filters and the search show stay ticked, so a hidden file is never changed or moved. The ticks are not
+  saved.
+- Tags and favourites are added on top of what each file has, and saved in one go (`notes.json.bak` is the state before).
+  A file that would get more than 20 tags is left as it is and named in the message. A file needs a hash first. Identical
+  copies share tags and favourites, so a copy you did not tick changes too; the message says so.
+  **Unfavourite** and **Remove tag** ask first.
+- **Move to Holding** shows the list of the ticked files and waits for your OK (see *Batch move to Holding*). There is no
+  bulk move, rename or note editing.
 - **Filter chips:** source, kind, base model, flags, and *From a RulZ run*.
 - **Totals:** files, total size, hashed count.
 - **Detail panel:** the full path, SHA-256, every header metadata key, Civitai match, Hugging Face cache info, and the
@@ -650,14 +664,19 @@ model files are never touched.
 
 ## Batch move to Holding
 
-**Keep one copy of each** (Duplicates tab) and **Move the others to Holding** (Runs tab) share one dialog. It shows what
-will move and waits for your OK. Nothing is removed for good by a batch.
+**Keep one copy of each** (Duplicates tab), **Move the others to Holding** (Runs tab) and, since 0.21.0, **Move to
+Holding** for the ticked files of the Library share one dialog. It shows what will move and waits for your OK. Nothing
+is removed for good by a batch.
 
 <details>
 <summary>More details</summary>
 
 - **The list** has the files that will move (name, path, size, and the kept copy for duplicates), the files left as they
   are with the reason, warnings (links that point at a file, workflows that use it) and the space it frees.
+- **Last copy** (0.21.0): a file of which no healthy copy would be left says so, and the top of the dialog says how
+  many there are. A copy counts only when it is another file (not a link to it or another path of it), stays where it
+  is, is in a source that is turned on, has a current hash and no problem, and is on disk as the last scan saw it. A file
+  without a current hash says that the app cannot tell. It is a warning: you can still move the files.
 - **Hard links:** a file that is a hard link of its kept copy frees no space, so it is unticked; tick it to move it
   anyway.
 - **Keep one copy of each** skips the groups you keep on purpose (0.20.0) and says so.

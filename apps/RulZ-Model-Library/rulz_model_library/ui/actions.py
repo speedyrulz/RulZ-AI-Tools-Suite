@@ -525,7 +525,8 @@ class ActionDialogs:
 
     def open_batch(self, keys: list[str], keep: dict[str, str] | None = None, title: str = 'Move to Holding',
                    intro: list[str] | None = None, opener: Any = None) -> BatchDialog | None:
-        """The shared batch dialog (Keep one copy of each, the Runs view): plan, Move to Holding, progress, result.
+        """The shared batch dialog (Keep one copy of each, the Runs view, the Library's ticked files): plan, Move to
+        Holding, progress, result.
         opener: the dialog that asked for it (it stays open until this one is open)."""
         if not self._guard(opener):
             return None
