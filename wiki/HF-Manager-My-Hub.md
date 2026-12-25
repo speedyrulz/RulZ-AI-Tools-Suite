@@ -98,7 +98,8 @@ Since version 1.26.0. You need a token that may write to the repo.
   it again with **Show result** in Activity.
 - **"Still there"** means that the Hub has not removed the file yet, or will not. Do not upload to this repo
   meanwhile: a new copy of the same content could be deleted too. The app refuses to write to the repo until a new
-  report shows that the files are gone, or for one hour. The storage number on huggingface.co can take longer.
+  report shows that the files are gone, or for one hour. A second copy of the app does not know that. The storage number
+  on huggingface.co can take longer.
 - **If the app closes meanwhile,** make the storage report again to see which files are gone.
 
 </details>

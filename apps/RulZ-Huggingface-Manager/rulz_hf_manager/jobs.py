@@ -241,6 +241,13 @@ async def own_thread(fn: Callable[[], Any], name: str) -> Any:
     return await future
 
 
+def _being_noted(job: Job) -> bool:
+    """A deletion of old files that notes down right now that it is about to be sent. It is not sent when the app
+    closes, and takes that back: so the file must not be closed before."""
+    return (job.status == 'running' and not job.stoppable and getattr(job.report, 'action', '') == 'purge'
+            and not job.report.sent)
+
+
 class JobManager:
     def __init__(self, max_concurrent: int = 3, store: unfinished.Store | None = None) -> None:
         self.jobs: list[Job] = []
@@ -426,7 +433,8 @@ class JobManager:
             # Their processes are gone; how they ended is known a moment later. (What is not said in time reads as
             # interrupted at the next start.)
             soon = min(until, time.monotonic() + 1)
-            while any(j.status == 'running' and j.stoppable for j in self.jobs) and time.monotonic() < soon:
+            while time.monotonic() < soon and any(j.status == 'running' and j.stoppable for j in self.jobs) or \
+                    time.monotonic() < until and any(map(_being_noted, self.jobs)):
                 await asyncio.sleep(0.02)
             await asyncio.to_thread(self.store.close, max(1.0, until - time.monotonic()))
 

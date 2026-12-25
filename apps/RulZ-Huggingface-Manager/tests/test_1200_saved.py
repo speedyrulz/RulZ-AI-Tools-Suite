@@ -236,7 +236,7 @@ def test_a_folder_that_cannot_lock_files_is_said_once_and_nothing_is_written(sto
 def test_a_failed_write_is_logged_once_and_made_up_for(stores, monkeypatch, caplog):
     store, real, tries = stores(), unfinished.write_private, []
 
-    def full(path, text):
+    def full(path, text, sure=False):
         tries.append(text)
         raise OSError('No space left on device')
     monkeypatch.setattr(unfinished, 'write_private', full)
@@ -251,7 +251,7 @@ def test_a_failed_write_is_logged_once_and_made_up_for(stores, monkeypatch, capl
 
 def test_a_full_disk_does_not_hold_up_the_end(stores, monkeypatch):
     store = stores()
-    monkeypatch.setattr(unfinished, 'write_private', lambda *a: (_ for _ in ()).throw(OSError('full')))
+    monkeypatch.setattr(unfinished, 'write_private', lambda *a, **k: (_ for _ in ()).throw(OSError('full')))
     put(store, job())
     store.close(10)
     assert not store._thread.is_alive()
@@ -418,7 +418,7 @@ def test_a_partly_damaged_file_stays_until_the_rest_is_written(stores, monkeypat
     with monkeypatch.context() as m:
         tries: list = []
 
-        def full(path, text):
+        def full(path, text, sure=False):
             tries.append(1)
             raise OSError('disk full')
         m.setattr(unfinished, 'write_private', full)
@@ -450,7 +450,7 @@ def test_whatever_goes_wrong_with_the_file_the_thread_goes_on(stores, monkeypatc
     assert store.found == [] and len(list(list_file().parent.glob('*.broken-*'))) == 1
     real, tries = unfinished.write_private, []
 
-    def odd(path, text):
+    def odd(path, text, sure=False):
         tries.append(text)
         raise TypeError('nor of this')
     monkeypatch.setattr(unfinished, 'write_private', odd)

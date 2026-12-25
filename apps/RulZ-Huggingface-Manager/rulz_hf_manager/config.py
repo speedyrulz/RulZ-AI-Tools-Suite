@@ -172,9 +172,9 @@ def aside(path: Path, why: str) -> Path:
     return path.with_name(f'{path.name}.{why}-{time.strftime("%Y%m%d-%H%M%S")}')
 
 
-def write_private(path: Path, text: str) -> None:
+def write_private(path: Path, text: str, sure: bool = False) -> None:
     """Write a file of the settings folder in one step (whoever reads it gets the old one or the new one), readable by
-    this user only."""
+    this user only. ``sure``: it survives a power cut from then on."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
     if IS_WINDOWS:
@@ -186,6 +186,9 @@ def write_private(path: Path, text: str) -> None:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             f.write(text)
         os.chmod(tmp, 0o600)  # an older temp file may have had wider permissions
+    if sure:  # before it takes the place of the old one: else there is a moment in which neither is on the disk
+        with tmp.open('r+b') as f:
+            os.fsync(f.fileno())
     for attempt in range(5):  # another program (virus scanner, backup, editor) may hold the file for a moment
         try:
             os.replace(tmp, path)

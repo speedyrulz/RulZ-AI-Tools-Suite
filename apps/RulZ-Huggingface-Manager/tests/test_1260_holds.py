@@ -115,8 +115,8 @@ def test_the_next_copy_of_the_app_takes_it_over(stores):  # noqa: F811
 def count_writes(monkeypatch) -> list[str]:
     written, real = [], unfinished.write_private
 
-    def write(path, text):
-        real(path, text)
+    def write(path, text, sure=False):
+        real(path, text, sure)
         written.append(text)
     monkeypatch.setattr(unfinished, 'write_private', write)
     return written
@@ -143,22 +143,47 @@ def test_an_upload_that_ends_well_writes_nothing_for_this(stores, monkeypatch): 
 
 
 def test_flush_waits_for_the_disk(stores, monkeypatch):  # noqa: F811
-    store, seen, real = stores(), [], os.fsync
-    monkeypatch.setattr(unfinished.os, 'fsync', lambda fd: seen.append(in_file()) or time.sleep(0.2) or real(fd))
+    store, synced, real, new = stores(), [], os.fsync, list_file().with_suffix('.tmp')
+    monkeypatch.setattr(os, 'fsync', lambda fd: synced.append(new.read_bytes()) or time.sleep(0.2) or real(fd))
     repo_guard.close('model', 'u/m', None, 'the id', frozenset({SHA}))
-    assert store.flush() == '' and seen[-1][0]['shas'] == [SHA]
-    n = len(seen)
+    assert store.flush() == '' and in_file()[0]['shas'] == [SHA]
+    assert synced[-1] == content()  # before it took its place: there is no moment without the note on the disk
     put(store, job(1))
     wait(lambda: b'Upload 1' in content())
-    assert len(seen) == n  # (an ordinary change does not need that)
+    assert synced[-1] == content()  # what replaces it has the note too
+    repo_guard.looked('model', 'the id', frozenset())
+    wait(lambda: not in_file())
+    n = len(synced)
+    put(store, job(2))
+    wait(lambda: b'Upload 2' in content())
+    assert len(synced) == n  # (an ordinary change does not need that)
+
+
+def test_a_write_that_failed_is_tried_again_by_itself(stores, monkeypatch):  # noqa: F811
+    stores()
+    real, failed = unfinished.write_private, []
+
+    def once(*a, **k):
+        if not failed:
+            failed.append(1)
+            raise OSError(28, 'The disk is full')
+        real(*a, **k)
+    monkeypatch.setattr(unfinished, 'WRITE_AGAIN_AFTER', 0.05)
+    monkeypatch.setattr(unfinished, 'write_private', once)
+    fail(OSError())
+    wait(lambda: list_file().exists() and in_file())
+    assert failed and in_file()[0]['what'] == 'write'
 
 
 def test_flush_says_why_it_failed(stores, monkeypatch):  # noqa: F811
     store, real = stores(), unfinished.write_private
-    monkeypatch.setattr(unfinished, 'write_private', lambda *a: (_ for _ in ()).throw(OSError(28, 'The disk is full')))
+
+    def full(*a, **k):
+        raise OSError(28, 'The disk is full')
+    monkeypatch.setattr(unfinished, 'write_private', full)
     assert store.flush() == unfinished.NOT_NOTED + 'The disk is full.'
     go = threading.Event()
-    monkeypatch.setattr(unfinished, 'write_private', lambda *a: go.wait(10) and real(*a))
+    monkeypatch.setattr(unfinished, 'write_private', lambda *a, **k: go.wait(10) and real(*a, **k))
     assert store.flush(0.1) == unfinished.NOT_NOTED + 'It takes too long.'
     go.set()
     assert store.flush() == ''

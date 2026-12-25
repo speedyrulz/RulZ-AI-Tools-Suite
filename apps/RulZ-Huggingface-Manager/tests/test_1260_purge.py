@@ -892,10 +892,10 @@ def test_nothing_is_written_while_files_may_still_go(world, monkeypatch, how):
     r = w.run()
     text = held_back('U/r')
     assert text.startswith('Old files may still be being deleted from u/r. Wait until ')
-    assert text.endswith(', or until its storage report does not list them any more.')
+    assert text.endswith(', or until a storage report without a warning does not list them any more.')
     assert 59 <= minutes_until(text) <= 61
-    for said in ('Do not upload or copy anything to this repo until its storage report does not list this file any '
-                 'more', f'or until {r.closed_until}.'):
+    for said in ('Do not upload or copy anything to this repo until a storage report without a warning does not '
+                 'list this file any more', f'or until {r.closed_until}.'):
         assert said in r.summary()
     write('u/r', 'dataset')
     later = time.monotonic() + repo_guard.CLOSED + 1
@@ -1036,7 +1036,7 @@ def test_a_deletion_of_the_last_run_closes_the_repo(world, ends, left, known):
     text = held_back()
     assert left <= minutes_until(text) <= left + 2
     assert text.startswith('Old files may still be being deleted from u/r. Wait until ')
-    assert text.endswith('until its storage report does not list them any more.') is known
+    assert text.endswith('until a storage report without a warning does not list them any more.') is known
     assert 'u/before may be the same repo' in held_back('u/before')
     w.fake.fail['GET', 'model:u/x'] = 500, 'broken'
     held_back('u/x')
