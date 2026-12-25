@@ -36,10 +36,11 @@ def entry(path, data=b"x"):
 
 
 def listing(*files, problems=()):
-    return {"v": 1, "complete": True, "files": list(files), "problems": list(problems)}
+    return {"v": 1, "complete": True, "output": True, "files": list(files), "problems": list(problems)}
 
 
-def check(there, here, jobs=("run",), tests=(), problems=()):
+def check(there, here, jobs=(), tests=(), problems=()):
+    jobs = jobs or sorted({e["path"].split("/")[0] for e in there} & {"run"})
     return proof.verdict(proof.sort_out(listing(*there, problems=problems), jobs, tests), lambda p: here / p)
 
 
@@ -57,12 +58,40 @@ def test_everything_is_hashed_hidden_part_and_state_files_included(tmp_path, mon
     got = json.loads(capsys.readouterr().out)
     assert got["v"] == 1 and got["complete"] is True and got["problems"] == [] and got["base"] == str(out.resolve())
     assert sorted(got["files"], key=lambda f: f["path"]) == sorted(
-        (entry(n, n.encode() * (i + 1)) for i, n in enumerate(names)), key=lambda f: f["path"])
+        (dict(entry(n, n.encode() * (i + 1)), mtime=(out / n).stat().st_mtime_ns) for i, n in enumerate(names)),
+        key=lambda f: f["path"])
 
 
-def test_no_output_folder_is_an_empty_list(tmp_path, monkeypatch, capsys):
+def test_no_output_folder_is_said_and_proves_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(agent, "OUTPUT", tmp_path / "nothing")
-    assert agent.main(["proof"]) == 0 and json.loads(capsys.readouterr().out)["files"] == []
+    assert agent.main(["proof"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got["files"] == [] and got["output"] is False
+    with pytest.raises(ValueError, match="no output folder"):
+        proof.sort_out(got, [])
+
+
+def test_the_quick_list_has_the_same_mark_until_something_changes(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "output"
+    put(out, "run/a", b"1")
+    put(out, "_watchdog/alive")
+    monkeypatch.setattr(agent, "OUTPUT", out)
+
+    def mark(*args):
+        assert agent.main(["proof", *args]) == 0
+        return proof.mark_of(json.loads(capsys.readouterr().out))
+    first = mark()
+    put(out, "_watchdog/alive", b"later")
+    put(out, "_queue.json")
+    assert mark("--list") == first
+    monkeypatch.setattr(agent, "sha256_file", None)  # (nothing is hashed for it)
+    os.utime(out / "run/a", ns=(5, 5))
+    touched = mark("--list")
+    put(out, "run/b")
+    assert len({first, touched, mark("--list")}) == 3
+    for bad in (None, {}, {"v": 1, "complete": True, "output": True, "files": [{"path": "a"}], "problems": []}):
+        with pytest.raises(ValueError):
+            proof.mark_of(bad)
 
 
 @pytest.mark.parametrize("what", ["written", "replaced", "gone", "new"])
@@ -149,7 +178,8 @@ def test_a_run_or_a_test_of_somebody_else_blocks_the_delete(tmp_path, path, name
 
 
 def test_the_programs_own_notes_are_named_and_may_change(tmp_path):
-    got = check([entry(p) for p in ("_queue.json", "_watchdog/watch.log", "_watchdog/a", "run/remote_render/x")],
+    put(tmp_path, "run/a")
+    got = check([entry(p) for p in ("_queue.json", "_watchdog/watch.log", "_watchdog/a", "run/remote_render/x", "run/a")],
                 tmp_path, problems=[{"path": "_watchdog/alive", "why": "changed while it was read"},
                                     {"path": "_update.log", "why": "changed while it was read"}])
     assert got["proven"] and [(r["what"], r["files"]) for r in got["left_out"]] == [
@@ -204,6 +234,42 @@ def test_a_name_this_pc_cannot_store_is_a_problem_and_never_a_path_here(path):
         raise AssertionError(f"looked up {p!r}")
     got = proof.verdict(proof.sort_out(listing(entry(path)), ["run"]), place)
     assert not got["proven"] and got["missing"][0]["why"] == "has a name this PC cannot store"
+
+
+def test_a_run_that_left_nothing_is_not_proven(tmp_path):
+    put(tmp_path, "run/a")
+    got = check([entry("run/a")], tmp_path, jobs=["run", "run_2"])
+    assert not got["proven"] and got["missing"] == [
+        {"path": "run_2", "size": None, "why": "this run left nothing on the machine"}]
+
+
+@pytest.mark.parametrize("what", ["replaced", "written"])
+def test_a_file_here_that_changes_while_it_is_hashed_is_not_proven(tmp_path, monkeypatch, what):
+    here = put(tmp_path, "run/a", b"1")
+    real = proof.sha256_here
+
+    def during(path):
+        digest = real(path)
+        if what == "replaced":  # by another file of the same size and time
+            st = here.stat()
+            other = put(tmp_path, "run/other", b"2")
+            os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(other, here)
+        else:
+            here.write_bytes(b"2")
+            os.utime(here, ns=(7, 7))
+        return digest
+    monkeypatch.setattr(proof, "sha256_here", during)
+    got = check([entry("run/a", b"1")], tmp_path)
+    assert not got["proven"] and "changed on this PC" in got["missing"][0]["why"]
+
+
+def test_a_fetched_file_never_replaces_one_that_is_here(tmp_path):
+    assert proof.put_in_place(put(tmp_path, "s/a", b"new"), tmp_path / "run/a") == ""
+    for n in (1, 2):
+        assert proof.put_in_place(put(tmp_path, "s/a", b"new%d" % n), tmp_path / "run/a") == f"a.pc-copy-{n}"
+    assert [(tmp_path / "run" / f).read_bytes() for f in ("a", "a.pc-copy-1", "a.pc-copy-2")] == [
+        b"new2", b"new", b"new1"]
 
 
 def test_the_names_the_agent_uses_for_its_own_files_are_all_known():

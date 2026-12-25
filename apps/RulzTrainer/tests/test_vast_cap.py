@@ -51,6 +51,8 @@ class Vast:
     def stops(self):
         return [t for m, t in self.asked if m == "PUT"]
 
+LOST = 120  # seconds a new start adds for what the last one may not have counted
+
 
 class CapBox(bt.Box):
     """bt.Box with the program a workflow's rent carries, its real stop() included."""
@@ -211,8 +213,22 @@ def test_a_restart_goes_on_counting_and_the_time_it_was_stopped_does_not_count(b
     box.run(HOUR)
     box.restart(off_for=9 * HOUR, new_host=new_host)
     box.arm()
-    assert box.state["ran"] == HOUR and box.vast.stops == []
-    assert abs(ends(box) - (CAP * 60 - HOUR)) <= LOOK
+    assert box.state["ran"] == HOUR + LOST and box.vast.stops == []
+    assert abs(ends(box) - (CAP * 60 - HOUR - LOST)) <= LOOK
+
+
+def test_restarts_never_stretch_the_limit(box):
+    """What ran after the last count is lost with the container: a request that hung for its 30 s, twice, and the
+    sleep. A restart may only make the limit earlier."""
+    box.arm()
+    real = 0
+    while not box.vast.stops and real < 3 * CAP * 60:
+        box.run(300)
+        box.clock.t += 75
+        real += 375
+        box.restart(off_for=60)
+        box.arm()
+    assert CAP * 60 / 2 < real <= CAP * 60
 
 
 def test_the_time_the_program_was_down_in_a_running_machine_counts(box):
@@ -261,7 +277,7 @@ def test_a_count_that_cannot_be_read_never_gives_new_hours(box, text):
     box.run(HOUR)
     (box.folder / "ran").write_text(text)
     box.start_program()
-    assert box.state["ran"] == HOUR  # the second copy, in state.json
+    assert box.state["ran"] == HOUR + LOST  # the second copy, in state.json (and nobody knows how old it is)
     (box.folder / "ran").write_text(text)
     (box.folder / "state.json").write_text("")
     box.start_program()
@@ -271,7 +287,7 @@ def test_a_count_that_cannot_be_read_never_gives_new_hours(box, text):
 def test_a_damaged_time_beside_a_good_count_does_not_end_the_program(box):
     (box.folder / "ran").write_text(json.dumps({"ran": 100, "mono": "x", "key": box.timer.key}))
     box.start_program()
-    assert box.state["ran"] == 100
+    assert box.state["ran"] == 100 + LOST
 
 
 def test_a_full_disk_keeps_the_count_in_the_old_place_and_the_limit_holds(box):

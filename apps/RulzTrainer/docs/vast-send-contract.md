@@ -33,7 +33,7 @@ where a guarded import is stated). Only on the PC: nothing of this shows when `V
 | `rulztrainer/vastui.py` (new) | NiceGUI parts: `AccountWatch`, `MarketView`, `SendDialog`, send list. Takes webui.py's helpers as a `kit` object; never imports webui |
 | `webui.py` | Hooks: Rent GPUs tab, credit chip, Run on control, send buttons, background loop |
 
-State: `remote.STATE` (`~/.rulz_vast`, `RULZ_VAST_HOME`): `rentals.json` (+ `.lock`), `sends.json` (+ `.lock`),
+State: `remote.STATE` (`~/.rulz_vast`, `RULZ_VAST_HOME`): `rentals.json` (+ `.lock`), `rent_keys.json` (start keys that rented, section 15), `sends.json` (+ `.lock`),
 `send.lock` (who runs the sends), `send.rules.lock` and `send.rules.json` (what it knows, section 15), `filehash.json`, `market.json` (filters, template, defaults, default bucket).
 Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under its `QueueLock`.
 
@@ -840,28 +840,35 @@ with `then` `hold`, `stop` or `delete`.
 - The fresh offer (money rule 3) is held to the whole approval again right before the PUT; the 0.5% of rule 3 does not apply.
 - `on_asked(record)` runs after the intent is on disk and before the PUT. When it raises, nothing is sent, the intent and
   the send are gone, and the caller gets a definite `aborted`. The PUT is sent once and settled by its label only (rule 2).
-- One send per start key; a key that rented is refused for good.
+  An ending asked for meanwhile has the same effect: it wins over a rent that was not sent yet, however late that is.
+- A start key rents once, for good. `rent_keys.json` has it before the PUT and keeps it when the send is dismissed, the
+  intent is dropped or the machine is gone. Only a definite no, or a rent that was called off, frees it.
 - The contract's real price is read before anything else happens there, for up to 5 minutes. Over the approval, or still
   unknown then: the rental ends.
 
-**Ended before use.** A machine this app never sent anything to is deleted, not stopped (it holds nothing; rule 5 is for
-machines that may). "Sent" is noted before the first step that sends. When the delete does not go through it is stopped.
+**Ended before use.** A machine nothing can be on is deleted, not stopped (rule 5 is for machines that may hold
+something): this app never sent anything there, knows of no run there, and a look right before the delete finds nothing in
+`output/` but the programs' own notes (a run can be started there by hand). One that does not answer is deleted only when
+it never answered this app at all; else it is waited for 10 minutes and stopped. "Sent" is noted before the first step that
+sends. When the delete does not go through it is stopped.
 
 `rental(key)` is the record of the rental, or None:
 `{key, label, state, instance, gpu, pricePerHour, diskPerDay, mostTraffic, startedAt, timerEndsAt, held}`. `state` is `asked`,
 `unclear`, `none`, `starting`, `running`, `stopped` or `deleted`; times are in ms. `pricePerHour` is the higher of the
-offer's and the contract's. `diskPerDay` is null when it is not known. A machine is `starting` until the first contact gave
+offer's and the contract's. `deleted` is said only of a machine that is **gone** (below). `diskPerDay` is null when it is not known. A machine is `starting` until the first contact gave
 `timerEndsAt`.
 
 ### The hour limit on the machine (`rulz_boot.py`)
 
 The start command carries a second argument, `cap` = hours x 60 + 30 minutes, and the program of section 14 with one class
-more (`cap_program()`). Without a limit the command is byte for byte what it was. With the built-in template it is 3483
+more (`cap_program()`). Without a limit the command is byte for byte what it was. With the built-in template it is 3515
 characters (2845 without), of 4048.
 
 - Running time is added up from the monotonic clock at every look and written (fsync) to `ran`; `state.json` has a second
   copy. It goes on after a restart of the container or the program, and a clock that is set does not touch it. The time a
-  machine is stopped does not count. A `ran` that is there and cannot be read, without the other copy, means the limit is
+  machine is stopped does not count. Every new start of the container adds 120 seconds: nobody knows how long the last one
+  ran after its last count, at most a sleep of 15 seconds and two requests of 30. So restarts make the limit earlier, never
+  later. A `ran` that is there and cannot be read, without the other copy, means the limit is
   reached.
 - The limit is looked at **first**. Nothing outranks it: not `off`, standby, a contact, a run or a test.
 - At the limit it asks for the stop: every 60 seconds while refused, every 10 minutes while accepted but still running.
@@ -878,31 +885,65 @@ A fourth after-run choice, only for these sends: the machine stays up for the wo
 - Milder than `leave` in the order of rule 6. Unlike `leave` it switches nothing off: the watchdog, the timer and the hour
   limit stay on. So **the watchdog still stops a held machine on which nothing happens for `idle_minutes`**.
 - Every kind of file is downloaded, as for a destroy (all of a workflow's sends do that).
-- It outlives its send, until the machine is gone. Meanwhile no other send stops it, destroys it or switches its guards off,
+- It outlives its send, until the machine is gone or an ending is over. Meanwhile no other send stops it, destroys it or switches its guards off,
   and it stays reserved: the Fleet queue gives it nothing else.
 - Refused for a workflow's send: `keep`, `set_after`, a cancel that keeps the machine, `retry`, and `dismiss` while the
   machine exists. Stop on the Rent GPUs tab still works: it is the user's.
 
-### Ending a rental: `end_rental(key, then, confirm=None)`
+### Gone
 
-It saves the request and returns; `tick()` of whichever process runs the sends carries it out, also after a restart.
+vast.ai can answer about one machine with nothing although it runs, and one list can come back without it. So a workflow's
+machine is **gone** only when the account's list was read twice, at least 20 seconds apart, without it (one that no list
+ever showed: not before 10 minutes after the rent). Only then the rental is `deleted`, `rentals.json` says `destroyed` and
+the send can be dismissed. An accepted delete is a request: while the machine is listed it is asked again, 5 times in all,
+then the machine is stopped. When the machine's own page is empty, `Market` takes its row from the list and still sends the
+stop or the delete. A machine that is listed again after it was taken for gone is not gone.
+
+### Endings
+
+Every decision to end a machine is saved in the send (`flow.end`) before anything is done for it, in the same write as the
+failure or the cancel that caused it. `tick()` of whichever process runs the sends then carries it out until the list shows
+it, also after a restart, and one ending's trouble does not hold up another. There is one:
+
+- when the send fails or is cancelled, for whatever reason, also for a machine that turns up after everybody gave up: a
+  machine that was never used is deleted, any other is stopped when nothing is going on there;
+- after the run, for `then` = `stop` or `delete`: like `end_rental`, but it waits as long as something is going on there. A
+  machine that is silent for 30 minutes is stopped. The countdown of rule 6 is for sends made by hand;
+- by `end_rental(key, then, confirm=None)`. It saves the request and returns. A send that is still going ends with it, and
+  so does a rent that was not sent yet ("No machine was rented."). It takes the place of any other ending.
+
 `ending(key)` tells how it stands: `{then, state: going|done|failed, text, error: null|files-missing|not-deleted|unclear,
-missing, missing_count, left_out, foreign, rental}`. A send that is still going ends with it.
+missing, missing_count, left_out, foreign, kept, rental}`, also for an ending nobody asked for (its `then` is `stop` after a
+failure or a cancel, although a machine that was never used is deleted: `rental.state` says what became of it).
 
 - `stop`: stopped, and followed until vast.ai says so.
 - `delete`: only with a whole proof (below) at most 2 minutes old, and nothing going on there. A machine that is busy or
   silent is waited for 10 minutes. Else it is **stopped**, the state is `failed`, and what is missing is named.
   - A machine that is stopped already cannot be proven and is not started for it: it stays stopped, `failed`.
-  - One that nothing was ever sent to needs no proof.
+  - One that was never used needs no proof.
 - `delete-anyway`: with the files on it. Only from the user's own click; `confirm` is the instance id the question named.
 - A rent whose answer never came: the machine that turns up under its label is ended; `unclear` when none does.
+
+**Afterwards** the machine, if it still exists, is no longer the workflow's: it is not reserved, and a send made by hand can
+start it, use it and stop it again. (A Start by hand on a machine the workflow holds and that is stopped frees it too; on one
+that runs it changes nothing.) `end_rental` still works later, but leaves a machine alone that is by then in use by
+somebody else's run. A `destroy` chosen by hand on such a machine needs the proof below, with the runs of the sends made by
+hand counted as known.
 
 ### The proof (`rulz_agent.py proof`, `rulz_proof.py`)
 
 The machine lists **everything** below `output/` with size and SHA-256: hidden files, `*.part` and training states too. Links,
 files that cannot be read and files that changed, came or went while it hashed are `problems`. This PC then compares, reading
-its own files anew each time. What is missing is fetched once (a run's files to its folder, everything else below
-`<downloads>/<instance>/`) and everything is hashed again.
+its own files anew each time; one that changes while it is read does not count. What is missing is fetched once, into a
+folder of its own, and what arrived whole goes to its place (a run's files to its folder, everything else below
+`<downloads>/<instance>/`). A file of this PC that differs is never written over: it stays beside as
+`<name>.pc-copy-<n>`, named in `kept`. Then everything is hashed again.
+
+Not proven either: a machine without an `output/` folder, and a run this rental's sends started of which nothing is listed.
+
+Right before the delete the machine lists `output/` once more without hashing (`proof --list`: names, sizes, times). When
+that differs from what was proven, but for the programs' notes, everything is proven again (5 times at most, then the machine
+is stopped). A machine that does not answer this look is not deleted.
 
 For a workflow's send, right after the run or later, the proof replaces "every run ended as done", the tree and "no LoRA test
 in `output/_tests`" of rule 6. The rest of that rule stays. A list that cannot be read, a time-out (25 minutes for the hashing,
@@ -920,8 +961,9 @@ What is left out is in `left_out` (`{what, why, files, size}`), for the workflow
 ### Which program runs the sends
 
 An older program that holds `send.lock` would treat these sends as made by hand. So the holder also locks `send.rules.lock`
-and writes `send.rules.json` (`{"rules": 1, ...}`). `holder_state(home)` answers `free`, `new` or `old`; the lock, not the
-note, says whether the note is the present holder's. `rent_and_send` and `end_rental` raise `SendBusy` while it is `old`.
+and writes `send.rules.json` (`{"rules": 1, "pid", "since"}`), which it takes away when it ends. `holder_state(home)` answers
+`free`, `new` or `old`. A note counts only while that lock is held and its program runs; looks go one at a time
+(`send.probe.lock`), and any doubt is `old`. `rent_and_send` and `end_rental` raise `SendBusy` while it is `old`.
 
 ### What it cannot do
 

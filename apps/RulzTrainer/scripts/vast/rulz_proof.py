@@ -6,7 +6,10 @@ workflow did not start. Nothing in this module talks to a machine or deletes any
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import stat
 from pathlib import Path
 
 import rulz_remote as remote
@@ -66,6 +69,8 @@ def sort_out(listing, jobs, tests=()) -> dict:
     if not isinstance(listing, dict) or listing.get("v") != 1 or listing.get("complete") is not True \
             or not isinstance(listing.get("files"), list) or not isinstance(listing.get("problems"), list):
         raise ValueError("the machine's file list could not be read")
+    if listing.get("output") is not True:
+        raise ValueError("there is no output folder on the machine")
     out = {"need": [], "older": {}, "newest": {}, "left_out": [], "foreign": [], "problems": []}
     jobs, tests, seen = set(jobs), set(tests), set()
     notes: dict[tuple, dict] = {}
@@ -119,6 +124,9 @@ def sort_out(listing, jobs, tests=()) -> dict:
             out["problems"].append({"path": path, "why": "has a name this PC cannot store"})
             continue
         kept.append({"path": path, "size": size, "sha256": sha})
+    seen_jobs = {entry["path"].partition("/")[0] for entry in [*kept, *out["problems"]]}
+    out["problems"] += [{"path": job, "why": "this run left nothing on the machine"}
+                        for job in sorted(jobs - seen_jobs)]
     for entry in kept:
         state = _state_of(entry["path"])
         if state and entry["path"].split("/")[len(state[0].split("/")) + 1:] == [COMPLETE]:
@@ -134,6 +142,20 @@ def sort_out(listing, jobs, tests=()) -> dict:
     return out
 
 
+def mark_of(listing) -> str:
+    """One value for the names, sizes and times of a `proof` answer (with or without the hashes), the programs' own
+    notes left out: the same value says that nothing came, went or changed. Raises ValueError as sort_out."""
+    try:
+        if listing["v"] != 1 or listing["complete"] is not True:
+            raise ValueError
+        rows = [[e["path"], int(e["size"]), int(e["mtime"])] for e in listing["files"] if not note_of(e["path"])]
+        odd = [e["path"] for e in listing["problems"] if not note_of(e["path"]) and e["path"] not in NOTE_FOLDERS]
+        text = json.dumps([listing["output"], sorted(rows), sorted(odd)])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError("the machine's file list could not be read") from None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def sha256_here(path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -142,24 +164,54 @@ def sha256_here(path) -> str:
     return h.hexdigest()
 
 
+def _identity(path):
+    st = os.lstat(path)
+    return (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev) if stat.S_ISREG(st.st_mode) else None
+
+
+def why_not(path, size: int, sha256: str) -> str:
+    """"" when the file here has this size and SHA-256, and is the same file after it was read as before."""
+    try:
+        before = _identity(path)
+        if before is None:
+            return "not on this PC"
+        if before[0] != size:
+            return "different on this PC"
+        digest = sha256_here(path)
+        if _identity(path) != before:
+            return "changed on this PC while it was read"
+    except (FileNotFoundError, NotADirectoryError):
+        return "not on this PC"
+    except OSError as e:
+        return f"cannot be read on this PC ({type(e).__name__})"
+    return "" if digest == sha256 else "different on this PC"
+
+
 def not_here(entries, place) -> list[dict]:
     """The entries that are not on this PC with their size and SHA-256: [{"path", "size", "why"}]. `place(path)` gives
     the file here (None: this PC has no place for it). Every file is read again each time, nothing comes from a cache."""
     out = []
     for e in entries:
-        why, here = "", place(e["path"])
-        try:
-            if here is None:
-                why = "no place for it on this PC"
-            elif Path(here).is_symlink() or not Path(here).is_file():
-                why = "not on this PC"
-            elif Path(here).stat().st_size != e["size"] or sha256_here(here) != e["sha256"]:
-                why = "different on this PC"
-        except OSError as error:
-            why = f"cannot be read on this PC ({type(error).__name__})"
+        here = place(e["path"])
+        why = "no place for it on this PC" if here is None else why_not(here, e["size"], e["sha256"])
         if why:
             out.append({"path": e["path"], "size": e["size"], "why": why})
     return out
+
+
+def put_in_place(staged, here) -> str:
+    """Move a fetched file to its place on this PC. A file that is there already is never overwritten: it stays beside,
+    as <name>.pc-copy-<n>, and that name is returned ("" when nothing was there)."""
+    staged, here, beside = Path(staged), Path(here), ""
+    here.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(here):
+        n = 1
+        while os.path.lexists(here.with_name(f"{here.name}.pc-copy-{n}")):
+            n += 1
+        beside = f"{here.name}.pc-copy-{n}"
+        os.rename(here, here.with_name(beside))
+    os.rename(staged, here)
+    return beside
 
 
 def verdict(sorted_out: dict, place) -> dict:
