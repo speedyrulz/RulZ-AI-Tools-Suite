@@ -399,12 +399,6 @@ def _last_alive(path: Path, now: float) -> float:
     return min(now, max(dates, default=0.0) + BEAT)
 
 
-def _to_disk(path: Path) -> None:
-    """What was written there survives a power cut from now on."""
-    with path.open('r+b') as f:
-        os.fsync(f.fileno())
-
-
 NOT_NOTED = 'It must be noted in the settings folder first, and that does not work: '
 
 
@@ -628,9 +622,8 @@ class Store:
                 holds, number, sure, self._sure = repo_guard.holds(), self._changes, self._sure, False
             failed = ''
             try:
-                write_private(path, self._content(items, follows, holds))
-                if sure:
-                    _to_disk(path)
+                # (With holds always: this file takes the place of the one that a deletion waited for.)
+                write_private(path, self._content(items, follows, holds), sure=sure or bool(holds))
             except Exception as e:  # noqa: BLE001  (whatever it is, the next change is tried again)
                 self._say_once('Unfinished transfers could not be saved: %r', e)
                 failed = _reason(e)

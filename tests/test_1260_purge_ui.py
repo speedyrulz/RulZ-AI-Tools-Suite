@@ -243,8 +243,8 @@ def test_the_question_lists_what_is_sent_and_must_be_answered_in_full(tab, look,
                      'Commit IDs, branches, tags and pull requests do not change.',
                      'Copies you have made elsewhere are not touched.', 'can lag behind', 'Type "u/r" to confirm:',
                      'The names are the ones the Hub gives. A file may have had others too.',
-                     'Nothing else is uploading to this repo: no other computer, notebook, vast.ai instance or second copy of '
-                     'this app.'):
+                     'Nothing else is uploading to this repo: no other computer, notebook, vast.ai instance or second '
+                     'copy of this app.'):
             assert said in text, said
         assert 'did not say' not in text and 'other vast.ai instances' not in text
         table = next(e for e in dialog.descendants() if isinstance(e, ui.table))
@@ -461,7 +461,8 @@ def test_a_refusal_and_no_clear_answer(tab):
         text = page.result()
         assert 'Still there: 1 file' in text and 'The Hub gave no clear answer' in text
         assert 'It may still be deleted. Look again in a few minutes.' in text
-        assert 'Do not upload or copy anything to this repo until its storage report does not list this file' in text
+        assert ('Do not upload or copy anything to this repo until a storage report without a warning does not list '
+                'this file') in text
     run(main)
 
 
@@ -871,9 +872,9 @@ def test_the_card_and_the_closed_repo_change_in_one_write(tab, monkeypatch, late
         written, sent = [], []
         real = unfinished.write_private
 
-        def write(path, text):
+        def write(path, text, sure=False):
             time.sleep(0.05)  # the request does not overtake it
-            real(path, text)
+            real(path, text, sure)
             data = json.loads(text)
             written.append((next((i['no_retry'] for i in data['items'] if i['status'] == 'running'), None),
                             bool(data.get('holds'))))
@@ -911,7 +912,7 @@ def test_nothing_is_sent_when_it_cannot_be_noted(tab, monkeypatch, how):
                 'must be closed first.', 'none': 'keeps no list'}[how]
         second = None
         if how == 'disk':
-            monkeypatch.setattr(unfinished, 'write_private', lambda *a: (_ for _ in ()).throw(
+            monkeypatch.setattr(unfinished, 'write_private', lambda *a, **k: (_ for _ in ()).throw(
                 OSError(28, 'No space left on device')))
         elif how == 'copy':
             second = unfinished.Store()
@@ -959,6 +960,28 @@ def test_the_app_closes_while_it_is_noted(tab, monkeypatch):
         monkeypatch.setattr(page.store, 'flush', quit_now)
         job = await page.go()
         assert job.message == 'Nothing was deleted. The app was closing.' and not page.fake.batches and not closed()
+        await next_start(page, monkeypatch)
+        assert [(j.status, j.no_retry) for j in manager.jobs] == [('interrupted', 'purge')] and not closed()
+    run(main)
+
+
+def test_the_app_ends_while_it_is_noted(tab, monkeypatch):
+    """The real end of the app: the file is not closed before it says that nothing was sent."""
+    async def main():
+        page = tab()
+        await page.begin()
+        loop, flush, ended = asyncio.get_running_loop(), page.store.flush, []
+        monkeypatch.setattr(manager, '_closing', False)
+        monkeypatch.setattr(jobs.transfers, 'stop_all', lambda limit: None)
+
+        def quit_now():
+            ended.append(asyncio.run_coroutine_threadsafe(manager.close(), loop))
+            time.sleep(1.5)  # a slow disk: longer than the end waits for other jobs
+            return flush()
+        monkeypatch.setattr(page.store, 'flush', quit_now)
+        job = await page.go()
+        assert job.message == 'Nothing was deleted. The app was closing.' and not page.fake.batches
+        await asyncio.wrap_future(ended[0])
         await next_start(page, monkeypatch)
         assert [(j.status, j.no_retry) for j in manager.jobs] == [('interrupted', 'purge')] and not closed()
     run(main)

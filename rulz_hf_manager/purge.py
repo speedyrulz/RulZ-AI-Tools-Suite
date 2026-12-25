@@ -89,7 +89,7 @@ class Result:
             return ('The Hub\'s list is not complete, so more may still be deleted. Do not upload or copy anything to '
                     'this repo until a storage report without a warning does not list the chosen files. This app '
                     f'refuses to do it until then, or until {self.closed_until}.')
-        return ('Do not upload or copy anything to this repo until its storage report does not list '
+        return ('Do not upload or copy anything to this repo until a storage report without a warning does not list '
                 f'{"this file" if len(self.pending) == 1 else "these files"} any more: a new copy of the same content '
                 f'could be deleted too. This app refuses to do it until then, or until {self.closed_until}.')
 

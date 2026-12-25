@@ -66,7 +66,8 @@ class _Closed(_Purge):
         self.key, self.uid, self.shas, self.until = _key(kind, name), uid, shas, until
 
     def refuse(self, other: str = '') -> None:
-        sooner = '' if self.shas is None else ', or until its storage report does not list them any more'
+        sooner = '' if self.shas is None else (', or until a storage report without a warning does not list them any '
+                                              'more')
         raise RepoBusy(f'Old files may still be being deleted from {self.name}{self._also(other)}. Wait until '
                        f'{clock(self.until - time.monotonic())}{sooner}.')
 
