@@ -19,7 +19,7 @@ from typing import Any
 from nicegui import background_tasks, run
 from nicegui.server import Server
 
-from . import alerts, hub, transfers, unfinished
+from . import alerts, hub, repo_guard, transfers, unfinished
 from .hub import friendly_error
 
 log = logging.getLogger('rulz_hf_manager')
@@ -38,6 +38,7 @@ class JobCancelled(Exception):
     def __init__(self, text: str = 'Cancelled.', changed: bool = True) -> None:
         super().__init__(text)
         self.changed = changed
+        self.clear_no = not changed  # see repo_guard
 
 
 class JobInterrupted(Exception):
@@ -96,11 +97,15 @@ class Job:
     parts: dict[str, list[str]] = field(default_factory=dict, repr=False)  # unfinished files (see hub.by_folder)
     tried: bool = False  # it is a Retry, and a job before it had started
     earlier: bool = False  # from an earlier run of the app
+    alive: float | None = None  # that run was cut off while this ran: when it is last known to have worked
+    writes: tuple[str, str] | None = None  # (kind, id) of what a job of an earlier run wrote to
+    settled: bool = False  # it ended, and it is certain that the Hub does nothing for it any more
     mentioned: bool = False  # a page has said that it was interrupted
     seen: bool = False  # it ended badly, has no Retry, and the Activity list was opened since
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
     warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
-    report: Any = field(default=None, repr=False)  # of a bulk action: what became of each repo (see bulk.py)
+    # Of a bulk action: what became of each repo (bulk.Report). Of a deletion of old files: of each file (purge.Result).
+    report: Any = field(default=None, repr=False)
     took: float | None = None  # a follow: how long the transfer itself ran; it can be older than this job
     removed: Callable[[], None] | None = field(default=None, repr=False)  # the user took this job out of the list
     unsure: bool = False  # interrupted, but the work went on elsewhere and may well have ended (see JobInterrupted)
@@ -318,7 +323,7 @@ class JobManager:
             job = Job(below - n, i['title'], i['icon'], i['status'], created=i['created'], started=i['started'],
                       finished=i['finished'], mark=i['mark'], redo=i['redo'], no_retry=i['no_retry'],
                       account=i['user'], parts=i['parts'], tried=i['tried'], mentioned=i['mentioned'], seen=i['seen'],
-                      earlier=True)
+                      earlier=True, alive=i['alive'], writes=i['writes'], settled=i['settled'])
             if job.status == 'error':
                 job.error = i['text']
             elif job.status == 'interrupted':
@@ -327,6 +332,8 @@ class JobManager:
                 job.message = i['text']
             job.save = self._saver(job)
             jobs.append(job)
+        from . import purge  # not at the top: it uses modules that the app's jobs do without
+        purge.take_over(jobs)
         self.jobs += jobs
         self.news += sum(j.status == 'interrupted' and not j.mentioned for j in jobs)
         self.bump()
@@ -437,6 +444,9 @@ class JobManager:
             self._drop(job, 'Cancelled.')
         else:
             job.cancelling = True  # before the look at cancel_fn: fn sets that first and then looks here
+            if not job.stoppable:  # nor any more: fn says so first and then looks here too (see ui/purge.py)
+                job.cancelling = False
+                return False
             if job.cancel_fn is not None:
                 job.cancel_fn()
         self.bump()
@@ -498,6 +508,7 @@ class JobManager:
                     job.message = 'Finished before it could be cancelled.'
             except JobCancelled as e:
                 self._cancelled(job, str(e))
+                job.settled = repo_guard.clear_no(e)
                 callback = on_cancel if e.changed else None
             except JobInterrupted as e:
                 job.status, job.message, job.detail = 'interrupted', str(e), e.detail
@@ -507,6 +518,7 @@ class JobManager:
                 log.warning('Job "%s" failed:\n%s', job.title, traceback.format_exc())
                 failure = e
                 job.status = 'error'
+                job.settled = repo_guard.clear_no(e)
                 job.error = friendly_error(e)
                 callback = on_error
             finally:

@@ -502,15 +502,25 @@ def test_only_reads_are_sent(start):
     assert fake.auth == {'Bearer hf_test'}
 
 
-def test_there_is_no_code_that_could_delete():
-    for path in (APP / 'storage.py', APP / 'ui' / 'storage_page.py'):
+def test_only_purge_has_code_that_could_delete():
+    """Since 1.26.0 old files can be deleted. The report itself still only reads, the page reaches the deletion through
+    the questions of ui/purge.py alone, and the request is written in one place of the app."""
+    def words(path) -> set[str]:
+        return {n.attr if isinstance(n, ast.Attribute) else n.id for n in ast.walk(ast.parse(
+            path.read_text(encoding='utf-8'))) if isinstance(n, (ast.Attribute, ast.Name))}
+    page, dialogs = APP / 'ui' / 'storage_page.py', APP / 'ui' / 'purge.py'
+    for path in (APP / 'storage.py', page, dialogs):
         text = path.read_text(encoding='utf-8')
-        words = {n.attr if isinstance(n, ast.Attribute) else n.id for n in ast.walk(ast.parse(text))
-                 if isinstance(n, (ast.Attribute, ast.Name))}
-        assert not {w for w in words if 'delete' in w and w not in ('is_deleted', 'on_delete')}
-        assert not words & {'create_commit', 'only_this_repo', 'get_session'}
+        # ('delete' on the page: the button that opens the question.)
+        harmless = {'is_deleted', 'on_delete', 'delete_when_hidden'} | ({'delete'} if path == page else set())
+        assert not {w for w in words(path) if 'delete' in w} - harmless
+        assert not words(path) & {'create_commit', 'only_this_repo', 'get_session'}
         assert 'permanently_delete' not in text and 'lfs-files/' not in text
+    assert 'purge' not in words(APP / 'storage.py')
+    assert 'purge_ui' in words(page) and not words(page) & {'_send', 'Order'}
+    assert [p.name for p in APP.rglob('*.py') if 'lfs-files/' in p.read_text(encoding='utf-8')] == ['purge.py']
     assert 'import ui' not in (APP / 'storage.py').read_text(encoding='utf-8')
+    assert 'nicegui' not in (APP / 'purge.py').read_text(encoding='utf-8')
 
 
 def many(fake, n: int = 40) -> None:

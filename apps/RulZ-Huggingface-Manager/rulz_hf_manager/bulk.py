@@ -17,7 +17,7 @@ from typing import Any
 
 from huggingface_hub import errors as hf_errors
 
-from . import hub, space, unfinished
+from . import hub, repo_guard, space, unfinished
 from .alerts import without_tokens
 from .platform_utils import disk_room
 
@@ -129,8 +129,7 @@ def ends_all(e: BaseException) -> str:
 
 
 def _refused(e: BaseException) -> bool:
-    """A clear no: nothing was changed. Anything else (no answer, a failing Hub) can come after the change was made."""
-    return isinstance(e, hub.OtherRepo) or 400 <= (_status(e) or 0) < 500 and _status(e) != 408
+    return repo_guard.clear_no(e)
 
 
 def reason(e: BaseException) -> str:
@@ -448,12 +447,14 @@ def sizes(items: list[Item]) -> str:
 def jobs_with(items: list[Item], jobs: Iterable[Any]) -> list[str]:
     """The titles of this app's running or waiting jobs that read or change one of these repos."""
     ids = {(i.kind, i.id) for i in items}
+    return [j.title for j in jobs if j.active and ids & repos_of(j)]
 
-    def touches(job: Any) -> bool:
-        redo = job.redo or {}
-        return bool(ids & {job.repo, (redo.get('kind'), redo.get('repo_id')),
-                           (redo.get('dest_kind'), redo.get('dest_id'))})
-    return [j.title for j in jobs if j.active and touches(j)]
+
+def repos_of(job: Any) -> set[tuple[str, str]]:
+    """(kind, id) of the repos and buckets that a job of this app reads or changes, as far as they are known."""
+    redo = job.redo or {}
+    found = {job.repo, (redo.get('kind'), redo.get('repo_id')), (redo.get('dest_kind'), redo.get('dest_id'))}
+    return {r for r in found if r and all(r)}
 
 
 def counted(items: list[Item]) -> str:

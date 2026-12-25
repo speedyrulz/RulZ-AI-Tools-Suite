@@ -1,5 +1,5 @@
-"""The storage report of one repo: how much its large files take, and which ones nothing uses any more. It only shows
-them. How they are found is in ../storage.py."""
+"""The storage report of one repo: how much its large files take, and which ones nothing uses any more. How they are
+found is in ../storage.py. Deleting ticked ones is in purge.py."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ from urllib.parse import unquote
 
 from nicegui import run, ui
 
-from .. import hub, storage
+from .. import hub, purge, storage
 from ..jobs import manager
+from . import purge as purge_ui
 from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_date, frame, on_switch, on_switch_busy, \
     warning_row
 
@@ -19,9 +20,10 @@ log = logging.getLogger('rulz_hf_manager')
 
 Words = tuple[str, str, str, str]  # title, text, icon, its color
 
-# Kept over the reload that switches the look, and shown once: (when, what the page showed). No longer than that: a
-# branch or a pull request made since could use a file that the report calls unused.
-_carry: dict[tuple[str, str], tuple[float, storage.Report | Words]] = {}
+# Kept over the reload that switches the look, and shown once: (when, what the page showed, why nothing in it can be
+# deleted, whether it shows the result of the running deletion). No longer than that: a branch or a pull request made
+# since could use a file that the report calls unused. While old files are being deleted, no report is kept.
+_carry: dict[tuple[str, str], tuple[float, storage.Report | Words | None, str, bool]] = {}
 RELOAD = 20  # seconds
 GONE = 60  # seconds without a browser until the check gives up
 
@@ -63,12 +65,18 @@ class StorageView:
 
     def __init__(self, kind: str, repo_id: str, box: ui.element, again: ui.button) -> None:
         self.kind, self.repo_id, self.box, self.again = kind, repo_id, box, again
+        self.names = {repo_id.casefold()}  # what the repo is called (the page can be open under an old name)
         self.client = ui.context.client
         self.running: _Run | None = None
         self.report: storage.Report | None = None
+        self.why_not = ''  # why its old files cannot be deleted
         self.words: Words | None = None  # what the page says instead of a report
         again.on_click(self.start)
         self.client.on_delete(self.stop)
+        purge_ui.watch(self.client, self.about, self.start_anew)
+
+    def about(self, kind: str, repo_id: str) -> bool:
+        return kind == self.kind and repo_id.casefold() in self.names
 
     def stop(self) -> None:
         """The thread asks for nothing more after the answer it waits for now."""
@@ -99,12 +107,13 @@ class StorageView:
         self.again.set_enabled(False)
         self.progress(mine)
 
-        def work() -> storage.Report:
+        def work() -> tuple[storage.Report, str]:
             # Not one of the transfers: it writes nothing, and nobody needs it once this page is gone.
             ident = hub.whoami()
             if why := storage.why_not(self.repo_id.split('/')[0], ident.namespaces if ident else []):
                 raise storage.NoReport(why)
-            return storage.look(self.kind, self.repo_id, lambda: self._over(mine), mine.tell)
+            report = storage.look(self.kind, self.repo_id, lambda: self._over(mine), mine.tell)
+            return report, purge.why_not(report, ident.namespaces, ident.token_role)
         found, why = None, ''
         try:
             found = await run.io_bound(work)
@@ -120,7 +129,13 @@ class StorageView:
         if found is None:
             self.said('No report', why or 'The app is closing.', 'error', 'rz-err')
         else:
-            self.show(found)
+            self.show(*found)
+
+    def start_anew(self) -> None:
+        """Old files were deleted: what the page shows, or is reading, is not true any more."""
+        self.stop()
+        with self.client.content:
+            ui.timer(0.01, self.start, once=True)
 
     # ---------------------------------------------------------------- what the box holds
 
@@ -153,8 +168,9 @@ class StorageView:
             if focus:
                 ui.run_javascript(f'getHtmlElement({head.id})?.focus()')
 
-    def show(self, report: storage.Report) -> None:
-        self.report = report
+    def show(self, report: storage.Report, why_not: str) -> None:
+        self.report, self.why_not = report, why_not
+        self.names.add(report.repo_id.casefold())
         self.again.set_enabled(True)
         self.box.clear()
         with self.box:
@@ -209,8 +225,29 @@ class StorageView:
             if not report.old:
                 ui.label('None: every large file is in use, or too young to tell.')
                 return
-            ui.label('No branch, tag or pull request has these files now. Nothing is deleted here. They are old '
-                     'versions: with them, an earlier commit can still be downloaded.').classes('text-sm rulz-muted')
+            ui.label('No branch, tag or pull request has these files now. They are old versions: with them, an earlier '
+                     'commit can still be downloaded. Tick the ones you want to delete for good.') \
+                .classes('text-sm rulz-muted')
+
+            def chosen() -> list[storage.BigFile]:
+                ticked = {row['sha'] for row in table.selected}
+                return [f for f in report.old if f.sha in ticked]
+
+            def ticks() -> None:
+                files = chosen()
+                # (Nothing ticked is no fault: it is said only by the button.)
+                why = self.why_not or (purge.why_not_these(report, files) if files else '')
+                total.set_text(f'{len(files):,} ticked, {hub.human_size(sum(f.size for f in files))}' if files else
+                               'None ticked')
+                delete.set_enabled(bool(files) and not why)
+                reason.set_text(why)
+                reason.set_visibility(bool(why))
+            with ui.row().classes('w-full items-center gap-3'):
+                delete = ui.button('Delete for good...', icon='delete_forever', color='negative',
+                                   on_click=lambda: purge_ui.start(self.client, report, chosen())) \
+                    .props('outline no-caps').classes('px-3')
+                total = ui.label().classes('text-sm').props('role=status')
+            reason = ui.label().classes('text-sm rz-warn').style('overflow-wrap: anywhere')
             table = KeySelectTable(  # (this one does not send all rows again when a page is turned)
                 columns=[
                     {'name': 'name', 'label': 'Possible name', 'field': 'name', 'align': 'left', 'sortable': True},
@@ -222,7 +259,8 @@ class StorageView:
                 rows=[{'sha': f.sha, 'name': f.name, 'size': f.size, 'hub': storage.hub_size(f.size),
                        'pushed': fmt_date(f.pushed)}
                       for f in report.old],
-                row_key='sha', pagination={'rowsPerPage': 50, 'sortBy': 'size', 'descending': True}) \
+                row_key='sha', selection='multiple', on_select=ticks,
+                pagination={'rowsPerPage': 50, 'sortBy': 'size', 'descending': True}) \
                 .props('flat bordered binary-state-sort :rows-per-page-options="[25,50,100]"') \
                 .classes('w-full rulz-table')
             table.add_slot('body-cell-name', r'''
@@ -231,6 +269,7 @@ class StorageView:
                   <div class="text-xs rulz-muted rulz-mono" :title="props.row.sha">
                     sha256 {{ props.row.sha.slice(0, 12) }}</div>
                 </q-td>''')
+            ticks()
             ui.label('The Hub tells files apart by their content (sha256) and gives one possible name for each. The '
                      'file may have had others.').classes('text-sm rulz-muted')
 
@@ -261,18 +300,25 @@ async def storage_page(kind: str, namespace: str, name: str) -> None:
         view = StorageView(kind, repo_id, ui.column().classes('w-full gap-4'), again)
 
     def keep() -> None:
-        if shown := view.report or view.words:  # (also "No report": the switch must not ask the Hub again after a 429)
-            _carry[kind, repo_id] = time.monotonic(), shown
+        # (also "No report": the switch must not ask the Hub again after a 429)
+        shown = None if purge_ui.under_way(view.about) else view.report or view.words
+        asker = purge_ui.asked_by(view.client)
+        if shown or asker:
+            _carry[kind, repo_id] = time.monotonic(), shown, view.why_not, asker
     on_switch(keep)
+    # (A check during a deletion starts anew after it anyway.)
     on_switch_busy(lambda: 'The storage check is still running. Reloading the page starts it from the beginning.'
-                   if view.running else '')
+                   if view.running and not purge_ui.under_way(view.about) else '')
 
     async def init() -> None:
-        at, shown = _carry.pop((kind, repo_id), (0, None))  # there is one when the page was reloaded for the look
+        # There is one when the page was reloaded for the look.
+        at, shown, why_not, asker = _carry.pop((kind, repo_id), (0, None, '', False))
         if time.monotonic() - at > RELOAD:
-            shown = None
+            shown, asker = None, False
+        if asker:
+            purge_ui.hand_over(view.client)
         if isinstance(shown, storage.Report):
-            view.show(shown)
+            view.show(shown, why_not)
         elif shown:
             view.said(*shown)
         else:

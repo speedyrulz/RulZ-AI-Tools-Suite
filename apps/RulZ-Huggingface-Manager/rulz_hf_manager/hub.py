@@ -44,7 +44,7 @@ from huggingface_hub.utils import build_hf_headers, filter_repo_objects, get_ses
     http_stream_backoff, paginate, parse_datetime, parse_hf_uri
 from huggingface_hub.utils import tqdm as hf_tqdm
 
-from . import __version__, config, platform_utils
+from . import __version__, config, platform_utils, repo_guard
 
 if TYPE_CHECKING:
     from .jobs import Job
@@ -97,6 +97,7 @@ def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_REA
 
 class OtherRepo(Exception):
     """The Hub answered a change with a redirect: the repo has another name now, and nothing was changed."""
+    clear_no = True  # see repo_guard
 
 
 class _Exact(threading.local):
@@ -827,7 +828,7 @@ def create_repo(kind: str, repo_id: str, private: bool, space_sdk: str | None = 
 
 
 def delete_repo(kind: str, repo_id: str) -> None:
-    with _changes_listings():
+    with repo_guard.writing(kind, repo_id), _changes_listings():
         if kind == 'bucket':
             api().delete_bucket(repo_id)
         else:
@@ -837,7 +838,7 @@ def delete_repo(kind: str, repo_id: str) -> None:
 
 
 def rename_repo(kind: str, from_id: str, to_id: str) -> None:
-    with _changes_listings():
+    with repo_guard.writing(kind, from_id), _changes_listings():
         if kind == 'bucket':
             api().move_bucket(from_id, to_id)
         else:
@@ -1709,14 +1710,17 @@ class RemoteFS:
                     job.set(message='Committing to repository...')
                 ops = [CommitOperationAdd(join(dest_folder, rel), str(local_target(Path(tmp), f.path)))
                        for f, rel in zip(files, _rel_to_selection(files, entries))]
-                self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
-                                       commit_message=message or f'Copy {len(files)} file(s) from bucket {self.repo_id}')
+                with repo_guard.writing(dest_kind, dest_id):
+                    self.api.create_commit(
+                        dest_id, ops, repo_type=dest_kind, revision=dest_revision,
+                        commit_message=message or f'Copy {len(files)} file(s) from bucket {self.repo_id}')
         else:
             files = self.expand(entries)
             plan = [(f, join(dest_folder, rel)) for f, rel in zip(files, _rel_to_selection(files, entries))]
             ops = copy_operations(self.api, self, plan, RepoFS(dest_kind, dest_id, dest_revision), cross_repo=True)
-            self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
-                                   commit_message=message or f'Copy {len(files)} file(s) from {self.repo_id}')
+            with repo_guard.writing(dest_kind, dest_id):
+                self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
+                                       commit_message=message or f'Copy {len(files)} file(s) from {self.repo_id}')
 
     def _copy_files_to_bucket(self, paths: list[str], dest_id: str, dest_folder: str) -> set[str]:
         """Copy single repo files into a bucket folder in one batch each for the two kinds, with the operations
@@ -1997,8 +2001,9 @@ class RepoFS(RemoteFS):
     def _commit(self, ops: list, message: str, create_pr: bool, parent_commit: str | None = None) -> Any:
         # Only a save that names the commit it was opened against sends parent_commit. Other commits stay as they were.
         extra = {'parent_commit': parent_commit} if parent_commit is not None else {}
-        return self.api.create_commit(self.repo_id, ops, commit_message=message, repo_type=self.kind,
-                                      revision=self.revision, create_pr=create_pr, **extra)
+        with repo_guard.writing(self.kind, self.repo_id):
+            return self.api.create_commit(self.repo_id, ops, commit_message=message, repo_type=self.kind,
+                                          revision=self.revision, create_pr=create_pr, **extra)
 
     def upload(self, items, message, create_pr=False):
         ops = [CommitOperationAdd(path_in_repo=dest, path_or_fileobj=src if isinstance(src, bytes) else str(src))
@@ -2046,9 +2051,10 @@ class RepoFS(RemoteFS):
             planned = {f.path: _fingerprint(f) for f in remote_files if f.path in wanted}
             del remote_files, remote, wanted  # an upload can run for hours: keep only what the deletions need
         del local
-        info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
-                                      commit_message=message, repo_type=self.kind, revision=self.revision,
-                                      create_pr=create_pr, ignore_patterns=list(ignore))
+        with repo_guard.writing(self.kind, self.repo_id, repeats=True):
+            info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
+                                          commit_message=message, repo_type=self.kind, revision=self.revision,
+                                          create_pr=create_pr, ignore_patterns=list(ignore))
         if doomed:
             # Into the pull request the upload opened, not a second one. When the upload changed nothing,
             # huggingface_hub opens no pull request at all: then the deletions open it, never land on the branch.
@@ -2287,7 +2293,8 @@ class RepoFS(RemoteFS):
         return sorted(names, key=lambda n: (n != 'main', n))
 
     def create_branch(self, name: str, from_revision: str | None) -> None:
-        self.api.create_branch(self.repo_id, branch=name, revision=from_revision, repo_type=self.kind)
+        with repo_guard.writing(self.kind, self.repo_id):  # (a branch puts the files of its commit in use)
+            self.api.create_branch(self.repo_id, branch=name, revision=from_revision, repo_type=self.kind)
 
     def history(self, limit: int = 200) -> list[dict]:
         """The newest ``limit`` commits. Reads only the pages it needs: ``list_repo_commits`` fetches the whole

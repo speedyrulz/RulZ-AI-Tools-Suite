@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from huggingface_hub import errors as hf_errors
 
-from . import __version__, config, hub, places, remote_agent
+from . import __version__, config, hub, places, remote_agent, repo_guard
 from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 
 if TYPE_CHECKING:
@@ -472,6 +472,9 @@ def _last_json(text: str) -> dict:
     raise VastError('The instance gave no answer the app understands: ' + (text.strip()[-300:] or 'nothing'))
 
 
+NOTHING_STARTED = 'nothing was started.'  # how remote_agent.py ends what it says when it did not begin a save
+
+
 class Remote:
     """One attached instance over ssh. ``reconnect=False``: a failed call does not look the instance up on vast.ai for
     another address (``attach_instance`` tries every route itself)."""
@@ -505,6 +508,7 @@ class Remote:
             if self.may_reconnect and self.conn.instance_id and not isinstance(failure, KeyRefused):
                 fresh = reconnect(self.conn, key_changed=isinstance(failure, HostKeyChanged))
             if not fresh:
+                failure.clear_no = isinstance(failure, (KeyRefused, HostKeyChanged))  # ssh ended before it ran anything
                 raise failure
             self.conn = fresh
             done = self._run_in_time(payload, timeout)
@@ -516,7 +520,9 @@ class Remote:
             raise VastError(f'The instance could not run the helper: {err[-400:] or f"exit {done.returncode}"}')
         result = _last_json(stdout)
         if isinstance(result, dict) and result.get('error') and cmd not in {'ls', 'df'}:
-            raise VastError(result['error'])
+            error = VastError(result['error'])
+            error.clear_no = result['error'].endswith(NOTHING_STARTED)  # (see repo_guard)
+            raise error
         return result
 
     def stream(self, cmd: str, **args: Any) -> Iterator[dict]:
@@ -1701,7 +1707,9 @@ def start_upload(items: list[dict], kind: str, repo_id: str, title: str, conn: C
            'folder': folder.strip(' /'), 'replace': replace is True, 'public_ok': public_ok is True, 'left_out': left_out or {},
            'paths': list(paths or []), 'hidden': hidden is True, 'listed_at': listed_at,
            'items': [{**i, 'seen': existing.get(i['dest'], '')} for i in items]}
-    return Remote(conn).call('start', timeout=120, job=job, token=token, token_kind=token_kind, source=runner_source())
+    with repo_guard.writing(kind, repo_id):  # until its list has the save (which purge.py asks for)
+        return Remote(conn).call('start', timeout=120, job=job, token=token, token_kind=token_kind,
+                                 source=runner_source())
 
 
 def retry_upload(st: dict, conn: Conn, public_ok: bool = False, normal_token_ok: bool = False) -> dict:
@@ -1716,8 +1724,9 @@ def retry_upload(st: dict, conn: Conn, public_ok: bool = False, normal_token_ok:
     _ask_about(target.get('repo') or '?', target_privacy(target.get('kind') or '', target.get('repo') or ''),
                public_ok is True, st.get('token_kind') == 'limited' and token_kind == 'normal'
                and normal_token_ok is not True)
-    return Remote(conn).call('retry', timeout=120, id=st['id'], token=token, token_kind=token_kind,
-                             public_ok=public_ok is True, source=runner_source())
+    with repo_guard.writing(target.get('kind') or '', target.get('repo') or ''):  # as in start_upload
+        return Remote(conn).call('retry', timeout=120, id=st['id'], token=token, token_kind=token_kind,
+                                 public_ok=public_ok is True, source=runner_source())
 
 
 def upload_proven(st: dict) -> bool:

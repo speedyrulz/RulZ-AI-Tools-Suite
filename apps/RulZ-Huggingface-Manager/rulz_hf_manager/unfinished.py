@@ -42,6 +42,7 @@ VERSION = 1
 MAX_ITEMS = 100
 MAX_AGE = 30 * 24 * 3600
 MAX_BYTES = 16 * 1024 * 1024  # of the whole file: an upload of 20,000 files takes about 3.5 MB
+BEAT = 60.0  # seconds after which the lock file gets a new date while a job runs: so the next start knows until when
 AGAIN_AFTER = 2.0  # seconds until the next look whether another copy of the app has ended
 WRITE_AGAIN_AFTER = 30.0  # and until a failed write is tried again
 
@@ -53,9 +54,11 @@ NO_RETRY = {
     'sync_down': 'No Retry for this direction. Open Sync and preview it again.',
     'zip': 'Start it again yourself.',
     'bulk': 'No Retry. Refresh My Hub to see which repos are done.',
+    'purge': 'It may have been sent before the app ended. Open the storage report to see which files are gone, and '
+             'upload nothing to this repo before that.',
     'lost': 'Start it again yourself.',  # what was saved cannot be used
 }
-KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'bulk', 'lost'}
+KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'bulk', 'purge', 'lost'}
 
 # --------------------------------------------------------------------------------------------------
 # What to do again
@@ -185,7 +188,21 @@ def item(job: Any, status: str) -> dict:
             'text': without_tokens(job.error or job.message)[:4000] if ended else '', 'created': job.created,
             'started': job.started, 'finished': job.finished, 'user': job.account, 'no_retry': job.no_retry,
             'redo': job.redo, 'parts': {} if ended else job.parts, 'tried': job.tried, 'mentioned': job.mentioned,
-            'seen': job.seen}
+            'seen': job.seen, 'writes': _writes(job), 'alive': job.alive, 'settled': job.settled}
+
+
+def _writes(job: Any) -> tuple[str, str] | None:
+    """(kind, id) of what this job changes on the Hub, as far as that is known."""
+    if job.redo:
+        return _written(job.redo)
+    # (``repo`` alone does not tell: a download names one too.)
+    return job.writes or (job.repo if job.no_retry in ('browser', 'mirror', 'purge') else None)
+
+
+def _written(redo: dict) -> tuple[str, str] | None:
+    if redo['op'] == 'copy_to':
+        return redo['dest_kind'], redo['dest_id']
+    return None if redo['op'] == 'download' else (redo['kind'], redo['repo_id'])
 
 
 def _stub(i: dict) -> dict:
@@ -204,8 +221,9 @@ def _part_name(v: Any) -> bool:
     return _text(v) and not set(v) & set('/' if os.sep == '/' else '/\\:')
 
 
-def _read_item(raw: Any) -> dict | None:
-    """An item of the file, with only what is as expected; None for one that cannot be shown."""
+def _read_item(raw: Any, alive: float = 0.0) -> dict | None:
+    """An item of the file, with only what is as expected; None for one that cannot be shown. ``alive``: when the app
+    that wrote it is last known to have run."""
     if not isinstance(raw, dict):
         return None
     mark, title, status = raw.get('mark'), raw.get('title'), raw.get('status')
@@ -214,6 +232,9 @@ def _read_item(raw: Any) -> dict | None:
         return None
     times = {k: raw.get(k) if _time(raw.get(k)) else None for k in ('created', 'started', 'finished')}
     redo, why = checked(raw.get('redo')), raw.get('no_retry')
+    writes = raw.get('writes')
+    if not (_all(writes, _text) and len(writes) == 2 and writes[0] in hub.KINDS and _id(writes[1])):
+        writes = _written(redo) if redo else None  # (so was it before 1.26)
     return {'mark': mark, 'title': _shown(title), 'icon': raw['icon'] if _text(raw.get('icon'), 40) else 'sync',
             # Written while it waited or ran: the app ended before that could be changed.
             'status': 'interrupted' if status in ('queued', 'running') else status,
@@ -222,7 +243,10 @@ def _read_item(raw: Any) -> dict | None:
             'no_retry': '' if redo else why if isinstance(why, str) and why in NO_RETRY else 'lost',
             'redo': redo, 'parts': _parts(raw.get('parts')),
             'tried': raw.get('tried') is not False,  # when in doubt it was: that only means one more warning
-            'mentioned': raw.get('mentioned') is True, 'seen': raw.get('seen') is True}
+            'mentioned': raw.get('mentioned') is True, 'seen': raw.get('seen') is True,
+            'writes': tuple(writes) if writes else None, 'settled': raw.get('settled') is True,
+            'alive': max(times['started'] or 0.0, alive) if status in ('queued', 'running') else
+            raw.get('alive') if _time(raw.get('alive')) else None}
 
 
 FOLLOW_KINDS = ('send', 'save')
@@ -262,9 +286,9 @@ class _Newer(Exception):
     """The file was written by a newer version of the app."""
 
 
-def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, dict]]:
+def _parse(data: bytes, now: float, alive: float = 0.0) -> tuple[dict[str, dict], bool, dict[tuple, dict]]:
     """(the items by mark, whether all of them could be used, the followed transfers). Any exception but _Newer: it is
-    damaged."""
+    damaged. ``alive``: see ``_read_item``."""
     content = json.loads(data)
     version = content['v']  # first: a newer version may keep its items in another shape
     if not isinstance(version, (int, float)) or isinstance(version, bool) or not version >= VERSION:
@@ -275,7 +299,7 @@ def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, 
         raise ValueError('no list of transfers')
     items, whole = {}, True
     for raw in content['items']:
-        i = _read_item(raw)
+        i = _read_item(raw, alive)
         if i is None or (raw.get('redo') is not None and i['redo'] is None):
             whole = False
         if i is not None and _when(i) >= now - MAX_AGE:
@@ -327,6 +351,15 @@ def _let_go(fd: int) -> None:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     finally:
         os.close(fd)
+
+
+def _last_alive(path: Path, now: float) -> float:
+    """When the app that wrote ``path`` is last known to have run, by the dates of this file and its lock file."""
+    dates = []
+    for p in (path, path.with_suffix('.lock')):
+        with contextlib.suppress(OSError):
+            dates.append(p.stat().st_mtime)
+    return min(now, max(dates, default=0.0) + BEAT)
 
 
 def _dumps(i: dict) -> str:
@@ -456,8 +489,9 @@ class Store:
             data = path.read_bytes()
         except FileNotFoundError:
             return {}, {}
+        now = time.time()
         try:
-            items, whole, follows = _parse(data, time.time())
+            items, whole, follows = _parse(data, now, _last_alive(path, now))
         except _Newer:
             raise
         except Exception as e:  # noqa: BLE001  (whatever is wrong with it: the next start would find the same)
@@ -473,18 +507,27 @@ class Store:
             path.replace(aside(path, 'broken'))
             with self._cond:
                 self._dirty = self._dirty or bool(follows)  # they were only in the file that is aside now
+        if any(i['alive'] for i in items.values()):
+            with self._cond:
+                self._dirty = True  # with that time in it: the dates of the files are of this run from now on
         return items, follows
 
     def _write_changes(self, path: Path) -> None:
         failed = False
         while True:
             with self._cond:
+                works = any(i['status'] in ('queued', 'running') for i in self.items.values())
                 if failed and not self._ending:  # sooner when something changes
                     self._cond.wait_for(lambda: self._dirty or self._ending, WRITE_AGAIN_AFTER)
                 elif not failed:
-                    self._cond.wait_for(lambda: self._dirty or self._ending)
+                    self._cond.wait_for(lambda: self._dirty or self._ending, BEAT if works else None)
+                if works:
+                    with contextlib.suppress(OSError):  # (then the date of the file itself must do)
+                        os.utime(path.with_suffix('.lock'))
                 if not self._dirty and not failed:
-                    return  # the app ends, and everything is written
+                    if self._ending:
+                        return  # the app ends, and everything is written
+                    continue
                 self._dirty = False
                 items, follows, last = list(self.items.values()), list(self._follows.values()), self._ending
             try:

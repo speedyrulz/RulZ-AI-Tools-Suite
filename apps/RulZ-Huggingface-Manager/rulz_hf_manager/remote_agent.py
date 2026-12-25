@@ -647,9 +647,17 @@ def job_status(job_id: str) -> dict:
         started = st.get('spawned') or 0
         if time.time() - started > 20:  # give a fresh process time to write its first status
             st['state'] = 'stopped'
+            st['last_seen'] = changed_at(os.path.join(folder, 'status.json'))  # a running one writes it all the time
             if not st.get('error'):  # the runner writes '' from its first status on
                 st['error'] = 'The transfer process ended unexpectedly (instance restarted?). Retry resumes it.'
     return st
+
+
+def changed_at(path: str) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
 
 
 def list_jobs() -> list:
@@ -2121,8 +2129,8 @@ class Uploader(Runner):
 
 
 COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'df': cmd_df, 'scan': cmd_scan, 'start': cmd_start,
-            'jobs': lambda p: {'jobs': list_jobs()}, 'status': lambda p: job_status(p['id']), 'cancel': cmd_cancel,
-            'retry': cmd_retry, 'forget': cmd_forget}
+            'jobs': lambda p: {'jobs': list_jobs(), 'now': time.time()}, 'status': lambda p: job_status(p['id']),
+            'cancel': cmd_cancel, 'retry': cmd_retry, 'forget': cmd_forget}
 
 
 def main() -> None:
