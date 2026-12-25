@@ -49,6 +49,29 @@ Since version 1.23.0.
 
 </details>
 
+## Storage report
+
+See how much space a repo's large files take, and which ones no branch, tag or pull request uses any more. Choose
+**Storage report** in a repo's **⋮** menu here, or in the gear menu on its file page. It only looks: nothing is deleted.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.24.0, for your own models, datasets and Spaces and those of your organizations. Buckets keep no old
+versions, so they have no report.
+
+- **Not used any more** lists old versions, the largest first. An earlier commit can still be downloaded because of them.
+- **Files younger than 7 days** are left out of that list, because they may belong to an upload that is not finished.
+- **Possible name:** the Hub tells files apart by their content and gives one name for each. A file may have had others.
+- **Sizes stand there twice:** as this app writes them, and as huggingface.co does (1 GB is 1000 MB there). Compare the
+  second one with the storage in the repo's settings on huggingface.co. The Hub's own numbers can lag behind.
+- **No report** appears when any part of the check fails, or when the repo changes meanwhile, because a wrong list would be
+  dangerous. Click **Check again**. A repo with very many branches, tags or pull requests can need more requests than the
+  Hub allows.
+- **"The Hub's two lists do not agree"** means the numbers may be wrong. Do not delete anything because of that report.
+
+</details>
+
 ## Favorites and recent
 
 The row above the table has your **favorites** (the star) and the repos you opened **recently**. Click one to open
@@ -80,6 +103,7 @@ The **⋮** menu on each row has:
 | Rename / transfer | A new `owner/name`. A different owner moves it to that organization. For repos the Hub keeps a redirect from the old address. |
 | Make private / Make public | Asks first |
 | Duplicate | Makes a private copy on the Hub under a new `owner/name` (`<name>-copy` in your account is suggested), then opens it. Repos only, not buckets. If the Hub is still copying the large files, the message says so: they appear over the next minutes. |
+| Storage report | Shows which large files nothing uses any more: see [Storage report](#storage-report). Your own repos only, not buckets |
 | Delete… | Deletes it forever. You must type its full name to confirm. |
 
 Buckets are Hugging Face's S3-like storage: no git history, so changes apply at once, and moves and copies inside a
