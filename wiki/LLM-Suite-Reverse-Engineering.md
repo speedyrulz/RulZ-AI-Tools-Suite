@@ -171,7 +171,7 @@ Ready-made tasks from the RE training kit, with a count of how many the model ha
 
 - **Start next task** and batch runs refuse that task with a message that names the missing file, instead of sending the model to an empty folder.
 - A session whose program is gone and cannot be copied again is left ungraded rather than graded **Failed**. Tasks checked by the answer's words are still graded.
-- See [Troubleshooting](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) to get the programs back.
+- See [Troubleshooting](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) to get the programs back with the kit's `--rebuild`.
 
 </details>
 
@@ -208,6 +208,7 @@ Since **0.37.0** the tasks come in **sets**, each with its own folder and label.
 **New set…** opens a form:
 
 - A label, tasks per family (1 to 50; tiers rotate easy, medium, hard), the families to include, and a seed (random, or your own to repeat a set).
+- **A seed gives other tasks since the kit version of December 25, 2026.** It repeats a set only with the same generator. Sets you already have keep working; [repair one](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) with `--rebuild`, not with its seed.
 - **Generate** runs the kit's generator (`python -m kit.generate`), which compiles every task program and checks that its known answer passes and a wrong one fails.
 - A progress bar counts the tasks; **Cancel** stops it and removes the unfinished set.
 - A kit folder with no tasks yet can get its first set here.
@@ -433,6 +434,11 @@ Recorded sessions are saved exactly as the model saw them, so you can grade them
 - A session in which several models replied is exported only when all of them are ticked, and its sample lists them in `meta.models` (recorded since 0.34.0; `meta.model` is the model of the last reply).
 - `manifest.json` says which models were left out and how many samples each model gave.
 
+**Practice tasks** (0.107.1+)
+
+- Samples also name the task's set (`meta.set`, its folder name) and its program (`meta.fingerprint`), so the kit's trainers can keep all sessions of one program together.
+- Older recordings have neither, and sets made before the kit had fingerprints give only `meta.set`.
+
 </details>
 
 ## Sessions from other apps
@@ -487,6 +493,8 @@ RulZ Coding Agent 0.18.0 and its phone app use these for their [Reverse engineer
 </details>
 
 > **Mixing with the kit's data:** the app names tools `rea__open_binary` and `calc__calc`, while samples recorded through Claude Code use `mcp__rea__open_binary`. Training on both teaches the model two naming conventions.
+>
+> The kit's held-out loss is only reliable on mixed data when every practice sample has `meta.fingerprint`. Without it, the same program can be both trained and held out.
 
 ## Options
 

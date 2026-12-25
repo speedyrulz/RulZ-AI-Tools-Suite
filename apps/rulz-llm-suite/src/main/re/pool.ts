@@ -23,7 +23,7 @@ import { MAX_CLOUD_SESSIONS } from '@shared/cloud'
 import { RE_MIN_CONTEXT } from '@shared/re'
 import { cleanBatchTarget, type BatchTarget } from '@shared/remote'
 import type { BatchStartRequest } from '@shared/ipc'
-import type { Conversation, ConversationSummary, McpServerStatus, ToolResult } from '@shared/types'
+import type { Conversation, ConversationSummary, McpServerStatus, RePracticeSource, ToolResult } from '@shared/types'
 import { runSession, type InstanceState, type SessionChat, type SessionDeps, type SessionResult, type SessionSettings, type SessionSpec } from './session'
 import type { ModelGateLike } from '../modelGate'
 
@@ -110,7 +110,7 @@ export interface PoolDeps {
   chat: SessionChat
   instance(instanceId: string): { hasVision: boolean; contextLength?: number | null } | undefined
   instanceState(instanceId: string): InstanceState
-  prepare(kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }>
+  prepare(kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string; source?: RePracticeSource }>
   grade: SessionDeps['grade']
   /** The model's own settings per mode, for the sessions' sampling and prompt. */
   modeDefaults?: SessionDeps['modeDefaults']
@@ -627,7 +627,7 @@ export class PracticePool {
         modelId: lane.host.modelId ?? run.modelId,
         instanceId: lane.host.instanceId,
         remote: lane.host.rentalId !== undefined || lane.host.cloud === true,
-        practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, kitDir: run.kitDir },
+        practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, ...prepared.source, kitDir: run.kitDir },
         minutesPerTask: run.options.minutesPerTask,
         skills: run.options.skills === true,
         collect: this.deps.settings().re.collect ?? true,

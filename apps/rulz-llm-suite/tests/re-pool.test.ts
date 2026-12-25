@@ -160,7 +160,7 @@ function make(o: Setup = {}) {
     chat: { start: async () => undefined, abort: () => undefined, releaseTurn: () => undefined },
     instance: () => ({ hasVision: false }),
     instanceState: (id) => states[id] ?? 'ready',
-    prepare: async (_kit, taskId) => ({ target: `C:\\work\\${taskId}.exe`, prompt: `Solve ${taskId}`, family: 'xor', tier: 'easy' }),
+    prepare: async (_kit, taskId) => ({ target: `C:\\work\\${taskId}.exe`, prompt: `Solve ${taskId}`, family: 'xor', tier: 'easy', source: { set: 'original', fingerprint: '0123456789abcdef' } }),
     grade: async () => ({ answer: '42', passed: true, expected: '42' }),
     onEnded: (run, rentals, stopped) => void log.ended.push({ run, rentals, stopped }),
     warn: (m) => void log.warn.push(m),
@@ -438,6 +438,14 @@ describe('PracticePool', () => {
       release()
       expect(await resumed).toMatch(/closing/)
       expect(t.log.usedHosts.size).toBe(0)
+    })
+
+    it('records which set and program each task is from', async () => {
+      const seen: SessionSpec['practice'][] = []
+      const t = make({ behave: (_id, _inst, spec) => (seen.push(spec.practice), 'solved') })
+      await t.pool.start(request(1))
+      await t.pool.whenIdle()
+      expect(seen).toMatchObject([{ family: 'xor', set: 'original', fingerprint: '0123456789abcdef' }])
     })
 
     it('tells openScope whether the lane is alone; a rented host never shares REA', async () => {

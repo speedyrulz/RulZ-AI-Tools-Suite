@@ -148,11 +148,19 @@ The kit still lists the task, but its compiled program is gone from `bin/<task i
 
 Before 0.90.1 the app started the session anyway: the model found an empty folder and the attempt was graded **Failed**. Leave sessions from that time out of your scores and training data.
 
-To get the programs back, build them again. The generator is deterministic, so the same settings build the same programs.
+To get the programs back:
 
-1. Find the set's seed, tasks per family, families and id prefix. A generated set's `set.json` has them; the Original set is `--seed 1` with the families in its `tasks.jsonl`.
-2. Run the kit's generator with those settings and a **new `--out` folder**. It rewrites `tasks.jsonl` and the sources in the folder it writes to.
-3. Check that the new `tasks.jsonl` matches the old one, then copy the new `bin` folder over.
+1. Update the RE training kit to the version of December 25, 2026 or later.
+2. Open a terminal **in the kit folder**.
+3. Run this with the folder of the set (the app's message has the full command since 0.107.1). For the Original set that is `build`, for a generated one `sets/<id>`:
+
+```
+python -m kit.generate --rebuild build
+```
+
+It compiles only the missing programs, from the set's own sources in `src/`, and checks each one. Task ids and answers stay the same, so your results still count. It needs the same [tools as making a set](LLM-Suite-Reverse-Engineering#task-sets).
+
+**Don't generate the set again with its old seed.** The same seed gives other tasks since that kit version, so the programs would not match the answers. If `src/` is gone too, make a new set.
 
 ## Phone access
 

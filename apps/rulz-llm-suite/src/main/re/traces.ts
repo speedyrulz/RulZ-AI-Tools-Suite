@@ -196,6 +196,10 @@ export class TraceStore {
       const old = await readJson<ApiReSession | null>(join(dir, 'session.json'), null)
       const defined = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<ApiReSession>
       const result: ApiReSession = { client: '', title: '', target: '', goal: '', outcome: 'unrated', createdAt: Date.now(), ...old, ...defined }
+      // Graded later, a task keeps what the kit said when it started: the kit may give its id to another one by then.
+      if (patch.practice && old?.practice?.taskId === patch.practice.taskId) {
+        result.practice = { ...patch.practice, family: old.practice.family, tier: old.practice.tier, set: old.practice.set, fingerprint: old.practice.fingerprint }
+      }
       await writeTextAtomic(join(dir, 'session.json'), JSON.stringify(result))
       return result
     })
@@ -513,6 +517,9 @@ async function exportThrough(
       outcome: re.outcome,
       graded: re.autoGraded ? 'auto' : 'user',
       ...(re.practice ? { task: re.practice.taskId, family: re.practice.family, tier: re.practice.tier } : {}),
+      // Both are missing in recordings from before 0.107.1. The set is its folder's name here, not the kit's content id.
+      ...(re.practice?.set ? { set: re.practice.set } : {}),
+      ...(re.practice?.fingerprint ? { fingerprint: re.practice.fingerprint } : {}),
       ...(re.clone
         ? { kind: re.clone.scope === 'full' ? 'clone-full' : 'clone-pieces', ...(re.clone.language ? { language: re.clone.language } : {}) }
         : c.kind === 'clone-full' || c.kind === 'clone-pieces'

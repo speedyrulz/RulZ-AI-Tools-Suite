@@ -21,7 +21,9 @@ import {
   parseEnvAnswer,
   parseHexAnswer,
   preparePractice,
+  practiceSource,
   readKitTasks,
+  sourceOf,
   type KitTask
 } from '../src/main/re/practice'
 import { buildOverview } from '../src/main/re/overview'
@@ -114,6 +116,30 @@ describe('task sets', () => {
     const q = await preparePractice(kit, work, 's1-hash_id-000')
     expect(await readFile(q.target, 'utf8')).toBe('exe of s1-hash_id-000')
     await expect(preparePractice(kit, work, 'nope-hash_id-000')).rejects.toThrow(/not in/)
+  })
+
+  it('knows which program and set a task is from, also for sets without fingerprints', async () => {
+    const fingerprint = '0123456789abcdef'
+    await makeSet(join(kit, 'build'), [task('s1-hash_id-000')])
+    await makeSet(join(kit, 'sets', 'new-0000'), [task('new-0000-hash_id-000', { fingerprint })], { label: 'New' })
+    const p = await preparePractice(kit, work, 'new-0000-hash_id-000')
+    expect(sourceOf(p.task)).toEqual({ set: 'new-0000', fingerprint })
+    expect(await practiceSource(kit, 'new-0000-hash_id-000')).toEqual({ family: 'hash_id', tier: 'easy', set: 'new-0000', fingerprint })
+    expect(await practiceSource(kit, 's1-hash_id-000')).toEqual({ family: 'hash_id', tier: 'easy', set: 'original' })
+    expect(await practiceSource(kit, 'nope-hash_id-000')).toEqual({})
+    expect(await practiceSource(join(kit, 'missing'), 's1-hash_id-000')).toEqual({})
+    expect(sourceOf(task('x', { fingerprint: 5 as unknown as string }))).toEqual({})
+  })
+
+  it('says how to build a missing program again, with the task’s own set and no path a shell would change', async () => {
+    const dir = join(kit, 'sets', 'new-0000')
+    await makeSet(join(kit, 'build'), [task('s1-hash_id-000')])
+    await makeSet(dir, [task('new-0000-hash_id-000')], { label: 'New' })
+    for (const [id, set] of [['s1-hash_id-000', 'build'], ['new-0000-hash_id-000', 'sets/new-0000']] as const) {
+      await rm(join(kit, set, 'bin', id), { recursive: true })
+      const message = await preparePractice(kit, work, id).then(() => '', (e: Error) => e.message)
+      expect(message.endsWith(`run this in the kit folder (${kit}): python -m kit.generate --rebuild ${set}`)).toBe(true)
+    }
   })
 
   it('uses the first set’s copy of a duplicated task id and warns', async () => {

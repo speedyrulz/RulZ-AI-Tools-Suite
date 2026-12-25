@@ -13,7 +13,7 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, RePracticeSource, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
@@ -75,7 +75,7 @@ import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
 import { WritingBenchStore } from './wbench/store'
 import { CompareStore } from './compare/store'
-import { gradePractice, listPractice, preparePractice, prunePracticeFolders } from './re/practice'
+import { gradePractice, listPractice, practiceSource, preparePractice, prunePracticeFolders, sourceOf } from './re/practice'
 import { SetGenerator, setFolder } from './re/generate'
 import { buildOverview, MAX_OVERVIEW_SESSIONS } from './re/overview'
 import { findPython, type PythonCommand } from './re/python'
@@ -549,10 +549,10 @@ async function main(): Promise<void> {
   // Old attempts' copies of the task binaries pile up; drop those older than 30 days, off the startup path.
   // Practice starts and grading wait for it, so the sweep never removes a folder one of them is using.
   const practicePruned = prunePracticeFolders(practiceRoot).catch(() => undefined)
-  const practicePrepare = async (kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }> => {
+  const practicePrepare = async (kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string; source: RePracticeSource }> => {
     await practicePruned
     const { target, prompt, task } = await preparePractice(kitDir, practiceRoot, taskId)
-    return { target, prompt, family: task.family, tier: task.tier }
+    return { target, prompt, family: task.family, tier: task.tier, source: sourceOf(task) }
   }
   const practiceGrade = async (kitDir: string, taskId: string, target: string, finalText: string): Promise<{ answer: string | null; passed: boolean; expected: string }> => {
     const answer = extractAnswer(finalText)
@@ -682,7 +682,9 @@ async function main(): Promise<void> {
       session: (id) => traces.apiSession(apiRe(id)),
       skills: async () => ({ offer: settings.get().re.skills, skills: await skillLibrary.skills() }),
       update: async (id, patch) => {
-        const s = await traces.updateApiSession(apiRe(id), patch)
+        // The app only names the task; its family, tier, set and program go into the recording from the kit.
+        const practice = patch.practice && { ...patch.practice, ...(await practiceSource(settings.get().re.kitDir, patch.practice.taskId)) }
+        const s = await traces.updateApiSession(apiRe(id), { ...patch, practice })
         broadcast('re:changed', undefined)
         return s
       },

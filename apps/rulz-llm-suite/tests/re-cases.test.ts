@@ -27,7 +27,7 @@ describe('the cases shared with the RE training kit', () => {
   it('is the file as the kit has it: LF and ASCII', () => {
     const raw = readFileSync(file, 'latin1')
     expect(raw).toMatch(/^[\n\x20-\x7e]+\}\n$/)
-    expect(cases.version).toBe(1)
+    expect(cases.version).toBe(2)
   })
 
   it('reads the ANSWER line', () => {

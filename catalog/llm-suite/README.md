@@ -1016,6 +1016,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     in the page's options switches this off.
   - **calc**: the RE training kit's sandboxed calculator runs as a built-in MCP server (`calc__calc`) when Python 3 is
     on PATH, so the model computes hash rounds and XOR decoding instead of doing 32-bit math in its head.
+    - Since 0.107.0 it also has `sorted`, `pow` (with a modulus of up to 4096 bits), `any`, `all` and generators such as
+      `sum(ord(c) for c in s)`. `**` and `**=` are refused.
+    - It stops after 60 seconds, refuses single steps that would take minutes, and uses at most 1 GB of memory.
   - **Recording**: every finished round is saved as llama-server received it (system prompt with the tool catalog,
     tool definitions, every turn) in `%APPDATA%\RulZ LLM Suite\re-data\<chat id>\`. A chat's data goes to the Recycle
     Bin with the chat.
@@ -1033,6 +1036,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - The check types are `run`, `config`, `exact`, `keyword`, `env` (the answer is `NAME=value`; the
     program runs with a minimal environment plus that variable) and `file` (the answer is hex bytes, written to a file
     the program is run on).
+  - **What counts as a right answer** (0.107.0, the same rules as the kit):
+    - The last `ANSWER:` line counts. Quotes, backticks and bold around the label, the line or the value are ignored.
+    - `config` and `env`: each part may have its own quotes, backticks or bold, such as `` `a.ini`; `mode=on` ``.
+    - `keyword`: the answer must have one of the task's names and none of the names of other algorithms. Short names
+      such as RLE count only as a whole word.
+    - Sessions graded before keep their grade.
   - **Task sets**: a set is a folder of generated tasks with a label. The kit's `build/` folder is the set
     `original`; every finished folder under `<kit>/sets/<id>/` (one with `set.json` and `tasks.jsonl`) is another.
     - The **Set** dropdown on the practice card picks the set that the family tiles, the task list, **Start next task**
@@ -1043,6 +1052,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Generate a new set**: **New set…** asks for a label, tasks per family (1 to 50), the families to include and a
     seed, then runs the kit's generator with progress and a Cancel button.
     - The commands are `python -m kit.generate --list-families` and `python -m kit.generate --out <kit>/sets/<id> ...`.
+    - **Seeds changed with the kit version of December 25, 2026**: the same seed gives other tasks than in older versions.
+      Sets you already have keep working.
+    - A set whose programs are missing is repaired from its own sources, not by running its seed again: run
+      `python -m kit.generate --rebuild <set folder>` in the kit folder. The error message has the full command.
     - The id is the label's slug plus four random characters. A failed or cancelled run removes its partial folder.
   - **Remove set** moves a generated set to the Recycle Bin (never the original); results recorded for its tasks stay.
   - **Results per model** (0.34.0): the practice tiles show what the model chosen under New session has solved and
@@ -1102,6 +1115,23 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     out.
   - Email addresses are replaced.
   - When several models practised, **Models** picks whose sessions go in (0.34.0).
+
+  </details>
+
+  <details><summary>Which program a sample is from, and mixing with the kit's own data</summary>
+
+  - Samples of practice tasks have `meta.task`, `meta.family` and `meta.tier`. Since 0.107.1 they also have:
+    - `meta.set`: the set's folder name, `original` for `build/`. In the kit's own data `set` is a content id instead, so
+      the two never match.
+    - `meta.fingerprint`: the program, taken from the kit's `tasks.jsonl` when the session started. It is the same in both
+      apps and whatever the task id.
+  - The kit's trainers hold out whole programs. They group samples by `fingerprint`, else by `set` and `task`, else by
+    `task`, else by `conversation`.
+  - Mixing Suite and kit data is safe for that when both have the `fingerprint`: a program is then never on both sides.
+  - **A sample has no `fingerprint` if it was recorded before 0.107.1, or on a set made before the kit had them.** The kit
+    works it out for its own data, so the same program can then be trained and held out. Use only one of the two sources
+    for such tasks, or don't rely on the held-out loss. The same goes for Suite sessions of one task from before and
+    after the update.
 
   </details>
 - **Clone** — a clone session rebuilds pieces of the target, or the whole program, as new readable source code. Only clone
