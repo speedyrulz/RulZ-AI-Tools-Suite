@@ -147,6 +147,7 @@ Checks that hold at every level: file tools only work inside the project folder,
 - **Run my app** never starts a command the agent would refuse, whoever wrote it. The way to run the app that the AI works out is also turned down when it hides what it runs, and a page it names must be an `.html` file in the project (since 0.19.0). See [Run and Share](Coding-Agent-Run-and-Share#run-my-app).
 - **A command that can't be stopped** (Stop, or its time limit, couldn't end it) is given up after 5 seconds and reported as left running, so the task carries on; the app stops it the next time it starts (since 0.19.0).
 - **Page checks** open only local pages or the project's own HTML files, in a hidden, sandboxed window. Internet addresses, network file addresses (`file://server/…`, since 0.35.0), downloads, pop-ups and permission requests are blocked.
+- **[Trying out a desktop app](Coding-Agent-Run-and-Share#trying-out-desktop-apps)** (since 0.41.0) asks every time, at every level, even in Hands-off. Your yes counts for one start of the app as its code is at that moment. The app really runs, with your rights: only its data folder is replaced by an empty one.
 - **Extra tools:** a tool server's ordinary tools ask once per task (with **Allow for this task**). Tools the server marks as destructive ask separately, one tool at a time, even in Hands-off: **Allow for this task** on one of them covers only that tool. See [Extra Tools (MCP)](Coding-Agent-Extra-Tools-MCP).
 
 </details>

@@ -1,5 +1,6 @@
 // Types shared by the main process and the renderer.
 import type { PdfAttachment } from './pdf'
+import type { PointedElement } from './pointed'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -302,6 +303,8 @@ export type TimelineItem =
       answer?: boolean
       /** PDFs attached to this request (older app versions and the older phone app ignore the field). */
       attachments?: PdfAttachment[]
+      /** Parts of the page in the preview the owner pointed at (older app versions and the phone app ignore the field). */
+      pointed?: PointedElement[]
     }
   | { id: string; kind: 'assistant'; text: string; taskId: string; /** The model's thinking before this reply, when it sent any. */ reasoning?: string }
   | {
@@ -321,6 +324,11 @@ export type TimelineItem =
       changedOnPurpose?: boolean
       /** Set on the notice of a "Plan first" task that ended with a plan (TaskRecord.proposal): it gets a "Review plan" button. */
       reviewPlan?: boolean
+      /**
+       * A "Second look" report: the window shows TaskRecord.review of `taskId` in its place. `text` says the same in short,
+       * for the phone app, which doesn't know the field.
+       */
+      review?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -377,7 +385,7 @@ export interface TaskRecord {
   /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
   unsent?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. For `readOnly` and `approvedPlan`: the owner's own words ('' when only files were attached). */
-  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string }
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string; /** The parts of the page the owner pointed at. */ pointed?: PointedElement[] }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -389,6 +397,33 @@ export interface TaskRecord {
   proposal?: string
   /** The agent's checklist for this task, as it last wrote it; missing when it kept none. */
   plan?: PlanItem[]
+  /** Ran with nobody watching (a batch or coding practice run); missing in tasks saved before 0.38.0. */
+  unattended?: true
+  /** "Second look": the report on this task's work. Removed when the task is undone, run again or deleted. */
+  review?: ReviewReport
+}
+
+// ---------- "Second look" ----------
+
+/** A file the second look did not show to the model, or only in part. */
+export type LeftOut = { path: string; why: 'binary' | 'sensitive' | 'lines hidden' | 'too big' | 'no room' | 'unreadable' }
+
+export type ReviewReport = {
+  at: number
+  status: 'done' | 'incomplete'
+  text: string
+  findings: number
+  leftOut: LeftOut[]
+  /** A plain sentence saying why the review is incomplete. */
+  why?: string
+  /** Commands ran and the restore point knows only the agent's own file changes (no Git): files are missing here. */
+  unlisted?: true
+}
+
+/** The second look going on now: which task, and the status line's words. */
+export interface ReviewProgress {
+  taskId: string
+  text: string
 }
 
 /** Everything the workspace needs when a project opens. */
@@ -396,6 +431,16 @@ export interface TaskRecord {
 export interface PendingNote {
   id: string
   text: string
+}
+
+/** An Undo that "Bring it back" can take back: its notice, and the tasks whose request can't be deleted without losing that. */
+export interface UndoInfo {
+  notice: string
+  tasks: string[]
+  /** Git isn't found now, so there is no button; it is there again once git is. */
+  noGit?: true
+  /** What it saved isn't there now, so there is no button. That can change until the request is deleted. */
+  lost?: true
 }
 
 export interface ProjectState {
@@ -410,6 +455,10 @@ export interface ProjectState {
   context: ContextUsage | null
   /** Notes waiting for the agent's next step. */
   notes: PendingNote[]
+  /** The second look going on now (since 0.38.0; older phone apps ignore it). */
+  reviewing?: ReviewProgress | null
+  /** The undos that can be brought back, newest (the only one with a button) last. Since 0.40.0; phone apps ignore it. */
+  undos?: UndoInfo[]
 }
 
 // ---------- Questions the agent asks the owner ----------
@@ -462,7 +511,8 @@ export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
 
 export type PromptAnswer =
   | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
-  | { kind: 'question'; text: string }
+  /** `pointed`: parts of the page in the preview (this computer's window only). */
+  | { kind: 'question'; text: string; pointed?: PointedElement[] }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
   /** Carry on this task with another of `others` (the settings model stays as it is). A rental's or OpenRouter model needs `offMachineOk: true`. */
   | { kind: 'stuck'; decision: 'helper'; model: string; offMachineOk?: boolean }
@@ -503,6 +553,10 @@ export type AgentEvent =
   /** What the task has cost at OpenRouter so far, in dollars (sent only for OpenRouter models; older apps ignore it). */
   | { type: 'cost'; projectPath: string; taskId: string; cost: number }
   | { type: 'notes'; projectPath: string; notes: PendingNote[] }
+  /** "Second look" started, moved on or ended (null). Sent since 0.38.0; older apps ignore it. */
+  | { type: 'review'; projectPath: string; review: ReviewProgress | null }
+  /** What "Bring it back" can return changed (see ProjectState.undos). Sent since 0.40.0; phone apps ignore it. */
+  | { type: 'undos'; projectPath: string; undos: UndoInfo[] }
   /** The agent wrote or updated its checklist (sent since 0.20.0). */
   | { type: 'plan'; projectPath: string; taskId: string; plan: PlanItem[] }
 
@@ -556,12 +610,41 @@ export interface RunState {
   exitCode?: number | null
   /** A local web address seen in the output (dev servers). */
   url?: string
-  /** For plain web pages: opened in the browser instead of run. */
+  /** For plain web pages: opened in the browser instead of run. The phone says "in the web browser", so never set for the preview. */
   opened?: string
   /** The owner pressed Stop (so a non-zero exit code is not an error). */
   stoppedByOwner?: boolean
   /** "Run my app" was clicked but no way to run the project was found. */
   unknown?: boolean
+  /** The preview window on the computer (missing in older versions; the phone app leaves it alone). */
+  preview?: RunPreview
+}
+
+/** A problem of the page in the preview, in the page's words (so data, never instructions). */
+export interface PageProblem {
+  /** 'script': an error in the page's code. 'missing': a file or answer of the app itself that failed. */
+  kind: 'script' | 'missing'
+  message: string
+  source?: string
+  line?: number
+  /** How often it happened; counted up to 100. */
+  count: number
+}
+
+export interface RunPreview {
+  open: boolean
+  /** 'file': a page in the project. 'server': the page of the app's own local server. */
+  kind: 'file' | 'server'
+  /** The page shown now: its path in the project, or on the server. */
+  page: string
+  /** The page did not load, crashed or stopped answering: a sentence for the owner. */
+  problem?: string
+  /** The problems of the page shown now, at most 20. */
+  problems: PageProblem[]
+  /** There are more than are listed. */
+  moreProblems?: boolean
+  /** The preview could not be opened, so the page was opened in the browser instead: a sentence for the owner. */
+  instead?: string
 }
 
 /** The width of the page in run:screenshot: a phone's (390 x 844) or a computer's (1280 x 800). */
@@ -868,6 +951,8 @@ export interface QueueItem {
   id: string
   /** The request, as typed (at most 4,000 characters). */
   text: string
+  /** Parts of the page in the preview the owner pointed at (the phone app ignores the field). */
+  pointed?: PointedElement[]
   status: QueueItemStatus
   /** The task this request started, once it started. */
   taskId?: string

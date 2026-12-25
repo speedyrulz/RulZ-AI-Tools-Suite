@@ -2,6 +2,7 @@
 // and the phone) follows the same queue through 'queue:changed'.
 import { create } from 'zustand'
 import { toast } from 'sonner'
+import type { PointedElement } from '@shared/pointed'
 import type { QueueItem, QueueState } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { useWorkspace } from './workspace'
@@ -10,7 +11,7 @@ interface QueueStore {
   queue: QueueState | null
   load: (projectPath: string) => Promise<void>
   /** False when it did not go in, so the typed text can stay. */
-  add: (text: string) => Promise<boolean>
+  add: (text: string, pointed?: PointedElement[]) => Promise<boolean>
   remove: (id: string) => Promise<void>
   move: (id: string, delta: number) => Promise<void>
   /** `offMachineOk`: the owner's yes for a model on a rented computer or at OpenRouter. */
@@ -58,7 +59,7 @@ export const useQueue = create<QueueStore>((set, get) => {
         // The project closed meanwhile.
       }
     },
-    add: (text) => act((p) => invoke('queue:add', p, text)),
+    add: (text, pointed) => act((p) => (pointed?.length ? invoke('queue:add', p, text, pointed) : invoke('queue:add', p, text))),
     remove: async (id) => void (await act((p) => invoke('queue:remove', p, id))),
     move: async (id, delta) => void (await act((p) => invoke('queue:move', p, id, delta))),
     start: (offMachineOk) => act((p) => invoke('queue:start', p, offMachineOk)),

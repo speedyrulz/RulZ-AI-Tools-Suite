@@ -250,5 +250,12 @@ class SpaceTab:
                     ui.label(f"{unchecked:,} not checked ({fmt_size(holding.get('not_checked_bytes') or 0)}): their "
                              'kept copy was never confirmed, so Empty all leaves them out') \
                         .classes('text-sm rz-warn not-checked')
+                repaired = int(holding.get('repairs') or 0)
+                if repaired:  # 0.17.0: kept until the user empties them
+                    size = fmt_size(holding.get('repairs_bytes') or 0)
+                    ui.label(f"{repaired:,} left out of Empty all ({size}): the damaged file"
+                             f"{' of a repair' if repaired == 1 else 's of repairs'}, kept until you empty "
+                             f"{'it' if repaired == 1 else 'them'} yourself") \
+                        .classes('text-sm rulz-muted repairs-kept')
                 ui.button('Open the Holding tab', icon='inventory', on_click=lambda _=None: self._goto('holding'),
                           color=None).props('flat dense no-caps size=sm')

@@ -7,6 +7,7 @@ import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
 import { chooseModel, CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
+import type { PointedElement } from '@shared/pointed'
 import type { AgentEvent, AppSettings, ModelInfo, PendingPrompt, QueueState, TaskRecord } from '@shared/types'
 import { BATCH_ACTIVE_MESSAGE } from '../src/main/agent/batch'
 import {
@@ -52,7 +53,11 @@ class FakeSession {
   /** Like ProjectSession.lastErrorRetryable: the last error was not the request's doing. */
   lastErrorRetryable = false
   /** The options the last start() got. */
-  lastOpts: { modelCheck?: (c: { model: string; rental: boolean; cloud?: true }) => string | null } = {}
+  lastOpts: { pointed?: PointedElement[]; modelCheck?: (c: { model: string; rental: boolean; cloud?: true }) => string | null } = {}
+  released: PointedElement[] = []
+  async releasePointed(pointed: PointedElement[]): Promise<void> {
+    this.released.push(...pointed)
+  }
   /** Throws from postNotice once (a broken listener, say). */
   failNotice = false
   constructor(readonly root: string) {
@@ -589,6 +594,34 @@ describe('the queue (runner)', () => {
     expect(g.queue.state(g.root).state).toBe('running')
     g.session.end('done')
     expect(g.queue.state(g.root).state).toBe('idle')
+  })
+
+  it('keeps the parts of the page with a request, also over a restart, and lets go of them with it', async () => {
+    const part = (picture: string): PointedElement => ({ page: 'index.html', path: '/index.html', tag: 'button', label: 'Button "Buy"', text: 'Buy', selector: '#buy', html: '<button id="buy">Buy</button>', picture })
+    const [a, b, c] = ['a'.repeat(16), 'b'.repeat(16), 'c'.repeat(16)].map(part)
+    const h = setup()
+    h.queue.add(h.root, 'make this red', [a])
+    h.queue.add(h.root, 'make this blue', [b])
+    h.queue.add(h.root, 'make this round', [c])
+    h.queue.add(h.root, 'without')
+    expect(h.session.data.queue!.map((i) => i.pointed)).toEqual([[a], [b], [c], undefined])
+    expect('pointed' in h.session.data.queue![3]).toBe(false)
+
+    const store = new ProjectStore(join(base, `store-${++counter}`))
+    await store.save(h.session.data)
+    h.session.data = await store.load(h.root)
+    expect(h.session.data.queue!.map((i) => i.pointed)).toEqual([[a], [b], [c], undefined])
+
+    h.queue.remove(h.root, h.session.data.queue![1].id)
+    expect(h.session.released).toEqual([b])
+    h.queue.start(h.root, false)
+    expect(h.session.lastOpts.pointed).toEqual([a])
+    h.session.end('done')
+    h.session.end('done')
+    expect(h.session.started).toEqual(['make this red', 'make this round', 'without'])
+    expect(h.session.lastOpts).not.toHaveProperty('pointed')
+    h.queue.clearDone(h.root)
+    expect(h.session.released).toEqual([b, a, c])
   })
 
   it('comes back paused after a restart, its running request stopped, and never resumes on its own', async () => {

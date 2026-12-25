@@ -1301,6 +1301,8 @@ export type ActionKind =
   | { type: 'tool'; server: string; tool: string; destructive: boolean }
   /** Clicking and typing in the app's own page in check_page's hidden window (check_page with actions). */
   | { type: 'page' }
+  /** Opening the owner's desktop app on the screen and clicking and typing in it (check_app, with or without steps). */
+  | { type: 'app' }
 
 /**
  * The "Allow for this task" key an action falls under. A server's ordinary tools share one key, so
@@ -1315,6 +1317,8 @@ export function approvalKey(action: ActionKind): string {
       return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
     case 'page':
       return 'page'
+    case 'app':
+      return 'app'
     case 'delete':
       return 'delete'
     case 'read':
@@ -1323,8 +1327,11 @@ export function approvalKey(action: ActionKind): string {
   }
 }
 
-/** Hidden code can be anything, so one OK never covers the next one: "Allow for this task" does not apply. */
-export const askedEveryTime = (action: ActionKind): boolean => action.type === 'command' && action.risk === 'hidden'
+/**
+ * One OK never covers the next one, and "Allow for this task" does not apply: hidden code can be anything, and a desktop
+ * app that is tried out runs with all of the owner's rights, with code that may have changed since the last time.
+ */
+export const askedEveryTime = (action: ActionKind): boolean => action.type === 'app' || (action.type === 'command' && action.risk === 'hidden')
 
 /** Whether the owner must be asked, given the approval level and what they allowed for this task. */
 export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedForTask: ReadonlySet<string>): boolean {
@@ -1332,6 +1339,7 @@ export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedF
   if (askedEveryTime(action)) return true
   if (allowedForTask.has(approvalKey(action))) return false
   switch (action.type) {
+    case 'app':
     case 'delete':
       return true
     case 'write':

@@ -1,5 +1,5 @@
 // The task queue above the message box: the requests lined up for the open project, their status, and Start / Pause / Stop.
-import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight, ListOrdered, LoaderCircle, Pause, Play, Square, Trash2 } from 'lucide-react'
+import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight, ListOrdered, LoaderCircle, MousePointerClick, Pause, Play, Square, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
@@ -7,7 +7,7 @@ import { SHOW_ALL_EVENT } from '../lib/conversation'
 import { cn } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { queueFinished, queueWaiting, useQueue } from '../stores/queue'
-import { useWorkspace } from '../stores/workspace'
+import { REVIEW_WAIT, useWorkspace } from '../stores/workspace'
 import { modelLabel, rentalText } from './common'
 import { Badge, Button, IconButton, Tooltip } from './ui'
 
@@ -34,6 +34,7 @@ export function QueuePanel() {
   const load = useQueue((s) => s.load)
   const { remove, move, start, pause, stop, clearDone } = useQueue.getState()
   const running = useWorkspace((s) => s.running)
+  const reviewing = useWorkspace((s) => !!s.reviewing)
   const modelId = useApp((s) => activeModelId(s.settings, s.connection))
   const rental = useApp((s) => s.connection.models.find((m) => m.id === modelId)?.rental)
   const cloud = useApp((s) => s.connection.models.find((m) => m.id === modelId)?.cloud)
@@ -102,9 +103,9 @@ export function QueuePanel() {
           </>
         ) : (
           waiting > 0 && (
-            <Tooltip content={running ? 'A task is running: start the queue once it has finished' : 'Run the waiting requests one after another'}>
+            <Tooltip content={reviewing ? REVIEW_WAIT : running ? 'A task is running: start the queue once it has finished' : 'Run the waiting requests one after another'}>
               <span>
-                <Button size="sm" variant="primary" disabled={busy || running} onClick={() => (offMachine ? setAsking(true) : void doStart(false))}>
+                <Button size="sm" variant="primary" disabled={busy || running || reviewing} onClick={() => (offMachine ? setAsking(true) : void doStart(false))}>
                   <Play size={13} /> {queue.state === 'paused' ? 'Start again' : 'Start queue'}
                 </Button>
               </span>
@@ -158,6 +159,12 @@ export function QueuePanel() {
               <span className={cn('min-w-0 flex-1 truncate', queueFinished(item) && 'text-muted')} title={item.text}>
                 {item.text}
               </span>
+              {!!item.pointed?.length && (
+                <span className="flex max-w-[45%] min-w-0 items-center gap-1 text-[12px] text-faint" title={item.pointed.map((p) => p.label).join(', ')}>
+                  <MousePointerClick size={13} className="shrink-0" aria-hidden />
+                  <span className="truncate">{item.pointed.map((p) => p.label).join(', ')}</span>
+                </span>
+              )}
               {item.taskId && (
                 <IconButton label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
                   <CornerDownRight size={14} />

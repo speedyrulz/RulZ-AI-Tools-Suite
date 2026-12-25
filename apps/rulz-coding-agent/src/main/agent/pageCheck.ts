@@ -261,6 +261,18 @@ export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice
 const MAX_TEXT = 3000
 const MAX_LINES = 15
 
+/** What a report calls what was tried out: check_page's page, or check_app's window in the app. */
+export interface ReportWords {
+  tool: string
+  /** "page" or "window". */
+  thing: string
+  /** Where errors come from: "page" or "app". */
+  whole: string
+  /** What the next call starts from. */
+  again: string
+}
+const PAGE_WORDS: ReportWords = { tool: 'check_page', thing: 'page', whole: 'page', again: 'starts again from a fresh page' }
+
 function where(m: PageMessage): string {
   if (!m.source) return ''
   const file = m.source.split(/[\\/]/).pop()?.replace(/[?#].*$/, '') || m.source
@@ -279,22 +291,26 @@ export function pageCheckFailed(r: PageReport): boolean {
 
 const quote = (s: string, n = 60): string => `"${clip(s, n)}"`
 
-/** A step in plain words: `type "milk" in field (text) "New item"`. `what` is the control it was found to be. */
-export function describePageAction(a: PageAction, what?: string): string {
-  const on = what || (a.target ? quote(a.target, 80) : 'the page')
+/**
+ * A step in plain words: `type "milk" in field (text) "New item"`. `what` is the control it was found to be. `whole`:
+ * its texts are not shortened (for a question that has to be complete).
+ */
+export function describePageAction(a: PageAction, what?: string, thing = 'page', whole = false): string {
+  const on = what || (a.target ? quote(a.target, whole ? Infinity : 80) : `the ${thing}`)
+  const text = quote(a.text ?? '', whole ? Infinity : undefined)
   switch (a.do) {
     case 'click':
       return `click ${on}`
     case 'type':
-      return `type ${quote(a.text ?? '')} in ${on}`
+      return `type ${text} in ${on}`
     case 'select':
-      return `select ${quote(a.text ?? '')} in ${on}`
+      return `select ${text} in ${on}`
     case 'press':
       return `press ${a.text ?? ''}${a.target || what ? ` in ${on}` : ''}`
     case 'wait':
       return `wait ${a.seconds ?? 1} second${a.seconds === 1 ? '' : 's'}`
     case 'reload':
-      return 'reload the page'
+      return `reload the ${thing}`
   }
 }
 
@@ -307,10 +323,10 @@ function blockedLine(b: PageBlocked): string {
   return `sending data to ${url}${b.method ? ` (${b.method})` : ''} was blocked: in check_page the page may not send data to the internet`
 }
 
-function popupLine(p: PagePopup): string {
+function popupLine(p: PagePopup, w: ReportWords): string {
   if (p.kind === 'leave') return 'a "Leave site?" question (beforeunload) was answered Leave without showing it'
-  if (p.kind === 'print') return 'the page asked to print (window.print): the print dialog was not shown and nothing was printed'
-  if (p.kind === 'file') return 'the page opened a file dialog: it was not shown and no file was chosen'
+  if (p.kind === 'print') return `the ${w.thing} asked to print (window.print): the print dialog was not shown and nothing was printed`
+  if (p.kind === 'file') return `the ${w.thing} opened a file dialog: it was not shown and no file was chosen`
   const answer = p.kind === 'alert' ? '' : p.kind === 'confirm' ? ' (answered OK)' : ` (answered ${p.answer ? quote(p.answer) : 'with nothing'})`
   return `pop-up message (${p.kind}): ${quote(p.message, 200)}${answer}`
 }
@@ -345,8 +361,8 @@ export function textChanges(before: string, after: string): { appeared: string[]
   return { appeared, disappeared }
 }
 
-function changeLines(c: { appeared: string[]; disappeared: string[] }): string[] {
-  if (!c.appeared.length && !c.disappeared.length) return ['Nothing on the page changed: its text is the same as before the first step.']
+function changeLines(c: { appeared: string[]; disappeared: string[] }, w: ReportWords): string[] {
+  if (!c.appeared.length && !c.disappeared.length) return [`Nothing ${w.thing === 'page' ? 'on' : 'in'} the ${w.thing} changed: its text is the same as before the first step.`]
   const all = [...c.appeared.map((l) => `+ ${clip(l, 200)}`), ...c.disappeared.map((l) => `- ${clip(l, 200)}`)]
   const out: string[] = []
   let chars = 0
@@ -361,52 +377,59 @@ function changeLines(c: { appeared: string[]; disappeared: string[] }): string[]
   return ['("+" appeared, "-" went away)', ...out]
 }
 
-function stepLines(r: PageReport): string[] {
+function stepLines(r: PageReport, w: ReportWords): string[] {
   const steps = r.steps ?? []
   const lines = [`\nSteps (${steps.length}):`]
   steps.forEach((s, i) => {
     const n = i + 1
     const result = s.status === 'done' ? 'done' : s.status === 'failed' ? `failed: ${s.error ?? 'unknown problem'}` : 'not run'
-    lines.push(`${n}. ${describePageAction(s.action, s.what)}: ${result}`)
+    lines.push(`${n}. ${describePageAction(s.action, s.what, w.thing)}: ${result}`)
     for (const note of s.notes ?? []) lines.push(`   - ${note}`)
-    for (const p of r.popups ?? []) if (p.step === n) lines.push(`   - ${popupLine(p)}`)
+    for (const p of r.popups ?? []) if (p.step === n) lines.push(`   - ${popupLine(p, w)}`)
     for (const b of r.blocked ?? []) if (b.step === n) lines.push(`   - ${blockedLine(b)}`)
     const errors = r.messages.filter((m) => m.level === 'error' && m.step === n).length
-    if (errors) lines.push(`   - ${errors} new error${errors === 1 ? '' : 's'} in the page (listed below)`)
+    if (errors) lines.push(`   - ${errors} new error${errors === 1 ? '' : 's'} in the ${w.whole} (listed below)`)
   })
-  if (steps.some((s) => s.status === 'failed')) lines.push('The steps after a failed step were not run. Each check_page call starts again from a fresh page.')
+  if (steps.some((s) => s.status === 'failed')) lines.push(`The steps after a failed step were not run. Each ${w.tool} call ${w.again}.`)
   return lines
 }
 
 /** The report as text for the model. */
 export function formatPageReport(r: PageReport): string {
   const lines: string[] = []
-  const withSteps = !!r.steps?.length
   if (r.loadError) {
     lines.push(`The page did not load: ${r.loadError}`)
     if (/ERR_CONNECTION_REFUSED/i.test(r.loadError)) lines.push('Nothing is answering at that address. Start the server first (start_background_command) and check its output for the address it uses.')
-    if (withSteps) lines.push('None of the steps were run.')
+    if (r.steps?.length) lines.push('None of the steps were run.')
     return lines.join('\n')
   }
   lines.push(`Opened ${r.url}${r.status ? ` (status ${r.status})` : ''}. Title: ${r.title ? `"${clip(r.title, 120)}"` : '(none)'}`)
+  lines.push(...whatHappened(r), ...whatItShows(r))
+  return lines.join('\n')
+}
+
+/** The part of a report about the steps, the errors and what was stopped. */
+export function whatHappened(r: PageReport, w: ReportWords = PAGE_WORDS): string[] {
+  const lines: string[] = []
+  const withSteps = !!r.steps?.length
   if (r.crashed) lines.push(`Problem: ${r.crashed}`)
 
   if (withSteps) {
-    lines.push(...stepLines(r))
-    if (r.changes) lines.push('\nWhat changed on the page:', ...changeLines(r.changes))
+    lines.push(...stepLines(r, w))
+    if (r.changes) lines.push(`\nWhat changed ${w.thing === 'page' ? 'on' : 'in'} the ${w.thing}:`, ...changeLines(r.changes, w))
   }
   // Without steps, or before the first one: while the page loaded.
   const loadPopups = (r.popups ?? []).filter((p) => !withSteps || !p.step)
   const loadBlocked = (r.blocked ?? []).filter((b) => !withSteps || !b.step)
 
-  const when = (m: PageMessage): string => (!withSteps ? '' : m.step ? ` (after step ${m.step})` : ' (while the page loaded)')
+  const when = (m: PageMessage): string => (!withSteps ? '' : m.step ? ` (after step ${m.step})` : ` (while the ${w.thing} loaded)`)
   const errors = r.messages.filter((m) => m.level === 'error')
   const warnings = r.messages.filter((m) => m.level === 'warning')
   if (errors.length) {
-    lines.push(`\nErrors in the page (${errors.length}):`)
+    lines.push(`\nErrors in the ${w.whole} (${errors.length}):`)
     for (const m of errors.slice(0, MAX_LINES)) lines.push(`- ${clip(m.message, 500)}${where(m)}${when(m)}`)
     if (errors.length > MAX_LINES) lines.push(`- …and ${errors.length - MAX_LINES} more`)
-  } else lines.push(withSteps ? '\nNo errors in the page.' : 'No errors in the page.')
+  } else lines.push(`${withSteps ? '\n' : ''}No errors in the ${w.whole}.`)
   if (warnings.length) {
     lines.push(`\nWarnings (${warnings.length}):`)
     for (const m of warnings.slice(0, 5)) lines.push(`- ${clip(m.message, 300)}${where(m)}${when(m)}`)
@@ -416,20 +439,25 @@ export function formatPageReport(r: PageReport): string {
     for (const f of r.failedRequests.slice(0, MAX_LINES)) lines.push(`- ${clip(f.url, 200)}: ${f.problem}`)
   }
   if (loadPopups.length) {
-    lines.push(`\nPop-ups ${withSteps ? 'while the page loaded' : 'the page opened'} (answered without showing them):`)
-    for (const p of loadPopups.slice(0, MAX_LINES)) lines.push(`- ${popupLine(p)}`)
+    lines.push(`\nPop-ups ${withSteps ? `while the ${w.thing} loaded` : `the ${w.thing} opened`} (answered without showing them):`)
+    for (const p of loadPopups.slice(0, MAX_LINES)) lines.push(`- ${popupLine(p, w)}`)
   }
   if (loadBlocked.length) {
-    lines.push(`\nBlocked${withSteps ? ' while the page loaded' : ''}:`)
+    lines.push(`\nBlocked${withSteps ? ` while the ${w.thing} loaded` : ''}:`)
     for (const b of loadBlocked.slice(0, MAX_LINES)) lines.push(`- ${blockedLine(b)}`)
   }
+  return lines
+}
 
+/** The part of a report with the text, buttons and fields. `when`: what the reader is told about the moment it is from. */
+export function whatItShows(r: PageReport, w: ReportWords = PAGE_WORDS, when = r.steps?.length ? ' after the steps' : ''): string[] {
+  const lines: string[] = []
   const text = r.text.replace(/\n{3,}/g, '\n\n').trim()
-  if (text) lines.push(`\nWhat the page shows${withSteps ? ' after the steps' : ''} (its text):\n${clip(text, MAX_TEXT)}`)
+  if (text) lines.push(`\nWhat the ${w.thing} shows${when} (its text):\n${clip(text, MAX_TEXT)}`)
   if (r.controls.length) lines.push(`\nButtons and fields: ${r.controls.slice(0, 40).join(', ')}${r.controls.length > 40 ? ', …' : ''}`)
-  if (r.visuals) lines.push(`Images and drawings on the page: ${r.visuals}`)
-  if (!text && !r.visuals && !r.controls.length) lines.push('\nThe page looks empty: no text, buttons or images are visible. Something probably went wrong (check the errors above, or the script that builds the page).')
-  return lines.join('\n')
+  if (r.visuals) lines.push(`Images and drawings ${w.thing === 'page' ? 'on' : 'in'} the ${w.thing}: ${r.visuals}`)
+  if (!text && !r.visuals && !r.controls.length) lines.push(`\nThe ${w.thing} looks empty: no text, buttons or images are visible. Something probably went wrong (check the errors above, or the script that builds the ${w.thing}).`)
+  return lines
 }
 
 /**

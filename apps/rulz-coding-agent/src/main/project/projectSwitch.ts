@@ -1,6 +1,7 @@
 // Opening and closing the project, one at a time. A double click on a recent project, or the desktop and the phone
 // both opening one, must not run two switches at once (both would pass the "close the old one" step and the first new
 // session would be dropped without being closed, leaving its background commands running).
+import { REVIEW_BUSY } from '@shared/history'
 
 /** How long closing the old project may take (stopping its app, its background commands, the last save). */
 export const CLEANUP_WAIT_MS = 20_000
@@ -58,6 +59,8 @@ export interface SwitchHooks<S extends SwitchSession, R extends { stop(): Promis
    * run passes its own token, so its own switches go through while it holds the lock.
    */
   guard: (owner?: string) => void
+  /** Something short that a project waits for before it opens (the clean-up at the start of the app), instead of being refused. */
+  settled?: () => Promise<unknown>
   /** Cancels uploads under way for the session's project. */
   dropUploads: (session: S) => void
   /** The state of the project when `abs` is already the open one, else null. */
@@ -83,6 +86,8 @@ export class ProjectSwitcher<S extends SwitchSession, R extends { stop(): Promis
     return this.queue.run(async () => {
       const same = this.hooks.already(abs)
       if (same) return same
+      // Longer than this, and the guard says what is going on.
+      await withTimeout(this.hooks.settled?.() ?? Promise.resolve(), this.hooks.cleanupWaitMs ?? CLEANUP_WAIT_MS, '').catch(() => undefined)
       await this.closeNow(owner)
       return this.hooks.create(abs)
     })
@@ -104,6 +109,8 @@ export class ProjectSwitcher<S extends SwitchSession, R extends { stop(): Promis
     if (session?.isRunning) throw new Error('A task is still running. Press Stop first.')
     // An Undo, Redo or Delete under way works on this project's files: closing now would let the next project's
     // session start while it still runs.
+    // A second look can take minutes and has a Stop button of its own, which the owner should hear about.
+    if (session?.busyWith === REVIEW_BUSY) throw new Error('I am taking a second look at the last task. Wait for it to finish, or press Stop first.')
     if (session?.busyWith) throw new Error(`Wait for ${session.busyWith} to finish first.`)
     if (session) h.dropUploads(session)
     // Let go before the awaits below, so nothing (a batch run, a task) can start in the project meanwhile.
