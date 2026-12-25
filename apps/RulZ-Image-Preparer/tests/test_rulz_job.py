@@ -39,7 +39,7 @@ class ContractCases(unittest.TestCase):
     def test_jobs(self):
         for case in FIXTURE["jobs"]:
             with self.subTest(why=case["why"]):
-                self.assertIs(rj.job_ok(case["job"]), case["ok"])
+                self.assertIs(rj.job_ok(case["job"], case.get("request")), case["ok"])
 
     def test_items(self):
         for case in FIXTURE["items"]:

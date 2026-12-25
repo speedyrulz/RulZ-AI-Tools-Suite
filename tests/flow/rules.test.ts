@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { requestOk } from '@shared/flow/contract'
 import {
   answerRequest, appsOf, attemptName, jobRequest, newState, nextStep, pausesAtOnce, readRequest, readState, readWorkflow, REQUEST_NAME, requestName,
-  shownStatus, type Around, type FlowRequest, type JobStep, type RunState, type Workflow
+  shownStatus, usedStep, type Around, type FlowRequest, type JobStep, type RunState, type Workflow
 } from '@shared/flow/run'
 import { EIGHT } from './world'
 
@@ -43,6 +43,61 @@ describe('workflow.json', () => {
 
   it('refuses what is not one at all', () => {
     for (const x of [null, undefined, 1, 'x', [], {}]) expect(readWorkflow(x)).toBeNull()
+  })
+})
+
+describe('a machine that is held for the test', () => {
+  const rental = { gpus: ['RTX 4090'], pricePerHour: 0.8, hours: 8, diskGb: 100, mostTraffic: 0.5, lookHours: 6, mostCost: 8, then: 'hold' }
+  const train = { id: '7-train', type: 'job', app: 'trainer', kind: 'train', input: '6-check', where: { place: 'vast', rental }, settings: {} }
+  const test = { id: '8-test', type: 'job', app: 'trainer', kind: 'lora-test', input: '7-train', where: { place: 'vast', rental: { use: 'step:7-train', then: 'delete' } }, settings: {} }
+  const before = [
+    { id: '1-collect', type: 'job', app: 'crawler', kind: 'crawl', input: null, where: {}, settings: {} },
+    { id: '6-check', type: 'job', app: 'trainer', kind: 'dataset-check', input: '1-collect', where: {}, settings: {} }
+  ]
+  const read = (...steps: object[]): Workflow | null => readWorkflow(structuredClone({ version: 1, name: 'mira', steps: [...before, ...steps] }))
+  const using = (r: unknown, more: object = {}): object => ({ ...test, where: { place: 'vast', rental: r }, ...more })
+  const review = { id: 'look', type: 'review', of: '7-train' }
+  const here = { place: 'this-pc', gpu: null }
+
+  it('is used by the very next step, which names the training', () => {
+    const w = read(train, test)!
+    expect(w.steps.map(usedStep)).toEqual([null, null, null, '7-train'])
+    expect(read(train, using({ use: 'step:7-train', then: 'stop' }))).not.toBeNull()
+    expect(read(train, test, { ...review, of: '8-test' })).not.toBeNull()
+    // the runner puts the start key there: the step itself is no request
+    expect(requestOk('check', jobRequest(w, newState(w), w.steps[3] as JobStep, 'D:\\x', true))).toBe(false)
+  })
+
+  it('is not needed: each step may rent its own, or run on this PC', () => {
+    const own = { place: 'vast', rental: { ...rental, then: 'delete' } }
+    expect(read({ ...train, where: own }, { ...test, where: own })).not.toBeNull()
+    expect(read({ ...train, where: own }, review, { ...test, where: here })).not.toBeNull()
+    expect(read({ ...train, where: here }, { ...test, where: own })).not.toBeNull()
+  })
+
+  it.each<[string, object[]]>([
+    ['nothing after the training', [train]],
+    ['a review in between', [train, review, test]],
+    ['a review after it', [train, review]],
+    ['a test on this PC', [train, { ...test, where: here }]],
+    ['a test that rents its own', [train, using({ ...rental, then: 'delete' })]],
+    ['a test of another step', [train, using({ use: 'step:6-check', then: 'delete' })]],
+    ['a test of a step that is not there', [train, using({ use: 'step:7-train-2', then: 'delete' })]],
+    ['a start key, which nobody knows yet', [train, using({ use: 'rulz-flow-9f3a51c27be04d18', then: 'delete' })]],
+    ['"later", which is for a check', [train, using({ use: 'later', then: 'delete' })]],
+    ['the step without its prefix', [train, using({ use: '7-train', then: 'delete' })]],
+    ['a use that is no text', [train, using({ use: 7, then: 'delete' })]],
+    ['a test that holds it again', [train, using({ use: 'step:7-train', then: 'hold' })]],
+    ['a test that does not say what comes then', [train, using({ use: 'step:7-train' })]],
+    ['new hours for it', [train, using({ use: 'step:7-train', then: 'delete', hours: 8 })]],
+    ['a test of other saves', [{ ...train, id: '7-first', where: here }, train, { ...test, input: '7-first' }]],
+    ['a training that uses it', [train, { ...train, id: '8-again', where: test.where }]],
+    ['a machine that is deleted after the training', [{ ...train, where: { place: 'vast', rental: { ...rental, then: 'delete' } } }, test]],
+    ['a training on this PC', [{ ...train, where: here }, test]],
+    ['a second test on it', [train, test, { ...test, id: '9-test' }]],
+    ['a test that holds a machine of its own', [{ ...train, where: here }, { ...test, where: train.where }]]
+  ])('refuses %s', (_, steps) => {
+    expect(read(...steps)).toBeNull()
   })
 })
 
