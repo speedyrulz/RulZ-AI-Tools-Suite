@@ -54,7 +54,8 @@ def hidden_by_filter(columns: list[dict], row: dict, text: str) -> bool:
     return not any(text.lower() in shown(c).lower() for c in columns)
 
 
-def _running() -> Job | None:
+def running_change() -> Job | None:
+    """The bulk change, or the deletion of old files (purge.py), that runs now: only one of them at a time."""
     return next((j for j in manager.jobs if j.active and j.report is not None and j.report.action != 'download'), None)
 
 
@@ -70,7 +71,7 @@ class BulkActions:
         self.ticked, self.why_not, self.listed_at, self.reload = ticked, why_not, listed_at, reload
         self.client = ui.context.client
         self._locked: list[tuple[ui.menu_item, ui.tooltip]] = []
-        if _running():
+        if (job := running_change()) and job.report.action != 'purge':  # (that one changes nothing in the table)
             _opened_meanwhile.append(self)
         with ui.button('Actions', icon='checklist').props('flat no-caps') as self.button:
             ui.tooltip('Tick repos in the table, then download, change or delete them together')
@@ -131,7 +132,7 @@ class BulkActions:
                     notify_error(e, prefix='Not started. ')
 
     def _one_at_a_time(self) -> bool:
-        if job := _running():
+        if job := running_change():
             self._say(f'"{job.title}" is still running. Wait until it has ended.')
         return job is None
 

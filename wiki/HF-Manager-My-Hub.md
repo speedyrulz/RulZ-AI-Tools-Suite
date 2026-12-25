@@ -52,7 +52,8 @@ Since version 1.23.0.
 ## Storage report
 
 See how much space a repo's large files take, and which ones no branch, tag or pull request uses any more. Choose
-**Storage report** in a repo's **⋮** menu here, or in the gear menu on its file page. It only looks: nothing is deleted.
+**Storage report** in a repo's **⋮** menu here, or in the gear menu on its file page. Making the report deletes
+nothing.
 
 <details>
 <summary>More details</summary>
@@ -68,7 +69,38 @@ versions, so they have no report.
 - **No report** appears when any part of the check fails, or when the repo changes meanwhile, because a wrong list would be
   dangerous. Click **Check again**. A repo with very many branches, tags or pull requests can need more requests than the
   Hub allows.
-- **"The Hub's two lists do not agree"** means the numbers may be wrong. Do not delete anything because of that report.
+- **"The Hub's two lists do not agree"** means the numbers may be wrong. Nothing can be deleted from that report.
+
+</details>
+
+### Delete old files for good
+
+In the report, tick files under **Not used any more** and click **Delete for good...**. Check the list, tick that nothing
+else is uploading to the repo, and type the repo's name.
+
+**This cannot be undone.** The files can never be downloaded again, also not from an old commit that still shows them.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.26.0. You need a token that may write to the repo.
+
+- **Nothing is ticked for you.** You can delete up to 1,000 files at a time.
+- **The app checks everything again** right before it deletes. If the repo or one of the files has changed since the
+  report, it deletes nothing and says why.
+- **Uploads:** the app does not delete while it, or the attached vast.ai instance, writes to the repo, and it writes
+  nothing to the repo while it deletes. When one of these uploads was cut off and may still arrive, the app waits 10
+  minutes. It cannot see other computers, notebooks, other instances or a second copy of this app, so stop those
+  uploads yourself.
+- **The history is not rewritten.** Commit IDs, branches, tags, pull requests and your clones stay as they are.
+- **Cancel** works until the app sends the deletion. After that, it can only be watched.
+- **The result** lists what is gone, and says whether every branch, tag and pull request still has the same commit. Open
+  it again with **Show result** in Activity.
+- **"Still there"** means that the Hub has not removed the file yet, or will not. Do not upload to this repo
+  meanwhile: a new copy of the same content could be deleted too. The app refuses to write to the repo until a new
+  report shows that the files are gone, or for one hour. A second copy of the app does not know that. The storage number
+  on huggingface.co can take longer.
+- **If the app closes meanwhile,** make the storage report again to see which files are gone.
 
 </details>
 
@@ -103,7 +135,7 @@ The **⋮** menu on each row has:
 | Rename / transfer | A new `owner/name`. A different owner moves it to that organization. For repos the Hub keeps a redirect from the old address. |
 | Make private / Make public | Asks first |
 | Duplicate | Makes a private copy on the Hub under a new `owner/name` (`<name>-copy` in your account is suggested), then opens it. Repos only, not buckets. If the Hub is still copying the large files, the message says so: they appear over the next minutes. |
-| Storage report | Shows which large files nothing uses any more: see [Storage report](#storage-report). Your own repos only, not buckets |
+| Storage report | Shows which large files nothing uses any more, and can delete them for good: see [Storage report](#storage-report). Your own repos only, not buckets |
 | Delete… | Deletes it forever. You must type its full name to confirm. |
 
 Buckets are Hugging Face's S3-like storage: no git history, so changes apply at once, and moves and copies inside a

@@ -38,6 +38,7 @@ class JobCancelled(Exception):
     def __init__(self, text: str = 'Cancelled.', changed: bool = True) -> None:
         super().__init__(text)
         self.changed = changed
+        self.clear_no = not changed  # see repo_guard
 
 
 class JobInterrupted(Exception):
@@ -100,7 +101,8 @@ class Job:
     seen: bool = False  # it ended badly, has no Retry, and the Activity list was opened since
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
     warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
-    report: Any = field(default=None, repr=False)  # of a bulk action: what became of each repo (see bulk.py)
+    # Of a bulk action: what became of each repo (bulk.Report). Of a deletion of old files: of each file (purge.Result).
+    report: Any = field(default=None, repr=False)
     took: float | None = None  # a follow: how long the transfer itself ran; it can be older than this job
     removed: Callable[[], None] | None = field(default=None, repr=False)  # the user took this job out of the list
     unsure: bool = False  # interrupted, but the work went on elsewhere and may well have ended (see JobInterrupted)
@@ -237,6 +239,13 @@ async def own_thread(fn: Callable[[], Any], name: str) -> Any:
 
     threading.Thread(target=target, name=name, daemon=True).start()
     return await future
+
+
+def _being_noted(job: Job) -> bool:
+    """A deletion of old files that notes down right now that it is about to be sent. It is not sent when the app
+    closes, and takes that back: so the file must not be closed before."""
+    return (job.status == 'running' and not job.stoppable and getattr(job.report, 'action', '') == 'purge'
+            and not job.report.sent)
 
 
 class JobManager:
@@ -424,7 +433,8 @@ class JobManager:
             # Their processes are gone; how they ended is known a moment later. (What is not said in time reads as
             # interrupted at the next start.)
             soon = min(until, time.monotonic() + 1)
-            while any(j.status == 'running' and j.stoppable for j in self.jobs) and time.monotonic() < soon:
+            while time.monotonic() < soon and any(j.status == 'running' and j.stoppable for j in self.jobs) or \
+                    time.monotonic() < until and any(map(_being_noted, self.jobs)):
                 await asyncio.sleep(0.02)
             await asyncio.to_thread(self.store.close, max(1.0, until - time.monotonic()))
 
@@ -437,6 +447,9 @@ class JobManager:
             self._drop(job, 'Cancelled.')
         else:
             job.cancelling = True  # before the look at cancel_fn: fn sets that first and then looks here
+            if not job.stoppable:  # nor any more: fn says so first and then looks here too (see ui/purge.py)
+                job.cancelling = False
+                return False
             if job.cancel_fn is not None:
                 job.cancel_fn()
         self.bump()

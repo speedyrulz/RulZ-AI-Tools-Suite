@@ -8,6 +8,10 @@ There is never a token in it, only the name of the account.
 Beside them stand the transfers on a vast.ai instance that the app follows (ui/follows.py), under "follows": 1.20 to
 1.24 read only "items" and leave them out when they write the file.
 
+And, under "holds", what repo_guard.py holds back: repos whose old files may still be being deleted, and repos where
+something of a write may still arrive. A card that is cleared does not take them away. They are written whenever they
+change, and a deletion waits for that (``Store.flush``) before it is sent.
+
 This module does not import NiceGUI. All reading and writing happens in one thread of its own."""
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import hub
+from . import hub, repo_guard
 from .alerts import without_tokens
 from .config import aside, write_private
 from .platform_utils import config_dir
@@ -42,8 +46,11 @@ VERSION = 1
 MAX_ITEMS = 100
 MAX_AGE = 30 * 24 * 3600
 MAX_BYTES = 16 * 1024 * 1024  # of the whole file: an upload of 20,000 files takes about 3.5 MB
+BEAT = 60.0  # seconds after which the lock file gets a new date while a job runs: so the next start knows until when
 AGAIN_AFTER = 2.0  # seconds until the next look whether another copy of the app has ended
 WRITE_AGAIN_AFTER = 30.0  # and until a failed write is tried again
+FLUSH_LIMIT = 5.0  # seconds that a deletion waits for its note
+MAX_SHAS = 1000  # in one hold: as many files as one deletion can have
 
 # Why there is no Retry. The ones in KEPT are shown after a restart all the same, to say that they did not end.
 NO_RETRY = {
@@ -53,9 +60,12 @@ NO_RETRY = {
     'sync_down': 'No Retry for this direction. Open Sync and preview it again.',
     'zip': 'Start it again yourself.',
     'bulk': 'No Retry. Refresh My Hub to see which repos are done.',
+    'purge': 'Nothing was deleted: it was not sent yet. Open the storage report to start again.',
+    'purge_sent': 'It may have been sent before the app ended. Open the storage report to see which files are gone, '
+                  'and upload nothing to this repo before that.',
     'lost': 'Start it again yourself.',  # what was saved cannot be used
 }
-KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'bulk', 'lost'}
+KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'bulk', 'purge', 'purge_sent', 'lost'}
 
 # --------------------------------------------------------------------------------------------------
 # What to do again
@@ -185,7 +195,21 @@ def item(job: Any, status: str) -> dict:
             'text': without_tokens(job.error or job.message)[:4000] if ended else '', 'created': job.created,
             'started': job.started, 'finished': job.finished, 'user': job.account, 'no_retry': job.no_retry,
             'redo': job.redo, 'parts': {} if ended else job.parts, 'tried': job.tried, 'mentioned': job.mentioned,
-            'seen': job.seen}
+            'seen': job.seen, 'writes': _writes(job)}
+
+
+def _writes(job: Any) -> tuple[str, str] | None:
+    """(kind, id) of what this job uploads to, as far as that is known."""
+    if job.redo:
+        return _written(job.redo)
+    # (``repo`` alone does not tell: a download names one too.)
+    return job.repo if job.no_retry in ('browser', 'mirror') else None
+
+
+def _written(redo: dict) -> tuple[str, str] | None:
+    if redo['op'] == 'copy_to':
+        return redo['dest_kind'], redo['dest_id']
+    return None if redo['op'] == 'download' else (redo['kind'], redo['repo_id'])
 
 
 def _stub(i: dict) -> dict:
@@ -225,6 +249,38 @@ def _read_item(raw: Any) -> dict | None:
             'mentioned': raw.get('mentioned') is True, 'seen': raw.get('seen') is True}
 
 
+_HOLD = {'what', 'kind', 'repo', 'uid', 'shas', 'until'}  # as repo_guard.holds gives it
+
+
+def _read_hold(raw: Any) -> dict | None:
+    """A hold of the file; None for one that is not exactly as ``repo_guard.holds`` gives it. That its time is not too
+    far away is seen to by who takes it over."""
+    if not isinstance(raw, dict) or not _HOLD <= set(raw):
+        return None
+    h = {k: raw[k] for k in _HOLD}
+    shas = h['shas'] is None or (_all(h['shas'], _sha, 1) and len(h['shas']) <= MAX_SHAS)
+    if not (h['what'] in ('purge', 'write') and h['kind'] in repo_guard.KINDS and _id(h['repo'])
+            and _text(h['uid'], 200) and shas and _time(h['until'])):
+        return None
+    return h
+
+
+def _sha(v: Any) -> bool:
+    return isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None
+
+
+def _cut_off(raw: dict, alive: float) -> dict | None:
+    """The hold for a write that ran when the app was killed: nobody saw how it ended. ``raw``: its item, which can be
+    read. ``alive``: when that app is last known to have run."""
+    if raw['status'] != 'running' or not _time(raw.get('started')):
+        return None
+    writes, redo = raw.get('writes'), checked(raw.get('redo'))
+    if not (_all(writes, _text) and len(writes) == 2):
+        writes = _written(redo) if redo else None  # (so was it before 1.26)
+    return _read_hold({'what': 'write', 'kind': writes[0], 'repo': writes[1], 'uid': '', 'shas': None,
+                       'until': max(raw['started'], alive) + repo_guard.LATE}) if writes else None
+
+
 FOLLOW_KINDS = ('send', 'save')
 
 
@@ -262,9 +318,10 @@ class _Newer(Exception):
     """The file was written by a newer version of the app."""
 
 
-def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, dict]]:
-    """(the items by mark, whether all of them could be used, the followed transfers). Any exception but _Newer: it is
-    damaged."""
+def _parse(data: bytes, now: float,
+           alive: float = 0.0) -> tuple[dict[str, dict], bool, dict[tuple, dict], list[dict]]:
+    """(the items by mark, whether all of them could be used, the followed transfers, the holds). Any exception but
+    _Newer: it is damaged. ``alive``: see ``_cut_off``."""
     content = json.loads(data)
     version = content['v']  # first: a newer version may keep its items in another shape
     if not isinstance(version, (int, float)) or isinstance(version, bool) or not version >= VERSION:
@@ -273,6 +330,8 @@ def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, 
         raise _Newer
     if not isinstance(content['items'], list):
         raise ValueError('no list of transfers')
+    raws = content.get('holds')
+    holds = [h for h in map(_read_hold, raws if isinstance(raws, list) else []) if h]
     items, whole = {}, True
     for raw in content['items']:
         i = _read_item(raw)
@@ -280,9 +339,11 @@ def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool, dict[tuple, 
             whole = False
         if i is not None and _when(i) >= now - MAX_AGE:
             items[i['mark']] = i
+        if i is not None and (hold := _cut_off(raw, alive)):
+            holds.append(hold)
     raws = content.get('follows')
     follows = [f for f in map(_read_follow, raws if isinstance(raws, list) else []) if f and _young(f, now)]
-    return items, whole, {follow_key(f): f for f in follows}
+    return items, whole, {follow_key(f): f for f in follows}, holds
 
 
 def _young(f: dict, now: float) -> bool:
@@ -329,6 +390,23 @@ def _let_go(fd: int) -> None:
         os.close(fd)
 
 
+def _last_alive(path: Path, now: float) -> float:
+    """When the app that wrote ``path`` is last known to have run, by the dates of this file and its lock file."""
+    dates = []
+    for p in (path, path.with_suffix('.lock')):
+        with contextlib.suppress(OSError):
+            dates.append(p.stat().st_mtime)
+    return min(now, max(dates, default=0.0) + BEAT)
+
+
+NOT_NOTED = 'It must be noted in the settings folder first, and that does not work: '
+
+
+def _reason(e: Exception) -> str:
+    said = getattr(e, 'strerror', None) or without_tokens(hub.friendly_error(e))
+    return said if said.endswith(('.', '!', '?')) else f'{said}.'
+
+
 def _dumps(i: dict) -> str:
     return json.dumps(i, separators=(',', ':'))
 
@@ -352,11 +430,17 @@ class Store:
         self._cond = threading.Condition()
         self._dirty = self._ending = False
         self._loaded = False  # the file has been read
+        self._why_not = 'The app is still starting. Try again in a moment.'  # why nothing is saved; '': it is
+        self._changes = 0  # counts the changes
+        self._tried = 0  # so many of them were in the last write
+        self._failed = ''  # why that failed
+        self._sure = False  # the next write must be on the disk, not only with the system
         self._thread: threading.Thread | None = None
         self._told: set[str] = set()
 
     def start(self, found: Callable[[list[dict]], Any]) -> None:
         """At app startup. ``found`` gets the items of earlier runs, newest first, in the store's thread."""
+        repo_guard.on_change = self._holds_changed
         self._thread = threading.Thread(target=self._run, args=(found,), name='unfinished', daemon=True)
         self._thread.start()
 
@@ -401,7 +485,32 @@ class Store:
 
     def _changed(self) -> None:
         self._dirty = True
+        self._changes += 1
         self._cond.notify_all()
+
+    def _holds_changed(self) -> None:
+        with self._cond:
+            self._changed()
+
+    def at_once(self) -> threading.Condition:
+        """``with store.at_once():`` what changes in there, holds too, is in one and the same write."""
+        return self._cond
+
+    def why_not(self) -> str:
+        """Why nothing is saved, in a sentence; '' while this copy of the app keeps the file."""
+        with self._cond:
+            return self._why_not
+
+    def flush(self, limit: float = FLUSH_LIMIT) -> str:
+        """Write everything, and wait until it is on the disk. '' then, else why it is not, in a sentence."""
+        with self._cond:
+            self._sure = True
+            self._changed()
+            number = self._changes
+            self._cond.wait_for(lambda: self._why_not or self._tried >= number, limit)
+            if self._tried >= number:
+                return self._failed and NOT_NOTED + self._failed
+            return self._why_not or f'{NOT_NOTED}It takes too long.'
 
     def close(self, limit: float) -> None:
         """At app shutdown: write what is not written yet, and let another copy have the file. Blocks."""
@@ -427,19 +536,28 @@ class Store:
                         lock = _take(path.with_suffix('.lock'))
                         if lock is None:
                             self._say_once('Another copy of the app keeps the list of unfinished transfers')
-                    earlier, follows = (None, {}) if lock is None else self._read(path)
+                            self._nothing_saved('Another copy of this app runs on the same settings and must be closed '
+                                                'first.')
+                    earlier, follows, holds = (None, {}, []) if lock is None else self._read(path)
                 except _Newer:
+                    self._nothing_saved('A newer version of this app has used these settings, so this one cannot note '
+                                        'in its list what it deletes.')
                     log.warning('%s is of a newer version of the app: left as it is, and nothing is saved', path)
                     return
                 except OSError as e:
                     self._say_once('Unfinished transfers cannot be saved now: %s', e)
-                    earlier, follows = None, {}
+                    self._nothing_saved(NOT_NOTED + _reason(e))
+                    earlier, follows, holds = None, {}, []
+                if holds:
+                    from . import purge  # not at the top: it is built on this module
+                    purge.take_over(holds)  # before anything is written, which that also sees to (``on_change``)
                 with self._cond:
                     if earlier is not None:
                         self.items = {**earlier, **self.items}
                         self._dirty = self._dirty or not self._over.isdisjoint(follows)
                         self._follows = {**{k: f for k, f in follows.items() if k not in self._over}, **self._follows}
                         self._loaded = True
+                        self._why_not = ''
                         break
                     if self._ending or self._cond.wait_for(lambda: self._ending, AGAIN_AFTER):
                         return
@@ -447,23 +565,32 @@ class Store:
             self._write_changes(path)
         except Exception:  # noqa: BLE001  (transfers go on without it)
             log.warning('Unfinished transfers are not saved any more', exc_info=True)
+            self._nothing_saved(f'{NOT_NOTED}Start the app again.')
         finally:
+            if not self.why_not():
+                self._nothing_saved('The app is closing.')
             if lock is not None:
                 _let_go(lock)
 
-    def _read(self, path: Path) -> tuple[dict[str, dict], dict[tuple, dict]]:
+    def _nothing_saved(self, why: str) -> None:
+        with self._cond:
+            self._why_not = why
+            self._cond.notify_all()
+
+    def _read(self, path: Path) -> tuple[dict[str, dict], dict[tuple, dict], list[dict]]:
         try:
             data = path.read_bytes()
         except FileNotFoundError:
-            return {}, {}
+            return {}, {}, []
+        now = time.time()
         try:
-            items, whole, follows = _parse(data, time.time())
+            items, whole, follows, holds = _parse(data, now, _last_alive(path, now))
         except _Newer:
             raise
         except Exception as e:  # noqa: BLE001  (whatever is wrong with it: the next start would find the same)
             log.warning('%s is damaged (%r): kept aside, starting a new one', path, e)
-            items, whole, follows = {}, False, {}
-        if items and not whole:
+            items, whole, follows, holds = {}, False, {}, []
+        if (items or holds) and not whole:
             log.warning('Part of %s is damaged: a copy is kept aside, and the rest goes on', path)
             with contextlib.suppress(OSError):  # a copy: until the rest is written again, this file is all there is
                 shutil.copy2(path, aside(path, 'broken'))
@@ -473,30 +600,40 @@ class Store:
             path.replace(aside(path, 'broken'))
             with self._cond:
                 self._dirty = self._dirty or bool(follows)  # they were only in the file that is aside now
-        return items, follows
+        return items, follows, holds
 
     def _write_changes(self, path: Path) -> None:
-        failed = False
         while True:
             with self._cond:
-                if failed and not self._ending:  # sooner when something changes
+                works = any(i['status'] in ('queued', 'running') for i in self.items.values())
+                if self._failed and not self._ending:  # sooner when something changes
                     self._cond.wait_for(lambda: self._dirty or self._ending, WRITE_AGAIN_AFTER)
-                elif not failed:
-                    self._cond.wait_for(lambda: self._dirty or self._ending)
-                if not self._dirty and not failed:
-                    return  # the app ends, and everything is written
+                elif not self._failed:
+                    self._cond.wait_for(lambda: self._dirty or self._ending, BEAT if works else None)
+                if works:
+                    with contextlib.suppress(OSError):  # (then the date of the file itself must do)
+                        os.utime(path.with_suffix('.lock'))
+                if not self._dirty and not self._failed:
+                    if self._ending:
+                        return  # the app ends, and everything is written
+                    continue
                 self._dirty = False
                 items, follows, last = list(self.items.values()), list(self._follows.values()), self._ending
+                holds, number, sure, self._sure = repo_guard.holds(), self._changes, self._sure, False
+            failed = ''
             try:
-                write_private(path, self._content(items, follows))
-                failed = False
+                # (With holds always: this file takes the place of the one that a deletion waited for.)
+                write_private(path, self._content(items, follows, holds), sure=sure or bool(holds))
             except Exception as e:  # noqa: BLE001  (whatever it is, the next change is tried again)
                 self._say_once('Unfinished transfers could not be saved: %r', e)
-                failed = True
-                if last:
-                    return
+                failed = _reason(e)
+            with self._cond:
+                self._tried, self._failed = number, failed
+                self._cond.notify_all()
+            if failed and last:
+                return
 
-    def _content(self, items: list[dict], follows: list[dict]) -> str:
+    def _content(self, items: list[dict], follows: list[dict], holds: list[dict] | tuple = ()) -> str:
         """The file: one item a line, no more than it may hold."""
         oldest = time.time() - MAX_AGE
         kept = [i for i in items if i['status'] in ('queued', 'running') or _when(i) >= oldest]
@@ -511,6 +648,8 @@ class Store:
             lines = self._shorter(kept, lines)
         followed = sorted((f for f in follows if _young(f, time.time())), key=lambda f: -f['since'])[:MAX_ITEMS]
         more = ',"follows":[\n' + ',\n'.join(map(_dumps, followed)) + '\n]' if followed else ''
+        if holds:
+            more += ',"holds":[\n' + ',\n'.join(map(_dumps, holds)) + '\n]'
         return f'{{"v":{VERSION},"items":[\n' + ',\n'.join(lines) + f'\n]{more}}}\n'
 
     def _shorter(self, items: list[dict], lines: list[str]) -> list[str]:

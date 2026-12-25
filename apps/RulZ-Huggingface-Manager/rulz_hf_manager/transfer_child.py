@@ -140,7 +140,7 @@ def main() -> None:
         os._exit(0)  # at once: nothing more goes to the Hub, and the app clears up
     threading.Thread(target=stop, daemon=True).start()
 
-    from . import hub, transfers
+    from . import hub, repo_guard, transfers
 
     spec, report = work['spec'], Report(events, work['mark'])
     api = make_api(events, token, several=spec['op'] == 'push')
@@ -155,7 +155,8 @@ def main() -> None:
     except BaseException as e:  # noqa: BLE001
         traceback.print_exc()  # stderr: the app's log
         report.flush()
-        events.send('error', text=hub.friendly_error(e))
+        # (A push repeats a commit that got no answer: the no can be to the second one, and the first still at work.)
+        events.send('error', text=hub.friendly_error(e), clear_no=spec['op'] != 'push' and repo_guard.clear_no(e))
     sys.stderr.flush()
     os._exit(0)  # not a normal exit, which can wait for threads of the library
 

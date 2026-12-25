@@ -1,5 +1,5 @@
 """Large files that a repo still stores although no branch, tag or pull request has them any more. Reads only, and no
-NiceGUI here; the page is ui/storage_page.py.
+NiceGUI here; the page is ui/storage_page.py, and what deletes them is purge.py.
 
 Files are going to be deleted for good on the strength of this list, so a file in use must never be on it. What is in
 use is read file by file from the commit of every ref there is, and whatever cannot be read, or is not understood, ends
@@ -23,7 +23,7 @@ from typing import Any
 from huggingface_hub.errors import RevisionNotFoundError
 from huggingface_hub.utils import build_hf_headers, hf_raise_for_status, http_backoff, parse_datetime
 
-from . import bulk, hub
+from . import bulk, hub, repo_guard
 
 KINDS = ('model', 'dataset', 'space')  # buckets keep no old versions
 MIN_AGE = timedelta(days=7)  # a younger one may belong to an upload whose commit is still to come
@@ -82,6 +82,13 @@ class Report:
     undated: int  # how many of the young ones have no date that can be read
     missing: int  # files in use that are not in the Hub's list of large files
     stored: int | None  # what the Hub itself says the repo takes, with its small files
+    # For a deletion and the look after it (see purge.py):
+    listed: frozenset[str]  # every name that the Hub's list of large files knows: the sha256 and what else it says
+    places: dict[str, tuple[str, str]]  # sha256 of every large file in use -> one (ref, path) that has it
+
+    @property
+    def in_use(self) -> frozenset[str]:
+        return frozenset(self.places)
 
     @property
     def unused(self) -> Amount:
@@ -276,9 +283,12 @@ class _Check:
             found[sha] = f
         return list(found.values())
 
-    def in_use(self, commit: str) -> set[str]:
-        """The sha256 of every large file in this commit."""
-        shas: set[str] = set()
+    def names(self) -> frozenset[str]:
+        """All that the list, once read, calls its files: the sha256 and what else it says."""
+        return frozenset(self.also).union(*self.also.values()) - {''}
+
+    def in_use(self, commit: str) -> Iterator[tuple[str, str]]:
+        """(sha256, path) of every large file in this commit."""
         for row in self._rows(f'tree/{commit}', {'recursive': 'true', 'expand': 'false'}):
             kind, path = row['type'], row['path']
             if kind == 'directory':
@@ -290,25 +300,26 @@ class _Check:
                 self.xet.add(str(xet).lower())
             no_sha = f'The Hub gives no checksum for the large file "{path}".'
             if lfs is not None:
-                shas.add(_known(_SHA256, lfs.get('oid'), no_sha))
+                sha = _known(_SHA256, lfs.get('oid'), no_sha)
                 _size(lfs.get('size'), path)
+                yield sha, path
             elif xet or _size(row.get('size'), path) > hub.SMALL_FILE:  # git takes no file that big
                 raise NoReport(no_sha)
-        return shas
 
-    def all_in_use(self, refs: dict[str, str]) -> set[str]:
+    def all_in_use(self, refs: dict[str, str]) -> dict[str, tuple[str, str]]:
+        """sha256 -> one (ref, path) that has it."""
         names = {commit: ref for ref, commit in refs.items()}  # each commit once, with one of its refs
-        used: set[str] = set()
+        used: dict[str, tuple[str, str]] = {}
         self.commits = len(names)
 
         def one(commit: str) -> None:
             try:
                 with _reading(f'The files of {names[commit]}', self):
-                    shas = self.in_use(commit)
+                    found = {sha: (names[commit], path) for sha, path in self.in_use(commit)}
             except Exception as e:  # noqa: BLE001
                 self.failed.append(e)
                 raise
-            used.update(shas)  # (one step: no lock needed)
+            used.update(found)  # (one step: no lock needed)
             self.done.append(commit)
             self.tell('Reading what is in use', len(self.done), len(names))
         self.tell('Reading what is in use', 0, len(names))
@@ -347,7 +358,7 @@ def look(kind: str, repo_id: str, stop: Stop, tell: Tell) -> Report:
     tell('Reading the list of large files', 0, 0)
     with _reading('The list of large files'):
         files = check.files()
-    in_use = check.all_in_use(refs)
+    places = check.all_in_use(refs)
     commits = len(set(refs.values()))
     tell('Looking whether anything changed meanwhile', commits, commits)
     with _reading('The list of branches, tags and pull requests', check):
@@ -359,18 +370,55 @@ def look(kind: str, repo_id: str, stop: Stop, tell: Tell) -> Report:
     if refs_now != refs or (again.id, again.uid) != (seen.id, seen.uid):
         raise NoReport('The repo changed while it was looked at. Check again.')
 
-    also_in_use = in_use | check.xet
+    also_in_use = check.xet.union(places)
     used: list[BigFile] = []
     young: list[BigFile] = []
     old: list[BigFile] = []
     for f in files:
-        if f.sha in in_use or check.also[f.sha] & also_in_use:
+        if f.sha in places or check.also[f.sha] & also_in_use:
             used.append(f)
         elif f.pushed is None or f.pushed >= now - MIN_AGE:
             young.append(f)
         else:
             old.append(f)
-    listed = {f.sha for f in files}.union(*check.also.values())
+    listed = check.names()
+    missing = len(places.keys() - listed)
+    if not missing:
+        repo_guard.looked(kind, seen.uid, listed)
     old.sort(key=lambda f: (-f.size, f.name, f.sha))
     return Report(kind, seen.id, seen.uid, now, refs, counts, len(gone), old, Amount.of(files), Amount.of(used),
-                  Amount.of(young), sum(f.pushed is None for f in young), len(in_use - listed), again.size)
+                  Amount.of(young), sum(f.pushed is None for f in young), missing, again.size,
+                  listed, places)
+
+
+# --------------------------------------------------------------------------------------------------
+# Small looks at a repo that a report was made of: right before its old files are deleted, and after that
+# --------------------------------------------------------------------------------------------------
+
+def refs_now(kind: str, repo_id: str, stop: Stop) -> tuple[str, str, dict[str, str]]:
+    """(its name, the Hub's own id for it, the commit of every ref), the refs last. ``NoReport`` or ``Stopped`` here
+    and below, as in ``look``."""
+    if stop():
+        raise Stopped
+    with _reading('The repo'):
+        seen = hub.look_at(kind, repo_id)
+    with _reading('The list of branches, tags and pull requests'):
+        return seen.id, seen.uid, _Check(kind, seen.id, stop, _nobody).refs()[0]
+
+
+def listed_now(kind: str, repo_id: str, stop: Stop) -> frozenset[str]:
+    """``Report.listed`` as it is now."""
+    check = _Check(kind, repo_id, stop, _nobody)
+    with _reading('The list of large files'):
+        check.files()
+    return check.names()
+
+
+def large_files_of(kind: str, repo_id: str, ref: str, commit: str, stop: Stop) -> list[tuple[str, str]]:
+    """(sha256, path) of every large file in one commit."""
+    with _reading(f'The files of {ref}'):
+        return list(_Check(kind, repo_id, stop, _nobody).in_use(commit))
+
+
+def _nobody(what: str, n: int, m: int) -> None:
+    """A ``Tell`` that nobody listens to."""

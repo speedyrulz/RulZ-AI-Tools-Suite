@@ -169,8 +169,11 @@ Every model, dataset, space and bucket of your account in one table: create, ren
   every repo that is meant before anything happens, a delete or **Make public** also asks you to type a confirmation,
   and at the end you see what became of each one.
 - **Storage report** (in a repo's menu): how much space the large files of one of your repos take, and which of them no
-  branch, tag or pull request uses any more. It only looks and deletes nothing. When any part of the check fails, there
-  is no report instead of a wrong one. Not for buckets, which keep no old versions.
+  branch, tag or pull request uses any more. When any part of the check fails, there is no report instead of a wrong one.
+  Not for buckets, which keep no old versions.
+- **Delete old files for good** (in the storage report): tick files that nothing uses any more, and the app deletes them
+  from the Hub. Everything is checked again right before, it stops at any difference, and afterwards it shows what is
+  gone. The history is not rewritten: commit IDs stay, but an old commit's deleted files can never be downloaded again.
 - Favorites and recently opened repos for one-click access.
 - The search box at the top opens anything: `user/name`, a huggingface.co link (with or without `https://`), or
   an `hf://` path.
@@ -486,6 +489,8 @@ rulz_hf_manager/
   unfinished.py      the list of unfinished transfers, for Retry after a restart
   bulk.py            one action on many repos: delete, make private or public, download
   storage.py         the storage report: large files that nothing uses any more
+  purge.py           deletes such files for good, after checking everything again
+  repo_guard.py      keeps uploads and that deletion apart
   search.py          searches a whole repo or bucket
   safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs

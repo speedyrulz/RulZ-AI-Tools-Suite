@@ -436,8 +436,9 @@ def warning_row(text: Caution) -> None:
         ui.icon('warning')
         ui.label(text).classes('text-sm')
     if names:  # all of them, and as one text: they can be thousands
-        # Not a scroll area: that is always as high as it may get, also for one name.
-        with ui.element('div').classes('max-h-32 w-full overflow-auto rz-box p-2'):
+        # Not a scroll area: that is always as high as it may get, also for one name. (shrink-0: in a dialog higher than
+        # the window it would be pressed flat, and the names could not be read.)
+        with ui.element('div').classes('max-h-32 shrink-0 w-full overflow-auto rz-box p-2'):
             ui.label('\n'.join(names)).classes('rulz-mono text-sm whitespace-pre-line')
 
 
@@ -604,7 +605,12 @@ async def _retry(job: Job) -> None:
 
 
 def _show_report(job: Job) -> None:
-    from .bulk import show_report  # here: that module imports this one
+    if job.report.action == 'purge':
+        from .purge import show_result  # here: these modules import this one
+
+        show_result(ui.context.client, job.report)
+        return
+    from .bulk import show_report
 
     show_report(ui.context.client, job.report)
 
@@ -669,7 +675,9 @@ def _job_list(refs: dict | None = None) -> None:
                              + ('' if job.status in ('cancelled', 'interrupted') else ' ellipsis w-full'))
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
-            if job.no_retry and job.report is None and job.status in ('error', 'cancelled', 'interrupted'):
+            if job.no_retry and job.report is None and (
+                    job.status == 'interrupted' or job.status in ('error', 'cancelled')
+                    and job.no_retry not in ('purge', 'purge_sent')):  # (its own text says what is known)
                 ui.label(unfinished.NO_RETRY[job.no_retry]).classes('text-xs rulz-muted')
             if (result := _result_folder(job)) is not None:
                 with ui.row().classes('items-center gap-1'):
