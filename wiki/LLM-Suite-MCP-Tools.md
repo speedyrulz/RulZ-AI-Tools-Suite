@@ -170,6 +170,14 @@ If Python 3.8 or later is installed, the page also shows a **calc** server: the 
 
 One calculation stops after 60 seconds, 200,000 loop steps or 5,000,000 list-comprehension rounds (the time and list limits are from 0.95.11), so a runaway one can't block the calculator.
 
+*(0.107.0)* It also has `sorted`, `pow`, `any`, `all` and generators such as `sum(ord(c) for c in s)`:
+
+- Use `pow(a, b)` for powers; `**` is refused. `pow(a, b, m)` takes numbers of up to 4096 bits, enough for RSA.
+- A step that would take minutes on its own gives an error instead, such as sorting very long texts.
+- Numbers of more than 4300 digits are only written with `hex()` or `bin()`.
+- The calculator uses at most 1 GB of memory.
+- Results wider than 64 bits are shown with all their hex digits. Before, only the last 16 were.
+
 ## Approving tool calls
 
 Every tool call asks first. You can deny it, allow it once, or always allow that tool.

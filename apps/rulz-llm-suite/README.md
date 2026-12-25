@@ -1016,6 +1016,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     in the page's options switches this off.
   - **calc**: the RE training kit's sandboxed calculator runs as a built-in MCP server (`calc__calc`) when Python 3 is
     on PATH, so the model computes hash rounds and XOR decoding instead of doing 32-bit math in its head.
+    - Since 0.107.0 it also has `sorted`, `pow` (with a modulus of up to 4096 bits), `any`, `all` and generators such as
+      `sum(ord(c) for c in s)`. `**` and `**=` are refused.
+    - It stops after 60 seconds, refuses single steps that would take minutes, and uses at most 1 GB of memory.
   - **Recording**: every finished round is saved as llama-server received it (system prompt with the tool catalog,
     tool definitions, every turn) in `%APPDATA%\RulZ LLM Suite\re-data\<chat id>\`. A chat's data goes to the Recycle
     Bin with the chat.
@@ -1033,6 +1036,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - The check types are `run`, `config`, `exact`, `keyword`, `env` (the answer is `NAME=value`; the
     program runs with a minimal environment plus that variable) and `file` (the answer is hex bytes, written to a file
     the program is run on).
+  - **What counts as a right answer** (0.107.0, the same rules as the kit):
+    - The last `ANSWER:` line counts. Quotes, backticks and bold around the label, the line or the value are ignored.
+    - `config` and `env`: each part may have its own quotes, backticks or bold, such as `` `a.ini`; `mode=on` ``.
+    - `keyword`: the answer must have one of the task's names and none of the names of other algorithms. Short names
+      such as RLE count only as a whole word.
+    - Sessions graded before keep their grade.
   - **Task sets**: a set is a folder of generated tasks with a label. The kit's `build/` folder is the set
     `original`; every finished folder under `<kit>/sets/<id>/` (one with `set.json` and `tasks.jsonl`) is another.
     - The **Set** dropdown on the practice card picks the set that the family tiles, the task list, **Start next task**

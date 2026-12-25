@@ -216,6 +216,20 @@ Since **0.37.0** the tasks come in **sets**, each with its own folder and label.
 
 </details>
 
+#### What counts as a right answer
+
+The model's last `ANSWER: <value>` line is graded, with the same rules as the training kit. *(0.107.0)* Formatting no longer turns a right answer into a wrong one:
+
+| Part of the answer | What is accepted |
+| --- | --- |
+| The line | Bold around the label, the value or the whole line, such as `**ANSWER:** x`. Quotes and backticks around the value are ignored |
+| Config setting (`file; key=value`) and environment variable (`NAME=value`) | Quotes, backticks or bold around each part, and spaces around `=` |
+| Name of an algorithm | Any of the task's names for it, in any case, with or without spaces and hyphens. Short names such as RLE count only as a whole word |
+
+- An answer that also names another algorithm the task lists as wrong fails, such as "CRC-32 or Adler-32".
+- An exact string must match in every character.
+- Sessions graded before the update keep their grade.
+
 <details>
 <summary>The task families</summary>
 
