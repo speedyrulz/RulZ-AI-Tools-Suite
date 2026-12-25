@@ -23,6 +23,9 @@ Public API (all thread-safe, one lock):
                                   with a sentence for the user when the store is read-only, the SHA-256 is invalid,
                                   a field is invalid (note over 4,000 characters, a tag over 40 characters, more
                                   than 20 tags) or the file could not be written (nothing changes then).
+    .set_many(shas, favourite=None, add_tags=(), remove_tags=()) -> {'changed': [sha], 'over_limit': [sha]}
+                                  One change to many entries, on top of what each one has, saved once (so
+                                  notes.json.bak is the state before all of it). See the method.
     .all_tags() -> list[str]      every tag in use, case-insensitively unique, sorted.
     .favourites() -> set[str]     the SHA-256s that are favourites.
     .items() -> dict              {sha: entry} copy of everything.
@@ -361,3 +364,55 @@ class NotesStore(ShaStore):
             self._save(items)
             self._items = items
             return _copy(entry)
+
+    def set_many(self, shas, favourite=None, add_tags=(), remove_tags=()) -> dict:
+        """Set or clear the favourite flag, add tags and remove tags for many SHA-256s in one save. Unlike set(), the
+        tags are added to and taken from what each entry has; they match without case, an entry keeps the spelling it
+        has and a tag another entry already uses is added in that spelling. An entry that would get more than MAX_TAGS
+        tags is left as it is altogether and listed in 'over_limit'; the others are saved. Raises ValueError, with
+        nothing written, when the store is read-only, a SHA-256, a tag or the flag is invalid or the file cannot be
+        saved. No write when nothing changes. Returns {'changed': [sha], 'over_limit': [sha]}."""
+        with self._lock:
+            if self._read_only():
+                raise ValueError(self.READ_ONLY % self._detail)
+            keys = []
+            for sha in shas:
+                key = _clean_sha(sha)
+                if key is None:
+                    raise ValueError('This file has no checksum yet, so a note cannot be attached to it.')
+                keys.append(key)
+            if favourite is not None and not isinstance(favourite, bool):
+                raise ValueError('The favourite flag must be yes or no.')
+            add = normalize_tags(add_tags)
+            drop = {t.casefold() for t in normalize_tags(remove_tags)}
+            used = {t.casefold(): t for t in self.all_tags()}
+            add = [used.get(t.casefold(), t) for t in add]
+            items = dict(self._items)
+            changed, over = [], []
+            now = time.time()
+            for key in dict.fromkeys(keys):
+                old = self._items.get(key)
+                entry = _copy(old) if old else {'note': '', 'tags': [], 'favourite': False, 'updated_at': 0.0}
+                tags = [t for t in entry['tags'] if t.casefold() not in drop]
+                have = {t.casefold() for t in tags}
+                new = [t for t in add if t.casefold() not in have]
+                if new and len(have) + len(new) > MAX_TAGS:
+                    over.append(key)
+                    continue
+                if new or len(tags) != len(entry['tags']):
+                    tags = sorted(tags + new, key=lambda s: (s.casefold(), s))
+                else:
+                    tags = entry['tags']
+                fav = entry['favourite'] if favourite is None else favourite
+                if tags == entry['tags'] and fav == entry['favourite']:
+                    continue
+                entry.update(tags=tags, favourite=fav, updated_at=now)
+                if _empty(entry):
+                    items.pop(key, None)
+                else:
+                    items[key] = entry
+                changed.append(key)
+            if changed:
+                self._save(items)
+                self._items = items
+            return {'changed': changed, 'over_limit': over}

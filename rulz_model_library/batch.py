@@ -15,6 +15,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import threading
 import time
 
@@ -28,6 +29,12 @@ log = logging.getLogger(__name__)
 PROBLEM_FLAGS = ('damaged?', 'changed on disk', 'hash mismatch', 'unsafe pickle')  # 'duplicate', 'copies differ' are fine
 KEEP_RULES = ('folder', 'oldest', 'newest', 'shortest')
 SAME_FILE = 'This is the kept file seen through another path.'
+# 0.21.0: said on a file when no healthy copy of it would be left after the batch. A warning, never a refusal.
+ONLY_COPY = 'This is the only copy the app knows.'
+ONLY_LINKED = 'This is the only copy the app knows: its other listed paths are links to this file, not copies.'
+NO_COPY_LEFT = 'No healthy copy would be left: %s %s.'
+NO_COPY_SURE = 'No other healthy copy could be confirmed: %s %s.'  # one could not be looked at: it may be fine
+COPY_UNKNOWN = 'This file has no current hash, so the app cannot tell whether another copy of it exists.'
 KEPT = 'You chose to keep these copies.'
 KEEPER_GONE = 'The kept copy disappeared when the other was moved: they were the same file. It was put back.'
 FOUND = {'folder': 'in the run folder', 'hash': 'same file elsewhere'}  # how runs.link found a run's file
@@ -223,8 +230,9 @@ KEEPER_UNCHECKABLE = ('The kept copy cannot be checked (%s), so after the move t
 
 
 def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
-    """One agent run for every WSL file of the batch: (hold_dry for Library._plan, idents of the WSL keeper paths,
-    the error of a run that failed as a whole or ''). A run that fails as a whole gives each of its files that error;
+    """One agent run for every WSL file of the batch: (hold_dry for Library._plan, idents of keeper_paths (the WSL
+    kept copies and, 0.21.0, the WSL copies the last-copy warning looks at), the error of a run that failed as a whole
+    or ''). A run that fails as a whole gives each of its files that error;
     its keepers have no identity (round 5: plan refuses their pairs with that error, never moves them blind)."""
     reqs = []
     for k in keys:
@@ -286,6 +294,112 @@ def _keeper_ident(side: str, path: str, wsl_idents: dict):
         return None
 
 
+def _copy_rows(lib, rows: list) -> dict:
+    """SHA-256 -> every index row that has it, those in turned-off sources too, for the SHA-256s of `rows` that have
+    a current hash."""
+    want = {r['sha256'] for r in rows if r is not None and lib._hash_ok(r)}
+    out: dict = {}
+    if want:
+        for r in lib._index.all_files():
+            if r.get('sha256') in want:
+                out.setdefault(r['sha256'], []).append(r)
+    return out
+
+
+def _on_disk(row: dict, wsl_idents: dict) -> dict | None:
+    """{'dev', 'ino'} of the file a row lists (a link: of its target) as it is on disk now; None when it is not there
+    with the size and time the index has, or cannot be looked at. A WSL file: from the batch's one agent run."""
+    if row['side'] == 'wsl':
+        got = wsl_idents.get(row['real_path'])
+        if not isinstance(got, dict) or not isinstance(got.get('mtime_ns'), int):
+            return None
+        size, mtime = got.get('size'), got['mtime_ns'] / 1e9
+    else:
+        try:
+            st = os.stat(row['path'])
+        except (OSError, ValueError):
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        got, size, mtime = {'dev': st.st_dev, 'ino': st.st_ino}, st.st_size, st.st_mtime
+    return got if same_stat(size, mtime, row['size'], row['mtime']) else None
+
+
+def _inode(side: str, ident) -> tuple | None:
+    """One file on one side, for telling hard links apart; None when the ident does not say."""
+    return (side, ident['dev'], ident['ino']) if _same_inode(ident, ident) else None
+
+
+def _warn_last_copies(lib, rows: dict, entries: list, copies: dict, wsl_idents: dict, pickles: dict) -> None:
+    """Set item['last_copy'] and put a warning first on each included file of which no healthy copy would be left
+    after the batch: 'only' (the app never knew another one), 'last' (it knows others, but none counts) or 'unknown'
+    (no current hash). A copy counts only when it is another physical file (not a link to, a hard link of or another
+    path of this one), is not going to Holding itself, is in a turned-on source (a turned-off one is not looked at, so
+    it is not known to be there), has a finished, current hash and no problem flag, and is on disk as the index has it.
+    Nothing is said on a file whose kept copy stays (Keep one copy of each), nor on a link: only the link moves."""
+    distros = _distros(lib)
+    going_paths: set = set()
+    going_files: set = set()
+    for e in entries:
+        row = rows[e['item']['key']]
+        if row.get('is_link'):
+            going_paths.add(physical(row['side'], row['path'], distros))
+        else:
+            going_paths |= physical_set(row, distros)
+            going_files.add(_inode(row['side'], e['item']['model_ident']))
+    going_files.discard(None)
+    for e in entries:
+        item = e['item']
+        row = rows[item['key']]
+        if e['keeper'] is not None or row.get('is_link'):
+            continue
+        if not lib._hash_ok(row):
+            item['last_copy'] = 'unknown'
+            item['warnings'].insert(0, COPY_UNKNOWN)
+            continue
+        mine, my_file = physical_set(row, distros), _inode(row['side'], item['model_ident'])
+        others = []  # (row, its physical paths, its file, its problem flags, why it was not looked at)
+        for other in copies.get(row['sha256'], []):
+            if other['key'] == row['key']:
+                continue
+            root = lib._root_by_id(other['root_id'])
+            off = root is None or not root.enabled
+            ident = None if off else _on_disk(other, wsl_idents)
+            others.append((other, physical_set(other, distros), _inode(other['side'], ident),
+                           [] if off else problem_flags(lib, other, pickles),
+                           'off' if off else 'unchecked' if ident is None or not lib._hash_ok(other) else ''))
+        # a problem found under one path of a file is a problem of the file under all of its paths
+        bad_paths = {p for _, paths, _, flags, _ in others if flags for p in paths}
+        bad_files = {f for _, _, f, flags, _ in others if flags and f is not None}
+        why_not, linked, healthy = set(), 0, False
+        for other, paths, its_file, flags, state in others:
+            if paths & mine or (its_file is not None and its_file == my_file):
+                linked += 1
+            elif paths & going_paths or its_file in going_files:
+                why_not.add((0, other['key'], 'is also in this list'))
+            elif state == 'off':
+                why_not.add((2, other['key'], 'is in a source that is turned off'))
+            elif flags or paths & bad_paths or its_file in bad_files:
+                why_not.add((1, other['key'], 'has a problem (%s)' % ', '.join(flags) if flags else 'has a problem'))
+            elif state:
+                why_not.add((3, other['key'], 'could not be checked'))
+            else:
+                healthy = True
+                break
+        if healthy:
+            continue
+        if why_not:
+            item['last_copy'] = 'last'
+            phrases = dict.fromkeys(text for _, _, text in sorted(why_not))
+            sure = NO_COPY_SURE if any(rank == 3 for rank, _, _ in why_not) else NO_COPY_LEFT
+            warning = sure % ('the other copy' if len(why_not) == 1 else 'every other copy',
+                              ' or '.join(phrases))
+        else:
+            item['last_copy'] = 'only'
+            warning = ONLY_LINKED if linked else ONLY_COPY
+        item['warnings'].insert(0, warning)
+
+
 def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
     """(answer, entries). answer as plan_batch gives it; entries: one dict per included item, in order:
     {'item', 'info' (the single Delete plan), 'keeper' (the keeper's index row at plan time, or None)}."""
@@ -306,7 +420,10 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         if r is not None:
             keeper_rows[kk] = r
     wsl_keepers = [r['path'] for r in keeper_rows.values() if r['side'] == 'wsl' and not r.get('is_link')]
-    hold_dry, wsl_idents, wsl_error = _wsl_dry_runs(lib, rows, keys, wsl_keepers)
+    copies = _copy_rows(lib, [rows[k] for k in keys if k not in keep])
+    wsl_copies = [r['real_path'] for same in copies.values() if len(same) > 1 for r in same
+                  if r['side'] == 'wsl' and lib._active]
+    hold_dry, wsl_idents, wsl_error = _wsl_dry_runs(lib, rows, keys, list(dict.fromkeys(wsl_keepers + wsl_copies)))
     hold_dry.update(_win_dry_runs(lib, rows, keys))
     pickles = lib._index.pickle_map()
     # every kept copy of the batch: no file going to Holding may be one of them seen through another path
@@ -322,7 +439,8 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         kk = keep.get(key) if isinstance(keep.get(key), str) and keep.get(key) else None
         item = {'key': key, 'name': row['name'] if row else '', 'path': row['path'] if row else '',
                 'side': row['side'] if row else '', 'size': int(row['size'] or 0) if row else 0, 'keeper_key': kk,
-                'frees_no_space': False, 'refusal': '', 'warnings': [], 'model_ident': None, 'included': False}
+                'frees_no_space': False, 'refusal': '', 'warnings': [], 'model_ident': None, 'included': False,
+                'last_copy': ''}
         items.append(item)
         if row is None:
             item['refusal'] = 'That file is not in the library any more.'
@@ -375,6 +493,7 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         item['included'] = True
         entries.append({'item': item, 'info': info, 'keeper': keeper, 'delete_set': delete_set,
                         'keeper_ident': keeper_ident if keeper else None})
+    _warn_last_copies(lib, rows, entries, copies, wsl_idents, pickles)
     answer = {'items': items,
               'total_bytes': sum(e['item']['size'] for e in entries if not e['item']['frees_no_space']),
               'fingerprint': fingerprint(entries)}
@@ -384,13 +503,16 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
 def fingerprint(entries: list) -> str:
     """SHA-256 over, per included item in order: key, model file path, size and ident, keeper key, and the keeper's
     size, mtime and identity (round 5: size, mtime_ns, inode, so a keeper swapped for another file of the same size
-    and time after the user confirmed changes the plan). Side files are not in it (same-stem models share them: they go with whichever is held last)."""
+    and time after the user confirmed changes the plan). Side files are not in it (same-stem models share them: they go
+    with whichever is held last). 0.21.0: an item's last_copy is in it when set, so a copy that stops counting after
+    the user confirmed changes the plan."""
     data = []
     for e in entries:
         it, keeper = e['item'], e['keeper']
         data.append([it['key'], it['path'], it['size'], it['model_ident'], it['keeper_key'],
                      keeper['size'] if keeper else None, keeper['mtime'] if keeper else None,
-                     {k: (e.get('keeper_ident') or {}).get(k) for k in fsops.HELD_KEYS} if keeper else None])
+                     {k: (e.get('keeper_ident') or {}).get(k) for k in fsops.HELD_KEYS} if keeper else None]
+                    + ([it['last_copy']] if it.get('last_copy') else []))
     raw = json.dumps(data, sort_keys=True, default=str).encode('utf-8')
     return hashlib.sha256(raw).hexdigest()
 

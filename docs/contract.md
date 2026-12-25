@@ -3156,3 +3156,61 @@ mark does not follow a rename or move, neither one made in the app. A link adds 
 - With kept groups only, the tab says "No extra copies to sort out.", not "No duplicate files found.".
 - Detail panel: "Extra copies kept on purpose". Space tab: how many kept groups are not counted.
 - The banner for `keeps-problem` offers **Use the backup** for a damaged file with a clean backup.
+
+# 0.21.0: tick several files
+
+Favourite, unfavourite, add a tag, remove a tag and Move to Holding for several ticked files of the Library. No bulk
+move, rename or note editing.
+
+## `NotesStore.set_many(shas, favourite=None, add_tags=(), remove_tags=()) -> {'changed', 'over_limit'}`
+
+One lock and one save for all of them, so `notes.json.bak` is the state before the whole action. Unlike `set`, the tags
+are added to and taken from what each entry has (removed first, then added). Tags match without case; an entry keeps the
+spelling it has and a new one is added in the spelling another entry uses. An entry that would get more than 20 tags is
+not changed at all and is listed in `over_limit`; the others are saved. An invalid SHA-256, tag or flag, a read-only
+store or a failed save raises `ValueError` and nothing is written. Nothing changed: nothing is written.
+
+## `Library.set_notes_many(keys, favourite=None, add_tags=None, remove_tags=None)`
+
+`{'changed': int, 'others': int, 'skipped': [{'key', 'name', 'reason'}]}`. `favourite` is set or cleared, never toggled.
+`changed`: files of `keys` whose notes changed; `others`: files not in `keys` with the same content, which changed with
+them. `skipped`: "Not in the library any more.", "Not hashed yet.", "It would have more than 20 tags.". Refused
+(`ValueError`) on an inert Library and with read-only notes.
+
+## The batch: `last_copy`
+
+Every `plan_batch` item has `last_copy`; when it is not '', its sentence is the item's first warning:
+
+- `only`: the app knows no other copy ("This is the only copy the app knows.", or that its other listed paths are links
+  to this file).
+- `last`: it knows others and none counts ("No healthy copy would be left: ..." with why, or "No other
+  healthy copy could be confirmed: ..." when one could not be looked at, such as a WSL link to a file outside the sources).
+- `unknown`: the file has no current hash.
+
+A copy counts only when it is another physical file (not a link to, a hard link of or another listed path of the file),
+is not in the batch, is in a turned-on source (a turned-off one is not looked at, so it is warned about), has
+`hash_state` done and none of `batch.PROBLEM_FLAGS` under any of its paths, and is on disk with the size and time the
+index has (WSL files: from the batch's one agent run). A copy in the Hugging Face cache or the Downloads inbox counts.
+Not seen: a hard link between a Windows path and the same file reached through WSL's `/mnt`.
+
+Nothing is said on a file whose kept copy stays (Keep one copy of each) or on a link (only the link moves). It is a
+warning and refuses nothing. It applies to every batch, the Runs view's too. A `last_copy` that is set is part of the
+batch fingerprint, so a copy that stops counting between the dialog and the click raises `PlanChanged`.
+
+## UI
+
+- The Library table has a tick per row (`selection='multiple'`); the header box ticks or unticks the rows of the page on
+  screen. The page sizes are 10 to 250, without "All": the box sends every row of the page, over NiceGUI's message limit
+  in a big library. A
+  click in the tick column does not open the detail panel.
+- The ticks are pruned to the rows the filters and the search show at every refresh and again at the click on an action
+  (and at the confirm of its dialog). They are kept in memory only and are not carried across a look switch.
+- The bar (shown while something is ticked): "N selected" and their size, **Favourite**, **Unfavourite**, **Add tag**,
+  **Remove tag** (when the Library has `set_notes_many`), **Move to Holding** (when it has `plan_batch` and
+  `delete_many`; off while a file action runs), **Select all N shown**, **Clear**. It is under the table and sticks to
+  the bottom of the window: the rows never move when it appears. For that the Library's
+  tab panel is no scroll box any more, so the new look's detail panel now stays in view too, as its style always said. With read-only notes the four notes
+  buttons are off and a line says why. **Unfavourite** and **Remove tag** ask first.
+- **Move to Holding** opens the batch dialog of 0.9.0 with exactly the ticked keys. Above its list it says of how many
+  files the app knows no other healthy copy, and of how many the app cannot tell.
+

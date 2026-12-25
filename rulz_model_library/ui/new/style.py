@@ -285,12 +285,35 @@ body.rz-new .rz-detail {
 }
 body.rz-new .rz-detail-close { display: none; }
 /* the old look's widths are for 14px text: the name column wraps, the rest stays on one line */
-body.rz-new .rulz-table tbody td:first-child { min-width: 0; max-width: none; width: 44px; }
-body.rz-new .rulz-table tbody td:nth-child(2) {
+body.rz-new .rulz-table:not(.rz-lib-table) tbody td:first-child { min-width: 0; max-width: none; width: 44px; }
+body.rz-new .rulz-table:not(.rz-lib-table) tbody td:nth-child(2) {
   white-space: normal; overflow-wrap: anywhere; min-width: 200px; max-width: 320px;
 }
-body.rz-new .rulz-table tbody td:nth-child(5), body.rz-new .rulz-table tbody td:nth-child(7) { white-space: nowrap; }
-body.rz-new .rulz-table tbody td:nth-child(4) { white-space: normal; overflow-wrap: anywhere; max-width: 200px; }
+body.rz-new .rulz-table:not(.rz-lib-table) tbody td:nth-child(5),
+body.rz-new .rulz-table:not(.rz-lib-table) tbody td:nth-child(7) { white-space: nowrap; }
+body.rz-new .rulz-table:not(.rz-lib-table) tbody td:nth-child(4) {
+  white-space: normal; overflow-wrap: anywhere; max-width: 200px;
+}
+/* the Library table: the checkbox, then the columns by name */
+body.rz-new .rz-lib-table tbody td:first-child { min-width: 0; max-width: none; width: 48px; }
+body.rz-new .rz-lib-table thead th:first-child, body.rz-new .rz-lib-table tbody td:first-child {
+  padding-left: 4px; padding-right: 0;
+}
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-fav { width: 44px; }
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-name {
+  white-space: normal; overflow-wrap: anywhere; min-width: 200px; max-width: 320px;
+}
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-size,
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-root_label,
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-hash_display { white-space: nowrap; }
+body.rz-new .rulz-table.rz-lib-table tbody td.rz-col-base_model {
+  white-space: normal; overflow-wrap: anywhere; max-width: 200px;
+}
+/* a box that is easy to press: 40px to aim at, 22px drawn */
+body.rz-new .rz-lib-table .q-checkbox--dense .q-checkbox__inner { width: 40px; min-width: 40px; height: 40px; }
+body.rz-new .rz-lib-table .q-checkbox--dense .q-checkbox__bg {
+  left: 9px; top: 9px; width: 22px; height: 22px; border-radius: 6px;
+}
 @media (max-width: 1455px) {
   body.rz-new .rz-lib-grid { grid-template-columns: minmax(0, 1fr) 340px; }
 }
@@ -364,6 +387,7 @@ body.rz-new .rz-search-btn { display: none !important; }
 
 /* ---- under 700px: a top bar and the places in a bottom bar ---- */
 @media (max-width: 699px) {
+  body.rz-new .rz-pick-bar { bottom: 64px; }  /* above the bar of places */
   body.rz-new .rz-topbar {
     display: flex; align-items: center; gap: 8px; position: fixed; top: 0; left: 0; right: 0; height: 48px;
     z-index: 1001; padding: 0 6px 0 12px; background: var(--rz-rail); border-bottom: 1px solid var(--rz-border);

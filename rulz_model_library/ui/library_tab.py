@@ -1,4 +1,5 @@
-"""Library tab: filter chips, totals line, sortable model table, and detail panel."""
+"""Library tab: filter chips, totals line, sortable model table, and detail panel. Since 0.21.0 files can be ticked
+and favourited, tagged or moved to Holding together: the ticks are only ever of rows the filters and the search show."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from .common import (
     notify_error,
     notify_ok,
     open_in_explorer,
+    page_slot,
     pickle_icon,
     preview_url,
     show_links,
@@ -43,6 +45,17 @@ BASE_FROM = {'you': 'Set by you', 'civitai': 'From Civitai', 'modelspec': "From 
              'layers': 'From the layer names', 'run': 'From the linked Trainer run', '': 'Nothing says which.'}
 KIND_FROM = {'you': 'Set by you', 'folder': 'From the folder', 'header': 'From the file itself'}
 CHECK_STATUS = {'have': ('Have', 'rz-ok'), 'possible': ('Possible match', 'rz-warn'), 'missing': ('Missing', 'rz-err')}
+NOTES_LOCKED = 'Your notes could not be read, so tags and favourites are read-only until this is fixed.'
+PAGE_TICK_TEXT = 'Tick or untick the rows on this page'
+# no "All": the header box sends every row of the page, and a big library would pass NiceGUI's message limit
+PAGE_SIZES = [10, 25, 50, 100, 250]
+# a click in the checkbox cell is for the checkbox: it never opens the detail panel
+ROW_CLICK_JS = ('(evt, row, index) => { const td = evt.target.closest("td"); '
+                'if (td && td.cellIndex === 0) return; emit(evt, row, index); }')
+
+
+def files_text(n: int) -> str:
+    return f'{n:,} file' if n == 1 else f'{n:,} files'
 
 TABLE_COLUMNS: list[dict[str, Any]] = [
     {'name': 'fav', 'label': 'Fav', 'field': 'fav_sort', 'align': 'center', 'sortable': True},
@@ -55,6 +68,8 @@ TABLE_COLUMNS: list[dict[str, Any]] = [
     {'name': 'run_display', 'label': 'Run', 'field': 'run_display', 'align': 'left', 'sortable': True},
     {'name': 'flags_display', 'label': 'Flags', 'field': 'flags_display', 'align': 'left', 'sortable': True},
 ]
+for _column in TABLE_COLUMNS:  # the stylesheets name the columns, not their positions
+    _column['classes'] = 'rz-col-' + _column['name']
 
 
 def _to_row(rec: dict[str, Any]) -> dict[str, Any]:
@@ -102,6 +117,17 @@ class LibraryTab:
         self.update_only: bool = False  # files Civitai has a newer version of (0.8.0)
         self.tag: str = ''
         self.selected_key: str | None = None
+        # 0.21.0: the ticked files, always among the rows the filters show; kept by this page only
+        self.picked: set[str] = set()
+        self._pick_bar: Any = None
+        self._pick_label: Any = None
+        self._pick_locked: Any = None
+        self._notes_btns: list[Any] = []
+        self._hold_btn: Any = None
+        self._hold_tip: Any = None
+        self._pick_all_btn: Any = None
+        self._pick_dialog: Any = None
+        self._notes_busy = False  # a change of many files is being written
 
         self._chips_box: Any = None
         self._source_box: Any = None  # source and kind chips
@@ -178,8 +204,22 @@ class LibraryTab:
                         columns=TABLE_COLUMNS,
                         rows=[],
                         row_key='key',
+                        selection='multiple',
+                        on_select=self._on_pick,
                         pagination={'rowsPerPage': 50, 'sortBy': 'name', 'descending': False},
-                    ).classes('w-full rulz-table').props('flat bordered dense')
+                    ).classes('w-full rulz-table rz-lib-table') \
+                        .props(f'flat bordered dense hide-selected-banner :rows-per-page-options="{PAGE_SIZES}"')
+                    # Quasar's header box ticks the rows of the page on screen only: it says so
+                    self._table.add_slot(
+                        'header-selection',
+                        '<q-checkbox dense color="primary" v-model="props.selected" '
+                        f'aria-label="{PAGE_TICK_TEXT}"><q-tooltip>{PAGE_TICK_TEXT}</q-tooltip></q-checkbox>',
+                    )
+                    self._table.add_slot(
+                        'body-selection',
+                        '<q-checkbox dense color="primary" v-model="props.selected" '
+                        ':aria-label="\'Tick \' + props.row.name" />',
+                    )
                     self._table.add_slot(
                         'body-cell-fav',
                         '<q-td :props="props" auto-width>'
@@ -207,7 +247,8 @@ class LibraryTab:
                         '</div>'
                         '</q-td>',
                     )
-                    self._table.on('rowClick', self._on_row_click)
+                    self._table.on('rowClick', self._on_row_click, js_handler=ROW_CLICK_JS)
+                    self._build_pick_bar()
 
                 with ui.card().classes('lg:col-span-4 w-full rulz-card p-4 gap-3'
                                        + (' rz-detail' if new_look else '')) as detail_card:
@@ -221,6 +262,7 @@ class LibraryTab:
         """An action or a scan is running: file actions stay off until it ends."""
         if busy != self.busy:
             self.busy = busy
+            self._update_bar()
             self._redraw_detail()  # not over a note or tag the user is typing
 
     def set_search(self, text: str) -> None:
@@ -500,23 +542,25 @@ class LibraryTab:
             self._render_chips()  # "Clear filters" shows now
             self.refresh_table()
 
+    def _shown_records(self) -> list[dict[str, Any]]:
+        """The records the filters and the search show."""
+        return self.library.files(search=self.search, root_id=self.root_id, kind=self.kind,
+                                  base_model=self.base_model, flag=self.flag, linked_only=self.linked_only,
+                                  **self._filter_args())
+
     def refresh_table(self, force: bool = True) -> None:
+        """Draw the rows the filters and the search show (`force=False`: only when they differ) and untick every file
+        that is not among them."""
         if self._table is None:
             return
-        records = self.library.files(
-            search=self.search,
-            root_id=self.root_id,
-            kind=self.kind,
-            base_model=self.base_model,
-            flag=self.flag,
-            linked_only=self.linked_only,
-            **self._filter_args(),
-        )
-        rows = [_to_row(r) for r in records]
+        rows = [_to_row(r) for r in self._shown_records()]
         if force or rows != self._drawn_rows:
             self._table.rows = rows
             self._drawn_rows = self._table.rows  # NiceGUI keeps a copy: hold that one, not the rows twice
+            self.picked &= {r['key'] for r in rows}  # a hidden file is never acted on
+            self._set_selected()
             self._table.update()
+        self._update_bar()
 
         totals = self.library.totals() or {}
         total_files = int(totals.get('files') or 0)
@@ -555,6 +599,246 @@ class LibraryTab:
         if row and row.get('key'):
             self.selected_key = row['key']
             self.refresh_detail()
+
+    # ---- ticked files (0.21.0)
+
+    def _build_pick_bar(self) -> None:
+        """The bar under the table while something is ticked. It sticks to the bottom of the window, so the rows do
+        not move under the pointer when it appears. Built once: a refresh only changes its texts."""
+        with ui.row().classes('w-full items-center flex-wrap gap-2 rz-box rz-pick-bar p-2') as bar:
+            self._pick_bar = bar
+            self._pick_label = ui.label('').classes('text-sm font-semibold px-1').style('font-variant-numeric: '
+                                                                                      'tabular-nums')
+            self._notes_btns = []
+            if callable(getattr(self.library, 'set_notes_many', None)):
+                for text, icon, do in (('Favourite', 'star', self._favourite_picked),
+                                       ('Unfavourite', 'star_border', self._ask_unfavourite),
+                                       ('Add tag', 'new_label', self._ask_add_tag),
+                                       ('Remove tag', 'label_off', self._ask_remove_tag)):
+                    self._notes_btns.append(ui.button(text, icon=icon, on_click=lambda _=None, fn=do: fn(),
+                                                      color=None).props('outline dense no-caps'))
+            if callable(getattr(self.library, 'plan_batch', None)) \
+                    and callable(getattr(self.library, 'delete_many', None)):
+                self._hold_btn = ui.button('Move to Holding', icon='inventory', on_click=self._hold_picked,
+                                           color=None).props('unelevated dense no-caps').classes('rz-danger-btn')
+                with self._hold_btn:
+                    self._hold_tip = ui.tooltip(BUSY_TEXT)
+            self._pick_all_btn = ui.button('', on_click=self._pick_all_shown, color=None).props('flat dense no-caps')
+            ui.button('Clear', on_click=self._clear_picked, color=None).props('flat dense no-caps')
+            with ui.row().classes('w-full items-start gap-2 no-wrap') as locked:
+                ui.icon('warning_amber').classes('rz-warn text-base')
+                ui.label(NOTES_LOCKED).classes('text-xs rz-warn')
+            self._pick_locked = locked
+        bar.set_visibility(False)
+
+    def _set_selected(self) -> None:
+        """The table's ticks are `picked`, in the rows' order. Keys only, and only sent when they differ."""
+        want = [r['key'] for r in self._table.rows if r['key'] in self.picked]
+        if [r.get('key') for r in self._table.selected] != want:
+            self._table.selected = [{'key': k} for k in want]
+
+    def _on_pick(self, e: Any) -> None:
+        """A tick or untick in the browser (one row, or the rows of a page)."""
+        self.picked = {r.get('key') for r in e.selection} & {r['key'] for r in self._table.rows}
+        self._set_selected()
+        self._update_bar()
+
+    def _picked_rows(self) -> list[dict[str, Any]]:
+        return [r for r in self._table.rows if r['key'] in self.picked] if self._table is not None else []
+
+    def _update_bar(self) -> None:
+        if self._pick_bar is None or self._table is None:
+            return
+        rows = self._picked_rows()
+        self._pick_bar.set_visibility(bool(rows))
+        if not rows:
+            return
+        self._pick_label.set_text(f'{len(rows):,} selected · {fmt_size(sum(r["size"] for r in rows))}')
+        locked = bool(self._notes_btns) and bool((self._lib('notes_status', default={}) or {}).get('read_only'))
+        self._pick_locked.set_visibility(locked)
+        for btn in self._notes_btns:
+            btn.set_enabled(not locked and not self._notes_busy)
+        if self._hold_btn is not None:
+            self._hold_btn.set_enabled(not self.busy)
+            self._hold_tip.set_visibility(self.busy)
+        self._pick_all_btn.set_text(f'Select all {len(self._table.rows):,} shown')
+        self._pick_all_btn.set_enabled(len(rows) < len(self._table.rows))
+
+    def _pick_all_shown(self) -> None:
+        self.refresh_table(force=False)
+        self.picked = {r['key'] for r in self._table.rows}
+        self._set_selected()
+        self._update_bar()
+
+    def _clear_picked(self) -> None:
+        self.picked = set()
+        self._set_selected()
+        self._update_bar()
+
+    def _prune_now(self, only: list[str] | None = None) -> list[str]:
+        """The ticked files an action may take, at the click: the rows are read again first. `only`: of those, the
+        ones a dialog was opened for."""
+        self.refresh_table(force=False)
+        keys = [r['key'] for r in self._picked_rows() if only is None or r['key'] in only]
+        if not keys:
+            ui.notify('None of the ticked files is shown any more.', type='warning')
+        return keys
+
+    def _hold_picked(self) -> None:
+        keys = self._prune_now()
+        if keys:
+            self.actions.open_batch(keys)  # plan, then confirm: nothing moves before
+
+    async def _favourite_picked(self) -> None:
+        keys = self._prune_now()
+        if keys:
+            await self._change_many(keys, favourite=True)
+
+    async def _change_many(self, keys: list[str], favourite: bool | None = None, tag: str = '',
+                           untag: str = '') -> bool:
+        """One change of many files, saved once, off the page's thread; then say what happened. False: refused."""
+        if self._notes_busy:
+            return False
+        self._notes_busy = True
+        self._update_bar()
+        try:
+            result = await run.io_bound(lambda: self.library.set_notes_many(
+                keys, favourite=favourite, add_tags=[tag] if tag else None, remove_tags=[untag] if untag else None))
+        except Exception as exc:
+            if not isinstance(exc, ValueError):
+                log.exception('set_notes_many failed')
+            with self._pick_bar:  # the dialog that asked may be gone
+                notify_error(str(exc) if isinstance(exc, ValueError) else f'Could not save: {exc}')
+            return False
+        finally:
+            self._notes_busy = False
+            self._update_bar()
+        with self._pick_bar:
+            self.refresh_table(force=False)  # a filter or the search may gain or lose files
+            self._render_chips()
+            self._redraw_detail()
+            self._say_changed(result, favourite, tag, untag)
+        return True
+
+    @staticmethod
+    def _say_changed(result: dict[str, Any], favourite: bool | None, tag: str, untag: str) -> None:
+        changed, others = int(result.get('changed') or 0), int(result.get('others') or 0)
+        skipped = list(result.get('skipped') or [])
+        parts = []
+        if changed:
+            if tag:
+                parts.append(f'Added the tag “{tag}” to {files_text(changed)}.')
+            elif untag:
+                parts.append(f'Removed the tag “{untag}” from {files_text(changed)}.')
+            else:
+                parts.append(f'{files_text(changed)} {"added to" if favourite else "removed from"} favourites.')
+        else:
+            parts.append('Nothing changed.')
+        if others:
+            parts.append(f'The same change reached {files_text(others)} you did not tick: identical copies share '
+                         'tags and favourites.')
+        reasons: dict[str, list[str]] = {}
+        for one in skipped:
+            reasons.setdefault(str(one.get('reason') or ''), []).append(str(one.get('name') or ''))
+        for reason, names in reasons.items():
+            more = f' and {len(names) - 3:,} more' if len(names) > 3 else ''
+            parts.append(f'Skipped {files_text(len(names))}: {reason[:1].lower()}{reason[1:].rstrip(".")} '
+                         f'({", ".join(names[:3])}{more}).')
+        text = ' '.join(parts)
+        if skipped:
+            ui.notify(text, type='warning', multi_line=True, close_button=True, timeout=8000)
+        elif changed:
+            notify_ok(text)
+        else:
+            ui.notify(text, type='info')
+
+    def _ask(self, title: str, text: str, confirm_label: str, confirm: Callable[[], Any],
+             fields: Callable[[Callable[..., Any]], None] | None = None) -> None:
+        """A small dialog of the pick bar. `confirm` is awaited; the dialog closes when it gives True."""
+        if self._pick_dialog is not None and self._pick_dialog.value and not self._pick_dialog.is_deleted:
+            return
+        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card p-5 gap-3 w-[440px] max-w-full'):
+            ui.label(title).classes('text-lg font-semibold')
+            ui.label(text).classes('text-sm rulz-muted')
+
+            async def go(_: Any = None) -> None:
+                if await confirm():
+                    dlg.close()
+
+            if fields is not None:
+                fields(go)
+            with ui.row().classes('w-full justify-end gap-2 pt-1'):
+                ui.button('Cancel', on_click=dlg.close, color=None).props('flat dense no-caps')
+                ui.button(confirm_label, on_click=go, color=None).props('unelevated dense no-caps color=primary')
+        dlg.on('hide', lambda _=None: dlg.delete())
+        self._pick_dialog = dlg
+        dlg.open()
+
+    def _ask_unfavourite(self) -> None:
+        keys = self._prune_now()
+        if not keys:
+            return
+
+        async def confirm() -> bool:
+            now = self._prune_now(keys)
+            return not now or await self._change_many(now, favourite=False)
+
+        self._ask(f'Remove {files_text(len(keys))} from favourites?',
+                  'Identical copies share the mark, so they lose it too. No file is moved or changed.',
+                  'Unfavourite', confirm)
+
+    def _ask_add_tag(self) -> None:
+        keys = self._prune_now()
+        if not keys:
+            return
+        box: dict[str, Any] = {}
+
+        async def confirm() -> bool:
+            tag = ' '.join((box['tag'].value or '').split())
+            if not tag:
+                ui.notify('Type a tag first.', type='warning')
+                return False
+            now = self._prune_now(keys)
+            return not now or await self._change_many(now, tag=tag)
+
+        def fields(go: Callable[..., Any]) -> None:
+            box['tag'] = ui.input(label='Tag', autocomplete=list(self._lib('all_tags', default=[]) or [])) \
+                .props('dense outlined autofocus maxlength=40').classes('w-full')
+            box['tag'].on('keydown.enter', go)
+
+        self._ask(f'Add a tag to {files_text(len(keys))}',
+                  'The tags a file already has stay. Identical copies share tags, so they get it too.', 'Add tag',
+                  confirm, fields)
+
+    def _ask_remove_tag(self) -> None:
+        keys = self._prune_now()
+        if not keys:
+            return
+        ticked = set(keys)
+        spelled: dict[str, str] = {}
+        count: dict[str, int] = {}
+        for rec in self._shown_records():
+            if rec['key'] in ticked:
+                for t in rec.get('tags') or []:
+                    name = spelled.setdefault(t.casefold(), t)
+                    count[name] = count.get(name, 0) + 1
+        if not count:
+            ui.notify('None of the ticked files has a tag.', type='info')
+            return
+        options = {t: f'{t} ({files_text(count[t])})' for t in sorted(count, key=str.casefold)}
+        box: dict[str, Any] = {}
+
+        async def confirm() -> bool:
+            now = self._prune_now(keys)
+            return not now or await self._change_many(now, untag=box['tag'].value)
+
+        def fields(_go: Callable[..., Any]) -> None:
+            box['tag'] = ui.select(options=options, value=next(iter(options)), label='Tag') \
+                .props('dense outlined options-dense').classes('w-full')
+
+        self._ask(f'Remove a tag from {files_text(len(keys))}?',
+                  'The tag is taken off the ticked files that have it. Identical copies share tags, so they lose it '
+                  'too.', 'Remove tag', confirm, fields)
 
     # ---- the detail panel
 
