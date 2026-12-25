@@ -345,4 +345,4 @@ One builder at a time per file, in this order:
 | B. Android 0.25.0 | Released 2026-12-24 (PR 1007). To test on the phone |
 | C. Android 0.26.0 | Released 2026-12-24 (PR 1165), after the owner's test on the phone |
 | D. Android 0.27.0 | Released 2026-12-24 (PR 1167), after the owner's test on the phone |
-| E. Android 0.28.0 | Built 2026-12-24. Waits for the owner's test on the phone before it is merged |
+| E. Android 0.28.0 | Released 2026-12-25 (PR 1172), after the owner's test on the phone |
