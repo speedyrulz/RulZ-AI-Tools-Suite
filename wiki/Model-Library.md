@@ -77,6 +77,29 @@ minute.
   becomes **Pause** while hashing), a dark/light theme switch and **Settings**.
 - **Export CSV** (since 0.3.0) downloads the rows the filters show, with favourite, tags and note.
 
+### Tick several files (since 0.21.0)
+
+Tick files in the table and favourite them, tag them or move them to Holding together.
+
+<details>
+<summary>More details</summary>
+
+- While something is ticked, a bar under the table shows how many files and how big they are, with **Favourite**,
+  **Unfavourite**, **Add tag**, **Remove tag**, **Move to Holding**, **Select all N shown** and **Clear**. The box in the
+  table's header ticks the page on screen; **Select all N shown** ticks every page. A page shows at
+  most 250 files.
+- Only files the filters and the search show stay ticked, so a hidden file is never changed or moved. The ticks are not
+  saved.
+- Tags and favourites are added on top of what each file has. A file that would get more than 20 tags is left as it is
+  and named in the message. A file needs a hash first. Identical copies share tags and favourites, so a copy you did not
+  tick changes too; the message says so. **Unfavourite** and **Remove tag** ask first.
+- **Move to Holding** shows the list of the ticked files and waits for your OK. A file of which no healthy copy would be
+  left says so, and the top of the list says how many there are. A link to the file, another path of it, a damaged or
+  changed copy, and a copy in a turned-off source do not count. It is a warning: you can still move the files.
+- There is no bulk move, rename or note editing.
+
+</details>
+
 ### Base model and kind (since 0.18.0)
 
 **Base model** shows one clean name, such as FLUX.1 dev, SDXL or Wan 2.2 14B, instead of file names, repository ids
@@ -433,8 +456,8 @@ is there, when it was held and when it will be removed for good.
 
 ## Keep one copy of each and the Runs tab (since 0.9.0)
 
-Move many files to Holding in one go: all but one copy of each duplicate, or the epochs of a Trainer run you do not
-want to keep. The same plan, confirm and checks as **Delete** apply to every file.
+Move many files to Holding in one go: all but one copy of each duplicate, the epochs of a Trainer run you do not
+want to keep, or (since 0.21.0) the files you tick in the Library. The same plan, confirm and checks as **Delete** apply to every file.
 
 <details>
 <summary>More details</summary>
@@ -771,6 +794,9 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.0:** **Tick several files.** Tick files in the Library and favourite them, add or remove a tag, or move them to
+  Holding together. Only files you can see stay ticked, and the list before a move says when no healthy copy of a file
+  would be left. See *Tick several files* above.
 - **0.20.0:** **Keep copies on purpose.** A duplicate group whose copies you want can be marked on the **Duplicates**
   tab. It then has no **Duplicate** flag, is not counted as waste, and **Keep one copy of each** skips it. A new, moved
   or renamed copy brings the group back. No model file is changed. See *Keeping copies on purpose* above.
