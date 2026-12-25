@@ -195,6 +195,18 @@ Notifications).
   - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
     be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
     open the app.
+- **Progress and Stop** (0.28.0): while a task runs, the chat's status line and the ongoing notification show how long it
+  has been running and its steps. The notification also has a bar when the agent keeps a checklist, and **Stop**: one
+  tap, without unlocking (your lock screen must show notification content). A tap within one second of the button
+  appearing, or moving to another task, is ignored, and an old button never stops a newer task. In a queue, Stop ends
+  the task and pauses the queue. During a practice batch there is no Stop, because it would only skip one try. There is
+  no time-left estimate.
+- **Reply to a finished task** (0.28.0): with **Stay connected in the background** on, a finished task's notification has
+  **Reply**: what you type starts the next task in the same project on the same computer. Android 12 and later ask you to
+  unlock first; Android 7 to 11 open the app instead. When something else runs, your request goes into the queue (needs
+  RulZ Coding Agent 0.29.0), and the notification says whether it runs by itself. When another project is open on the
+  computer by then, nothing starts. If it can't be sent, the notification says why and keeps your text until you swipe it
+  away; the lock screen never shows it. If the connection drops while sending it says "Not sure it arrived"; it is never sent twice.
 - **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links, a text file (0.24.1),
   PDFs and pictures (0.26.0). Shared text goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs and
   pictures are attached like ones from the paperclip, with the same limits, once no task is running. For several files

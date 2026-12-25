@@ -29,6 +29,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import time
 
 IS_WINDOWS = os.name == 'nt'
@@ -62,7 +63,7 @@ NOT_PRIVATE = ('The holding folder %s was not made by this app for you (someone 
 
 class OpError(Exception):
     """A refused or failed operation. code: exists, changed, outside, nospace, mismatch, cancelled, unsupported,
-    invalid, cross, unsafe, os."""
+    invalid, cross, unsafe, os; 0.17.0 (a repair): repair-donor, unstable, busy."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -487,16 +488,16 @@ def _add_note(e: BaseException, note: str) -> None:
         e.args = (e.message,)
 
 
-def _move_all(pairs, before=None) -> list:
+def _move_all(pairs, before=None, rename=None) -> list:
     """rename_noreplace each (src, dst), calling before(src) right before each; on a failure put the ones already
-    moved back and raise (naming any that could not be put back)."""
+    moved back and raise (naming any that could not be put back). rename (0.17.0): used for the way there instead."""
     done = []
     try:
         for src, dst in pairs:
             if before is not None:
                 before(src)
             try:
-                rename_noreplace(src, dst)
+                (rename or rename_noreplace)(src, dst)
             except Exception as e:
                 raise _rename_err(e, dst)
             done.append((src, dst))
@@ -1541,7 +1542,8 @@ def _listed(path: str, listings: dict):
 
 
 def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots, all_roots, expect_size,
-         expect_mtime, dry: bool = False, verify=None, nonce=None, check_pending=False, listings=None) -> dict:
+         expect_mtime, dry: bool = False, verify=None, nonce=None, check_pending=False, listings=None,
+         model_only: bool = False) -> dict:
     """Move a model file and its side files into a new holding entry (journal first, state moving -> held).
 
     nonce (0.9.0, optional): a token of the caller's, written in the journal and listed by held-list, so the caller
@@ -1554,17 +1556,23 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
     added or missing refuses the hold (code 'changed') and nothing moves.
 
     listings (a dry run of op_hold_plan only): folder -> its FolderIndex, filled here, so a list of files is planned
-    with one listing of each folder. A real hold never uses it."""
+    with one listing of each folder. A real hold never uses it.
+
+    model_only (0.17.0): the model file alone; its side files stay where they are. It belongs to reason 'repair' and
+    to nothing else. The journal's name is flushed before the file moves, and on Windows a file another program has
+    open is tried for REPAIR_RETRY seconds (then OpError('in-use'))."""
     path = check_path(path, 'That file')
     require_inside(path, roots)
     if not os.path.lexists(path):
         raise OpError('changed', 'The file is not there any more: rescan first.')
     is_link = os.path.islink(path)
     check_expect(path, expect_size, expect_mtime)
-    if reason not in ('delete', 'move-source'):
+    if reason not in ('delete', 'move-source', 'repair') or (reason == 'repair') != bool(model_only):
         raise OpError('invalid', 'bad reason')
-    # before the holding folder may be made: a folder that cannot be listed refuses
-    sides, shared = side_files(path, _listed(path, listings) if dry and listings is not None else None)
+    if model_only:
+        sides, shared = [], ''
+    else:  # before the holding folder may be made: a folder that cannot be listed refuses
+        sides, shared = side_files(path, _listed(path, listings) if dry and listings is not None else None)
     holding = holding or default_holding(path)
     holding = _holding_ok(holding, path, all_roots, create=not dry)
     files = []
@@ -1596,9 +1604,11 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
     except BaseException:
         remove_dirs([entry])
         raise
+    if model_only:
+        _sync_folder(holding)
     pairs = [(f['orig_path'], _child(entry, f['name'])) for f in files]
     try:
-        _move_all(pairs, before=check_one)
+        _move_all(pairs, before=check_one, rename=_rename_patient if model_only else None)
     except BaseException:
         # everything was put back: drop the empty entry (journal last, so a crash in between leaves it listed)
         try:
@@ -2522,10 +2532,712 @@ def op_hold_plan(req, side: str, progress=None) -> dict:
     return {'results': results, 'idents': idents}
 
 
+# ------------------------------------------------------------------ repair from a healthy copy (0.17.0)
+
+REPAIR_SUFFIX = '.rulz-repair'  # the staged copy is <name>.rulz-repair.rulz-partial-<op id>, next to the damaged file
+REPAIR_RETRY = 2.0  # seconds a rename is tried again while another program has the file open
+RETRY_PERMISSION = IS_WINDOWS  # only there does "access denied" mean that a program has the file open
+REPAIR_LOCK = '.rulz-model-library-repair.lock'
+JOURNAL_LOOKS, JOURNAL_WAIT = 3, 0.2  # how often a journal that cannot be read is tried, and the seconds in between
+UNREAD_MAX = 200
+IN_USE = 'Another program has %s open. Close the program that uses it and try again.'
+DONOR_BAD = ('the healthy copy did not give the contents the library expects: it is damaged too, or the disk or the '
+             'memory of this computer is')
+
+
+def _patient(fn, path: str):
+    """fn(), tried again for REPAIR_RETRY seconds while Windows says another program has the file open; then
+    OpError('in-use'). Elsewhere a PermissionError is final at once."""
+    end = time.monotonic() + REPAIR_RETRY
+    while True:
+        try:
+            return fn()
+        except PermissionError:
+            if not RETRY_PERMISSION:
+                raise
+            if time.monotonic() >= end:
+                raise OpError('in-use', IN_USE % os.path.basename(path))
+            time.sleep(0.1)
+
+
+def _rename_patient(src: str, dst: str) -> None:
+    _patient(lambda: rename_noreplace(src, dst), src)
+
+
+def _sync_folder(path: str) -> None:
+    """Flush a folder's names to the disk (POSIX; a file system that cannot is left alone)."""
+    if IS_WINDOWS:
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _flush_file(path: str) -> None:
+    with open(path, 'r+b' if IS_WINDOWS else 'rb', buffering=0) as f:  # Windows flushes only a handle that may write
+        os.fsync(f.fileno())
+
+
+def _lst(path: str):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _is_plain(lst) -> bool:
+    return lst is not None and stat.S_ISREG(lst.st_mode) and not _is_reparse(lst)
+
+
+def _read_from_disk(path: str, phase: str, cancel=None, progress=None) -> tuple:
+    """(sha256, uncached): the file read like the read-back of a copy (_open_verify)."""
+    h = hashlib.sha256()
+    buf = bytearray(CHUNK)
+    view = memoryview(buf)
+    with _open_verify(path) as f:
+        while True:
+            _check_cancel(cancel)
+            n = _readinto(f, buf, phase)
+            if not n:
+                break
+            h.update(view[:n])
+            if progress:
+                progress(n, phase)
+        uncached = bool(getattr(f, 'uncached', True))
+    return h.hexdigest(), uncached
+
+
+def _held_keys(x, what: str) -> dict:
+    if not _ident_ok(x):
+        raise OpError('invalid', 'bad identity of %s' % what)
+    return {k: x[k] for k in HELD_KEYS}
+
+
+def op_repair_stage(req, side: str, dry: bool, progress=None, cancel=None, notify=None) -> dict:
+    """The long part of a repair, on the damaged file's side: put a complete copy of the healthy file (req['donor'])
+    next to the damaged one (req['path']) as a partial, verified against req['expected']. The damaged file and the
+    healthy one are only read. Can be cancelled at any time; on any failure or cancel only this call's own partial is
+    removed.
+
+    Both files must be plain and the ones that were planned (ident / donor_ident: size, mtime_ns, ino). The damaged
+    file is read from the disk first: when it reads as `expected` nothing is written ({'result': 'healthy'}); when it
+    reads neither as that nor as `found` (what the re-check found) it is refused (code 'unstable'). A copy that does
+    not match is code 'repair-donor', never 'mismatch'. The partial gets the damaged file's time and (POSIX) mode; a
+    drive that does not take the time is refused here, before the damaged file is touched.
+
+    dry_run: every check that needs no reading, and the dry run of the hold. Returns {'result': 'planned', 'ident',
+    'donor_ident', 'nlink', 'size', 'mtime', 'free', 'partial', 'holding'}. The real run returns {'result': 'staged',
+    'ident', 'partial', 'partial_ident' ({size, mtime_ns, ino, dev, gen}), 'nlink', 'uncached', 'uncached_file',
+    'others' (entries of the holding folder that cannot be read now: they were there before this repair, so they are
+    not its own)}."""
+    roots = _roots(req)
+    path = check_path(req['path'], 'That file')
+    require_inside(path, roots)
+    folder, name = os.path.split(path)
+    look = keeper_look(path)
+    if not look['exists']:
+        raise OpError('changed', 'The file is not there any more: rescan first.')
+    if not look['plain']:
+        raise OpError('invalid', 'A link or a file that is kept online cannot be repaired.')
+    if not _ident_ok(look['ident']):
+        raise OpError('unsupported', 'This drive gives its files no identity, so a repair would not be safe here.')
+    check_expect(path, req.get('expect_size'), req.get('expect_mtime'))
+    if req.get('ident') is not None and look['ident'] != _held_keys(req['ident'], 'the file'):
+        raise OpError('changed', '%s changed since it was checked: nothing was changed.' % name)
+    donor = check_path(req['donor'], 'The healthy copy')
+    require_inside(donor, _roots(req, 'donor_roots'))
+    there = keeper_look(donor)
+    if not there['exists'] or not there['plain']:
+        raise OpError('changed', 'The healthy copy %s is not there as a plain file: nothing was changed.' % donor)
+    if req.get('donor_ident') is not None and there['ident'] != _held_keys(req['donor_ident'], 'the healthy copy'):
+        raise OpError('changed', 'The healthy copy changed since it was checked: nothing was changed.')
+    f_lst, d_lst = os.lstat(path), os.lstat(donor)
+    if os.path.samestat(f_lst, d_lst):
+        raise OpError('repair-donor', 'The healthy copy is the damaged file itself under another name.')
+    if there['size'] != look['size']:
+        raise OpError('repair-donor', 'The healthy copy has another size than the file should have.')
+    partial = partial_path(folder, name + REPAIR_SUFFIX, req.get('op_id'))
+    try:
+        if os.path.lexists(partial):
+            raise OpError('exists', 'A file named like this copy is already there: %s. It was left alone.' % partial)
+        os.lstat(partial)
+    except OSError as e:  # as in op_copy: the partial's longer name must fit
+        if e.errno == errno.ENAMETOOLONG or getattr(e, 'winerror', None) in (3, 123, 206):
+            raise OpError('invalid', 'The name %s is too long to repair: rename it to something shorter first.' % name)
+        if e.errno != errno.ENOENT:
+            raise
+    held = hold(path, req.get('holding') or None, side, req.get('root_id') or '', 'repair', req.get('found'), roots,
+                _roots(req, 'all_roots') or roots, look['size'], look['mtime'], dry=True, model_only=True)
+    free = free_bytes(folder)
+    if free < look['size'] + FREE_MARGIN:
+        raise OpError('nospace', 'Not enough free space next to the file (the file plus 1 GiB is needed).')
+    out = {'ident': look['ident'], 'donor_ident': there['ident'], 'nlink': f_lst.st_nlink, 'size': look['size'],
+           'mtime': look['mtime'], 'free': free, 'partial': partial, 'holding': held['holding']}
+    if dry:
+        return dict(out, result='planned')
+    expected, found = req.get('expected'), req.get('found')
+    if not _match(HEX64, expected) or not _match(HEX64, found) or expected == found:
+        raise OpError('invalid', 'a repair needs the expected SHA-256 and the one that was found')
+    now, uncached_file = _read_from_disk(path, 'check', cancel, progress)
+    if keeper_look(path)['ident'] != look['ident']:
+        raise OpError('changed', '%s changed while it was read: nothing was changed.' % name)
+    if now == expected:
+        return dict(out, result='healthy', partial='', uncached_file=uncached_file)
+    if now != found:
+        raise OpError('unstable', '%s read differently than at the re-check. Files that read differently each time '
+                                  'point to trouble with the memory or the drive. Nothing was changed.' % name)
+    try:
+        made = copy_verify(donor, folder, name + REPAIR_SUFFIX, partial, expected, there['size'], there['mtime'],
+                           cancel=cancel, progress=progress, commit=False, notify=notify)
+    except OpError as e:
+        if e.code == 'mismatch':
+            tail = e.message[len(MISMATCH):]
+            raise OpError('repair-donor', 'Not repaired: %s. The file was not touched.%s' % (DONOR_BAD, tail))
+        raise
+    ident = made['ident']
+    try:
+        st = os.lstat(path)
+        if not IS_WINDOWS:
+            try:
+                os.chmod(partial, stat.S_IMODE(st.st_mode))
+            except OSError:  # a drive without modes
+                pass
+        os.utime(partial, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _flush_file(partial)
+        mine = os.lstat(partial)
+        if abs(mine.st_mtime - st.st_mtime) > MTIME_TOLERANCE or mine.st_size != st.st_size:
+            raise OpError('unsupported', 'This drive does not keep the file\'s time on a copy, so the library could '
+                                         'not follow the repaired file. The file was not touched.')
+        if keeper_look(path)['ident'] != look['ident']:
+            raise OpError('changed', '%s changed while the copy was made: it was not touched.' % name)
+        if keeper_look(donor)['ident'] != there['ident']:
+            raise OpError('changed', 'The healthy copy changed while it was copied. The file was not touched.')
+        _check_cancel(cancel)
+    except BaseException as e:
+        try:
+            remove_partial(partial, ident)
+            if notify:
+                notify('partial-removed', partial)
+        except (OSError, OpError) as err:
+            _add_note(e, 'The partial copy %s could not be removed (%s).' % (partial, err))
+        raise
+    return dict(out, result='staged', uncached=made['uncached'], uncached_file=uncached_file,
+                others=_unread_entries(held['holding'], side),
+                partial_ident={'size': mine.st_size, 'mtime_ns': mine.st_mtime_ns, 'ino': mine.st_ino,
+                               'dev': mine.st_dev, 'gen': ident[2]})
+
+
+class _RepairLock:
+    """One repair-swap at a time on this helper's system (POSIX: flock, not waiting; the kernel frees it when the
+    process ends, however it ends). The lock file is on the system's own disk, the home folder or else the temp
+    folder, never under /mnt. Busy: OpError('busy'). Windows: the app's own instance lock already does this."""
+
+    def __init__(self) -> None:
+        self.fd = None
+
+    def __enter__(self):
+        if IS_WINDOWS:
+            return self
+        import fcntl
+        last = 'no folder for it'
+        for folder in (os.path.expanduser('~'), tempfile.gettempdir()):
+            real = os.path.realpath(folder)
+            if is_inside(real, '/mnt'):
+                continue
+            try:
+                fd = os.open(os.path.join(real, REPAIR_LOCK), os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+                             | getattr(os, 'O_CLOEXEC', 0), 0o600)
+            except OSError as e:
+                last = str(e)
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                os.close(fd)
+                if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                    raise OpError('busy', 'Another run of this step is still working on a repair: nothing was done.')
+                last = str(e)
+                continue
+            self.fd = fd
+            return self
+        raise OpError('busy', 'The repair could not be locked (%s): nothing was done.' % last)
+
+    def __exit__(self, *a):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+class _LookAgain(Exception):
+    """What a look found is not there any more (a read of a large file takes minutes): nothing is done with it, the
+    whole state is judged again."""
+
+
+REPAIR_LOOKS = 5  # how often the state is judged again before the repair stays open
+
+
+def _ident_at(lst) -> dict:
+    return {'size': lst.st_size, 'mtime_ns': lst.st_mtime_ns, 'ino': lst.st_ino}
+
+
+def _sure(*found) -> None:
+    """Right before something is removed or moved: every (path, lstat of an earlier look, or None) is still so. The
+    ctime counts too: a new file can get the inode number of the one just deleted, with the same size and time."""
+    for path, lst in found:
+        now = _lst(path)
+        if now is None or lst is None:
+            same = now is lst
+        else:
+            same = os.path.samestat(now, lst) and _is_held_file(now, _ident_at(lst)) \
+                and now.st_ctime_ns == lst.st_ctime_ns
+        if not same:
+            raise _LookAgain()
+
+
+def _entry_ids(holding: str) -> list:
+    """The ids of the entries in a holding folder: their journals, and entry folders without one."""
+    try:
+        names = os.listdir(holding)
+    except FileNotFoundError:
+        return []
+    return sorted({n[:-5] if n.endswith('.json') else n for n in names
+                   if _match(ENTRY_ID, n[:-5] if n.endswith('.json') else n)})
+
+
+def _entry_journal(holding: str, eid: str, side: str, nonce: str, name: str = '') -> tuple:
+    """(journal, '') of the entry with this nonce, (None, '') for an entry that is certainly another one or that has no
+    file of this name and no journal (a hold makes the folder first), (None, why) when that cannot be told: its journal
+    cannot be read, is not valid or is gone. A program that has the file open for a moment is waited for."""
+    why = ''
+    for attempt in range(JOURNAL_LOOKS):
+        if attempt:
+            time.sleep(JOURNAL_WAIT)
+        try:
+            j = load_journal(holding, eid, side)
+            return (j if j.get('nonce') == nonce else None), ''
+        except OpError as e:
+            if e.code == 'otherside':
+                return None, ''
+            why = e.message
+        try:  # not valid here (a newer version, no files), but whose it is can still be read
+            with open(os.path.join(holding, eid + '.json'), 'rb') as f:
+                raw = json.loads(f.read(JOURNAL_MAX).decode('utf-8'))
+        except FileNotFoundError:
+            if not os.path.lexists(os.path.join(holding, eid, name)):
+                return None, ''
+            why = 'it has no journal'
+            continue
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(raw, dict) and raw.get('nonce') != nonce:
+            return None, ''
+    return None, why
+
+
+def _unread_entries(holding: str, side: str) -> list:
+    """The entries of which _entry_journal cannot say whose they are."""
+    try:
+        return [eid for eid in _entry_ids(holding) if _entry_journal(holding, eid, side, '')[1]][:UNREAD_MAX]
+    except OSError:
+        return []
+
+
+def _repair_entries(r: dict) -> list:
+    """The holding entries this repair made (its nonce): [{'id', 'journal', 'path', 'lst'}], lst None when the held
+    file is not in it or is not the damaged file (size, mtime_ns and inode, or else its SHA-256).
+
+    r['unsure'] is set to the reason when none of them has the damaged file and that does not mean that it is not in
+    Holding: an entry that may be this repair's cannot be read (r['others'] are known not to be), or the file in an own
+    entry is not the damaged one as it was. Then nothing is claimed, held or moved."""
+    out, unsure = [], ''
+    for eid in _entry_ids(r['holding']):
+        if eid in r['others']:
+            continue
+        j, why = _entry_journal(r['holding'], eid, r['side'], r['nonce'], r['name'])
+        if j is None:
+            if why:
+                unsure = 'the entry %s of the holding folder %s cannot be read: %s' % (eid, r['holding'], why)
+            else:
+                r['others'].add(eid)
+            continue
+        try:
+            path = _child(_entry_dir(r['holding'], eid), r['name'])
+        except OpError as e:
+            unsure = 'the entry %s of the holding folder %s cannot be used: %s' % (eid, r['holding'], e.message)
+            continue
+        lst = there = _lst(path)
+        if not _is_plain(lst) or lst.st_size != r['ident']['size']:
+            lst = None
+        elif (r['doubt'] or not _is_held_file(lst, r['ident'])) \
+                and _read_from_disk(path, 'check', None, r['progress'])[0] != r['found']:
+            lst = None
+        if there is not None and lst is None:
+            unsure = 'the file %s in the holding folder is not the damaged file as it was' % path
+        out.append({'id': eid, 'journal': j, 'path': path, 'lst': lst})
+    r['unsure'] = '' if any(e['lst'] is not None for e in out) else unsure
+    return out
+
+
+def _drop_empty_entries(r: dict, entries) -> None:
+    """Take this repair's own entries off that hold nothing (the folder first, only when it is empty)."""
+    for e in entries:
+        folder = os.path.dirname(e['path'])
+        try:
+            if os.path.lexists(folder):
+                os.rmdir(folder)
+            os.unlink(os.path.join(r['holding'], e['id'] + '.json'))
+        except OSError:
+            pass
+
+
+def _finish_held(r: dict, held) -> None:
+    """The journal of the entry that has the damaged file says so (a hold that was cut leaves 'moving')."""
+    if held is not None and held['journal'].get('state') != 'held' and os.path.lexists(held['path']):
+        try:
+            _write_journal(r['holding'], held['id'], dict(held['journal'], state='held'), create=False)
+        except OSError:  # it shows as unfinished, which is safe
+            pass
+
+
+def _partial_problem(r: dict) -> str:
+    """'' when the staged copy is there, plain and complete. Its own first run trusts the identity it was staged with
+    a moment ago; every later run reads it, which can take minutes: the caller looks at the other files again."""
+    lst = _lst(r['partial'])
+    if lst is None:
+        return 'the complete copy is not there any more'
+    if not _is_plain(lst):
+        return 'the complete copy is not a plain file any more'
+    if r['fresh'] and _is_held_file(lst, r['partial_ident']):
+        return ''
+    try:
+        good = _read_from_disk(r['partial'], 'verify', None, r['progress'])[0] == r['expected']
+    except OSError as e:
+        _sure((r['partial'], lst))
+        return 'the complete copy cannot be read (%s)' % e
+    _sure((r['partial'], lst))
+    return '' if good else 'the complete copy does not read correctly any more'
+
+
+def _drop_partial(r: dict) -> bool:
+    """Remove the staged copy when it is still the file that was staged (inode and generation; the device number of
+    another run says nothing). True when it is gone."""
+    lst = _lst(r['partial'])
+    if lst is None:
+        return True
+    if not _is_plain(lst) or lst.st_ino != r['partial_ident']['ino']:
+        return False
+    try:
+        return _patient(lambda: remove_partial(r['partial'], (lst.st_dev, lst.st_ino, r['gen'])), r['partial'])
+    except (OSError, OpError):
+        return False
+
+
+def _repair_end(r: dict, result: str, held=None, code: str = '', why: str = '') -> dict:
+    """Flush the names that changed (on Windows by flushing a file of that drive: the one with the name now, else the
+    held one) and say what is where, from a last look."""
+    for folder in [os.path.dirname(r['path'])] + ([os.path.dirname(held['path'])] if held else []) + [r['holding']]:
+        _sync_folder(folder)
+    for path in [r['path']] + ([held['path']] if held else []):
+        try:
+            if _is_plain(_lst(path)):
+                _flush_file(path)
+                break
+        except OSError:
+            pass
+    lst = _lst(r['path'])
+    there = held is not None and os.path.lexists(held['path'])
+    return {'result': result, 'code': code, 'why': why, 'path': r['path'], 'holding': r['holding'],
+            'held': held['path'] if there else '', 'holding_id': held['id'] if there else '',
+            'partial': r['partial'] if os.path.lexists(r['partial']) else '',
+            'size': lst.st_size if lst else None, 'mtime': lst.st_mtime if lst else None,
+            'unsure': r['unsure'], 'not_placed': r['not_placed']}
+
+
+def _repair_unclear(r: dict) -> dict:
+    """It cannot be told whether the damaged file is in Holding (r['unsure']), and the good file does not have the name:
+    nothing is held, moved or removed."""
+    return _repair_end(r, 'unclear', None, 'unclear', r['unsure'])
+
+
+def _repair_what(r: dict, lst, held) -> str:
+    """What has the damaged file's name now: 'orig' (the damaged file), 'partial' (the staged copy), 'good' (reads as
+    expected), 'damaged' (reads as what the re-check found), 'other'. By size, mtime_ns and inode, then by reading:
+    an inode alone is no proof on a drive that gives a freed number away again (exFAT)."""
+    if not _is_plain(lst):
+        return 'other'
+    orig = held is None and _is_held_file(lst, r['ident'])
+    if orig and not r['doubt']:
+        return 'orig'
+    if r['fresh'] and _is_held_file(lst, r['partial_ident']):
+        return 'partial'
+    if lst.st_size != r['ident']['size']:
+        return 'other'
+    sha, r['uncached'] = _read_from_disk(r['path'], 'verify', None, r['progress'])
+    _sure((r['path'], lst))
+    return 'good' if sha == r['expected'] else 'other' if sha != r['found'] else 'orig' if orig else 'damaged'
+
+
+def _repair_done(r: dict, held) -> dict:
+    """The good file has the name: take the staged copy's second name away, finish the journal, flush, look again."""
+    _drop_partial(r)
+    _finish_held(r, held)
+    try:
+        _flush_file(r['path'])
+    except OSError:
+        pass
+    lst = _lst(r['path'])
+    if lst is None:  # taken away right after it was put in place
+        raise _LookAgain()
+    if _repair_what(r, lst, held or {}) not in ('partial', 'good'):
+        return _repair_end(r, 'other-file', held, why='the file changed again right after it was put in place')
+    return dict(_repair_end(r, 'repaired', held), uncached=r['uncached'])
+
+
+def _repair_name_taken(r: dict, held) -> dict:
+    _sure((held['path'], held['lst']))  # the staged copy goes only while the damaged file is in Holding
+    _finish_held(r, held)
+    _drop_partial(r)
+    return _repair_end(r, 'name-taken', held, 'name-taken', 'another file took the name')
+
+
+def _repair_moved_away(r: dict, held) -> dict:
+    """A later run found no file at the name and no staged copy, and the damaged file in Holding: the last rename
+    probably worked, and someone moved, renamed or deleted the repaired file since. Everything stays where it is:
+    putting the damaged file back would undo what the user did."""
+    _finish_held(r, held)
+    return _repair_end(r, 'moved-away', held, 'moved-away', 'the file is not at that name any more')
+
+
+def _repair_undo(r: dict, held, code: str, why: str) -> dict:
+    """Give the held damaged file its name back, never over another file. When that fails too, everything is kept."""
+    _sure((r['path'], None), (held['path'], held['lst']))
+    r['not_placed'] = True
+    try:
+        _rename_patient(held['path'], r['path'])
+    except FileExistsError:
+        raise _LookAgain()
+    except (OSError, OpError) as e:
+        _finish_held(r, held)
+        return _repair_end(r, 'stuck', held, 'stuck', '%s; putting the damaged file back failed too (%s)' % (why, e))
+    _drop_empty_entries(r, [held])
+    _drop_partial(r)
+    return _repair_end(r, 'undone', None, code, why)
+
+
+def _repair_place(r: dict, held) -> dict:
+    """The damaged file is in Holding and its name is free: give the name to the staged copy. Undone only when that
+    copy is there and bad, or when it is known that it never got the name (r['not_placed']: the first run, and a later
+    one after a last step that failed). Gone otherwise: see _repair_moved_away."""
+    problem = _partial_problem(r)
+    if problem and not r['not_placed'] and _lst(r['partial']) is None:
+        _sure((r['path'], None), (held['path'], held['lst']))
+        return _repair_moved_away(r, held)
+    if problem:
+        return _repair_undo(r, held, 'os', problem)
+    lst = _lst(r['partial'])
+    if lst is not None and lst.st_mtime_ns != r['partial_ident']['mtime_ns']:  # a power cut can lose a file's time
+        try:
+            os.utime(r['partial'], ns=(lst.st_atime_ns, r['partial_ident']['mtime_ns']))
+        except OSError:
+            pass
+    try:
+        _rename_patient(r['partial'], r['path'])
+    except FileExistsError:
+        raise _LookAgain()  # good after all, put back, or another file
+    except (OSError, OpError) as e:
+        if not r['not_placed'] and _lst(r['partial']) is None:
+            raise _LookAgain()
+        return _repair_undo(r, held, getattr(e, 'code', 'os'), 'the last rename failed (%s)' % e)
+    r['not_placed'] = False
+    return _repair_done(r, held)
+
+
+def _one_file(r: dict, held) -> bool:
+    """F's name and the held name are the damaged file itself, now, unchanged since it was found: a
+    rename made of link and unlink was cut between the two."""
+    if held is None:
+        return False
+    lst, kept = _lst(r['path']), _lst(held['path'])
+    return _is_plain(lst) and _is_plain(kept) and os.path.samestat(lst, kept) \
+        and os.path.samestat(kept, held['lst']) and _is_held_file(kept, _ident_at(held['lst']))
+
+
+def _repair_look(r: dict, act) -> dict:
+    """act(r), from the start again whenever something changed while it was looked at. Then no identity is trusted any
+    more (r['doubt']): every file is judged by reading it."""
+    for _ in range(REPAIR_LOOKS):
+        try:
+            if not os.path.isdir(os.path.dirname(r['path'])):
+                return _repair_end(r, 'unreachable', None, 'unreachable', 'the folder of the file cannot be reached')
+            return act(r)
+        except _LookAgain:
+            r['fresh'], r['doubt'] = False, True
+    raise OpError('changed', 'the files were changed again and again while they were looked at')
+
+
+def _repair_run(r: dict) -> dict:
+    entries = _repair_entries(r)
+    held = next((e for e in entries if e['lst'] is not None), None)
+    if _one_file(r, held):
+        problem = _partial_problem(r)
+        if not _one_file(r, held):  # after that read
+            raise _LookAgain()
+        if problem:
+            os.unlink(held['path'])
+            _drop_empty_entries(r, [held])
+            _drop_partial(r)
+            return _repair_end(r, 'undone', None, 'os', problem)
+        os.unlink(r['path'])
+        held['lst'] = _lst(held['path'])  # it has one name less now
+    lst = _lst(r['path'])
+    if lst is None:
+        if held is not None:
+            return _repair_place(r, held)
+        if r['unsure']:
+            return _repair_unclear(r)
+        return _repair_end(r, 'stuck', None, 'stuck', 'neither the file nor its damaged contents were found')
+    what = _repair_what(r, lst, held)
+    if what in ('partial', 'good'):
+        return _repair_done(r, held)
+    if r['unsure']:
+        return _repair_unclear(r)
+    if what == 'other':
+        if held is not None:
+            return _repair_name_taken(r, held)
+        if r['fresh']:  # changed a moment ago, before anything was moved: the copy just made is not needed
+            _drop_partial(r)
+        return _repair_end(r, 'other-file', None, 'other-file', 'another file has the name')
+    if what == 'damaged' or any(e['journal'].get('state') == 'held' for e in entries):  # someone put it back
+        _sure((r['path'], lst))
+        _drop_empty_entries(r, [e for e in entries if e is not held])
+        _finish_held(r, held)
+        _drop_partial(r)
+        return _repair_end(r, 'put-back', held, 'put-back', 'the damaged file was put back')
+    _drop_empty_entries(r, entries)
+    problem = _partial_problem(r)
+    _sure((r['path'], lst))
+    if problem:
+        _drop_partial(r)
+        return _repair_end(r, 'undone', None, 'os', problem)
+    try:  # bound to the file that was judged: hold looks at it once more right before it moves
+        hold(r['path'], r['holding'], r['side'], r['root_id'], 'repair', r['found'], r['roots'], r['all_roots'],
+             lst.st_size, lst.st_mtime, verify=[dict(_ident_at(lst), dev=lst.st_dev, name=r['name'])],
+             nonce=r['nonce'], check_pending=True, model_only=True)
+    except (OSError, OpError) as e:
+        entries = _repair_entries(r)
+        now = _lst(r['path'])
+        if now is None or r['unsure'] or any(x['lst'] is not None for x in entries):
+            raise  # not what was there a moment ago: the next run looks
+        _drop_partial(r)
+        code, why = getattr(e, 'code', 'os'), getattr(e, 'message', '') or str(e)
+        if not _is_held_file(now, r['ident']):
+            return _repair_end(r, 'other-file', None, 'changed', why)
+        return _repair_end(r, 'undone', None, code, why)
+    held = next((e for e in _repair_entries(r) if e['lst'] is not None), None)
+    if held is None:
+        raise OpError('os', 'the damaged file was moved to Holding (%s) and could not be looked at there%s'
+                      % (r['holding'], ': ' + r['unsure'] if r['unsure'] else ''))
+    return _repair_place(r, held)
+
+
+def _repair_stop(r: dict) -> dict:
+    """Give a repair up. What has the file's name is told by reading it, unless it is still the damaged file itself
+    (size, mtime_ns and inode): 'found' is good (reads as expected), damaged, other, unread (with 'found_why') or gone.
+    The staged copy goes only when the file reads as good or damaged, or when another file has its name and the damaged
+    one is in Holding; 'removed' says that it went now. While nothing has the name it stays: a repair that stays open
+    after this can still use it, and a name without a file and without that copy means that the file was moved since.
+    No other file is moved or removed."""
+    entries = _repair_entries(r)
+    held = next((e for e in entries if e['lst'] is not None), None)
+    if _one_file(r, held):
+        os.unlink(held['path'])
+        entries, held = _repair_entries(r), None
+    lst, found, why = _lst(r['path']), 'gone', ''
+    if lst is not None:
+        try:
+            what = _repair_what(r, lst, held)
+        except (OSError, OpError) as e:
+            _sure((r['path'], lst))
+            what, why = 'unread', getattr(e, 'message', '') or getattr(e, 'strerror', '') or str(e)
+        found = {'orig': 'damaged', 'partial': 'good'}.get(what, what)
+    _sure((r['path'], lst), *([(held['path'], held['lst'])] if held is not None else []))
+    _drop_empty_entries(r, [e for e in entries if e is not held])
+    _finish_held(r, held)
+    removed = False
+    if found in ('good', 'damaged') or (found == 'other' and held is not None):
+        removed = _lst(r['partial']) is not None and _drop_partial(r)
+    return dict(_repair_end(r, 'stopped', held), exists=lst is not None, found=found, found_why=why, removed=removed,
+                uncached=r['uncached'], size=lst.st_size if lst else None, mtime=lst.st_mtime if lst else None)
+
+
+def op_repair_swap(req, side: str, dry: bool, progress=None, stop: bool = False) -> dict:
+    """The short part of a repair, from its record: the damaged file goes to Holding alone (reason 'repair',
+    check_pending), the staged copy gets its name. Never cancelled, never overwrites. It can be cut at any point and
+    run again with the same request: it looks at what is there (size, mtime_ns and inode, never the device number,
+    then the SHA-256) and finishes, undoes, or says what is where. One at a time (_RepairLock, code 'busy').
+
+    req: path, partial, ident, partial_ident (of op_repair_stage), holding, nonce, expected, found, root_id, roots,
+    all_roots; fresh (True only right after the stage: the staged copy is not read once more); not_placed (True: an
+    earlier run is known to have ended without giving the staged copy the name); others (entry ids of the holding
+    folder that are known not to be this repair's). The progress of every read has the phase 'look'.
+
+    {'result', 'code', 'why', 'path', 'held', 'holding', 'holding_id', 'partial' ('' when it is gone), 'size',
+    'mtime', 'not_placed' (for the next run), 'unsure' (why it is not known whether the damaged file is in Holding, ''
+    when it is known)}. result: repaired; undone (the damaged file has its name, code and why say what stopped it);
+    put-back (someone put the damaged file back, or it was never moved); name-taken (another file has the name, the
+    damaged one is in Holding); other-file (another file has the name and nothing was changed); moved-away (a later run:
+    no file has the name, the staged copy is gone and the damaged file is in Holding, so the repair probably finished
+    and the file was moved since; nothing was changed); stuck (what is left is at held and partial); unclear (see
+    unsure; nothing was changed); unreachable (the folder is not there; nothing is known). An OpError means: nothing is
+    known.
+
+    stop (the operation repair-stop): give the repair up instead, see _repair_stop; result 'stopped'."""
+    if dry:
+        raise OpError('invalid', 'a repair step has no dry run')
+    path = check_path(req['path'], 'That file')
+    roots = _roots(req)
+    require_inside(path, roots)
+    partial = check_path(req['partial'], 'The staged copy')
+    name = os.path.basename(path)
+    if os.path.dirname(partial) != os.path.dirname(path) or not PARTIAL.search(partial) \
+            or os.path.basename(partial)[:-len('.rulz-partial-') - 12] != name + REPAIR_SUFFIX:
+        raise OpError('invalid', 'bad partial path')
+    holding = check_path(req['holding'], 'The holding folder')
+    guard_test_path(holding)
+    if os.path.lexists(holding):
+        problem = holding_problem(holding)
+        if problem:
+            raise OpError('unsafe', problem)
+    expected, found, nonce = req.get('expected'), req.get('found'), req.get('nonce')
+    if not _match(HEX64, expected) or not _match(HEX64, found) or expected == found or not _match(NONCE, nonce):
+        raise OpError('invalid', 'bad repair record')
+    gen = req['partial_ident'].get('gen') if isinstance(req.get('partial_ident'), dict) else None
+    r = {'path': path, 'name': name, 'partial': partial, 'holding': holding, 'side': side, 'nonce': nonce,
+         'expected': expected, 'found': found, 'ident': _held_keys(req.get('ident'), 'the file'),
+         'partial_ident': _held_keys(req.get('partial_ident'), 'the staged copy'), 'gen': gen if _is_int(gen) else None,
+         'root_id': req.get('root_id') or '', 'roots': roots, 'all_roots': _roots(req, 'all_roots') or roots,
+         'fresh': req.get('fresh') is True and not stop, 'doubt': False, 'uncached': True, 'unsure': '',
+         'progress': (lambda n, _phase: progress(n, 'look')) if progress else None,
+         'others': {x for x in req.get('others') or [] if _match(ENTRY_ID, x)}}
+    r['not_placed'] = r['fresh'] or req.get('not_placed') is True
+    if r['fresh']:  # nothing was held for this repair yet
+        r['others'].update(_entry_ids(holding))
+    with _RepairLock():
+        return _repair_look(r, _repair_stop if stop else _repair_run)
+
+
 def run_op(req: dict, progress=None, cancel=None, notify=None, listings=None) -> dict:
     """Run one file operation. req['op'] is one of stat, rename, move, copy, hold, hold-plan, held-list, restore,
-    empty, cleanup-partial, cleanup-dirs, free; req['dry_run'] plans it without changing anything (hold-plan is
-    always a dry run). Raises OpError. listings: op_hold_plan's, see hold."""
+    empty, cleanup-partial, cleanup-dirs, free, repair-stage, repair-swap, repair-stop (these two have no dry run);
+    req['dry_run'] plans it without changing anything (hold-plan is always a dry run). Raises OpError. listings:
+    op_hold_plan's, see hold."""
     if not isinstance(req, dict):
         raise OpError('invalid', 'bad request')
     op = req.get('op')
@@ -2547,7 +3259,11 @@ def run_op(req: dict, progress=None, cancel=None, notify=None, listings=None) ->
                         req.get('reason') or 'delete', req.get('sha256'), _roots(req),
                         _roots(req, 'all_roots') or _roots(req), req.get('expect_size'), req.get('expect_mtime'),
                         dry, req.get('verify'), req.get('nonce'), req.get('check_pending') is True,
-                        listings if dry else None)
+                        listings if dry else None, req.get('model_only') is True)
+        if op == 'repair-stage':
+            return op_repair_stage(req, side, dry, progress, cancel, notify)
+        if op in ('repair-swap', 'repair-stop'):  # short and never cancelled: cancel is not even handed on
+            return op_repair_swap(req, side, dry, progress, stop=op == 'repair-stop')
         if op == 'confirm-held':
             return confirm_held(req, side)
         if op == 'keeper-look':  # read only: the kept copy on its own side, for confirm-held on the other side

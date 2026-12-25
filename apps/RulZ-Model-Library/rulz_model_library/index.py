@@ -542,20 +542,30 @@ class Index:
         self._conn().commit()
         self._bump()
 
-    def finish_root(self, root_id: str, scan_id: int) -> int:
-        """After a complete scan of a root: drop the rows of that root that scan did not see (rows only)."""
+    @staticmethod
+    def _but(keep) -> tuple:
+        """(SQL, values) that leaves these keys out of a DELETE."""
+        keep = list(keep)
+        return (' AND key NOT IN (%s)' % ', '.join('?' * len(keep)) if keep else ''), tuple(keep)
+
+    def finish_root(self, root_id: str, scan_id: int, keep=()) -> int:
+        """After a complete scan of a root: drop the rows of that root that scan did not see (rows only). keep (0.17.0):
+        keys that stay in any case (the files of an open repair)."""
         conn = self._conn()
+        but, values = self._but(keep)
         with conn:
-            cur = conn.execute('DELETE FROM files WHERE root_id=? AND seen_scan IS NOT ?', (root_id, scan_id))
+            cur = conn.execute('DELETE FROM files WHERE root_id=? AND seen_scan IS NOT ?' + but,
+                               (root_id, scan_id) + values)
         if cur.rowcount:
             self._bump()
         return cur.rowcount
 
-    def delete_side(self, side: str) -> int:
-        """Drop every row of one side (rows only; files are never touched)."""
+    def delete_side(self, side: str, keep=()) -> int:
+        """Drop every row of one side (rows only; files are never touched). keep: see finish_root."""
         conn = self._conn()
+        but, values = self._but(keep)
         with conn:
-            cur = conn.execute('DELETE FROM files WHERE side=?', (side,))
+            cur = conn.execute('DELETE FROM files WHERE side=?' + but, (side,) + values)
             conn.execute('DELETE FROM meta WHERE k LIKE ? AND v LIKE ?', (ROOT_READ + '%', '["%s",%%' % side))
         self._bump()
         return cur.rowcount
@@ -572,10 +582,12 @@ class Index:
         with conn:
             conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)', (key, value))
 
-    def delete_root(self, root_id: str) -> int:
+    def delete_root(self, root_id: str, keep=()) -> int:
+        """Drop every row of one root (rows only). keep: see finish_root."""
         conn = self._conn()
+        but, values = self._but(keep)
         with conn:
-            cur = conn.execute('DELETE FROM files WHERE root_id=?', (root_id,))
+            cur = conn.execute('DELETE FROM files WHERE root_id=?' + but, (root_id,) + values)
             conn.execute('DELETE FROM meta WHERE k=?', (ROOT_READ + root_id,))
         self._bump()
         return cur.rowcount
@@ -925,6 +937,16 @@ class Index:
                          'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(stored), time.time()))
         self._bump()
 
+    def forget_pickle(self, keys) -> None:
+        """Drop the pickle check's answers for these files, so they are checked again (0.17.0: a repaired file has
+        other contents at the same size and time)."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        with conn:
+            conn.executemany('DELETE FROM pickle_scans WHERE key=?', [(k,) for k in keys])
+        self._bump()
+
     def pickle_map(self) -> dict[str, dict]:
         """key -> {'size', 'mtime', 'verdict', 'result'}. A row whose JSON cannot be read is left out (the file is checked
         again)."""
@@ -1041,6 +1063,22 @@ class Index:
         except sqlite3.OperationalError:
             conn.rollback()
             return
+        self._bump()
+
+    def forget_contents(self, files) -> None:
+        """It is not known what is in these files ((side, real_path) pairs) any more: their stored hash and their
+        re-check result go, in one step, so they count as not hashed (0.17.0: a repair that was given up). Raises when
+        it cannot be written."""
+        if not self._repair:
+            raise RuntimeError('the index cannot be changed now')
+        files = list(files)
+        conn = self._conn()
+        with conn:
+            conn.executemany("UPDATE files SET sha256=NULL, hash_state='none', hash_error=NULL, sha_size=NULL, "
+                             'sha_mtime=NULL WHERE side=? AND real_path=?', files)
+            conn.executemany('DELETE FROM verify WHERE side=? AND real_path=?', files)
+            conn.executemany('DELETE FROM pickle_scans WHERE key IN '
+                             '(SELECT key FROM files WHERE side=? AND real_path=?)', files)
         self._bump()
 
     def prune_verify(self) -> int:

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -144,6 +145,487 @@ EXTRACT_JS = r"""() => {
 }"""
 
 
+# ---- Press Load more (the option; off, load_page uses none of this) ----------------------------------------------
+
+LOAD_MORE_MAX_CLICKS = 20  # presses per page
+LOAD_MORE_MAX_USELESS = 3  # of them, the ones that added no picture
+LOAD_MORE_BUDGET_S = 90.0  # what a page may take on top of the usual limit
+LOAD_MORE_WAIT_S = 5.0  # how long new pictures are waited for after a press, and a button that is still there
+LOAD_MORE_START_S = 0.3  # how long a page has to show its first pictures before it is scrolled
+LOAD_MORE_BACK_S = 1.5  # how long a button that worked may stay away once no more comes in
+LOAD_MORE_STEP_MS = 500  # how long the pictures in view are waited for at each scroll step
+ICON_EDGE = 64  # a picture no bigger than this and without a link (a "loading" wheel) doesn't make a press useful
+
+# One step of SCROLL_JS. True at the bottom of a page that does not grow any more.
+STEP_JS = """async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const height = () => document.documentElement.scrollHeight;
+  window.scrollBy({top: window.innerHeight, behavior: 'instant'});
+  await sleep(150);
+  if (window.scrollY + window.innerHeight < height() - 2) return false;
+  const before = height();
+  for (let t = 0; t < 6; t++) {
+    await sleep(100);
+    if (height() > before) return false;
+  }
+  return true;
+}"""
+
+# No session of the page sees what a shared worker asks for (PressGuard), and it can run since before the first press. A
+# page that finds none goes without, as in the browsers that have none.
+NO_SHARED_WORKER_JS = "delete window.SharedWorker;"
+
+# IMAGES_DONE_JS for the pictures in and near the view only: it runs at every step, and a lazy one far down, or in a
+# closed menu, would take all of `ms` each time.
+NEAR_DONE_JS = """async (ms) => {
+  const end = Date.now() + ms;
+  const near = i => {
+    if (!i.getClientRects().length) return false;
+    const r = i.getBoundingClientRect();
+    return r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
+  };
+  while (Date.now() < end) {
+    if ([...document.querySelectorAll('img')].every(i => i.complete || !near(i))) return true;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return false;
+}"""
+
+TO_THE_TOP_JS = """async () => {
+  window.scrollTo({top: 0, behavior: 'instant'});
+  await new Promise(r => setTimeout(r, 150));  // as at each step: for lazy loaders
+}"""
+TO_THE_END_JS = TO_THE_TOP_JS.replace("top: 0", "top: document.documentElement.scrollHeight")
+
+# Which document this is: a page that moves on between two scripts gives no error, only another `born`.
+WHERE_JS = "() => ({born: performance.timeOrigin, href: location.href})"
+# EXTRACT_JS with every element that has a background or a link, not each address once. `bgs` has what `tiles` says too.
+EACH_JS = (
+    EXTRACT_JS.replace("bgs.add(bg);", "const it = {at: el, bg}; bgs.add(it);")
+    .replace("tiles.push({bg,", "Object.assign(it, {")
+    .replace(".map(href).filter(Boolean);", ".map(el => ({at: el, href: href(el)})).filter(l => l.href);")
+)
+# EACH_JS, and for each picture, background and link its `spot`: which element it is, where on the page it is and
+# whether that is in view; the addresses in its data attributes that can be of the picture itself (`says`); and what
+# its relative addresses are relative to (`base`): a page that writes /page/2/ into its address while it grows changes
+# what they mean, but not for the elements that were there before. So each keeps the base address it was first seen
+# with, until it is used for something else; the elements of a page are also looked at right before its address changes.
+# Links and "next page" links come out of EACH_JS resolved, so for its run the ones from before say what they said then.
+SNAPSHOT_JS = r"""() => {
+  // Not el.attributes: in a form that is its field of that name, if it has one.
+  const attributesOf = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get;
+  const notes = window[Symbol.for('rulz-image-crawler')] ||= (() => {
+    const known = new WeakMap();
+    let n = 0;
+    const lazy = ['data-src', 'data-lazy-src', 'data-original', 'data-lazy', 'data-srcset', 'data-lazy-srcset'];
+    const says = el => {
+      const up = el.parentElement;
+      const sources = el.tagName === 'IMG' && up && up.tagName === 'PICTURE' ? up.querySelectorAll('source') : [];
+      const all = [el, ...sources].flatMap(e => [...['href', 'src', 'srcset'].map(a => e.getAttribute(a)),
+        ...lazy.map(a => e.getAttribute(a)).filter(v => /\W/.test(v || ''))]).filter(Boolean);
+      return all.length ? all
+        : [...attributesOf.call(el)].filter(a => a.name.startsWith('data-') && /\W/.test(a.value)).map(a => a.value);
+    };
+    const note = el => {
+      const said = says(el);
+      let it = known.get(el);
+      if (!it) known.set(el, it = {id: ++n, base: document.baseURI});
+      else if (!said.every(v => it.said.includes(v))) it.base = document.baseURI;  // not only a lazy loader that ran
+      it.said = said;
+      return it;
+    };
+    const noteAll = () => document.querySelectorAll('*').forEach(note);
+    window.navigation?.addEventListener?.('navigate', noteAll);
+    return {note, noteAll};
+  })();
+  notes.noteAll();
+  const before = [];
+  let raw;
+  try {
+    for (const el of document.querySelectorAll('a[href], link[href]')) {
+      const {base} = notes.note(el);
+      if (base === document.baseURI) continue;
+      try {
+        const value = new URL(el.getAttribute('href'), base).href;
+        Object.defineProperty(el, 'href', {value, configurable: true});
+        before.push(el);
+      } catch {}  // an address nobody can read
+    }
+    raw = (""" + EACH_JS + r""")();
+  } finally {
+    before.forEach(el => { delete el.href; });
+  }
+  const own = ({at: el, ...item}) => {
+    const {id, base} = notes.note(el), r = el.getBoundingClientRect(), shown = el.getClientRects().length > 0;
+    const says = [...attributesOf.call(el)].filter(a => a.name.startsWith('data-') && a.value.length < 2000
+        && !/place|low|lq|blur|thumb|tiny|small|pre|next/i.test(a.name))  // not of its placeholder or another picture
+      .flatMap(a => a.value.split(/[\s,]+/)).filter(v => /[/.]/.test(v));
+    return {...item, base, says, spot: {
+      el: id, at: shown ? [r.left + window.scrollX, r.top + window.scrollY, r.width, r.height] : null,
+      seen: shown && r.bottom >= 0 && r.top < window.innerHeight && r.right >= 0 && r.left < window.innerWidth,
+    }};
+  };
+  const full = (v, base) => { try { return new URL(v, base).href; } catch { return null; } };
+  const imgs = [...document.querySelectorAll('img')].map((el, i) => {
+    const it = own({at: el, ...raw.imgs[i]}), {said, base} = notes.note(el);
+    if (base === document.baseURI || !it.current) return it;
+    // One that was there before but loaded only now (loading=lazy): the browser took the wrong base address too.
+    const v = said.flatMap(s => [s, ...s.split(/[\s,]+/)]).find(s => full(s, document.baseURI) === it.current);
+    return v ? {...it, current: full(v, base)} : it;
+  });
+  const inline = new Set();  // a page's icons can all share one long inline picture: once is enough, but for tiles
+  const bgs = raw.bgs.filter(({bg, link, full}) => !bg.includes('data:') || link || full
+    || !inline.has(bg) && inline.add(bg));
+  return {born: performance.timeOrigin, raw: {
+    ...raw, imgs, bgs: bgs.map(own), links: raw.links.map(own)}};
+}"""
+
+# Finds the button to press and keeps it in `state` (a handle only the crawler holds). "ready", "none", or "wait": the
+# one pressed last worked and is away for now. The whole label has to be a known phrase, "Show more comments" is not;
+# phrases that speak of loading or of pictures come before a bare "Show more", which often opens a filter list or a
+# text, and the lowest on the page comes first. Not pressed: anything in or for a form, and links to an address.
+FIND_MORE_JS = r"""({state, wait}) => {
+  const things = '(?:images|photos|pictures|pics|results|posts|items)';
+  const clear = new RegExp(`^(?:load more(?: ${things})?|(?:show|view|see) more ${things})$`);
+  const bare = /^(?:show|view|see) more$/;
+  // Around the words only what decorates such a button is taken off: arrows, plus, dots, bars, brackets, icons and one
+  // whole number, a count ("(24)", "1,234"). A price stays, and then it is no known phrase: that one sells something.
+  const deco = String.raw`(?:[\s+.\-|*()\[\]<>\u00ab\u00bb\u00b7\u02c5\u02c7\u2039\u203a\p{Cf}\p{Co}`
+    + String.raw`\u2010-\u2015\u2022-\u2026\u2190-\u23ff\u2500-\u27ff\u2900-\u297f\u2b00-\u2bff\ufe0f]`
+    + String.raw`|(?![\u{1f48e}\u{1f4b0}-\u{1f4b9}\u{1fa99}])\p{Extended_Pictographic})*`;  // not gems, money or coins
+  const count = String.raw`(?:\d{1,3}(?:[.,]\d{3})+|\d+)?`;
+  const around = new RegExp(`^${deco}${count}${deco}|${deco}${count}${deco}$`, 'gu');
+  const words = text => {
+    const s = (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return s.length > 80 ? s : s.replace(around, '');  // no label, and could take the pattern long
+  };
+  const leads = a => {
+    const to = (a.getAttribute('href') || '').trim();
+    return to !== '#' && !/^javascript:/i.test(to);
+  };
+  const rank = el => {
+    const said = [words(el.tagName === 'INPUT' ? el.value : el.innerText), words(el.getAttribute('aria-label'))]
+      .filter(Boolean);
+    if (!said.length || said.some(s => !clear.test(s) && !bare.test(s))) return 0;
+    return said.some(s => clear.test(s)) ? 2 : 1;
+  };
+  // An area cut to nothing: clip-path, or the older clip.
+  const cut = (s, r) => {
+    const [, shape, args] = /^(\w+)\((.*)\)/.exec(s.clipPath) || [];
+    const px = (v, of) => parseFloat(v) * (v.endsWith('%') ? of / 100 : 1);
+    if (shape === 'inset') {
+      const [top, right = top, bottom = top, left = right] = args.split(' round ')[0].split(' ');
+      if (px(top, r.height) + px(bottom, r.height) > r.height - 1) return true;
+      if (px(left, r.width) + px(right, r.width) > r.width - 1) return true;
+    }
+    if (/^(?:circle|ellipse)$/.test(shape) && /^0(?:px|%)?(?: |$)/.test(args)) return true;
+    if (shape === 'polygon') {
+      const points = args.split(', ').map(p => p.split(' ')).filter(p => p.length === 2);
+      if ([0, 1].some(n => new Set(points.map(p => p[n])).size === 1)) return true;
+    }
+    const [top, right, bottom, left] = (/^rect\((.*)\)/.exec(s.clip) || ['', ''])[1].split(', ').map(parseFloat);
+    return /^(?:absolute|fixed)$/.test(s.position) && (right - left <= 1 || bottom - top <= 1);
+  };
+  // Whether a person can get to see it, scrolling if need be. Something on top of it (a cookie banner) doesn't count.
+  const reachable = el => {
+    let {left, top, right, bottom} = el.getBoundingClientRect();
+    if (right - left <= 1 || bottom - top <= 1) return false;
+    let position = 'static';
+    // What <body> cuts off is not looked at: a page held still by a banner does that.
+    for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e), r = e.getBoundingClientRect();
+      if (cut(s, r)) return false;
+      if (e !== el && s.display !== 'inline' && s.display !== 'contents') {  // (those cut nothing off)
+        // One placed out of the flow is cut off only by the box it is placed in.
+        const holds = position === 'static' || position === 'relative' || position === 'sticky'
+          || [s.transform, s.perspective, s.filter].some(v => v !== 'none')
+          || /paint|layout|strict|content/.test(s.contain) || (position === 'absolute' && s.position !== 'static');
+        if (!holds) continue;
+        const scrolls = v => v === 'auto' || v === 'scroll';
+        if (s.overflowY !== 'visible') {
+          if (!scrolls(s.overflowY)) [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+          else if (bottom - r.top + e.scrollTop <= 0 && !/reverse/.test(s.flexDirection)) return false;
+          else [top, bottom] = [r.top, r.bottom];
+        }
+        if (s.overflowX !== 'visible') {
+          if (!scrolls(s.overflowX)) [left, right] = [Math.max(left, r.left), Math.min(right, r.right)];
+          else if (right - r.left + e.scrollLeft <= 0 && s.direction !== 'rtl') return false;
+          else [left, right] = [r.left, r.right];
+        }
+        if (right - left <= 1 || bottom - top <= 1) return false;
+      }
+      position = s.position;
+    }
+    if (right <= 0 || left >= window.innerWidth) return false;
+    return position === 'fixed' ? bottom > 0 && top < window.innerHeight
+      : bottom + window.scrollY + document.body.scrollTop > 0;
+  };
+  const usable = el => {
+    if (!el.isConnected || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+    if (el.closest('form, [inert]') || el.form) return false;
+    if ([el.closest('a[href]'), ...el.querySelectorAll('a[href]')].some(a => a && leads(a))) return false;
+    return el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) && reachable(el);
+  };
+  // Its place in the page and its label: a button the page made anew is still the one that was of no use.
+  const where = el => {
+    const path = [];
+    for (let e = el; e && e.parentElement; e = e.parentElement) path.push([...e.parentElement.children].indexOf(e));
+    return words(el.innerText) + ' ' + path.join('/');
+  };
+  if (state.useless) {
+    state.dead.add(state.useless);
+    state.places.add(state.place);
+    state.useless = null;
+  }
+  let found = [...document.querySelectorAll('button, [role="button" i], input[type="button" i], a')]
+    .map((el, at) => ({el, at, rank: rank(el)})).filter(b => b.rank && usable(b.el))
+    .filter(b => !state.dead.has(b.el) && !state.places.has(where(b.el)));
+  found = found.filter(b => !found.some(o => o !== b && b.el.contains(o.el)));
+  found.forEach(b => { b.top = b.el.getBoundingClientRect().top; });
+  found.sort((a, b) => b.rank - a.rank || b.top - a.top || b.at - a.at);
+  let next = found[0];
+  if (wait) {
+    next = found.find(b => b.el === state.last) || found.find(b => words(b.el.innerText) === state.label);
+    if (!next) return state.last && state.last.isConnected ? 'busy' : 'wait';
+  }
+  if (!next) return 'none';
+  state.last = next.el;
+  state.label = words(next.el.innerText);
+  state.place = where(next.el);
+  return 'ready';
+}"""
+NEW_STATE_JS = "() => ({dead: new WeakSet(), places: new Set(), last: null, label: '', place: '', useless: null})"
+PRESS_JS = """state => {
+  if (!state.last.isConnected) return;
+  state.last.scrollIntoView({block: 'center', behavior: 'instant'});
+  state.last.click();
+}"""
+USELESS_JS = "state => { state.useless = state.last; }"
+
+
+@dataclass(frozen=True)
+class LoadMore:
+    """Given to load_page, it makes it press Load more and collect while scrolling. Never for a search with a saved
+    sign-in: a press can do anything the page's own script does."""
+
+    # Whether these pictures are as many as the search still wants from the page.
+    enough: Callable[[list[ImageCandidate]], Awaitable[bool]] | None = None
+    # Respect robots.txt: asked about the page itself and about what it fetches once a button was pressed (each
+    # redirect too); an address it says no to is not asked for and given to `refused`.
+    allowed: Callable[[str], Awaitable[bool]] | None = None
+    refused: Callable[[str], None] | None = None
+
+
+class _Shown:
+    """What an element of the page showed at some time: a picture, a background or a link."""
+
+    def __init__(self, item: dict):
+        base = item["base"]
+        shown = item.get("href") or next(iter(css_urls(item.get("bg") or "")), "")
+        if "nw" in item:  # an <img>; the same before and after it has loaded
+            shown = _pick_img({**item, "nw": 0, "nh": 0}, base)[0]
+        self.address = normalize_image_url(shown or "", base) or ""
+        self.says = {normalize_image_url(v, base) for v in item["says"]}  # the addresses in its data attributes
+        self.item = item
+        self.seen = False  # was in view when the element began to show it
+        self.order = self.clicks = 0  # its place among all that came into view (0: it didn't), and the presses so far
+        self.then: _Shown | None = None  # what the element showed next, if that can be the same picture
+
+
+class Collected:
+    """What a page showed while it was scrolled and grew, from one SNAPSHOT_JS result after the other. The result begins
+    with the baseline, the look a search without Load more takes too, read as it reads it: what such a search finds
+    comes first, also under Max images. Then come the pictures that were in view in other looks, in the order they came
+    into view, then what else the last look has. Of the ones in between, only what surely was a placeholder is left
+    out: one picture too many costs a check, one too few is lost."""
+
+    def __init__(self) -> None:
+        self.clicks = self.useful = 0  # presses, and the ones that added pictures
+        self.at_first = 0  # pictures before the first press
+        self.clear()
+
+    def clear(self) -> None:
+        self.baseline: dict | None = None  # the look at the top of the page once it was scrolled through (_collect)
+        self.last: dict | None = None
+        self.there: set[tuple[str, str]] = set()  # (kind, address) of all in the last look
+        self._elements: dict[tuple, dict] = {}  # all each showed, what it shows now and where, if that was in view
+        self._shared = {""}  # addresses several elements had at once, and none: can be a placeholder
+        self._icons: set[str] = set()
+        self._order = 0
+
+    def add(self, raw: dict) -> bool:
+        """False: the page is as it was."""
+        if raw == self.last:
+            return False
+        self.last = raw
+        shown = Counter((k, self._look_at(k, i)) for k in ("imgs", "bgs", "links") for i in raw[k])
+        self.there = {*shown}
+        self._shared.update(u for (kind, u), n in shown.items() if n > 1 and kind != "links")
+        return True
+
+    def _look_at(self, kind: str, item: dict) -> str:
+        at, seen = item["spot"]["at"], item["spot"]["seen"]
+        el = self._elements.setdefault((kind, item["spot"]["el"]), {"all": {}, "now": None, "at": at, "seen": False})
+        stays = bool(at and el["at"]) and all(abs(at[n] - el["at"][n]) < 9 for n in (0, 1))
+        key = str([v for k, v in item.items() if k not in ("nw", "nh", "current", "says", "spot")])
+        was, now = el["now"], el["all"].get(key)
+        if now is None:
+            now = el["all"][key] = _Shown(item)
+            now.seen = seen
+            # Not when `was` is the very picture its data attributes name. A press can have put the next batch in its
+            # place. And what was in another element just now has only moved up.
+            if was and (now.address in was.says or stays and was.clicks == self.clicks and was.address not in was.says
+                        and (now.address == was.address or (kind, now.address) not in self.there)):
+                was.then = was.then or now
+        el.update(now=now, at=at, seen=seen or stays and el["seen"])
+        if el["seen"] and not now.order:  # or its place was in view: a slow loader can show the picture after that
+            self._order += 1
+            now.order, now.clicks = self._order, self.clicks
+        if item.get("nw"):  # its size is known from now on, also when the page takes it out of memory again
+            now.item = item
+            if not item["link"] and max(item["nw"], item["nh"]) <= ICON_EDGE:
+                self._icons.add(normalize_image_url(item["current"] or item["src"] or "", item["base"]) or "")
+        return now.address
+
+    def _was_placeholder(self, s: _Shown) -> bool:
+        """Whether a later picture of the same element surely is the one that `s` was there for. One that came while it
+        was out of view can as well be a placeholder, put back once `s` was out of view, or the next of a slideshow:
+        only a data attribute of `s` tells. (One with the same address isn't looked at: `read` knows what is the same,
+        also when the two lead elsewhere.)"""
+        t = s.then
+        while t is not None:
+            if t.address not in (s.address, *self._shared) and t.address[:5] != "data:" and (
+                t.seen or t.address in s.says
+            ):
+                return True
+            t = t.then
+        return False
+
+    def read(self, page_url: str, prefer_originals: bool = True) -> tuple[list[ImageCandidate], list[str]]:
+        """extract_candidates of all of it."""
+        base = (self.baseline or self.last)["base"]
+        # Shared by all that is read here: a picture that an earlier read has is left out, and none changes an earlier
+        # one. Where only its thumbnail is known (it is the page's cover too), the full-size one it leads to is added.
+        seen: set[str] = set()
+
+        def read(what: dict) -> tuple[list[ImageCandidate], list[str]]:
+            bgs = what.get("bgs", [])
+            return extract_candidates({
+                "base": base, "imgs": what.get("imgs", []), "og": what.get("og", []),
+                "bgs": list(dict.fromkeys(i["bg"] for i in bgs)),
+                "tiles": [i for i in bgs if i.get("link") or i.get("full")],
+                "links": list(dict.fromkeys(i["href"] for i in what.get("links", []))),
+            }, page_url, prefer_originals, seen)
+
+        images, links = read(self.baseline) if self.baseline else ([], [])
+        last, last_links = read(self.last)
+        shown = [s for el in self._elements.values() for s in el["all"].values() if s.order]
+        shown = [s.item for s in sorted(shown, key=lambda s: s.order) if not self._was_placeholder(s)]
+        more: list[ImageCandidate] = []
+        for i in shown:  # one by one: read together, all backgrounds would be behind the others
+            if "href" not in i:
+                more += read({"imgs" if "nw" in i else "bgs": [i]})[0]
+        files, more_links = read({"links": [i for i in shown if "href" in i]})  # after the page's own pictures
+        images += [c for c in more + files if c.short_edge != 1]  # no 1x1 spacer
+        return images + last, list(dict.fromkeys(links + more_links + last_links))
+
+    def count(self, candidates: list[ImageCandidate]) -> int:
+        """How many of `read` are pictures, not icons without a link."""
+        return sum(self._icons.isdisjoint(c.urls) for c in candidates)
+
+
+class PressGuard:
+    """Stands between the page and the network from just before the first press until the page is closed:
+    - the page itself can't leave, and nothing a window it opens asks for goes out. The window gets an empty page: with
+      no answer at all Playwright tells of it only when the browser closes, and until then nobody could close it;
+    - with `allowed` (Respect robots.txt), what the page fetches or sends (a beacon) is asked about first, each redirect
+      hop too. That takes a CDP session of its own: context.route does not see where a redirect goes, and neither sees
+      a shared worker (NO_SHARED_WORKER_JS).
+    Pictures the page shows are not asked about here, as without a press; their download is."""
+
+    def __init__(self, context: BrowserContext, page: Any, more: LoadMore):
+        self._context, self._page, self._more = context, page, more
+        self.on = False
+        self._tasks: set[asyncio.Task] = set()
+
+    async def start(self) -> None:
+        self.on = True
+        self._page.on("popup", self._close_popup)
+        await self._context.route("**/*", self._net)
+        if self._more.allowed is None:
+            return
+        cdp = await self._context.new_cdp_session(self._page)
+
+        def paused(ev: dict[str, Any]) -> None:
+            task = asyncio.ensure_future(self._decide(cdp, ev))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+        cdp.on("Fetch.requestPaused", paused)
+        await cdp.send("Fetch.enable", {"patterns": [
+            {"urlPattern": "*", "resourceType": kind, "requestStage": "Request"} for kind in ("XHR", "Fetch", "Ping")
+        ]})
+
+    async def stop(self) -> None:
+        """The CDP session is not touched: it ends with the page, and a page whose close hung is still asked about."""
+        if not self.on:
+            return
+        self.on = False
+        try:
+            self._page.remove_listener("popup", self._close_popup)
+            async with asyncio.timeout(PAGE_CLOSE_TIMEOUT_S):
+                await self._context.unroute("**/*", self._net)
+        except (TimeoutError, KeyError, PlaywrightError) as e:  # the page or the browser is already gone
+            log.info("letting go of a page's requests failed: %s: %s", type(e).__name__, e)
+
+    async def _close_popup(self, popup: Any) -> None:
+        try:
+            await popup.close()
+        except PlaywrightError:  # closed already (runs._on_context_page does it too)
+            pass
+
+    async def _net(self, route: Any) -> None:
+        try:
+            if not self.on:
+                await route.fallback()
+                return
+            request = route.request
+            try:
+                frame = request.frame
+                page = frame.page
+            except PlaywrightError:  # a window that is only just opening
+                frame = page = None
+            moves = request.is_navigation_request()
+            if page != self._page and moves:
+                log.info("a press would have opened a window at %s; closed", request.url[:200])
+                await route.fulfill(status=200, content_type="text/html", body="")
+            elif page != self._page or (moves and frame == page.main_frame):
+                log.info("a press would have opened %s; not opened", request.url[:200])
+                await route.abort("aborted")  # as a navigation the page itself has called off: it stays as it is
+            else:
+                await route.continue_()
+        except PlaywrightError:  # the page or the context is already gone
+            pass
+
+    async def _decide(self, cdp: Any, ev: dict[str, Any]) -> None:
+        rid = ev.get("requestId", "")
+        url = (ev.get("request") or {}).get("url", "")
+        try:
+            ok = await self._more.allowed(url)
+            if not ok and self._more.refused is not None:
+                self._more.refused(url)
+        except Exception as e:  # noqa: BLE001 - an address nobody can read: not asked for, never left hanging
+            log.info("could not ask robots.txt about %s: %s", url[:200], type(e).__name__)
+            ok = False
+        try:
+            if ok:
+                await cdp.send("Fetch.continueRequest", {"requestId": rid})
+            else:
+                await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+        except PlaywrightError:  # the page is already gone
+            pass
+
+
 class PageError(Exception):
     """The page could not be loaded. Fails only that page."""
 
@@ -265,6 +747,10 @@ class PageResult:
     images: list[ImageCandidate]
     links: list[str]  # normalized absolute page URLs, not yet filtered for site/robots
     next: str | None = None  # the page's "next page" link (next_page_link), not yet filtered either
+    clicks: int = 0  # how often a Load more button was pressed
+    # Presses added at least half as many pictures as there were, while `next` stayed what it was at first: most likely
+    # they are the ones it leads to. Fewer can be a box of related pictures.
+    next_loaded: bool = False
 
 
 # A lazy-load attribute that is only a switch (data-lazy="true", data-original="1"), not an address.
@@ -365,13 +851,14 @@ def _picture_links(hrefs: Iterable[str], base: str) -> list[str]:
 
 
 def extract_candidates(
-    raw: dict, page_url: str, prefer_originals: bool = True
+    raw: dict, page_url: str, prefer_originals: bool = True, seen: set[str] | None = None
 ) -> tuple[list[ImageCandidate], list[str]]:
     """With prefer_originals, each image is first tried at its full-size original: the image file its
     <a> links to, the address in a full-size attribute, or the URL with the site's resize markers removed (see
-    urls.original_candidates). Plain links to picture files are candidates too."""
+    urls.original_candidates). Plain links to picture files are candidates too. `seen`: addresses of pictures that are
+    known already (Collected.read); the ones found here are added to it."""
     base = raw.get("base") or page_url
-    seen: set[str] = set()
+    seen = set() if seen is None else seen
     images: list[ImageCandidate] = []
     # Links (or full-size attributes) of images that share an address already taken (an icon, a spacer): each still
     # leads to its own picture. Added last: a thumbnail further down with the same link is the better candidate (it has
@@ -383,7 +870,7 @@ def extract_candidates(
             return None
         return link
 
-    def full_addresses(values: Iterable[str]) -> tuple[str, ...]:
+    def full_addresses(values: Iterable[str], base: str) -> tuple[str, ...]:
         out: dict[str, None] = {}
         for v in values if prefer_originals else ():
             u = None if _FLAG.fullmatch(v) else normalize_image_url(v, base)
@@ -434,15 +921,16 @@ def extract_candidates(
         images.append(cand)
 
     for i in raw.get("imgs", []):
-        url, hint, backup = _pick_img(i, base)
-        add(url, hint, normalize_image_url(i["link"], base) if i.get("link") else None, backup,
-            full_addresses(i.get("full", [])))
+        its_base = i.get("base") or base  # (see SNAPSHOT_JS)
+        url, hint, backup = _pick_img(i, its_base)
+        add(url, hint, normalize_image_url(i["link"], its_base) if i.get("link") else None, backup,
+            full_addresses(i.get("full", []), its_base))
     # Before the plain backgrounds, or their `url in seen` check would lose the link. A tile that points to no picture
     # file is left to that loop, so the order there stays as it was.
     for t in raw.get("tiles", []) if prefer_originals else []:
         found = css_urls(t["bg"])
         link = picture_link(normalize_image_url(t["link"], base) if t.get("link") else None)
-        extras = full_addresses(t.get("full", []))
+        extras = full_addresses(t.get("full", []), t.get("base") or base)
         if len(found) == 1 and (link or extras):
             add(normalize_image_url(found[0], base), None, link, None, extras)
     for bg in raw.get("bgs", []):
@@ -525,6 +1013,7 @@ def next_page_link(raw: dict, base: str, page_url: str) -> str | None:
 
 
 _MOVED_ON = "context was destroyed"  # in Playwright's error when the page navigates while a script runs in it
+_OLD_HANDLE = "in the context they were created"  # and when it did before a script was given something of the old page
 
 
 async def _address_now(page: Any) -> str:
@@ -539,6 +1028,117 @@ async def _address_now(page: Any) -> str:
         await asyncio.sleep(0.1)
 
 
+async def _collect(
+    page: Any, found: Collected, guard: PressGuard, more: LoadMore, max_scroll_steps: int, born: float,
+    more_time: Callable[[], None], candidates: Callable[[], list[ImageCandidate]], may_press: bool,
+) -> None:
+    """Scrolls to the bottom, keeping what each step shows in `found`, then back to the top, as a search without Load
+    more does: what the page shows there is the baseline. Then it presses Load more and scrolls on, until there is no
+    button left, they add nothing, a cap is reached or `more.enough` says so. `more_time` is called once
+    there is something to keep: until then the page has the usual time. Errors are Playwright's; the caller tells what
+    they mean."""
+
+    def read(what: Callable[[], Any]) -> Any:
+        try:
+            return what()
+        except Exception as e:  # noqa: BLE001 - as at the end of load_page: it costs this page, never the whole search
+            log.exception("could not read what a page shows")
+            raise PageError(f"could not read the page's pictures and links ({type(e).__name__})") from e
+
+    async def look(wait_js: str, ms: int) -> bool:
+        await page.evaluate(wait_js, ms)
+        snap = await page.evaluate(SNAPSHOT_JS)
+        if snap["born"] != born:
+            raise PlaywrightError(f"the page moved on by itself: {_MOVED_ON}")
+        return read(lambda: found.add(snap["raw"]))
+
+    def pictures() -> int:
+        return read(lambda: found.count(candidates()))
+
+    async def to_the_bottom() -> None:
+        for _ in range(max_scroll_steps):
+            if await page.evaluate(STEP_JS):
+                break
+            await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS)
+        await look(IMAGES_DONE_JS, IMAGES_WAIT_MS)
+
+    async def enough() -> bool:
+        try:
+            return more.enough is not None and await more.enough(candidates())
+        except Exception:  # noqa: BLE001 - markup nobody thought of: load_page reads it once more, and says so
+            log.exception("could not count the pictures of a page")
+            return True
+
+    async def find(worked: bool) -> bool:
+        since = quiet = time.monotonic()
+        latest = since + max(LOAD_MORE_WAIT_S, LOAD_MORE_BACK_S)
+        busy = False  # the button is there but can't be pressed: the pictures so far can be stand-ins for the real ones
+        while True:
+            now = time.monotonic()
+            wait = worked and now < (latest if busy else min(latest, quiet + LOAD_MORE_BACK_S))
+            answer = await page.evaluate(FIND_MORE_JS, {"state": state, "wait": wait})
+            if answer not in ("wait", "busy"):
+                break
+            busy = answer == "busy"
+            await asyncio.sleep(0.2)
+            if await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS):
+                quiet = time.monotonic()  # more is still coming in
+        if worked and answer != "ready":
+            await to_the_bottom()  # what came in while the button was waited for
+        return answer == "ready"
+
+    async def added(before: int) -> bool:
+        until = time.monotonic() + LOAD_MORE_WAIT_S
+        while time.monotonic() < until:
+            await asyncio.sleep(0.2)
+            if await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS) and pictures() > before:
+                return True
+        # A list that only fills in what is in view may have grown below it.
+        await page.evaluate(STEP_JS)
+        return await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS) and pictures() > before
+
+    await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS)
+    more_time()
+    await asyncio.sleep(LOAD_MORE_START_S)
+    await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS)
+    await to_the_bottom()
+    await page.evaluate(TO_THE_TOP_JS)
+    await look(IMAGES_DONE_JS, IMAGES_WAIT_MS)
+    found.baseline = found.last
+    if not may_press:
+        return
+    await page.evaluate(TO_THE_END_JS)  # some pages have the button only there
+    state = await page.evaluate_handle(NEW_STATE_JS)
+    worked = False
+    while found.clicks < LOAD_MORE_MAX_CLICKS and found.clicks - found.useful < LOAD_MORE_MAX_USELESS:
+        if await enough() or not await find(worked):
+            return
+        if not guard.on:
+            try:
+                await guard.start()
+            except PlaywrightError as e:  # nothing is pressed without it
+                log.warning("could not watch what a press does, so none is made: %s", str(e).splitlines()[0])
+                return
+        if (await page.evaluate(WHERE_JS))["born"] != born:  # `state` may have been made in the new page already
+            raise PlaywrightError(f"the page moved on by itself: {_MOVED_ON}")
+        if not found.clicks:
+            await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS)  # a list can show other pictures here than at the top
+            found.at_first = pictures()
+        before, there = pictures(), {u for u in found.there if u[0] != "links"}
+        found.clicks += 1
+        await page.evaluate(PRESS_JS, state)
+        worked = await added(before)
+        if worked:
+            found.useful += 1
+            if 2 * len(there - found.there) > len(there):
+                # The press has replaced the list: the new pictures begin further up.
+                await page.evaluate(TO_THE_TOP_JS)
+                await look(NEAR_DONE_JS, LOAD_MORE_STEP_MS)
+            await to_the_bottom()
+        else:
+            await page.evaluate(USELESS_JS, state)
+
+
 async def load_page(
     context: BrowserContext,
     url: str,
@@ -547,16 +1147,22 @@ async def load_page(
     prefer_originals: bool = True,
     keep: Callable[[str], bool] | None = None,
     on_page: Callable[[Any], Awaitable[None]] | None = None,
+    load_more: LoadMore | None = None,
 ) -> PageResult:
     """`keep(final_url)` False (a redirect left the crawl): the page is returned empty, without the
     scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's
     request guard) is awaited before the page loads anything; when it raises, the page is closed and not
-    loaded (PageError)."""
+    loaded (PageError). `load_more`: Load more buttons are pressed (_collect); what the time limit, an error after the
+    first press, or a page that keeps moving on cuts off is returned as far as it got."""
     page = await context.new_page()
+    found = Collected()
+    guard = PressGuard(context, page, load_more) if load_more is not None else None
     try:
         if on_page is not None:
             await on_page(page)
         try:
+            if load_more is not None and load_more.allowed is not None:
+                await page.add_init_script(NO_SHARED_WORKER_JS)
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
         except PlaywrightError as e:
             raise PageError(f"load failed: {str(e).splitlines()[0]}") from e
@@ -578,9 +1184,11 @@ async def load_page(
         # wait_for: on Python 3.11 wait_for can swallow a Cancel that arrives as the script finishes.)
         budget = timeout_s + 0.75 * max_scroll_steps + IMAGES_WAIT_MS / 1000
         try:
-            async with asyncio.timeout(budget):
+            async with asyncio.timeout(budget) as limit:
+                extra = limit.when() + LOAD_MORE_BUDGET_S  # given once, however often the page moves on
                 for attempt in (1, 2, 3):
                     try:
+                        found.clear()  # what a page showed that has moved on since
                         if attempt > 1:
                             # The page moved on by itself (a meta refresh, a delayed script): read the page it went
                             # to. Its address is asked of the page: page.url may still be the old one here.
@@ -588,25 +1196,60 @@ async def load_page(
                             if keep is not None and not keep(final):
                                 return PageResult(final, [], [])
                             await page.wait_for_load_state("domcontentloaded")
+                        if load_more is not None:
+                            here = await page.evaluate(WHERE_JS)
+                            # Fixed from here on: a page that writes ?page=2 into its address while it grows is still
+                            # the page it was.
+                            final = normalize_page_url(here["href"]) or url
+                            if keep is not None and not keep(final):
+                                return PageResult(final, [], [])
+                            await _collect(
+                                page, found, guard, load_more, max_scroll_steps, here["born"],
+                                lambda: limit.reschedule(extra),
+                                lambda: found.read(final, prefer_originals)[0],
+                                # a page a redirect led to is asked about after this; its buttons are not pressed before
+                                load_more.allowed is None or await load_more.allowed(final),
+                            )
+                            break
                         await page.evaluate(SCROLL_JS, max_scroll_steps)
                         await page.evaluate(IMAGES_DONE_JS, IMAGES_WAIT_MS)
                         raw = await page.evaluate(EXTRACT_JS)
                         break
                     except PlaywrightError as e:
-                        if attempt == 3 or _MOVED_ON not in str(e):
+                        moved = _MOVED_ON in str(e) or _OLD_HANDLE in str(e)
+                        # (A page can move on for ever: one that loads itself again every second.)
+                        if found.last is not None and (found.clicks or moved and attempt == 3):
+                            log.info("%s: used as far as it got: %s", final[:200], str(e).splitlines()[0])
+                            break
+                        if attempt == 3 or not moved:
                             raise
         except TimeoutError as e:
-            raise PageError(f"page scripts did not finish within {budget:.0f} s") from e
+            if found.last is None:
+                raise PageError(f"page scripts did not finish within {budget:.0f} s") from e
+            log.info("%s: the time for one page is up after %d presses of Load more", final[:200], found.clicks)
         except PlaywrightError as e:
             raise PageError(f"page script failed: {str(e).splitlines()[0]}") from e
-        final = normalize_page_url(page.url) or url  # scripts can change the address (history.pushState)
+        if load_more is None:
+            final = normalize_page_url(page.url) or url  # scripts can change the address (history.pushState)
+        else:
+            raw = found.last
         try:
-            images, links = extract_candidates(raw, final, prefer_originals)
+            if load_more is None:
+                images, links = extract_candidates(raw, final, prefer_originals)
+            else:
+                images, links = found.read(final, prefer_originals)
             next_page = next_page_link(raw, raw.get("base") or final, final)
+            first_next = found.baseline and next_page_link(found.baseline, found.baseline["base"], final)
+            next_page = next_page or first_next or None  # a press can take the link away
+            next_loaded = (
+                bool(found.useful and next_page)
+                and next_page == first_next
+                and 2 * (found.count(images) - found.at_first) >= found.at_first
+            )
         except Exception as e:  # noqa: BLE001 - markup nobody thought of: it costs this page, never the whole search
             log.exception("could not read the pictures and links of %s", final[:200])
             raise PageError(f"could not read the page's pictures and links ({type(e).__name__})") from e
-        return PageResult(final, images, links, next_page)
+        return PageResult(final, images, links, next_page, found.clicks, next_loaded)
     finally:
         # Bounded like the context and browser closes (runs.close_quietly): a hung renderer must not hang the run.
         try:
@@ -616,6 +1259,9 @@ async def load_page(
             log.warning("closing a page did not finish within %.0f s; leaving it", PAGE_CLOSE_TIMEOUT_S)
         except PlaywrightError as e:  # already gone
             log.info("closing a page failed: %s", str(e).splitlines()[0] if str(e) else e)
+        finally:
+            if guard is not None:
+                await guard.stop()
 
 
 _PCT = re.compile(r"%([0-9A-Fa-f]{2})")

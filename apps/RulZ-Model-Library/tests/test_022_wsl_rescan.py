@@ -176,7 +176,8 @@ def file_entry(rel, size=1000, mtime=1733000000.5, error='', seed='1', is_link=F
     path = ROOT.path + '/' + rel
     return {'path': path, 'size': size, 'mtime': mtime, 'fmt': 'safetensors', 'is_link': is_link, 'real_path': path,
             'error': error,
-            'header': None if error else {'metadata': {'ss_base_model_version': 'sdxl', 'seed': seed},
+            'header': None if error else {'metadata': {'ss_base_model_version': 'sdxl', 'seed': seed,
+                                                                   'rz_v': headers.FAMILY_RULES},
                                           'tensor_count': 2, 'tensor_hints': {'lora': 'lora' in rel},
                                           'sig': 'sig-' + seed}}
 

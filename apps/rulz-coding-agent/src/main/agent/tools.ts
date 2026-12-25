@@ -13,6 +13,18 @@ const tool = (name: string, description: string, properties: Record<string, unkn
   function: { name, description, parameters: { type: 'object', properties, required } }
 })
 
+// Text holding a JSON list, like every other parameter (the app accepts a real list too).
+const actionsParam = (thing: 'page' | 'app') => ({
+  type: 'string',
+  description:
+    `Optional steps to try the ${thing} out: a JSON list of at most ${MAX_PAGE_ACTIONS} steps, run in order, stopping at the first that fails, e.g. ` +
+    '[{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}, {"do": "reload"}]. ' +
+    `"do" is one of ${PAGE_ACTION_KINDS.join(', ')}. "target" is the button, link, field or list: its label as shown under "Buttons and fields" ` +
+    '(like "Add to cart"), or a CSS selector; when several have the same label, add "#2" (the number from the list the report gives) or near "text next to it", ' +
+    `like 'Delete near "milk"'. "text": for type, the text (up to ${MAX_TYPE_TEXT} characters; it replaces what the field holds); for select, the option's ` +
+    `visible text or value; for press, one of ${PAGE_KEYS.join(', ')}. "seconds": for wait, 0 to ${MAX_WAIT_STEP_SECONDS}.`
+})
+
 export const TOOL_DEFS = [
   tool(
     'list_files',
@@ -132,17 +144,7 @@ export const TOOL_DEFS = [
     {
       page: { type: 'string', description: 'A local address like "http://localhost:5173", or an HTML file in the project like "index.html".' },
       wait_seconds: { type: 'integer', description: 'Seconds to let the page run after it loads, 0 to 30 (default 2).' },
-      // Text holding a JSON list, like every other parameter (the app accepts a real list too).
-      actions: {
-        type: 'string',
-        description:
-          `Optional steps to try the page out: a JSON list of at most ${MAX_PAGE_ACTIONS} steps, run in order, stopping at the first that fails, e.g. ` +
-          '[{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}, {"do": "reload"}]. ' +
-          `"do" is one of ${PAGE_ACTION_KINDS.join(', ')}. "target" is the button, link, field or list: its label as shown under "Buttons and fields" ` +
-          '(like "Add to cart"), or a CSS selector; when several have the same label, add "#2" (the number from the list the report gives) or near "text next to it", ' +
-          `like 'Delete near "milk"'. "text": for type, the text (up to ${MAX_TYPE_TEXT} characters; it replaces what the field holds); for select, the option's ` +
-          `visible text or value; for press, one of ${PAGE_KEYS.join(', ')}. "seconds": for wait, 0 to ${MAX_WAIT_STEP_SECONDS}.`
-      },
+      actions: actionsParam('page'),
       summary: summaryParam
     },
     ['page']
@@ -172,12 +174,32 @@ export const TOOL_DEFS = [
 ]
 
 /**
- * The tools with check_page's `screenshot` argument added. Offered only when the task's model can see pictures:
+ * Tries out the owner's desktop (Electron) app. Offered only while the project is one that can be started, in tasks
+ * where somebody can answer: the owner is asked every time.
+ */
+export const CHECK_APP_TOOL = 'check_app'
+export const CHECK_APP_DEF = tool(
+  CHECK_APP_TOOL,
+  "Try out this project's desktop app (Electron only): it opens the app's real window, runs your steps in it (click, type, select, press a key, wait, reload), closes the app, and reports " +
+    'errors, what each step did, what changed, and the text, buttons and fields it shows. The app is built first when it needs that. Use it after changes to the app instead of ' +
+    'start_background_command, and not for web pages (use check_page) or other programs. The app starts each time with an empty data folder, so saved data is gone in the next call: ' +
+    'use "reload" to check that it is kept. The owner is asked every time, so put all the steps of one check in ONE call. Stop the app first if you started it yourself.',
+  {
+    actions: actionsParam('app'),
+    window: { type: 'string', description: 'Optional: the window to use, by its number in the report ("2") or a part of its title. Default: the newest one that can be seen.' },
+    wait_seconds: { type: 'integer', description: 'Seconds to let the app run after its window has loaded, 0 to 30 (default 2).' },
+    summary: summaryParam
+  },
+  []
+)
+
+/**
+ * The tools with the `screenshot` argument of check_page and check_app added. Offered only when the task's model can see pictures:
  * for any other model the argument is not in the schema or in the description at all.
  */
 export function withScreenshotOption<T extends { function: { name: string; description: string; parameters: { properties: Record<string, unknown> } } }>(defs: T[]): T[] {
   return defs.map((d) =>
-    d.function.name !== 'check_page'
+    d.function.name !== 'check_page' && d.function.name !== CHECK_APP_TOOL
       ? d
       : {
           ...d,
@@ -185,13 +207,14 @@ export function withScreenshotOption<T extends { function: { name: string; descr
             ...d.function,
             description:
               d.function.description +
-              ' With "screenshot": true it also brings back a picture of the page as it looks after the steps, so you can judge its layout, spacing and colours; ' +
+              ' With "screenshot": true it also brings back a picture ' +
+              `of the ${d.function.name === CHECK_APP_TOOL ? 'window' : 'page'} as it looks after the steps, so you can judge its layout, spacing and colours; ` +
               'ask for one after a visible change, not on every call.',
             parameters: {
               ...d.function.parameters,
               properties: {
                 ...d.function.parameters.properties,
-                screenshot: { type: 'boolean', description: 'true to get a screenshot of the page (taken after the steps). Default: no screenshot.' }
+                screenshot: { type: 'boolean', description: `true to get a screenshot of the ${d.function.name === CHECK_APP_TOOL ? 'window' : 'page'} (taken after the steps). Default: no screenshot.` }
               }
             }
           }
@@ -254,7 +277,7 @@ export const SAVE_CHECK_DEF = tool(
   ['name', 'page', 'actions', 'expect_text', 'summary']
 )
 
-export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL, SAVE_CHECK_TOOL])
+export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL, SAVE_CHECK_TOOL, CHECK_APP_TOOL])
 
 /**
  * Offered only when tool servers are set up in RulZ LLM Suite: the model finds and loads their
@@ -410,6 +433,8 @@ export function describeStep(name: string, args: Record<string, unknown>): strin
     case 'check_page':
       // The same rule as the approval: valid steps make it a try-out ("[]" or blank text is a look).
       return hasPageActions(args) ? 'Trying out the page' : 'Looking at the page'
+    case 'check_app':
+      return hasPageActions(args) ? 'Trying out your app' : 'Looking at your app'
     case 'save_check':
       return typeof args.name === 'string' && args.name.trim() ? `Saving a check: ${args.name.trim().slice(0, 60)}` : 'Saving a check for later'
     case 'ask_user':

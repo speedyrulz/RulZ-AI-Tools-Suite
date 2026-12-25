@@ -121,11 +121,24 @@ def _copy(entry: dict) -> dict:
             'updated_at': entry['updated_at']}
 
 
-class NotesStore:
+class ShaStore:
+    """One JSON file {'version', 'items': {sha256: entry}} in the data folder, with the guarantees in this module's
+    docstring (atomic, the .bak first, a damaged, newer or unreadable file is never overwritten). NotesStore and
+    overrides.OverridesStore say what an entry is (_parse, _copy) and name their file in the sentences."""
+
+    FILE = ''
+    VERSION = 1
+    NAME = ''  # in a log line: 'notes'
+    SUBJECT = ''  # 'The %s file ...'
+    PLURAL = ''  # 'There is no clean backup of %s to restore.'
+    READ_ONLY = ''  # 'Notes are read-only this time: %s'
+    BACKUP_FAILED = ''  # both with one %s: the reason
+    SAVE_FAILED = ''
+
     def __init__(self, folder) -> None:
         self._dir = Path(folder)
-        self._path = self._dir / FILE_NAME
-        self._bak = self._dir / (FILE_NAME + '.bak')
+        self._path = self._dir / self.FILE
+        self._bak = self._dir / (self.FILE + '.bak')
         self._lock = threading.RLock()
         self._items: dict[str, dict] = {}
         self._raw: bytes | None = None  # what is on disk now, as far as we know
@@ -133,6 +146,15 @@ class NotesStore:
         self._state = 'missing'
         self._detail = ''
         self._load()
+
+    @staticmethod
+    def _parse(raw: bytes) -> dict[str, dict]:
+        """The items of a file's bytes. Raises ValueError (a short reason) for anything not exactly our shape."""
+        raise NotImplementedError
+
+    @staticmethod
+    def _copy(entry: dict) -> dict:
+        raise NotImplementedError
 
     # ---- reading
 
@@ -157,18 +179,18 @@ class NotesStore:
         try:
             raw = self._read_file()
         except OSError as e:
-            self._state, self._detail = 'unreadable', 'The notes file cannot be read right now (%s).' % e
-            log.warning('notes file unreadable: %s', e)
+            self._state, self._detail = 'unreadable', 'The %s file cannot be read right now (%s).' % (self.SUBJECT, e)
+            log.warning('%s file unreadable: %s', self.NAME, e)
             return
         if raw is None:
             self._state, self._detail = 'missing', ''
             return
         try:
-            self._items = _parse(raw)
+            self._items = self._parse(raw)
         except ValueError as e:
             self._state = 'damaged'
-            self._detail = 'The notes file is damaged (%s). It was not changed.' % e
-            log.warning('notes file damaged: %s', e)
+            self._detail = 'The %s file is damaged (%s). It was not changed.' % (self.SUBJECT, e)
+            log.warning('%s file damaged: %s', self.NAME, e)
             return
         self._raw, self._state, self._detail = raw, 'ok', ''
 
@@ -176,7 +198,7 @@ class NotesStore:
         return self._state in ('unreadable', 'damaged')
 
     def _backup_ok(self) -> bool:
-        """Does notes.json.bak read cleanly? Parsed again only when the file's mtime or size changed (or after a save
+        """Does the .bak file read cleanly? Parsed again only when the file's mtime or size changed (or after a save
         or a restore), not on every status() call."""
         try:
             st = os.stat(self._bak)
@@ -187,7 +209,7 @@ class NotesStore:
         if self._bak_cache is not None and self._bak_cache[:2] == stamp:
             return self._bak_cache[2]
         try:
-            _parse(self._bak.read_bytes())
+            self._parse(self._bak.read_bytes())
             ok = True
         except (OSError, ValueError):
             ok = False
@@ -201,14 +223,96 @@ class NotesStore:
             return {'state': self._state, 'detail': self._detail, 'read_only': self._read_only(),
                     'backup_ok': self._backup_ok()}
 
+    def items(self) -> dict:
+        with self._lock:
+            return {k: self._copy(v) for k, v in self._items.items()}
+
+    def copy_to(self, old_sha, new_sha) -> str:
+        """Copy the entry of old_sha (the note, tags and favourite flag) to new_sha when new_sha has none (the old entry
+        stays: other copies may still have the old contents). Returns 'copied', 'none' (the old hash has nothing to
+        copy, or the two are the same) or 'exists' (the new hash already has an entry: nothing is copied). ValueError
+        when the store is read-only or the file cannot be saved."""
+        with self._lock:
+            old, new = _clean_sha(old_sha), _clean_sha(new_sha)
+            if old is None or new is None or old == new or old not in self._items:
+                return 'none'
+            if self._read_only():
+                raise ValueError(self.READ_ONLY % self._detail)
+            if new in self._items:
+                return 'exists'
+            entry = self._copy(self._items[old])
+            entry['updated_at'] = time.time()
+            items = dict(self._items)
+            items[new] = entry
+            self._save(items)
+            self._items = items
+            return 'copied'
+
+    def _save(self, items: dict) -> None:
+        raw = (json.dumps({'version': self.VERSION, 'items': items}, indent=1, sort_keys=True) + '\n').encode('utf-8')
+        if self._raw is not None:  # the backup comes first; without it the save is refused
+            try:
+                config._write_atomic(self._bak, self._raw)
+            except OSError as e:
+                log.exception('could not write the backup of the %s', self.NAME)
+                raise ValueError(self.BACKUP_FAILED % (e.strerror or e))
+        try:
+            config._write_atomic(self._path, raw)
+        except OSError as e:
+            log.exception('could not save the %s', self.NAME)
+            raise ValueError(self.SAVE_FAILED % (e.strerror or e))
+        self._raw = raw
+        self._bak_cache = None  # the backup was rewritten: look at it again
+        self._state, self._detail = 'ok', ''
+
+    def restore_backup(self) -> None:
+        with self._lock:
+            if self._state != 'damaged':
+                raise ValueError('The %s file is not damaged, so there is nothing to restore.' % self.SUBJECT)
+            try:
+                raw = self._bak.read_bytes()
+                items = self._parse(raw)
+            except (OSError, ValueError):
+                raise ValueError('There is no clean backup of %s to restore.' % self.PLURAL)
+            kept = config._free_name(self._path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+            try:
+                shutil.copyfile(self._path, kept)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise ValueError('The damaged %s file could not be kept aside (%s). Nothing was changed.'
+                                 % (self.SUBJECT, e.strerror or e))
+            try:
+                config._write_atomic(self._path, raw)
+            except OSError as e:
+                raise ValueError('The backup could not be put back (%s). Nothing was changed.' % (e.strerror or e))
+            self._items, self._raw = items, raw
+            self._bak_cache = None
+            self._state, self._detail = 'ok', ''
+
+
+class NotesStore(ShaStore):
+    FILE = FILE_NAME
+    VERSION = VERSION
+    NAME = 'notes'
+    SUBJECT = 'notes'
+    PLURAL = 'the notes'
+    READ_ONLY = 'Notes are read-only this time: %s'
+    BACKUP_FAILED = 'Your notes could not be saved: the backup could not be written (%s). Nothing was changed.'
+    SAVE_FAILED = 'The notes could not be saved (%s). Nothing was changed.'
+
+    @staticmethod
+    def _parse(raw: bytes) -> dict[str, dict]:
+        return _parse(raw)
+
+    @staticmethod
+    def _copy(entry: dict) -> dict:
+        return _copy(entry)
+
     def get(self, sha) -> dict:
         with self._lock:
             e = self._items.get(_clean_sha(sha) or '')
             return _copy(e) if e else {'note': '', 'tags': [], 'favourite': False, 'updated_at': 0.0}
-
-    def items(self) -> dict:
-        with self._lock:
-            return {k: _copy(v) for k, v in self._items.items()}
 
     def favourites(self) -> set:
         with self._lock:
@@ -257,67 +361,3 @@ class NotesStore:
             self._save(items)
             self._items = items
             return _copy(entry)
-
-    def copy_to(self, old_sha, new_sha) -> str:
-        """Copy the note, tags and favourite flag of old_sha to new_sha when new_sha has none (the old entry stays: other
-        copies may still have the old contents). Returns 'copied', 'none' (the old hash has nothing to copy, or the two
-        are the same) or 'exists' (the new hash already has notes: nothing is copied). ValueError when the store is
-        read-only or the file cannot be saved."""
-        with self._lock:
-            old, new = _clean_sha(old_sha), _clean_sha(new_sha)
-            if old is None or new is None or old == new or old not in self._items:
-                return 'none'
-            if self._read_only():
-                raise ValueError('Notes are read-only this time: %s' % self._detail)
-            if new in self._items:
-                return 'exists'
-            entry = _copy(self._items[old])
-            entry['updated_at'] = time.time()
-            items = dict(self._items)
-            items[new] = entry
-            self._save(items)
-            self._items = items
-            return 'copied'
-
-    def _save(self, items: dict) -> None:
-        raw = (json.dumps({'version': VERSION, 'items': items}, indent=1, sort_keys=True) + '\n').encode('utf-8')
-        if self._raw is not None:  # the backup comes first; without it the save is refused
-            try:
-                config._write_atomic(self._bak, self._raw)
-            except OSError as e:
-                log.exception('could not write the notes backup')
-                raise ValueError('Your notes could not be saved: the backup could not be written (%s). '
-                                 'Nothing was changed.' % (e.strerror or e))
-        try:
-            config._write_atomic(self._path, raw)
-        except OSError as e:
-            log.exception('could not save the notes')
-            raise ValueError('The notes could not be saved (%s). Nothing was changed.' % (e.strerror or e))
-        self._raw = raw
-        self._bak_cache = None  # the backup was rewritten: look at it again
-        self._state, self._detail = 'ok', ''
-
-    def restore_backup(self) -> None:
-        with self._lock:
-            if self._state != 'damaged':
-                raise ValueError('The notes file is not damaged, so there is nothing to restore.')
-            try:
-                raw = self._bak.read_bytes()
-                items = _parse(raw)
-            except (OSError, ValueError):
-                raise ValueError('There is no clean backup of the notes to restore.')
-            kept = config._free_name(self._path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
-            try:
-                shutil.copyfile(self._path, kept)
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                raise ValueError('The damaged notes file could not be kept aside (%s). Nothing was changed.'
-                                 % (e.strerror or e))
-            try:
-                config._write_atomic(self._path, raw)
-            except OSError as e:
-                raise ValueError('The backup could not be put back (%s). Nothing was changed.' % (e.strerror or e))
-            self._items, self._raw = items, raw
-            self._bak_cache = None
-            self._state, self._detail = 'ok', ''

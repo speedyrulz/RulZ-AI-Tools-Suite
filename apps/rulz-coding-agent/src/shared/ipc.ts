@@ -1,5 +1,6 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { PdfAttachment } from './pdf'
+import type { PointAnswer, PointedElement } from './pointed'
 import type {
   AgentEvent,
   AgentMode,
@@ -101,9 +102,10 @@ export interface IpcInvoke {
   /**
    * Starts a task. `attachments` are the ids of PDFs (at most 10) and pictures (at most 4, this computer only) attached to the open
    * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
-   * starts a task. A message with pictures is refused unless the model in use can see them.
+   * starts a task. A message with pictures is refused unless the model in use can see them. `pointed` (this computer only, the
+   * phone's is ignored): parts of the page in the preview; their pictures never stand in the way of the start.
    */
-  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode) => void
+  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode, pointed?: PointedElement[]) => void
   /** "Build this": starts a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the owner approved it (this computer only). */
   'task:buildPlan': (projectPath: string, taskId: string, plan: string) => void
   /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
@@ -126,10 +128,24 @@ export interface IpcInvoke {
    * task id, to before that task (undoing it and every later task).
    */
   'task:undo': (projectPath: string, taskId?: string) => ProjectState
+  /**
+   * "Bring it back": returns what the newest Undo took away; `noticeId` is that Undo's notice (this computer only).
+   * Refused with the reason, and nothing changed, whenever something newer could be lost.
+   */
+  'task:bringBack': (projectPath: string, noticeId: string) => ProjectState
   /** Deletes a message from the conversation (a request takes its replies with it; see shared/history). */
   'task:deleteItem': (projectPath: string, itemId: string) => ProjectState
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
   'task:redo': (projectPath: string, taskId: string, text?: string) => ProjectState
+  /**
+   * "Second look": the model reads the latest task's changes again, without the conversation and without tools, and the
+   * report is kept with that task (this computer only). Answers when it has ended, with or without a report.
+   */
+  'review:start': (projectPath: string, taskId: string) => void
+  /** Stops the second look going on; no report is kept (this computer only). */
+  'review:stop': (projectPath: string) => void
+  /** "Fix these" under a report: a normal task built from its problem lines (this computer only). */
+  'review:fix': (projectPath: string, taskId: string) => void
   'files:diff': (projectPath: string, taskId: string, path: string) => FileDiff
   /** The open project's files, read-only (phone Files tab). `dir` is relative to the project ("" = its folder). */
   'files:list': (projectPath: string, dir: string) => ProjectFileListing
@@ -157,8 +173,8 @@ export interface IpcInvoke {
   'batch:delete': (id: string) => BatchState
   /** The open project's task queue. */
   'queue:state': (projectPath: string) => QueueState
-  /** Adds a request to the end of the queue (at most 30 items, 4,000 characters each); allowed while a task or the queue runs. */
-  'queue:add': (projectPath: string, text: string) => QueueState
+  /** Adds a request to the end of the queue (at most 30 items, 4,000 characters each); allowed while a task or the queue runs. `pointed`: as for task:start. */
+  'queue:add': (projectPath: string, text: string, pointed?: PointedElement[]) => QueueState
   /** Removes a request that has not started yet. */
   'queue:remove': (projectPath: string, id: string) => QueueState
   /** Moves a request that has not started yet up (negative) or down among the others still waiting. */
@@ -181,11 +197,26 @@ export interface IpcInvoke {
   'run:state': (projectPath: string) => RunState
   'run:start': (projectPath: string) => RunState
   'run:stop': (projectPath: string) => RunState
+  /** Shows the running app's own address in the preview window (this computer only). */
+  'run:preview': (projectPath: string) => RunState
+  /** Opens the plain web page "Run my app" shows in the default browser (this computer only). */
+  'run:openInBrowser': (projectPath: string) => RunState
+  /**
+   * "Point": waits (two minutes at most) until the owner has clicked a part of the page in the preview, and gives it (this
+   * computer only). Its picture is stored like an attached one: pdf:remove removes it. Called again, it starts anew.
+   */
+  'run:point': (projectPath: string) => PointAnswer
+  /** Calls off the "Point" going on; run:point then answers. */
+  'run:cancelPoint': (projectPath: string) => void
+  /** The stored picture of a part the owner pointed at, as a data URL; null when it is gone (this computer only). */
+  'run:pointPicture': (projectPath: string, id: string) => string | null
   'run:setCommand': (projectPath: string, command: string | null) => RunState
   /** Starts a task that asks the agent how to run the project and saves the answer. */
   'run:askAgent': (projectPath: string) => void
   /** Stops the app if it is still running and starts a task to fix the error it showed. */
   'run:fix': (projectPath: string) => void
+  /** Starts a task that fixes the problems of the page in the preview, as it is now (this computer only). */
+  'run:fixPage': (projectPath: string) => void
   /** Stops the app if it is running and starts a task that packages it to give to other people. */
   'run:share': (projectPath: string) => void
   /** Stops the app if it is running and starts a read-only task that tries it out and reports what works and what doesn't. */

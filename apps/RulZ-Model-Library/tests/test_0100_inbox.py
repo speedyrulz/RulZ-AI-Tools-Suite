@@ -499,7 +499,8 @@ def test_suggestions_from_civitai_types_and_header_kinds(libs, tree, make_gguf):
     assert rows['lora.safetensors']['suggest_kind'] == 'loras' and rows['lora.safetensors']['suggest_from'] == 'civitai'
     assert rows['vae.safetensors']['suggest_kind'] == 'controlnet'
     assert rows['emb.safetensors']['civitai']['type'] == 'TextualInversion'
-    assert rows['emb.safetensors']['base_model'] == 'SDXL 1.0'
+    assert rows['emb.safetensors']['base_model'] == 'SDXL'  # 0.18.0: the clean name; Civitai's own stays with it
+    assert rows['emb.safetensors']['civitai']['base_model'] == 'SDXL 1.0'
     for t, want in (('LORA', 'loras'), ('DoRA', 'loras'), ('VAE', 'vae')):
         assert inbox.suggest_kind(lib, {'civitai': {'type': t}, 'kind': 'other', 'path': '', 'size': 0,
                                         'mtime': 0, 'format': 'safetensors'})[0] == want

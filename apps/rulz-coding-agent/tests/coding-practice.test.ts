@@ -1213,7 +1213,7 @@ describe('coding practice: third review fixes', () => {
       await h.switcher.open(h.owner)
       expect(h.session()?.root).toBe(h.owner)
       const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
-      expect(index).toMatch(/void coding\.whileRemoving\(\(\) => cleanupPractice\(\{[\s\S]*?openProject: \(\) => session\?\.root \?\? null/)
+      expect(index).toMatch(/startCleanup = coding\.whileRemoving\(\(\) => cleanupPractice\(\{[\s\S]*?openProject: \(\) => session\?\.root \?\? null/)
     } finally {
       await h.close()
     }
@@ -1426,6 +1426,29 @@ describe('the switcher owner', () => {
     await expect(sw.close()).rejects.toThrow(CODING_ACTIVE_MESSAGE)
     await sw.close(CODING_OWNER)
     expect(seen).toEqual([undefined, CODING_OWNER, undefined, CODING_OWNER])
+  })
+
+  it('a project opened during the clean-up at the start waits for it; only one that takes too long is refused', async () => {
+    let removing = true
+    let finish = (): void => undefined
+    const cleanup = new Promise<void>((r) => (finish = r)).then(() => void (removing = false))
+    const build = (settled: () => Promise<unknown>) => new ProjectSwitcher({
+      current: () => ({ session: null, runner: null }),
+      release: () => undefined,
+      guard: () => {
+        if (removing) throw new Error('being removed')
+      },
+      settled,
+      dropUploads: () => undefined,
+      already: () => null,
+      create: async (abs: string) => abs,
+      cleanupWaitMs: 100
+    })
+    await expect(build(() => cleanup).open('A')).rejects.toThrow('being removed')
+    const opened = build(() => cleanup).open('B')
+    finish()
+    await expect(opened).resolves.toBe('B')
+    await expect(build(() => Promise.reject(new Error('the clean-up failed'))).open('C')).resolves.toBe('C')
   })
 })
 

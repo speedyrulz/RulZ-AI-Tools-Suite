@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { MAX_PLAN_CHARS as MAX_CHARS } from '@shared/defaults'
-import { useWorkspace } from '../stores/workspace'
+import { useBusy, useWorkspace } from '../stores/workspace'
 import { Button, Dialog, Textarea } from './ui'
 
 /** "Review my plan": the plan of a "Plan first" task in a box the owner can change; "Build this" starts building what it says. */
@@ -8,7 +8,7 @@ export function PlanDialog({ taskId, proposal, open, onOpenChange }: { taskId: s
   // The owner's changes live in the store, so closing the box or an update from the app doesn't reset them.
   const text = useWorkspace((s) => s.planEdits[taskId] ?? proposal)
   const setPlanEdit = useWorkspace((s) => s.setPlanEdit)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const buildPlan = useWorkspace((s) => s.buildPlan)
   const [starting, setStarting] = useState(false)
   const length = text.trim().length
@@ -50,7 +50,7 @@ export function PlanDialog({ taskId, proposal, open, onOpenChange }: { taskId: s
             This is too long to build by {over.toLocaleString('en-US')} {over === 1 ? 'character' : 'characters'}. Please shorten it.
           </p>
         )}
-        {running && !starting && <p className="mt-1 text-[13px] text-muted">Wait for the current task to finish (or press Stop) first.</p>}
+        {running && !starting && <p className="mt-1 text-[13px] text-muted">Wait for the current task or second look to finish (or press its Stop) first.</p>}
       </div>
     </Dialog>
   )

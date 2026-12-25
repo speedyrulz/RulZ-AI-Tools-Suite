@@ -10,12 +10,15 @@ import type {
   ProjectState,
   PromptAnswer,
   ReadOnlyMode,
+  ReviewProgress,
   RunEvent,
   RunState,
   TaskRecord,
-  TimelineItem
+  TimelineItem,
+  UndoInfo
 } from '@shared/types'
 import { isReadOnlyTask } from '@shared/history'
+import type { PointedElement } from '@shared/pointed'
 import { errorMessage, invoke, on } from '../lib/api'
 
 const MAX_LIVE_OUTPUT = 40_000
@@ -29,6 +32,12 @@ interface WorkspaceState {
   timeline: TimelineItem[]
   tasks: TaskRecord[]
   running: boolean
+  /** The second look going on (not a task: `running` stays false). */
+  reviewing: ReviewProgress | null
+  /** The undos that can still be brought back, newest last. */
+  undos: UndoInfo[]
+  /** True from the press on "Bring it back" until its work is back (or was refused). */
+  bringingBack: boolean
   status: AgentStatus
   prompt: PendingPrompt | null
   /** Notes waiting for the running task's next step. */
@@ -54,8 +63,9 @@ interface WorkspaceState {
    * Starts a task, or answers my question when `promptId` (the question shown when the owner
    * pressed Send) is given. False when it didn't go through, so the typed text can stay.
    * `attachments` (ids of attached PDFs) go only with a message that starts a task; the text may then be empty.
+   * `pointed`, the parts of the page in the preview, go with an answer, too.
    */
-  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode) => Promise<boolean>
+  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode, pointed?: PointedElement[]) => Promise<boolean>
   setMode: (mode: ReadOnlyMode | 'build') => void
   setPlanEdit: (taskId: string, plan: string) => void
   /** "Build this": starts building the approved plan of the "Plan first" task `taskId`. */
@@ -69,6 +79,8 @@ interface WorkspaceState {
   answer: (answer: PromptAnswer) => void
   /** Undoes the last task, or with an id goes back to before that task (undoing every later one too). */
   undo: (taskId?: string) => Promise<void>
+  /** "Bring it back" on the notice of the newest undo. */
+  bringBack: (noticeId: string) => Promise<void>
   /** Deletes a message (a request takes its replies with it). */
   deleteItem: (itemId: string) => Promise<void>
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
@@ -78,12 +90,23 @@ interface WorkspaceState {
   askHowToRun: () => Promise<void>
   /** "Fix this": stops the app if needed and asks the agent to fix the error it showed. */
   fixRun: () => Promise<void>
+  /** "Preview": shows the running app's page in the preview window. */
+  openPreview: () => Promise<void>
+  /** "Open in browser" for a plain page. */
+  openInBrowser: () => Promise<void>
+  /** "Fix this" for the problems of the page in the preview. */
+  fixPage: () => Promise<void>
   /** "Share my app": asks the agent to package the app to give to other people. */
   share: () => Promise<void>
   /** "Check my app": a read-only task that tries the app out and reports what works and what doesn't. */
   check: () => Promise<void>
   /** "Fix these": a task that fixes the problems the check task `taskId` found. */
   fixCheck: (taskId: string) => Promise<void>
+  /** "Second look": the model reads the task's changes again; the report is kept with the task. */
+  secondLook: (taskId: string) => Promise<void>
+  stopReview: () => void
+  /** "Fix these" under a second look's report. */
+  fixReview: (taskId: string) => Promise<void>
   /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
   changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
@@ -99,6 +122,8 @@ const CLOSED = {
   timeline: [],
   tasks: [],
   running: false,
+  reviewing: null,
+  undos: [],
   prompt: null,
   notes: [],
   run: null,
@@ -121,6 +146,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       timeline: state.timeline,
       tasks: state.tasks,
       running: state.running,
+      reviewing: state.reviewing ?? null,
+      undos: state.undos ?? [],
       prompt: state.prompt,
       notes: state.notes ?? [],
       runCommand: state.runCommand,
@@ -132,16 +159,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then(
-      (run) => {
-        // Another project may have been opened while this was on its way.
-        if (isMine(path)) set({ run })
-      },
-      () => undefined
-    )
+    void askRun(path, () => invoke('run:state', path)).catch(() => undefined)
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
+
+  /**
+   * Shows the answer of a call about the running app. Each change is told as an event too, and an app that ends at once
+   * can tell so before the answer to its start is here: what was told in the meantime is newer than the answer.
+   */
+  let runTold = 0
+  const askRun = async (projectPath: string, ask: () => Promise<RunState>): Promise<void> => {
+    const before = runTold
+    const run = await ask()
+    // Another project may have been opened while this was on its way.
+    if (runTold === before && isMine(projectPath)) set({ run })
+  }
 
   // ---- Streamed text, thoughts and command output are batched, then applied in one update ----
   let pendingText = new Map<string, { text: string; reasoning: string }>()
@@ -276,6 +309,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       case 'notes':
         set({ notes: e.notes })
         break
+      case 'review':
+        set({ reviewing: e.review })
+        break
+      case 'undos':
+        set({ undos: e.undos })
+        break
       case 'plan':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, plan: e.plan })) }))
         break
@@ -287,6 +326,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     if (e.type === 'state') {
       // The output that came before a new state belongs to it.
       flushRun()
+      runTold++
       set({ run: e.state })
     } else {
       pendingRun += e.chunk
@@ -315,6 +355,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     timeline: [],
     tasks: [],
     running: false,
+    reviewing: null,
+    undos: [],
+    bringingBack: false,
     status: { phase: 'idle' },
     prompt: null,
     notes: [],
@@ -356,7 +399,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
-    send: async (text, promptId, attachments, readOnly) => {
+    send: async (text, promptId, attachments, readOnly, pointed) => {
       const project = get().project
       if (!project || (!text.trim() && !(attachments?.length && promptId === undefined))) return false
       const prompt = get().prompt
@@ -368,11 +411,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           toast.error(promptId ? 'That question was already answered (from your phone?). What you typed is still in the box.' : 'I asked you something meanwhile: read my question first.')
           return false
         }
-        get().answer({ kind: 'question', text: text.trim() })
+        get().answer({ kind: 'question', text: text.trim(), ...(pointed?.length ? { pointed } : {}) })
         return true
       }
       try {
-        if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
+        if (pointed?.length) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly, pointed)
+        else if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
         else if (attachments?.length) await invoke('task:start', project.path, text, attachments)
         else await invoke('task:start', project.path, text)
         return true
@@ -471,11 +515,26 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
+    bringBack: async (noticeId) => {
+      const project = get().project
+      // Checked here too: a second click can come before the button is drawn as busy.
+      if (!project || get().bringingBack) return
+      set({ bringingBack: true })
+      try {
+        apply(await invoke('task:bringBack', project.path, noticeId))
+        toast.success('It is back. Your project is as it was before you undid it.')
+      } catch (e) {
+        toast.error(errorMessage(e), { duration: 12_000 })
+      } finally {
+        set({ bringingBack: false })
+      }
+    },
+
     startRun: async () => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:start', project.path) })
+        await askRun(project.path, () => invoke('run:start', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       } finally {
@@ -488,7 +547,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:stop', project.path) })
+        await askRun(project.path, () => invoke('run:stop', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -509,6 +568,36 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!project) return
       try {
         await invoke('run:fix', project.path)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openPreview: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        await askRun(project.path, () => invoke('run:preview', project.path))
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openInBrowser: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        await askRun(project.path, () => invoke('run:openInBrowser', project.path))
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    fixPage: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('run:fixPage', project.path)
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -544,6 +633,31 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
+    secondLook: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:start', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    stopReview: () => {
+      const project = get().project
+      if (project) void invoke('review:stop', project.path).catch((e) => toast.error(errorMessage(e)))
+    },
+
+    fixReview: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:fix', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
     changedOnPurpose: async (taskId) => {
       const project = get().project
       if (!project) return
@@ -571,7 +685,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return false
       try {
-        set({ run: await invoke('run:setCommand', project.path, command), runCommand: command?.trim() || null })
+        await askRun(project.path, () => invoke('run:setCommand', project.path, command))
+        if (isMine(project.path)) set({ runCommand: command?.trim() || null })
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -582,6 +697,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     selectTask: (selectedTaskId) => set({ selectedTaskId })
   }
 })
+
+/** Why a button that needs an idle project is off during a second look. */
+export const REVIEW_WAIT = 'Wait for the second look to finish, or press its Stop button.'
+
+/** True while a task or a second look runs: nothing else can start in the project. */
+export const useBusy = (): boolean => useWorkspace((s) => s.running || !!s.reviewing)
 
 /** The task the side panel shows. */
 export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskRecord | undefined {

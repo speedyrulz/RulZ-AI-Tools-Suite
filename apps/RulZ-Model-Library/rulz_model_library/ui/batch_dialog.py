@@ -385,13 +385,22 @@ class BatchDialog:
                 self._render()
             return
         self._starting = False
-        if self.closed:
+        if self.closed:  # Cancel was pressed while the plan was made again
+            self._cancel_late()
             return
         self.stage = 'running'
         self._render()
         with self.dialog:
             self.timer = ui.timer(POLL_SECONDS, self._poll)
         self._poll()
+
+    def _cancel_late(self) -> None:
+        """The dialog was closed with Cancel before the start had answered: the run that did start is stopped."""
+        try:
+            self.library.cancel_action()
+        except Exception as exc:
+            with in_slot(self.page):
+                notify_error(f'Could not cancel: {exc}')
 
     def _poll(self) -> None:
         if self.closed:

@@ -37,7 +37,12 @@ CIVITAI_KINDS = {'lora': 'loras', 'locon': 'loras', 'dora': 'loras', 'lycoris': 
                  'controlnet': 'controlnet', 'upscaler': 'upscale_models'}
 HEADER_KINDS = {'lora': 'loras', 'checkpoint': 'checkpoints', 'vae': 'vae', 'text_encoder': 'text_encoders',
                 'diffusion_model': 'diffusion_models', 'clip_vision': 'clip_vision', 'controlnet': 'controlnet',
-                'upscaler': 'upscale_models', 'embedding': 'embeddings'}
+                'upscaler': 'upscale_models', 'embedding': 'embeddings',
+                # 0.18.0: a header never says these, only the user does
+                'style_model': 'style_models', 'model_patch': 'model_patches',
+                'latent_upscaler': 'latent_upscale_models', 'audio_encoder': 'audio_encoders',
+                'hypernetwork': 'hypernetworks', 'gligen': 'gligen', 'photomaker': 'photomaker',
+                'ipadapter': 'ipadapter'}
 
 MAX_SUBFOLDERS = 4  # a workflow's model name with more folders than this is not used as a destination
 NEEDED_SHOWN = 10  # an inbox row names at most this many workflows per list
@@ -467,16 +472,19 @@ class Look:
         self.done, self.value = False, None
 
 
-def not_ready(lib, row: dict | None, look=None) -> bool:
+def not_ready(lib, row: dict | None, look=None, quick: bool = False) -> bool:
     """An inbox row whose file is not ready now: not in the latest poll's ready set with the same size and mtime, or
     changed since (Poller.fresh_problem: lstat/stat of the file, partials, active downloads). Such a row stays in the
     index with its hash, but nothing acts on it: no action, no hashing, no pickle check, no Civitai lookup. `look`
-    (a Look) lets one listing of the folder serve a whole pass over many rows."""
+    (a Look) lets one listing of the folder serve a whole pass over many rows. quick: only what the latest poll found,
+    without a look at the folder."""
     if not row or row.get('root_id') != ROOT_ID:
         return False
     poller = lib._inbox_poller
     if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
         return True
+    if quick:
+        return False
     if look is None:
         return bool(poller.fresh_problem(row['path']))
     if not look.done:
@@ -528,12 +536,13 @@ def _configure(lib) -> None:
         stop_thread(lib)
     if lib._inert or lib._index_damaged:
         return
+    from . import repairs  # it imports this module
     want = root.path if root is not None else ''
     try:
         stored = lib._index.get_meta('inbox_path')
         if (stored or '') != want or (not want and lib._index.has_rows(ROOT_ID)):
             with lib._write_lock:
-                gone = lib._index.delete_root(ROOT_ID)
+                gone = lib._index.delete_root(ROOT_ID, keep=repairs.keep_keys(lib))
                 lib._index.set_meta('inbox_path', want)
             if gone:
                 log.info('Downloads inbox is now %s (was %s): dropped %d inbox rows', want or 'off', stored, gone)
@@ -547,6 +556,14 @@ def _configure(lib) -> None:
         if not os.environ.get(fsops.TEST_ROOT_ENV) or lib.INBOX_THREAD_IN_TESTS:
             start_thread(lib)
         lib._inbox_wake.set()
+
+
+def drop_rows_when_off(lib) -> None:
+    """The rows an open repair kept although the inbox is off go when that repair ends."""
+    if lib._inbox_root_obj is None:
+        from . import repairs
+        with lib._write_lock:
+            lib._index.delete_root(ROOT_ID, keep=repairs.keep_keys(lib))
 
 
 def thread_alive(lib) -> bool:
@@ -663,7 +680,9 @@ def _listed(lib, root: Root) -> bool:
 
 
 def apply(lib, root: Root, snap: dict) -> bool:
-    """Index exactly the ready files (rows of the others leave), then queue hashing of the ones without a hash."""
+    """Index exactly the ready files (rows of the others leave, but not the file of an open repair), then queue hashing
+    of the ones without a hash."""
+    from . import repairs  # it imports this module
     with lib._lock:
         if lib._closed or lib._scan['running'] or lib._act['running'] or lib._inbox_scanning:
             return False
@@ -678,7 +697,9 @@ def apply(lib, root: Root, snap: dict) -> bool:
             scan_id = lib._index.begin_scan([root.id])
             lib._index.upsert_files(recs, scan_id)
             if complete:
-                lib._index.finish_root(root.id, scan_id)
+                lib._index.finish_root(root.id, scan_id, keep=repairs.keep_keys(lib))
+        if lib._repairs:  # as after a scan of the other sources
+            repairs.after_scan(lib, {root.id} if complete else set())
         for e in errors:
             log.warning('Downloads inbox: %s', e)
         # a file that may be unfinished (header_ok False) is not hashed: it is never moved from the inbox, and
@@ -736,10 +757,14 @@ def _tensor_facts(lib, rec: dict) -> dict:
 
 
 def suggest_kind(lib, rec: dict) -> tuple:
-    """(ComfyUI kind folder or '', 'civitai' | 'header' | ''). A Civitai type decides when Civitai knows the file; a
+    """(ComfyUI kind folder or '', 'you' | 'civitai' | 'header' | ''). 0.18.0: a kind the user set decides, as it is
+    (one without a folder here gives no suggestion). Then a Civitai type, when Civitai knows the file; a
     Civitai type that has no folder here (MotionModule, Hypernetwork, Other, ...) gives no suggestion at all, not a
     guess from the header. The Library's own kind (classify) is left as it is: only the suggestion reads the tensor
     names again, so a file with ss_* metadata but diffusion tensors and no LoRA marker is not suggested as a LoRA."""
+    if rec.get('kind_from') == 'you':
+        kind = HEADER_KINDS.get(rec.get('kind') or '', '')
+        return kind, 'you' if kind else ''
     civ = rec.get('civitai') or {}
     ctype = str(civ.get('type') or '').lower().replace(' ', '')
     if ctype:
@@ -894,10 +919,11 @@ def inbox_list(lib) -> list[dict]:
         elif target is None:
             why = target_why
         elif parts and not kind:
-            why = 'Neither the file nor Civitai says what kind of model it is: check the folder.'
+            why = 'The kind you set has no folder of its own: check the folder.' if rec.get('kind_from') == 'you' else \
+                'Neither the file nor Civitai says what kind of model it is: check the folder.'
         elif parts and headers.FOLDER_KINDS.get(parts[0], parts[0]) != headers.FOLDER_KINDS.get(kind, kind):
-            why = 'The workflows put it in %s, but %s says it belongs in %s: check the folder.' \
-                  % ('/'.join(parts), 'Civitai' if src == 'civitai' else 'the file', kind)
+            why = 'The workflows put it in %s, but %s it belongs in %s: check the folder.' \
+                  % ('/'.join(parts), {'you': 'you say', 'civitai': 'Civitai says'}.get(src, 'the file says'), kind)
         out.append({
             'key': rec['key'], 'name': rec['name'], 'path': rec['path'], 'size': rec['size'], 'mtime': rec['mtime'],
             'kind': rec['kind'], 'format': rec['format'],

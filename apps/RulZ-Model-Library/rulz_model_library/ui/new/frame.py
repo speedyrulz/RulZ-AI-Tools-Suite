@@ -45,6 +45,7 @@ HELP = (
     ('How Holding keeps files safe', [
         'Delete moves a file to a holding folder on the same disk; nothing is removed for good until its days are '
         'over or you press Empty. Restore puts it back where it was.',
+        'A repair moves the damaged file there too, and keeps it until you empty it yourself.',
     ]),
     ('Backup', [
         'Choose a folder on another drive. Tick files and press <b>Back up ticked</b>: every copy is read back and '
@@ -54,7 +55,8 @@ HELP = (
     ]),
     ('What the flags mean', [
         '<b>Damaged?</b> the header could not be read: the file may be cut short.',
-        '<b>Changed on disk</b> the file is not the one that was hashed: hash it again, or accept the new contents.',
+        '<b>Changed on disk</b> the file is not the one that was hashed: on Problems, repair it from a healthy copy '
+        'or accept the new contents.',
         '<b>Copies differ</b> two files with the same name and size have different contents.',
         '<b>Unsafe pickle</b> an old-style file with code references that are not the usual tensor code.',
     ]),

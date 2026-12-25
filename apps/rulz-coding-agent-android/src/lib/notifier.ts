@@ -34,7 +34,7 @@ export interface NotifyContext {
   slot: number
   /** The computer's name, when more than one computer is saved. */
   computer?: string
-  /** The waiting notification gets answer buttons (the app stays connected in the background). */
+  /** The waiting notification gets answer buttons, a finished task's gets Reply (the app stays connected in the background). */
   buttons: boolean
   /** The computer is on screen and the app is open: the app shows it already, so old notifications are only removed. */
   quiet: boolean
@@ -109,7 +109,8 @@ export class Notifier {
       t.shown = r.shown
       return r.actions
     }
-    const base = { prefs: ctx.prefs, projectName: o.project?.name ?? 'your project', timeline: o.timeline ?? [], slot: ctx.slot, computer: ctx.computer }
+    const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
+    const base = { prefs: ctx.prefs, projectName: o.project?.name ?? 'your project', timeline: o.timeline ?? [], slot: ctx.slot, computer: ctx.computer, answerFrom }
     const promptId = o.prompt?.id ?? null
     const out: AlertAction[] = []
     seeProject(t.runs, o.project?.path ?? null)
@@ -153,8 +154,7 @@ export class Notifier {
     // (or the app went to the background), and after a press whose result isn't known.
     const unnotified = promptId !== null && !ctx.quiet && t.notified !== promptId
     if (promptId !== t.promptId || unnotified || t.recheck) {
-      const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
-      const alert = visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom }))
+      const alert = visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount }))
       // A new question that gets no notification (on screen, or waiting notifications turned off): a waiting
       // notification still up (an older question, or one left from before the app started) is about another
       // question, so it goes.
@@ -183,6 +183,11 @@ export class Notifier {
     t.fresh = false
     t.projectPath = o.project?.path ?? null
     return orderWaiting(out, waitingId)
+  }
+
+  /** What is known of a computer's queue and practice batches, for the buttons that stop or start a task there. */
+  runsOf(computerId: string): RunMemory {
+    return this.tracker(computerId).runs
   }
 
   /** The notifications after a connection of `computerId` learned something about its queue or practice batches. */
