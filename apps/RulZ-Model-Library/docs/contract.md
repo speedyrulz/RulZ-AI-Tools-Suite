@@ -3067,3 +3067,45 @@ never overwritten). A base model is at most 60 characters, one printable line. `
 - A kind or base-model filter whose value no file has any more is cleared (only while there
   are files and no scan is running).
 - The banner for `overrides-problem` offers **Use the backup** for a damaged file with a clean backup.
+
+# 0.19.0: likeness scores on the Runs tab
+
+## `runs.py`
+
+- `load_runs` records have `scores`: None, or `{'series': {step: (combined, face, body)}, 'racers': {name: {...}},
+  'names', 'race', 'relay', 'lookahead', 'early_pull', 'people'}`, a compact form of the record's smoothed
+  `probes` (nothing else of the scores is read or computed). `series` is empty for a race, whose top-level series mixes the configurations;
+  `racers['winner']` holds the probes after the race. A step without a combined score is left out; a later entry for a
+  step wins. A value that is not a plain number within +-1000 (NaN, text, bool, huge) is no score.
+- The scores stay in memory with the record. Nothing new goes into the index or a file record.
+
+## `batch.py`
+
+- `likeness_for(name, folder, meta, job, scores) -> (score or None, may be the highest)`, pure; never raises.
+  `score` is `{'combined', 'face', 'body', 'step', 'from': 'run'|'file', 'person', 'note'}`; `combined` is None for a
+  face-only or body-only value.
+- Only names the Trainer gives have a score: `<job>[_<racer>][_reward]` followed by nothing, `_<6 digits>`,
+  `_best[_face|_body][_<person>]`, `_holdout_best`, `_final` or `_dropped`, then optionally `_r<rank>`, `_finetune` and
+  `_high_noise` / `_low_noise`. Not in a `state_<step>` folder.
+- Step: the header's `ss_steps`, else the six digits of the name. No probe at that step: no score.
+- A best file shows the header's `likeness_best` (`_face`, `_body`). The record's face and body are added when its
+  combined at that step is within 0.06 of it, and then its rounding is shown. Without the key (a fine-tune, the
+  held-out best) the record's score at the step is shown.
+- A race file uses its racer's series; an untagged step or final file `racers['winner']`, else the racer named in
+  `rulztrainer_race`. An untagged `_best` takes the one racer that matches its value, else shows its value alone.
+- No score: `_switch` files (saved after a lookahead pull), the final, `_final` and `_dropped` saves of a run with
+  `keel_lookahead` (a pull can follow the last probe), and `_dropped` in a relay race (a racer can hold the leader's
+  weights before it trains). With `early_pull` (lookahead with `keel_lookahead_holdout` or `probe_async`) also every
+  step and held-out best file: the pull can come between the save and the probe of one step. Not seen: a remote render
+  helper, which the record does not name.
+- May not be the highest: face-only, body-only, per-person and held-out best files, a best file of a run without
+  scores, one whose value the record contradicts at its step, and an untagged race best whose racer is not known.
+
+## `runs_view` and the UI
+
+- A file with a score has `likeness` and `likeness_top`; a file without one has neither. `likeness_top`: the highest
+  `combined` among the run's listed files that may have it, on every file with that value. A file linked by hash has
+  the score of the run-folder file with its SHA-256.
+- `Library._run_record(run_id)`: the cached record (read again after `RUNS_CACHE_SECONDS`).
+- The Runs tab shows the line (`ui/runs_tab.likeness_text`), the note, the badge **Highest likeness** and, when any
+  file has a score, one help line. No percent sign. No tick depends on a score.

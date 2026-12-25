@@ -437,6 +437,12 @@ copy to leave it where it is. Left alone are:
 word and model type. Each epoch has a tick: ticked ones are kept, and **Move the others to Holding** moves the rest.
 A copy of a kept epoch found elsewhere (same SHA-256) can be ticked with **Move this copy too**.
 
+Since 0.19.0 each file on the **Runs** tab shows the likeness score RulZ AI Trainer recorded for it, and the highest of
+its run has the badge **Highest likeness**. These are the smoothed probe scores of the Trainer's chart: compare them
+only within one run. A file has no score when the Trainer did not probe at its step. Face-only, body-only, held-out and
+one person's own best files never get the badge. In a race each file uses its own configuration's scores; with several
+people the score is the weakest person's. No tick changes because of a score.
+
 How a batch runs:
 
 - The app never moves the last copy of a model, checks every file again just before it moves it, and refuses the
@@ -740,6 +746,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.19.0:** **Likeness scores on the Runs tab.** Each file of a Trainer run shows the likeness score the Trainer
+  recorded for it, and the highest of the run has a badge. No file is ticked or moved because of it. The scores were
+  checked against records and files made by hand from the Trainer's code, not yet against real training runs. See
+  *Keep one copy of each and the Runs tab* above.
 - **0.18.0:** **Base model and kind.** The base model is now one clean name (FLUX.1 dev, SDXL, Wan 2.2 14B ...), the
   detail panel says where it comes from, and you can set it and the kind by hand. More ComfyUI folders have their own
   kind. The first scan after the update reads the header of every safetensors and GGUF file once more; no file is hashed

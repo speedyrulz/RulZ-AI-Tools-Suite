@@ -117,6 +117,25 @@ def elsewhere(f: dict[str, Any]) -> bool:
 
 
 NO_RUN_FOLDER_FILE = 'No file of this run is in its run folder, so none can be kept'
+LIKENESS_HELP = ("Likeness is the smoothed probe score of the Trainer's chart. Compare it only within one run. "
+                 'Highest likeness marks the highest among the files listed for a run; no tick changes because of it.')
+
+
+def likeness_text(score: dict[str, Any]) -> str:
+    """One file's likeness score (batch.likeness_for) in words: no percent sign, the scale can differ per run."""
+    combined, face, body = score.get('combined'), score.get('face'), score.get('body')
+    person = f' of {score["person"]}' if score.get('person') else ''
+    if combined is not None:
+        text = f'Likeness{person} {combined:.1f}'
+        parts = [f'{word} {value:.1f}' for word, value in (('face', face), ('body', body)) if value is not None]
+        if parts:
+            text += f' ({", ".join(parts)})'
+    else:
+        word, value = ('Face-only', face) if face is not None else ('Body-only', body)
+        text = f'{word} likeness{person} {value:.1f}'
+    if score.get('step') is not None:
+        text += f' at step {score["step"]:,}'
+    return text
 
 
 def number_label(f: dict[str, Any]) -> str:
@@ -242,6 +261,8 @@ class RunsTab:
                     ui.label('A run shows here when at least two model files are linked to it. Linking comes from '
                              'the RulZ Trainer run history.').classes('text-xs rulz-muted')
                 return
+            if any(f.get('likeness') for r in self.runs for f in r.get('files') or []):
+                ui.label(LIKENESS_HELP).classes('text-xs rulz-muted likeness-help')
             for r in self.runs:
                 self._render_run(r)
 
@@ -287,6 +308,14 @@ class RunsTab:
                     ui.label(str(f.get('name') or '')).classes('text-sm break-all')
                     found = f.get('found') or ('same file elsewhere' if elsewhere(f) else 'in the run folder')
                     ui.label(found.capitalize()).classes('rz-badge rz-muted found-badge')
+                    if f.get('likeness_top'):
+                        ui.label('Highest likeness').classes('rz-badge rz-ok likeness-top')
+                score = f.get('likeness')
+                if score:
+                    ui.label(likeness_text(score)).classes('text-sm likeness-line') \
+                        .style(f'{TABULAR}; overflow-wrap: anywhere')
+                    if score.get('note'):
+                        ui.label(score['note']).classes('text-xs rulz-muted likeness-note')
                 if f.get('shared_folder'):
                     ui.label('This job folder holds several runs: the file was given to this run by its modified '
                              'time.').classes('text-xs rz-warn shared-note')
