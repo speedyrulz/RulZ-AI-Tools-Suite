@@ -65,6 +65,8 @@ make REQUIRE less strict. Check **Save if confidence ≥** and **Min size** too.
   separate picture server, whose own robots.txt counts for them.
 - Raise **Max pages** and **Max link depth** to go further into the site.
 - A gallery stops after a few pages? Tick **Follow Next page links** and raise **Max pages**.
+- Only the first batch of a gallery with a **Load more** button? Tick **Press Load more and collect while scrolling**
+  ([how](Image-Crawler-Searches-and-Settings#press-load-more)).
 - **Stay in this folder** keeps the app out of pages above or beside the start address; untick it to roam the whole site.
 - "Asked us to slow down" under **Problems** means the site is slowing the app down; raise **Delay between pages**.
 - With **Respect robots.txt** on, a site whose robots.txt gives a server error counts as closed to the app.
@@ -88,6 +90,7 @@ Messages about single pictures or pages; the search carries on.
 | *robots.txt on … answered HTTP 5xx* | With **Respect robots.txt** on, the site counts as closed while its robots.txt is broken; untick it to search the site anyway |
 | *blocked by robots.txt: … (redirected from …)* | A link led somewhere robots.txt rules out, so that page is skipped |
 | *pictures on … blocked by robots.txt (first: …)* | With **Respect robots.txt** on, that site asks robots not to download some of its pictures, so they're skipped (counted as *pictures skipped*); shown once per site |
+| *robots.txt rules out some of what a page asks for once Load more is pressed …* | With **Respect robots.txt** on, the site asks robots not to fetch the data behind its button, so those pictures are not loaded; shown once per search |
 | *could not save …* | That match couldn't be written to disk (a path too long, or another program holding the file); the search carries on without it |
 | *could not write matches.json* | The list of matches couldn't be saved, so this search may be missing from **Past searches** after a restart; its pictures are still in its folder |
 

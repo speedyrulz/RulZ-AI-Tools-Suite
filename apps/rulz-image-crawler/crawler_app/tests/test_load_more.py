@@ -10,11 +10,13 @@ import random
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 from pydantic import ValidationError
 from review_support import LOCAL, TAG, PicFake, make_client, png, settings, wait_final, wait_until
 from test_signin import HERE, _save_signin, _settings
@@ -32,7 +34,8 @@ SPACER = "data:image/gif;base64,R0lGODlhAQABAAAAACw="
 
 class Site:
     """A website on 127.0.0.1. `pages`: {path: a body, or (status, headers, content), or a function of the whole path
-    that gives one of them}; /i<n>.png is a picture of its own for every n, /s<n>.png one of 20 by 20."""
+    that gives one of them}; /i<n>.png is a picture of its own for every n, /m<n>.png a smaller one, /s<n>.png one
+    of 20 by 20."""
 
     def __init__(self, pages, hold=()):
         self.hits: list[str] = []
@@ -48,9 +51,9 @@ class Site:
                 got = pages.get(path)
                 if callable(got):
                     got = got(self.path)
-                if got is None and (m := re.fullmatch(r"/(?:\w+/)?([is])(\d+)\.png", path)):
+                if got is None and (m := re.fullmatch(r"/(?:\w+/)?([ims])(\d+)\.png", path)):
                     n = int(m[2])
-                    size = (200 + n, 150) if m[1] == "i" else (20, 20)
+                    size = {"i": (200 + n, 150), "m": (100 + n, 90), "s": (20, 20)}[m[1]]
                     got = 200, {"Content-Type": "image/png"}, png((255, 0, 0), size)
                 if isinstance(got, str):
                     got = 200, HTML, f"<!doctype html><html><body>{got}</body></html>".encode()
@@ -189,6 +192,17 @@ def at_once(monkeypatch):
     monkeypatch.setattr(crawler_mod, "LOAD_MORE_WAIT_S", 0.3)
 
 
+@pytest.fixture
+def settled(monkeypatch):
+    """Without Load more, the page is read right after it was scrolled back to the top. On a busy computer that can be
+    before the page's own script has noticed, and then the same page gives something else each time: that is waited for,
+    where the two are compared on pages that change with the view."""
+    end = "window.scrollTo({top: 0, behavior: 'instant'});"
+    assert crawler_mod.SCROLL_JS.count(end) == 1
+    monkeypatch.setattr(crawler_mod, "SCROLL_JS", crawler_mod.SCROLL_JS.replace(
+        end, end + " await new Promise(r => requestAnimationFrame(() => setTimeout(r)));"))
+
+
 # ---- putting several looks at a page together ----------------------------------------------------------------------
 
 
@@ -211,15 +225,18 @@ def look(*imgs, base="https://s.com/", bgs=(), links=(), **kw):
     return _raw(*placed(imgs), base=base, bgs=placed(bgs), links=placed(links), **kw)
 
 
-def together(*looks):
+def together(*looks, baseline=None):
+    """`baseline`: which of the looks is the one at the top, after the ordinary pass."""
     found = Collected()
-    for r in looks:
+    for n, r in enumerate(looks):
         found.add(r)
+        if n == baseline:
+            found.baseline = found.last
     return found
 
 
 def urls(found):
-    return [c.url for c in extract_candidates(found.raw(), "https://s.com/")[0]]
+    return [c.url for c in found.read("https://s.com/")[0]]
 
 
 def off(*imgs):
@@ -230,13 +247,14 @@ def off(*imgs):
 def test_the_same_picture_seen_twice_is_one_and_the_order_is_kept():
     b, a, c = _img("b.jpg", el=1, y=0), _img("a.jpg", el=2, y=1), _img("c.jpg", el=3, y=2)
     found = together(look(b, a), look({**a, "nw": 640, "nh": 480}, c))
-    raw = found.raw()
-    assert [i["src"] for i in raw["imgs"]] == ["b.jpg", "a.jpg", "c.jpg"]
-    assert (raw["imgs"][1]["nw"], raw["imgs"][1]["nh"]) == (640, 480)  # the size it has once it is loaded
-    found.add(look(a, c))  # unloaded again by the page: the size stays
-    assert found.raw()["imgs"][1]["nw"] == 640
+    abc = [f"https://s.com/{n}.jpg" for n in "bac"]
+    assert urls(found) == abc and found.read("https://s.com/")[0][1].short_edge == 480  # known once it is loaded
+    found.add(look(a, c))
+    assert urls(found) == abc and found.read("https://s.com/")[0][1].short_edge is None  # as the page has it now
+    found.add(look(c))
+    assert urls(found) == abc and found.read("https://s.com/")[0][1].short_edge == 480  # as it was when it was there
     found.add(look({**a, "el": 9, "y": 5}))  # another element, somewhere else
-    assert len(found.raw()["imgs"]) == 3
+    assert sorted(urls(found)) == sorted(abc)
     assert not found.add(look({**a, "el": 9, "y": 5}))  # nothing has changed
 
 
@@ -251,26 +269,31 @@ def test_the_same_picture_seen_twice_is_one_and_the_order_is_kept():
 @pytest.mark.parametrize("moved", [0, 7])  # pictures above it can have pushed it down
 def test_a_lazy_picture_is_the_same_before_and_after_it_loads(before, after, moved):
     found = together(look(before), look({**after, "y": moved}))
-    assert len(found.raw()["imgs"]) == 1 and urls(found) == off(after)
-    assert found.count(extract_candidates(found.raw(), "https://s.com/")[0]) == 1
+    assert urls(found) == off(after) and len(urls(found)) == 1
+    assert found.count(found.read("https://s.com/")[0]) == 1
 
 
 def test_pictures_that_share_an_address_keep_their_own_links_and_an_empty_placeholder_is_not_remembered():
     icons = [_img("/icon.png", link=f"https://s.com/{n}.jpg") for n in "ab"]
     found = together(look(*icons, _img(SPACER, nw=1, nh=1), _img()), look(*icons), look())
-    assert [i["link"] for i in found.raw()["imgs"]] == ["https://s.com/a.jpg", "https://s.com/b.jpg"]
-    assert len(together(look(_img(SPACER, link="https://s.com/a.jpg")), look()).raw()["imgs"]) == 1
+    assert urls(found) == ["https://s.com/a.jpg", "https://s.com/b.jpg"]
+    assert urls(together(look(_img(SPACER, link="https://s.com/a.jpg")), look())) == ["https://s.com/a.jpg"]
 
 
 def test_the_other_lists_are_joined_and_the_next_links_are_the_last_ones():
     tile = {"el": 1, "y": 1, "bg": 'url("https://s.com/t.jpg")', "link": "https://s.com/full.jpg", "full": []}
-    b1, b2 = {"el": 2, "y": 2, "bg": "b1"}, {"el": 3, "y": 3, "bg": "b2"}
-    links = [{"el": n, "y": n, "href": f"l{n}"} for n in range(4)]
-    found = together(look(bgs=[tile, b1], og=["o"], links=links[1:3], nexts=[{"href": "p2"}]),
-                     look(bgs=[dict(tile), b2], links=links[2:], nexts=[{"href": "p3"}]))
-    raw = found.raw()
-    assert (raw["bgs"], raw["og"], raw["links"]) == ([tile["bg"], "b1", "b2"], ["o"], ["l1", "l2", "l3"])
-    assert [t["link"] for t in raw["tiles"]] == [tile["link"]] and raw["nexts"] == [{"href": "p3"}]
+    b1, b2 = ({"el": n, "y": n, "bg": f'url("https://s.com/b{n}.jpg")'} for n in (2, 3))
+    links = [{"el": n, "y": n, "href": f"https://s.com/l{n}"} for n in range(4)]
+    found = together(look(bgs=[tile, b1], og=["o.jpg"], links=links[1:3], nexts=[{"href": "p2"}]),
+                     look(bgs=[dict(tile), b2], links=links[2:], nexts=[{"href": "p3"}]), baseline=0)
+    assert urls(found) == [f"https://s.com/{n}.jpg" for n in ("full", "b2", "o", "b3")]
+    assert found.read("https://s.com/")[1] == [f"https://s.com/l{n}" for n in (1, 2, 3)]
+    assert found.last["nexts"] == [{"href": "p3"}]
+
+
+def test_tiles_that_share_an_inline_placeholder_each_keep_what_they_lead_to():
+    tiles = [{"bg": f"url({SPACER})", "link": None, "full": [f"/{n}.jpg"]} for n in range(3)]
+    assert urls(together(look(bgs=tiles), look())) == [f"https://s.com/{n}.jpg" for n in range(3)]
 
 
 def test_a_relative_address_has_the_base_it_came_with():
@@ -323,24 +346,50 @@ def test_a_link_or_full_size_address_that_comes_later_belongs_to_the_same_pictur
     first, seen = _img("/t.jpg", el=1, y=1), _img("/t.jpg", el=1, y=1, nw=300, nh=200)
     a, z = _img("/a.jpg", el=0, y=0), _img("/z.jpg", el=2, y=2)
     found = together(look(a, first, z), look({**seen, **now}))
-    assert urls(found) == ["https://s.com/a.jpg", LARGE, "https://s.com/z.jpg"]  # in its old place
-    assert found.raw()["imgs"][1]["nw"] == 300
+    others = ["https://s.com/a.jpg", "https://s.com/z.jpg"]
+    assert urls(found) == [*others, LARGE]
     found.add(look({**first, **now, "el": 9}, first))  # made anew; and, for a moment, as it was at first
-    assert urls(found) == ["https://s.com/a.jpg", LARGE, "https://s.com/z.jpg"]
+    assert urls(found) == [*others, LARGE]
     assert urls(together(look(seen), look({**first, **now, "y": 8}))) == [LARGE]  # unloaded, and pushed down
-    out = {**first, "seen": False}
-    assert urls(together(look({**seen, **now}), look(out))) == [LARGE]  # and gone again, out of view
+    out = {**first, "seen": False}  # and gone again, out of view: what the page shows now stays too
+    assert urls(together(look({**seen, **now}), look(out))) == [LARGE, "https://s.com/t.jpg"]
+
+
+def test_what_comes_later_changes_nothing_of_the_baseline():
+    """A search without Load more finds these, in this order, with these links and copies: also under Max images."""
+    imgs = [_img("/z.jpg", el=0), _img("/t.jpg", el=1), _img("/y.jpg", el=2, link="https://s.com/y-large.jpg")]
+    first, link = look(*imgs, links=[{"href": "https://s.com/1", "el": 1}]), {"href": "https://s.com/2", "el": 2}
+    before, seen = look(_img("/a.jpg", el=3)), look(_img("/b.jpg", el=4), {**imgs[1], "link": LARGE}, links=[link])
+    images, links = extract_candidates(_raw(*imgs, links=["https://s.com/1"]), "https://s.com/")
+    end = look(_img("/c.jpg", el=5), {**imgs[2], "link": None}, imgs[0])
+    for looks, more in (([before, first], "a"), ([before, first, seen], ["a", "b", "large"]),
+                        ([before, first, seen, end], ["a", "b", "large", "c"])):
+        got, got_links = together(*looks, baseline=1).read("https://s.com/")
+        assert got[:3] == images and [c.url for c in got[3:]] == [f"https://s.com/{n}.jpg" for n in more]
+        assert got_links == [*links, *["https://s.com/2"][:len(looks) - 2]]
+
+
+@pytest.mark.parametrize("baseline", [None, 0, 1])
+@pytest.mark.parametrize("cover", [
+    {"og": ["/t.jpg"]}, {"bgs": [{"bg": 'url("https://s.com/t.jpg")', "link": None, "full": [], "el": 9}]},
+])
+@pytest.mark.parametrize("to", [{"link": LARGE}, {"full": ["/large.jpg"]}])
+def test_a_dropped_picture_that_is_also_the_cover_keeps_its_full_size_address(baseline, cover, to):
+    found = together(look(_img("/t.jpg", **to)), look({**REAL, "el": 5, "y": 5}, **cover), baseline=baseline)
+    # where the baseline has it whole, the thumbnail is no other picture
+    assert {*urls(found)} == {LARGE, "https://s.com/real.jpg", *([] if baseline == 0 else ["https://s.com/t.jpg"])}
 
 
 def test_a_link_that_comes_later_takes_no_other_picture_away():
     plain, thumb = _img("/t.jpg", el=1, y=1), _img("/t.jpg", el=2, y=2)
-    both = [LARGE, "https://s.com/t.jpg"]
     for looks in (
         [look(plain, {**thumb, "link": LARGE})] * 2,  # there from the start
         [look(plain, thumb), look(plain, {**thumb, "link": LARGE})],  # around one of the two
-        [look(plain), look({**thumb, "link": LARGE})],  # another element: the first may have been dropped by a list
     ):
-        assert sorted(urls(together(*looks))) == both
+        assert sorted(urls(together(*looks))) == [LARGE, "https://s.com/t.jpg"]
+    # another element: the last look has that address, with a link the first one didn't have
+    found = together(look(plain), look({**thumb, "link": LARGE}))
+    assert [c.urls for c in found.read("https://s.com/")[0]] == [(LARGE, "https://s.com/t.jpg")]
     links = [f"https://s.com/{n}.jpg" for n in "ab"]
     assert urls(together(*[look({**plain, "y": n, "link": x}) for n, x in enumerate(links)])) == links
     wrapped = [{**i, "link": x} for i, x in zip((plain, thumb), links)]
@@ -360,26 +409,59 @@ BLURRED = _img("/blurred.jpg", nw=40, nh=30)
 FAR = {"seen": False}
 
 
-@pytest.mark.parametrize("shown, kept", [
-    ([{**BLURRED, **FAR}, REAL], ["real"]),
-    ([BLURRED, REAL], ["real"]),  # slow: the placeholder was in view
-    ([BLURRED, {**REAL, **FAR}], ["real"]),  # slower still
-    ([REAL, {**BLURRED, **FAR}], ["real"]),  # put back
-    ([{**BLURRED, **FAR}, {**REAL, "nw": 40, "nh": 30}, {**BLURRED, **FAR}], ["real"]),  # the sizes don't tell
-    ([REAL, {**BLURRED, "nw": 900, "nh": 900, "says": ["/real.jpg"], **FAR}], ["real"]),
-    ([REAL, _img(SPACER, nw=1, nh=1, **FAR)], ["real"]),
-    ([{**BLURRED, "says": ["/real.jpg"]}, {**REAL, "y": 9}], ["real"]),  # pushed down while it loaded
-    ([{**BLURRED, **FAR}, {**REAL, "y": 9}], ["real"]),
-    ([{**REAL, "y": 0}, {**BLURRED, "y": 9}], ["real", "blurred"]),  # a list has used it for another one
-    ([REAL, _img("/other.jpg", nw=640, nh=480)], ["other"]),
-    ([{**REAL, "says": ["/real.jpg"]}, _img("/other.jpg", says=["/other.jpg"], nw=640, nh=480)], ["real", "other"]),
-    ([{**BLURRED, **FAR}], ["blurred"]),
+@pytest.mark.parametrize("shown, kept, kept_anew", [
+    # what the last look shows is always there; `kept_anew`: the page makes a new element each time, which tells nothing
+    ([{**BLURRED, **FAR}, REAL], "real", None),
+    ([BLURRED, REAL], "real", "blurred real"),  # slow: the placeholder was in view
+    ([{**BLURRED, **FAR}, BLURRED, {**REAL, **FAR}], "blurred real", None),  # slower still, or put back, as in
+    ([{**REAL, **FAR}, REAL, {**BLURRED, **FAR}], "real blurred", None),
+    ([BLURRED, {**REAL, **FAR, "says": ["/real.jpg"]}], "blurred real", None),
+    ([{**BLURRED, "says": ["/real.jpg"]}, {**REAL, **FAR}], "real", "blurred real"),
+    ([REAL, {**BLURRED, **FAR}], "real blurred", None),  # put back
+    ([{**BLURRED, **FAR}, {**REAL, "nw": 40, "nh": 30}, {**BLURRED, **FAR}], "real blurred", None),
+    ([{**REAL, **FAR}, REAL, {**BLURRED, **FAR}, REAL, {**BLURRED, **FAR}], "real blurred", None),
+    ([REAL, {**BLURRED, "nw": 900, "nh": 900, "says": ["/real.jpg"], **FAR}], "real blurred", None),
+    ([{**BLURRED, "says": ["/real.jpg"]}, {**REAL, "y": 9}], "real", "blurred real"),  # pushed down while it loaded
+    ([{**BLURRED, **FAR}, {**REAL, "y": 9}], "real", None),
+    ([{**REAL, "y": 0}, {**BLURRED, "y": 9}], "real blurred", None),  # a list has used it for another one
+    ([REAL, _img("/other.jpg", nw=640, nh=480)], "other", "real other"),
+    ([{**REAL, "says": ["/real.jpg"]}, _img("/other.jpg", says=["/other.jpg"], nw=640, nh=480)], "real other", None),
+    ([REAL, {**BLURRED, **FAR}, BLURRED], "real blurred", None),  # a slideshow that moved on while out of view
+    ([{**BLURRED, **FAR}], "blurred", None),
+    ([BLURRED, _img(SPACER, nw=1, nh=1), REAL, None], "real", "blurred real"),  # and dropped by the page
+    ([BLURRED, {**REAL, **FAR}, None], "blurred real", "blurred"),
 ])
 @pytest.mark.parametrize("anew", [False, True])
-def test_what_an_element_shows_later_in_the_same_place_and_in_another(shown, kept, anew):
-    """`anew`: the page replaces the element each time."""
-    looks = [look({**i, "el": n if anew else 0}) for n, i in enumerate(shown)]
-    assert urls(together(*looks)) == [f"https://s.com/{n}.jpg" for n in kept]
+def test_what_an_element_shows_later_in_the_same_place_and_in_another(shown, kept, kept_anew, anew):
+    looks = [look(*[{**i, "el": n if anew else 0}] if i else []) for n, i in enumerate(shown)]
+    want = kept_anew if anew and kept_anew else kept
+    assert urls(together(*looks)) == [f"https://s.com/{n}.jpg" for n in want.split()]
+
+
+def test_a_data_attribute_that_names_a_placeholder_or_the_next_picture_says_nothing(quick):
+    body = """<style>img{display:block}</style><img id=a src=/i1.png data-placeholder=/m1.png>
+<img id=b src=/i2.png data-next=/m2.png><img id=c src=/m3.png data-hq=/i3.png><p style="height:3000px"></p><script>
+addEventListener('scroll', () => { if (scrollY > 900) { a.src = '/m1.png'; b.src = '/m2.png'; c.src = '/i3.png'; } });
+</script>"""
+    with Site({"/": body}) as site:
+        assert names(site, load(site, steps=9)) == ["/m1.png", "/m2.png", "/i3.png", "/i1.png", "/i2.png"]
+
+
+def test_a_spacer_in_the_last_look_takes_no_picture_away_and_an_earlier_one_is_not_added():
+    spacer = _img(SPACER, nw=1, nh=1)
+    assert urls(together(look(spacer), look(REAL), look({**spacer, **FAR}))) == ["https://s.com/real.jpg", SPACER]
+    assert urls(together(look(spacer), look({**REAL, "y": 5}))) == ["https://s.com/real.jpg"]
+    inline = SPACER.replace("AQAB", "CAAI")  # a blurred copy, larger: put back in view it is no better picture either
+    assert urls(together(look(REAL), look(_img(inline, nw=8, nh=8)))) == ["https://s.com/real.jpg", inline]
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_list_whose_pictures_move_up_loses_none(seen):
+    """Its first ones are dropped, and each element is used for the one that was in the next."""
+    imgs = [_img(f"/{n}.jpg", nw=640, nh=480) for n in range(5)]
+    below = [{**i, **FAR, "el": n, "y": n} for n, i in enumerate(imgs[:4])]
+    found = together(look(*below), look(*imgs[:4]), look(*[{**i, "seen": seen} for i in imgs[1:]]))
+    assert urls(found) == [f"https://s.com/{n}.jpg" for n in range(5)]
 
 
 def test_a_list_that_a_press_replaces_is_not_taken_for_better_copies():
@@ -390,8 +472,8 @@ def test_a_list_that_a_press_replaces_is_not_taken_for_better_copies():
         found.clicks += 1
         found.add(look(*old, _img("/loading.gif", nw=300, nh=300, el=99)))  # not yet
         found.add(look(*[{**i, "el": elements + n} for n, i in enumerate(new)]))
-        assert sorted(urls(found)) == [
-            *(f"https://s.com/{x}{n}.jpg" for x in "ab" for n in range(3)), "https://s.com/loading.gif"]
+        assert urls(found) == [*(f"https://s.com/a{n}.jpg" for n in range(3)), "https://s.com/loading.gif",
+                               *(f"https://s.com/b{n}.jpg" for n in range(3))]
 
 
 def test_what_was_never_in_view_is_forgotten_and_a_placeholder_is_counted_once():
@@ -401,7 +483,15 @@ def test_what_was_never_in_view_is_forgotten_and_a_placeholder_is_counted_once()
     shared = [_img("/ph.jpg", nw=640, nh=480, el=n, y=n, seen=False) for n in range(4)]
     real = [_img(f"/{n}.jpg", nw=640, nh=480, el=n, y=n) for n in range(4)]
     found = together(look(*real[:2], *shared[2:]), look(*shared[:2], *real[2:]))
-    assert urls(found) == [f"https://s.com/{n}.jpg" for n in range(4)]
+    assert urls(found) == [f"https://s.com/{n}.jpg" for n in (0, 1, "ph", 2, 3)]
+    in_view = [{**i, "seen": True} for i in shared]
+    assert urls(together(look(*in_view), look(*real))) == [f"https://s.com/{n}.jpg" for n in range(4)]
+    late = [{**i, **FAR} for i in real]  # they come once the view has moved on: in doubt it is added, once
+    assert urls(together(look(*in_view), look(*late))) == [f"https://s.com/{n}.jpg" for n in ("ph", 0, 1, 2, 3)]
+    # and that is why: a picture that is there twice, put back to a placeholder of each
+    twice = [{**REAL, "el": n, "y": n} for n in range(2)]
+    found = together(look(*twice), look(*[{**i, "el": n, "y": n} for n, i in enumerate(blurred[:2])]))
+    assert urls(found) == [f"https://s.com/{n}.jpg" for n in ("real", "lq0", "lq1")]
 
 
 # ---- pages of every kind -------------------------------------------------------------------------------------------
@@ -458,18 +548,18 @@ const fill = (b, i, near, out) => {
   if (near) show(b, i);
   boxes.set(b, {i, near});
 };
-let n = C.button ? C.n / 2 : C.n;
+let n = C.button ? C.n / 2 : C.n, start = 0;
 const first = {keep: () => {
   const near = b => {
     const r = b.getBoundingClientRect();
     return r.bottom > -C.margin && r.top < innerHeight + C.margin;
   };
-  for (let i = boxes.size; i < n; i++) {
+  for (let i = start + boxes.size; i < n; i++) {
     const b = box();
     (C.columns ? g.children[i % 2] : g).append(b);
     fill(b, i, false);
   }
-  for (const [b, {i}] of [...boxes]) fill(b, i, near(b), C.out);
+  [...boxes.keys()].forEach((b, k) => fill(b, start + k, near(b), C.out));
 }, list: () => {
   // Only the rows near the view are there; the others are dropped, or their elements used again.
   const row = 260, per = 2, slots = (Math.ceil(innerHeight / row) + 1 + 2 * C.over) * per;
@@ -487,13 +577,19 @@ const first = {keep: () => {
     b.style.cssText = `position:absolute;top:${top(now[k])}px;left:${now[k] % per * 320}px`;
     fill(b, now[k], near[k], true);
   });
-}}[C.list === 'keep' ? 'keep' : 'list'];
+}}[['keep', 'replaced', 'inPlace'].includes(C.list) ? 'keep' : 'list'];
 if (C.columns) g.append(document.createElement('div'), document.createElement('div'));
 first();
 let at = scrollY;
 addEventListener('scroll', () => { if (scrollY !== at) { at = scrollY; first(); } });
 const more = document.getElementById('more');
-if (C.button) more.onclick = () => { more.remove(); n = C.n; first(); }; else more.remove();
+if (C.button) more.onclick = () => {
+  more.remove();
+  if (C.list === 'replaced') { g.replaceChildren(); boxes.clear(); }  // the other half in new elements, or in the same
+  if (C.list === 'replaced' || C.list === 'inPlace') start = n;
+  n = C.n;
+  first();
+}; else more.remove();
 """
 
 
@@ -509,14 +605,23 @@ def page_of(kind):
 STYLES = re.findall(r"^  (\w+): \[", KINDS_JS, re.MULTILINE)
 
 
-def load_all(kinds, *ways):
-    """Every kind of page, loaded in each way: [(kind, the addresses of the site's root taken off, one per way)]."""
+def without_root(root, page):
+    def cut(u):
+        return u and u.replace(root, "")
+    return replace(page, links=[cut(u) for u in page.links], images=[
+        replace(c, url=cut(c.url), page="", fallbacks=tuple(map(cut, c.fallbacks)), linked=cut(c.linked))
+        for c in page.images])
+
+
+def load_all(kinds, *ways, page_of=page_of):
+    """Every kind of page, loaded in each way: [(kind, one PageResult per way)], with the site's root taken off."""
     with Site({f"/{n}": page_of(kind) for n, kind in enumerate(kinds)}) as site:
         async def one(n, turn):
             async with turn:
                 context = await (await shared_browser()).new_context(viewport={"width": 1280, "height": 900})
                 try:
-                    return [await load_page(context, f"{site.root}/{n}", 60, 30, load_more=way) for way in ways]
+                    return [without_root(site.root, await load_page(context, f"{site.root}/{n}", 60, 30, load_more=way))
+                            for way in ways]
                 finally:
                     await context.close()
 
@@ -525,28 +630,124 @@ def load_all(kinds, *ways):
             turn = asyncio.Semaphore(6)
             return await asyncio.gather(*[one(n, turn) for n in range(len(kinds))])
 
-        return [(kind, [[tuple(u.replace(site.root, "") for u in c.urls) for c in page.images] for page in pages])
-                for kind, pages in zip(kinds, SHARED["runner"].run(go()))]
+        return list(zip(kinds, SHARED["runner"].run(go())))
+
+
+def begins_with(page, without):
+    """Whether the first pictures and links of `page` are those of `without`, with all their addresses. Not their sizes:
+    whether a picture has loaded by the time it is looked at is a matter of chance."""
+    images = [replace(c, short_edge=None) for c in page.images[:len(without.images)]]
+    return (images == [replace(c, short_edge=None) for c in without.images]
+            and page.links[:len(without.links)] == without.links)
+
+
+def random_kinds(seed, lists, each=1, **always):
+    rnd = random.Random(seed)
+    return [{"style": style, "list": how, "n": rnd.choice([12, 16, 20]), "margin": rnd.choice([0, 200, 900]),
+             "over": rnd.choice([0, 1, 3]), "out": rnd.random() < 0.5, "button": rnd.random() < 0.5,
+             **(rnd.choice([{}, {"columns": True}, {"unsized": True}]) if how == "keep" else {}), **always}
+            for style in STYLES for how in rnd.sample(lists, each)]
 
 
 def test_a_page_that_keeps_its_pictures_gives_what_it_gives_without_load_more():
     """The same pictures, in the same order, with the same addresses to fall back on, however the page loads them."""
     assert len(STYLES) == 18
-    rnd = random.Random(22)
-    kinds = [{"style": style, "list": "keep", "n": rnd.choice([10, 14]), "margin": rnd.choice([0, 200, 900]),
-              **rnd.choice([{}, {"columns": True}, {"unsized": True}])} for style in STYLES]
-    for kind, (without, page) in load_all(kinds, None, LoadMore()):
-        assert page == without and len(page) >= kind["n"], kind
+    for kind, (without, page) in load_all(random_kinds(22, ["keep"], out=False, button=False), None, LoadMore()):
+        assert begins_with(page, without) and len(page.images) == len(without.images) >= kind["n"], kind
+        assert page.links == without.links, kind
 
 
-def test_a_list_that_drops_or_reuses_its_elements_gives_every_picture_once_and_no_placeholder():
-    """Also one that puts placeholders back in what has left the view, and with a button."""
-    rnd = random.Random(1)
-    kinds = [{"style": style, "list": how, "n": rnd.choice([12, 20]), "over": rnd.choice([0, 1, 3]), "margin": 0,
-              "button": rnd.random() < 0.5, "out": True}
-             for style in STYLES for how in rnd.sample(["anew", "dropped", "inTurn", "shifted", "keep"], 2)]
-    for kind, (page,) in load_all(kinds, LoadMore()):
-        assert sorted(c[0] for c in page) == sorted(pictures(kind["n"])), kind
+LISTS = ["anew", "dropped", "inTurn", "shifted", "keep", "replaced", "inPlace"]
+
+
+def test_what_is_found_without_it_comes_first_and_the_last_look_and_every_picture_in_view_are_in(settled, monkeypatch):
+    """The guarantee, on pages of every kind, also those that drop, replace or use again what they showed, or put
+    placeholders back. What a search without Load more finds comes first: the same pictures in the same order, with the
+    same addresses, and the same links. What it would read in the page at the end is in the result too, and so is every
+    real picture; and nothing but pictures and the page's own placeholders, each once."""
+    snapshot = "() => { const off = (%s)(); return {...(%s)(), off}; }" % (
+        crawler_mod.EXTRACT_JS, crawler_mod.SNAPSHOT_JS)
+    monkeypatch.setattr(crawler_mod, "SNAPSHOT_JS", snapshot)
+    last, evaluate = {}, Page.evaluate
+
+    async def spy(self, js, *args):
+        got = await evaluate(self, js, *args)
+        if js == snapshot:
+            last[urlsplit(self.url).path] = got["off"]
+        return got
+
+    monkeypatch.setattr(Page, "evaluate", spy)
+    # and one that puts placeholders back which were never seen before
+    kinds = [*random_kinds(24, LISTS, each=3), {"style": "srcset", "list": "keep", "n": 16, "margin": 0, "out": True,
+                                                 "button": True, "unsized": True}]
+    for n, (kind, (without, page)) in enumerate(load_all(kinds, None, LoadMore())):
+        # (Without sizes, what is in view depends on how much above it has loaded: not the same twice.)
+        assert begins_with(page, without) or kind.get("unsized"), kind
+        assert without.images and page.clicks == kind["button"], kind
+        end = without_root(last[f"/{n}"]["base"].rsplit("/", 1)[0], PageResult(
+            page.url, *extract_candidates(last[f"/{n}"], page.url)))
+        there, first = ({u for c in p.images for u in c.ids} for p in (page, without))
+        assert all(c.url in there if first & {*c.ids} else c in page.images for c in end.images), kind
+        assert {*end.links} <= {*page.links}, kind
+        found = {c.url for c in page.images}
+        assert {*pictures(kind["n"])} <= found and len(found) == len(page.images), kind
+        assert all(re.fullmatch(r"(?:/t)?/i\d+\.png|/s\d+\.png|/ph/i0\.png|data:.*", u) for u in found), kind
+
+
+def numbered(script, body=""):
+    return (f"<style>body{{margin:0}} img{{display:block;width:300px;height:250px}}</style>{body}<div id=g></div>"
+            f"<button id=b>Load more</button><script>{script}</script>")
+
+
+# {name: (the page, its pictures, how many of them come first in this order, presses)}
+FAULTS = {
+    # the next batch, twice, of smaller pictures, in new elements and in the same
+    "replaced": (numbered("""let k = 0;
+const show = () => {
+  g.innerHTML = [...Array(12).keys()].map(i => `<img src=/${k ? 'm' : 'i'}${k * 12 + i}.png>`).join('');
+  if (++k === 3) b.remove(); };
+b.onclick = () => setTimeout(show, 100); show();"""), [*pictures(12), *(f"/m{n}.png" for n in range(12, 36))], 12, 2),
+    "in place": (numbered("""let k = 0; for (let i = 0; i < 12; i++) g.append(new Image());
+const show = () => {
+  [...g.children].forEach((m, i) => { m.src = `/${k ? 'm' : 'i'}${k * 12 + i}.png`; });
+  if (++k === 3) b.remove(); };
+b.onclick = () => setTimeout(show, 100); show();"""), [*pictures(12), *(f"/m{n}.png" for n in range(12, 36))], 12, 2),
+    # new ones in front of a list while it is scrolled; each element is used for another one
+    "in front": (numbered("""b.remove(); let all = [...Array(12).keys()].map(i => i + 4);
+const show = () => all.forEach((n, k) => { const m = g.children[k] || g.appendChild(new Image());
+  m.setAttribute('src', `/i${n}.png`); });
+addEventListener('scroll', () => { if (scrollY > 1000 && all.length < 16) { all = [0, 1, 2, 3, ...all]; show(); } });
+show();"""), pictures(16), 16, 0),
+    # a slideshow at the top of a tall page moves on out of view: the older one is in doubt
+    "slides": (numbered("b.remove(); addEventListener('scroll', () => { if (scrollY > 1500) m.src = '/m1.png'; });",
+                        "<img id=m src=/i0.png><p style='height:4000px'></p>"), ["/m1.png", "/i0.png"], 2, 0),
+    # one placeholder file, larger than the pictures, which come so late that they are out of view already: it is
+    # in doubt, but there once
+    "slow": (numbered("""b.remove(); g.style.paddingBottom = '3000px';
+for (let i = 0; i < 12; i++) {
+  const m = g.appendChild(new Image()); let was = false; m.src = '/i900.png';
+  new IntersectionObserver(es => { for (const e of es) {
+    if (was && !e.isIntersecting) m.src = `/m${i}.png`; was ||= e.isIntersecting; } }).observe(m); }"""),
+             [*(f"/m{n}.png" for n in range(12)), "/i900.png"], 13, 0),
+    # tiles with one inline placeholder, each with its own full-size address
+    "tiles": (numbered("""b.remove(); for (let i = 0; i < 12; i++) g.insertAdjacentHTML('beforeend',
+  `<i data-full=/i${i}.png style="display:block;height:50px;background:url(%s)"></i>`);""" % SPACER),
+              pictures(12), 12, 0),
+    # the first ones are dropped as the list grows
+    "trimmed": (numbered("""b.remove(); let n = 0;
+const more = () => {
+  for (let i = 0; i < 8 && n < 40; i++) g.appendChild(new Image()).src = `/i${n++}.png`;
+  while (g.children.length > 16) g.firstChild.remove(); };
+addEventListener('scroll', () => { if (scrollY + innerHeight > document.documentElement.scrollHeight - 50) more(); });
+more();"""), [*pictures(40, 24), *pictures(24)], 40, 0),
+}
+
+
+def test_pages_that_earlier_ways_to_put_looks_together_got_wrong():
+    for name, (page,) in load_all(list(FAULTS), LoadMore(), page_of=lambda name: FAULTS[name][0]):
+        _, want, first, clicks = FAULTS[name]
+        got = [c.url for c in page.images]
+        assert sorted(got) == sorted(want) and got[:first] == want[:first] and page.clicks == clicks, (name, got)
 
 
 # ---- pressing ------------------------------------------------------------------------------------------------------
@@ -757,6 +958,45 @@ def test_a_button_that_is_away_while_it_loads_is_waited_for(monkeypatch):
         assert names(site, load(site)) == pictures(6)
 
 
+def test_stand_ins_behind_a_disabled_button_are_waited_out():
+    """The cards a press puts there at once show an ordinary picture until the real ones are in."""
+    cards = """<div id=g><img src=/i0.png></div><button id=b>Load more</button><script>
+let n = 1;
+b.onclick = () => {
+  b.disabled = true;
+  const cards = [0, 1].map(() => { const m = new Image(); m.src = '/i99.png'; g.append(m); return m; });
+  setTimeout(() => { cards.forEach(m => { m.src = '/i' + n++ + '.png'; }); b.disabled = false; if (n > 4) b.remove(); },
+    2500);
+};</script>"""
+    with Site({"/": cards}) as site:
+        page = load(site)
+    assert page.clicks == 2 and set(names(site, page)) >= set(pictures(5))
+
+
+def test_what_comes_in_after_the_button_has_gone_is_kept(monkeypatch):
+    monkeypatch.setattr(crawler_mod, "LOAD_MORE_BACK_S", 1.0)
+    late = """<div id=g><img src=/i0.png></div><button id=b>Load more</button><script>
+b.onclick = () => {
+  b.remove();
+  for (let n = 1; n < 6; n++)
+    setTimeout(() => { const m = new Image(); m.src = '/i' + n + '.png'; g.append(m); }, 500 * n);
+};</script>"""
+    with Site({"/": late}) as site:
+        assert names(site, load(site)) == pictures(6)
+
+
+def test_a_form_with_a_field_named_attributes():
+    with Site({"/": growing(2) + '<form><input name="attributes"></form>'}) as site:
+        assert names(site, load(site)) == pictures(4)
+
+
+def test_a_next_link_that_a_press_takes_away_is_still_the_next_page():
+    gone = growing(2, each=1, more="document.querySelector('[rel=next]').remove();") + '<a rel=next href="/2">Next</a>'
+    with Site({"/": gone}) as site:
+        page = load(site)
+        assert page.clicks == 1 and page.next == site.root + "/2"
+
+
 def test_the_time_limit_gives_what_there_is(monkeypatch):
     assert crawler_mod.LOAD_MORE_BUDGET_S == 90
     monkeypatch.setattr(crawler_mod, "LOAD_MORE_BUDGET_S", 0.5)
@@ -833,6 +1073,32 @@ b.onclick = () => { total += 40; b.remove(); draw(); };
         assert len(names(site, load(site, steps=40, more=None))) == 6  # as it was
 
 
+def test_a_list_whose_data_comes_late_gives_its_first_pictures_first(settled):
+    """By then the crawler has scrolled past them; it goes back to the top, as a search without Load more does."""
+    late = """<style>body{margin:0} #g{position:relative;height:12000px} img{position:absolute;width:300px;height:200px}
+</style><div id=g></div><script>
+let ready = false;
+const draw = () => {
+  if (!ready) return;
+  const from = Math.max(0, Math.floor(scrollY / 200) - 1);
+  g.innerHTML = [...Array(7).keys()].map(k => k + from).filter(i => i < 60)
+    .map(i => `<img src=/i${i}.png style="top:${i * 200}px">`).join('');
+};
+addEventListener('scroll', draw); setTimeout(() => { ready = true; draw(); }, 1500);</script>"""
+    with Site({"/": late}) as site:
+        without, page = load(site, steps=30, more=None), load(site, steps=30)
+    assert names(site, without) == pictures(7) == names(site, page)[:7] and len(page.images) > 7
+
+
+def test_a_button_that_is_there_only_at_the_end_of_the_page_is_pressed(at_once):
+    body = growing(2) + """<p style="height:3000px"></p><script>
+more.hidden = true;
+addEventListener('scroll', () => { more.hidden = scrollY < 1500; });</script>"""
+    with Site({"/": body}) as site:
+        page = load(site, steps=9)
+        assert names(site, page) == pictures(4) and page.clicks == 1
+
+
 def test_it_finds_what_is_found_without_it():
     """Pictures with a word or one placeholder file in a lazy-load attribute, some before their lazy loader has run."""
     rows = "".join(f"""<img src=/i{n}.png srcset="/i{n}.png 1x, /i{n + 20}.png 2x" data-lazy=progressive>
@@ -850,12 +1116,13 @@ def test_it_finds_what_is_found_without_it():
     # around each picture, or on it, a while after it was there
     "const a = document.createElement('a'); a.href = full; i.replaceWith(a); a.append(i);", "i.dataset.full = full;",
 ])
-def test_a_picture_whose_full_size_address_comes_late_is_not_taken_twice(late):
+def test_a_full_size_address_that_comes_late_is_added_once_and_changes_no_earlier_picture(late):
     page = growing(2, more="""document.querySelectorAll('img').forEach(i => {
       const full = i.src.replace('/i', '/large/i'); %s });""" % late)
     with Site({"/": page}) as site:
-        got = load(site)
-        assert got.clicks == 1 and names(site, got) == [f"/large/i{n}.png" for n in range(4)]
+        got, without = load(site), load(site, more=None)
+        assert got.clicks == 1 and begins_with(got, without) and names(site, without) == pictures(2)
+        assert sorted(names(site, got)[2:]) == [f"/large/i{n}.png" for n in range(4)]
 
 
 MOVES = """<div id=g>%s</div><button id=b>Load more</button><script>
@@ -905,6 +1172,13 @@ def test_a_splash_page_gives_the_pictures_of_the_page_it_leads_to(move):
     with Site({"/": move + "<img src=/i900.png><a href=/splash-link>x</a>", "/real": growing(3)}) as site:
         page = load(site, steps=3)
     assert page.url == site.root + "/real" and names(site, page) == pictures(6) and page.links == []
+
+
+def test_a_page_that_loads_itself_again_every_second_gives_what_was_collected():
+    tall = '<meta http-equiv="refresh" content="1"><img src=/i0.png><img src=/i1.png><p style="height:9000px"></p>'
+    with Site({"/": tall}) as site:
+        page = load(site, steps=30)
+        assert names(site, page) == pictures(2) and page.url == site.root + "/" and len(site.asked("/")) >= 3
 
 
 def test_a_page_that_moves_on_between_two_looks_is_read_from_the_start():
@@ -1039,6 +1313,12 @@ def test_a_next_link_that_presses_already_loaded_is_told_apart():
         assert page.next == site.root + "/?page=4" and not page.next_loaded
     with Site({"/": link % 2 + "<img src=/i0.png>"}) as site:
         assert not load(site).next_loaded  # nothing was pressed
+    related = growing(2, "Show more", each=3).replace("'/i' + n++", "'/i' + (90 + n++)")
+    for before, loaded in ((3, True), (4, False)):  # and the 3 that are there of it: 6 or 7, and 3 more
+        there = "".join(f"<img src=/i{n}.png>" for n in range(before))
+        with Site({"/": link % 2 + there + related}) as site:
+            page = load(site)
+            assert page.clicks == 1 and len(page.images) == before + 6 and page.next_loaded is loaded
 
 
 # ---- Respect robots.txt --------------------------------------------------------------------------------------------
@@ -1315,15 +1595,28 @@ def test_load_more_links_with_an_address_are_next_pages(tmp_path):
 
 @pytest.mark.parametrize("link", ['<a href="/two">Next</a>', '<link rel=next href="/two">'])
 def test_a_page_two_already_loaded_waits_among_the_ordinary_links(tmp_path, at_once, link):
+    """Behind those of the pages before, as the first one of its own page."""
     first = growing(3) + '<a href="/photo">a photo</a>' + link
-    with Site({"/": first, "/two": "<img src=/i2.png>", "/photo": "<img src=/i70.png>"}) as site:
-        run = search(tmp_path, site, follow_next=True, max_depth=1, max_pages=2)
-        assert run.stats["next_pages"] == 0 and site.asked("/photo") and not site.asked("/two")
-        run = search(tmp_path / "more", site, follow_next=True, max_depth=1)
-        assert run.stats["pages_crawled"] == 3 and site.asked("/two")  # still read, as any link
+    pages = {"/": "<a href=/list>list</a><a href=/other>other</a>", "/list": first, "/other": "<img src=/i60.png>",
+             "/two": "<img src=/i2.png>", "/photo": "<img src=/i70.png>"}
+    with Site(pages) as site:
+        run = search(tmp_path, site, follow_next=True, max_depth=2, max_pages=3)
+        assert run.stats["next_pages"] == 0 and site.asked("/other") and not site.asked("/two")
+        run = search(tmp_path / "more", site, follow_next=True, max_depth=2, max_pages=4)
+        assert run.stats["next_pages"] == 0 and site.asked("/two") and not site.asked("/photo")
         site.hits.clear()
-        run = search(tmp_path / "off", site, follow_next=True, max_depth=1, max_pages=2, load_more=False)
+        run = search(tmp_path / "off", site, "/list", follow_next=True, max_depth=2, max_pages=2, load_more=False)
         assert run.stats["next_pages"] == 1 and site.asked("/two") and not site.asked("/photo")
+
+
+def test_a_box_of_related_pictures_does_not_hold_the_next_pages_back(tmp_path, at_once):
+    related = growing(2, "Show more", each=1).replace("'/i' + n++", "'/i' + (90 + n++)")
+    pages = {f"/p{p}": "".join(f"<img src=/i{p * 10 + i}.png><a href=/photo{p}{i}>x</a>" for i in range(4))
+             + f"<a href=/p{p + 1}>Next</a>" + related for p in range(1, 5)}
+    with Site({**pages, "/p5": "x"}) as site:
+        run = search(tmp_path, site, "/p1", follow_next=True, max_depth=1, max_pages=4)
+        assert site.asked("/p2") and site.asked("/p3") and run.stats["load_more_clicks"] >= 2
+        assert run.stats["next_pages"] >= 2
 
 
 def test_at_the_depth_limit_a_page_two_already_loaded_stays_the_next_page(tmp_path, at_once):
