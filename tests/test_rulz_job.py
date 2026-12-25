@@ -30,7 +30,7 @@ ANSWER = {
     "requests": lambda c: rj.request_ok(c["verb"], c["request"]) is c["ok"],
     "lines": lambda c: (rj.line_ok(c["line"]) is not None) is c["ok"],
     "results": lambda c: rj.result_ok(c["result"]) is c["ok"],
-    "jobs": lambda c: rj.job_ok(c["job"]) is c["ok"],
+    "jobs": lambda c: rj.job_ok(c["job"], c.get("request")) is c["ok"],
     "items": _items,
 }
 CASES = [(name, case) for name in ANSWER for case in FIXTURE.get(name, [])]
