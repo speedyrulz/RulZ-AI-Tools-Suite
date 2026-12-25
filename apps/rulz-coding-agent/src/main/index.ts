@@ -552,6 +552,7 @@ async function main(): Promise<void> {
     })
     // PDFs no message uses (never sent, or older than a day) and half-sent uploads are cleared away.
     void created.sweepPdfs()
+    void created.checkUndos()
     const info = { path: abs, name: basename(abs), lastOpened: Date.now() }
     session = created
     runner = new AppRunner(
@@ -799,10 +800,18 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
+  handle('task:bringBack', async (path, noticeId) => {
+    assertIdle()
+    const s = requireSession(path)
+    const r = runner
+    await s.bringBack(noticeId, async () => void (await r?.stop()))
+    if (s === session) projectChanged()
+    return stateOf(s)
+  })
   handle('task:deleteItem', async (path, itemId) => {
     assertIdle()
     const s = requireSession(path)
-    await s.deleteItem(itemId)
+    await s.deleteItem(itemId, currentCaller() !== WINDOW_CALLER)
     if (s === session) projectChanged()
     return stateOf(s)
   })
@@ -863,10 +872,16 @@ async function main(): Promise<void> {
     assertIdle()
     return { s, before }
   }
+  /** Undo, "Run again" and "Bring it back" replace the files the app would run from. A second look only reads them. */
+  const assertFilesStay = (path: string): void => {
+    const s = requireSession(path)
+    if (s.busyWith && s.busyWith !== REVIEW_BUSY) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+  }
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
+    assertFilesStay(path)
     const { runCommand, runCommandByOwner } = requireSession(path).data
     // The preview is for whoever sits at this computer. From the phone a page opens in the computer's browser, which is
     // also what the phone then says; and a batch run has the project to itself.
@@ -878,6 +893,7 @@ async function main(): Promise<void> {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
     batch.assertIdle()
+    assertFilesStay(path)
     return requireRunner(path).openPreview()
   })
   handle('run:openInBrowser', (path) => {
@@ -1076,7 +1092,12 @@ async function main(): Promise<void> {
       s.stop()
       // The task's own clean-up marks it stopped and saves; wait for that (leaving time for the
       // last save) before closing the session, which stops background commands and saves again.
-      while (s.isRunning && Date.now() < deadline - 500) await new Promise((r) => setTimeout(r, 50))
+      // An undo, or bringing one back, is waited for too: its files are changed before the project is saved with it.
+      while ((s.isRunning || s.restoring) && Date.now() < deadline - 500) {
+        // Again: "Run again" starts its task once the files are back.
+        s.stop()
+        await new Promise((r) => setTimeout(r, 50))
+      }
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.

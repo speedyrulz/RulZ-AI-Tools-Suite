@@ -1,7 +1,7 @@
 // Deleting and redoing messages in the conversation. Shared so the window can grey out the buttons
 // with the same rules the main process enforces.
 import { joinContent } from './content'
-import type { TaskRecord, TimelineItem, WireMessage } from './types'
+import type { TaskRecord, TimelineItem, UndoInfo, WireMessage } from './types'
 
 /** What the model sees in place of a reply the owner deleted (kept so roles still alternate). */
 export const DELETED_REPLY = '(The owner deleted this reply.)'
@@ -29,6 +29,12 @@ export function whyNotDelete(timeline: TimelineItem[], tasks: TaskRecord[], item
 
 /** A "Just ask" or "Plan first" task: it cannot change anything, so it has no restore point and every Undo passes over it. */
 export const isReadOnlyTask = (task: TaskRecord): boolean => !!task.request?.readOnly
+
+/**
+ * How many undos can no longer be brought back once this request is deleted (0: none). An older undo can only come back
+ * after the newer ones, so it goes with them.
+ */
+export const undosLostWith = (undos: UndoInfo[] | undefined, taskId: string): number => (undos?.findLastIndex((u) => u.tasks.includes(taskId)) ?? -1) + 1
 
 /** Why the request can't be edited and run again, or null when it can. Only the latest request can. */
 export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId: string, running: boolean): string | null {
