@@ -26,11 +26,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import alerts, hub
+from . import alerts, hub, repo_guard
 from .platform_utils import IS_WINDOWS
 
 if TYPE_CHECKING:
@@ -101,6 +101,13 @@ def perform(spec: dict, job: Any, tmp: Path | None = None) -> Any:
     return None
 
 
+def writes_to(spec: dict) -> tuple[str, str] | None:
+    """(kind, id) of the repo or bucket on the Hub that this transfer changes, None for a download."""
+    if spec['op'] == 'copy_to':
+        return spec['args']['dest_kind'], spec['args']['dest_id']
+    return None if spec['op'] in ('download', 'browser_zip') else (spec['kind'], spec['repo_id'])
+
+
 def cancelled_text(spec: dict, saving: bool, files_done: int) -> str:
     """What is true after a cancel. ``saving``: the child had begun something that the Hub may have finished."""
     if saving:
@@ -125,8 +132,10 @@ def run(spec: dict, job: Job | None) -> Any:
     elif spec['op'] == 'copy_to' and spec['kind'] == 'bucket' and spec['args']['dest_kind'] != 'bucket':
         tmp = Path(tempfile.mkdtemp(prefix=hub.TEMP_PREFIX))
     keep = False
+    target = writes_to(spec)
     try:
-        result = execute(spec, job, tmp)
+        with repo_guard.writing(*target) if target else nullcontext():
+            result = execute(spec, job, tmp)
         keep = spec['op'] == 'browser_zip'
         return result
     finally:
@@ -162,6 +171,10 @@ def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:
         result = child.wait()
         clean = True
         return result
+    except BaseException as e:
+        if clean:  # it never began
+            e.clear_no = True
+        raise
     finally:
         with _lock:
             _children.discard(child)
@@ -351,7 +364,7 @@ class _Child:
     def wait(self) -> Any:
         from .jobs import JobCancelled
 
-        ready = asked = killed = saving = late = False
+        ready = asked = killed = saving = late = whole = False
         final = None
         deadline: float | None = time.monotonic() + START_LIMIT
         while True:
@@ -392,20 +405,26 @@ class _Child:
                 final = event
                 deadline = time.monotonic() + STOP_GRACE
             elif kind == 'eof':
+                whole = True
                 break
         self._end(killed)
         if final and final['event'] == 'done':
             result = final['result']
             return (Path(result[0]), result[1]) if result else None
         if asked:
-            raise JobCancelled(cancelled_text(self.spec, saving, self.job.files_done),
-                               changed=bool(saving or self.job.files_done))
-        if final:
-            raise hub.FriendlyError(self._safe(final['text']))
-        if late:
-            raise hub.FriendlyError('The transfer did not start in time. Try again.')
-        words = f' Its last message: {self.last_words[:300]}' if self.last_words else ''
-        raise hub.FriendlyError(f'The transfer ended unexpectedly (code {self.proc.returncode}).{words}')
+            error = JobCancelled(cancelled_text(self.spec, saving, self.job.files_done),
+                                 changed=bool(saving or self.job.files_done))
+        elif final:
+            error = hub.FriendlyError(self._safe(final['text']))
+        elif late:
+            error = hub.FriendlyError('The transfer did not start in time. Try again.')
+        else:
+            words = f' Its last message: {self.last_words[:300]}' if self.last_words else ''
+            error = hub.FriendlyError(f'The transfer ended unexpectedly (code {self.proc.returncode}).{words}')
+        # It says "saving" before it asks the Hub to save something, so nothing was asked for when all it said was read
+        # and that was not in it. Else only its own word counts.
+        error.clear_no = whole and not saving or bool(final and final.get('clear_no') is True)
+        raise error
 
     def _end(self, killed: bool) -> None:
         """Its files are free only when the process is gone."""

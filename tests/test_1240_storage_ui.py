@@ -100,7 +100,7 @@ def test_the_page(tab, look, no_ui_warnings):  # noqa: F811
         for said in ('All large files | 5 | 2.8 GB | 3 GB', 'In use | 1 | 953.7 MB | 1 GB',
                      'Not used any more | 2 | 1.9 GB | 2 GB', 'younger than 7 days | 2 | 1000 B | 1 kB',
                      'The whole repo, says the Hub |  | 1.0 GB | 1.07 GB',
-                     'Looked at 1 branch, 2 tags and 1 pull request (1 commit)', 'Nothing is deleted here',
+                     'Looked at 1 branch, 2 tags and 1 pull request (1 commit)', 'Tick the ones you want to delete',
                      'A file is in use when any of these has it.', '1 file without a date that can be read counts',
                      'As the Hub writes it', 'can lag behind', 'one possible name',
                      'earlier commit can still be downloaded'):
@@ -116,13 +116,13 @@ def test_the_page(tab, look, no_ui_warnings):  # noqa: F811
         assert 'props.row.name ||' in cell and 'props.row.sha' in cell
         assert table.pagination['sortBy'] == 'size' and table.pagination['descending']
         assert page.button('Check again').enabled
-        assert table.pagination['rowsPerPage'] == 50 and table.props.get('selection') in (None, 'none')
+        assert table.pagination['rowsPerPage'] == 50
+        assert table.props['selection'] == 'multiple' and not table.selected  # (nothing is ticked for the user)
         assert 'do not agree' not in text and not manager.jobs
         await page.press(page.button("Open the repo's settings on the Hub"))
         await page.press(page.button('Browse files'))
         assert page.went == [f'{page.fake.url}/u/r/settings', '/browse/model/u/r']
-        assert not page.find(ui.checkbox) and not [
-            b for b in page.find(ui.button) if any(w in (b.text or '').lower() for w in ('delete', 'free', 'remove'))]
+        assert not page.button('Delete for good...').enabled and not page.fake.batches
     run(main)
 
 
