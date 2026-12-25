@@ -102,16 +102,20 @@ def space(records: list[dict], held: list[dict] | None = None) -> dict:
     for r in records:
         if r.get('sha256') and r.get('hash_state') == 'done':
             by_sha.setdefault(r['sha256'], []).append(r)
-    groups = []
+    groups, kept = [], 0
     for sha, members in by_sha.items():
         real = {real_id(m) for m in members}
         if len(real) < 2:
+            continue
+        if members[0].get('kept_copies'):  # kept on purpose: not waste, but still in the total
+            kept += 1
             continue
         size = _size(members[0])
         groups.append({'sha256': sha, 'name': members[0].get('name') or '', 'count': len(real),
                        'wasted': size * (len(real) - 1)})
     groups.sort(key=lambda g: (-g['wasted'], g['sha256']))
-    duplicates = {'bytes': sum(g['wasted'] for g in groups), 'groups': len(groups), 'top': groups[:DUPLICATE_TOP]}
+    duplicates = {'bytes': sum(g['wasted'] for g in groups), 'groups': len(groups), 'top': groups[:DUPLICATE_TOP],
+                  'kept': kept}
 
     return {'total': total, 'by_source': by_source, 'by_kind': by_kind, 'by_base': by_base, 'biggest': biggest,
             'duplicates': duplicates, 'holding': holding_total(held)}

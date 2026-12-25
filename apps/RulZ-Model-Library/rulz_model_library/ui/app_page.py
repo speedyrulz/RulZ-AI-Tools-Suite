@@ -671,6 +671,8 @@ class ModelLibraryPage:
                     self._notes_problem_banner(n)
                 elif n.get('id') == 'overrides-problem':
                     self._overrides_problem_banner(n)
+                elif n.get('id') == 'keeps-problem':
+                    self._keeps_problem_banner(n)
                 elif n.get('id') == 'repairs-problem':
                     self._repairs_problem_banner(n)
 
@@ -877,6 +879,37 @@ class ModelLibraryPage:
         if self.library_tab is not None:
             self.library_tab.refresh()
 
+    def _keeps_problem_banner(self, n: dict[str, Any]) -> None:
+        """keep-both.json could not be read: no group counts as kept on purpose until that is fixed. With a clean
+        backup of a damaged file, one button puts it back (the damaged file is kept aside)."""
+        with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap'):
+            ui.icon('warning_amber')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                ui.label('The groups you keep on purpose could not be read; none counts as kept until this is fixed.') \
+                    .classes('text-sm font-semibold')
+                if n.get('detail'):
+                    ui.label(str(n['detail'])).classes('text-xs')
+                if n.get('state') == 'damaged' and n.get('backup_ok'):
+                    ui.label('A clean backup exists. Using it keeps the damaged file next to it.').classes('text-xs')
+                    ui.button('Use the backup', icon='restore', color=None,
+                              on_click=lambda _=None: self._restore_keeps_backup()) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('keeps-problem')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    async def _restore_keeps_backup(self) -> None:
+        try:
+            await run.io_bound(self.library.restore_keeps_backup)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not use the backup: {exc}')
+        else:
+            notify_ok('The backup of the groups you keep on purpose is in use again.')
+        self._render_notices()
+        if self.duplicates_tab is not None:
+            self.duplicates_tab.refresh()
+
     # ---- repairs (0.17.0): the ones that are not finished, and a list of them that cannot be used
 
     def _open_repairs(self) -> list[dict[str, Any]]:
@@ -1057,7 +1090,7 @@ class ModelLibraryPage:
         notify_error('The scan had problems:\n' + '\n'.join(shown))
 
     def _update_badges(self) -> None:
-        dup_count = len(self.library.duplicates() or [])
+        dup_count = sum(1 for g in self.library.duplicates() or [] if not g.get('kept'))
         prob_count = len(self.library.problems() or [])
         if self._dup_badge is not None:
             self._dup_badge.set_text(str(dup_count) if dup_count else '')

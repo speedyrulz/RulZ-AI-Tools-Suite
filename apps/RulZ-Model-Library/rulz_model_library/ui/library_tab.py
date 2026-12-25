@@ -707,6 +707,10 @@ class LibraryTab:
                 rec.get('base_model') or '',
             ]
             ui.label(' · '.join(p for p in facts if p)).classes('w-full text-xs rulz-muted break-words')
+            if rec.get('kept_copies'):
+                with ui.row().classes('w-full items-center gap-2 no-wrap kept-copies'):
+                    ui.icon('bookmark').classes('rulz-muted')
+                    ui.label('Extra copies kept on purpose').classes('text-xs')
 
             if not rec.get('header_ok', True):
                 err_text = rec.get('error') or 'Header could not be read.'
