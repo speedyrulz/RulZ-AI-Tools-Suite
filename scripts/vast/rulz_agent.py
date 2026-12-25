@@ -4234,6 +4234,83 @@ def tree_listing(d: Path) -> list[dict]:
     return out
 
 
+PROOF_THREADS = 4  # hashing gives up the interpreter's lock, so several files are read at once
+
+
+def proof_walk(root: Path) -> tuple[dict[str, tuple], list[dict]]:
+    """({path below root: (size, mtime in ns, inode)}, [{"path", "why"}]) of everything below root: hidden files, *.part
+    files and training states included, nothing left out. What cannot be proven (a link, a folder that cannot be listed,
+    something that is no file) is a problem, never skipped."""
+    files, problems = {}, []
+
+    def rel(p):
+        return Path(p).relative_to(root).as_posix()
+
+    def failed(e):
+        problems.append({"path": rel(e.filename) if e.filename else ".",
+                         "why": f"cannot be listed ({type(e).__name__})"})
+    for folder, dirs, names in os.walk(root, onerror=failed, followlinks=False):
+        for name in list(dirs):
+            if (Path(folder) / name).is_symlink():
+                dirs.remove(name)
+                problems.append({"path": rel(Path(folder) / name), "why": "is a link"})
+        for name in names:
+            p = Path(folder) / name
+            try:
+                st = p.lstat()
+            except OSError as e:
+                problems.append({"path": rel(p), "why": f"cannot be read ({type(e).__name__})"})
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                problems.append({"path": rel(p), "why": "is a link" if stat.S_ISLNK(st.st_mode) else "is not a file"})
+                continue
+            files[rel(p)] = (st.st_size, st.st_mtime_ns, st.st_ino)
+    return files, problems
+
+
+def proof_of(root: Path) -> dict:
+    """{"v": 1, "complete": True, "files": [{"path", "size", "sha256"}], "problems": [{"path", "why"}]} of a folder. A
+    file that changed, came or went while everything was hashed is a problem and not in `files`."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    before, problems = proof_walk(root)
+
+    def hashed(name):
+        try:
+            digest = sha256_file(root / name)
+            st = (root / name).lstat()
+        except OSError as e:
+            return name, "", f"cannot be read ({type(e).__name__})"
+        same = (st.st_size, st.st_mtime_ns, st.st_ino) == before[name]
+        return name, digest, "" if same else "changed while it was read"
+    with ThreadPoolExecutor(PROOF_THREADS) as pool:
+        done = list(pool.map(hashed, sorted(before)))
+    after, again = proof_walk(root)
+    known = {p["path"] for p in problems}
+    problems += [p for p in again if p["path"] not in known]
+    files = []
+    for name, digest, why in done:
+        if not why and after.get(name) != before[name]:
+            why = "changed while the files were checked"
+        if why:
+            problems.append({"path": name, "why": why})
+        else:
+            files.append({"path": name, "size": before[name][0], "sha256": digest})
+    problems += [{"path": name, "why": "appeared while the files were checked"}
+                 for name in sorted(set(after) - set(before))]
+    return {"v": 1, "complete": True, "files": files, "problems": problems}
+
+
+def cmd_proof(args) -> int:
+    """SHA-256 and size of every file below output/, before the machine is deleted. Which of them have to be on the PC
+    is the PC's decision (rulz_proof.py)."""
+    if OUTPUT.is_symlink():
+        raise Refused("output/ is a link, so what is in it cannot be proven")
+    done = proof_of(OUTPUT) if OUTPUT.is_dir() else {"v": 1, "complete": True, "files": [], "problems": []}
+    show(dict(done, base=str(OUTPUT.resolve())))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rulz_agent", description="RulZ AI Trainer's runs on this machine")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -4269,6 +4346,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tests", metavar="TEST_ID")
     p.add_argument("--what", action="append", choices=("logs", "probes", "samples", "maps", "loras", "best", "all", "tree", "states"))
     p.add_argument("--step", type=int, help="only this step's images and LoRA")
+    command("proof", cmd_proof)
     command("test-start", cmd_test_start)
     p = command("test-status", cmd_test_status)
     p.add_argument("test_id", nargs="?")

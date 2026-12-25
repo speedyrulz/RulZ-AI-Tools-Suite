@@ -14,7 +14,11 @@ address or an environment value; what is shown is scrubbed (rulz_files.scrub). A
 also has a timer in its own start command (rulz_boot, contract section 14): it stops the machine when this PC does not
 connect, until the watchdog guards it. A send keeps what it knows of it in `timer`.
 
-State: sends.json (+ .lock) in the state folder, send.lock (the one process that runs the sends). Standard library only."""
+A workflow's send (contract section 15) has a `flow` part: the approval's limits, the machine's own hour limit, and the
+after-run choice "hold". rent_and_send() makes one, end_rental() ends its machine later, rental() says how it stands.
+
+State: sends.json (+ .lock) in the state folder, send.lock (the one process that runs the sends), send.rules.lock and
+send.rules.json (which rules that process knows). Standard library only."""
 from __future__ import annotations
 
 import copy
@@ -41,6 +45,7 @@ import rulz_files  # noqa: E402
 import rulz_fleet  # noqa: E402
 import rulz_market  # noqa: E402
 import rulz_plan  # noqa: E402
+import rulz_proof  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_fleet import Fleet, Refused  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
@@ -57,7 +62,20 @@ LABELS = dict(STEPS)
 WORK_STEPS = ("update", "files", "datasets", "check")  # the steps a worker does (the rest are looks of tick())
 FINAL = ("done", "failed", "cancelled")
 LIVE = ("going", "waiting", "running", "interrupted")
-AFTER_RANK = {"leave": 0, "stop": 1, "destroy": 2}  # the mildest choice of several sends wins
+AFTERS = ("leave", "stop", "destroy")  # what a send made by hand can choose
+AFTER_RANK = {"hold": -1, "leave": 0, "stop": 1, "destroy": 2}  # the mildest choice of several sends wins
+# the job contract's `then` as a workflow's send keeps it in `after`. A delete is kept as "stop": an older program that
+# runs the sends knows nothing of the proof, and then it stops the machine (see wanted())
+FLOW_AFTER = {"hold": "hold", "stop": "stop", "delete": "stop"}
+ENDINGS = ("stop", "delete", "delete-anyway")  # what end_rental() can do
+RULES = 1  # raised when a holder of send.lock has to know something new to run every send (see holder_state)
+PROOF_TIMEOUT = 25 * 60.0  # seconds the machine has to hash everything in output/
+PROOF_LIMIT = 40 * 60.0  # a proof (hashing, fetching what is missing, hashing again) not in by then counts as failed
+PROOF_HOLDS = 120.0  # seconds a proof is good for a delete
+END_WAIT = 600.0  # seconds a delete waits for a busy or silent machine before it becomes a stop
+END_AGAIN = 60.0  # seconds before an ending asks vast.ai for the same thing again
+END_TRIES = 5  # deletes that got no clear answer, before the machine is stopped instead
+KEPT_NAMES = 200  # file names of a proof kept on the send (the counts are always whole)
 DEADLINES = {"boot": 25 * 60.0, "reach": 10 * 60.0, "setup": 45 * 60.0, "queue": 30 * 60.0, "run": 20 * 60.0}
 RACY_NS = 200_000_000  # a sends.json newer than this (ns) is read again next time (see _shared)
 DCHECK_LIMIT = 600.0  # a check before a destroy that has not answered in this long counts as failed
@@ -78,6 +96,7 @@ RESTORE_LIMIT = 20 * 60.0  # the most putting a saved cache back (fetch, unzip, 
 STANDBY_HOLDS = 600.0  # seconds: how long "the watchdog guards" is believed without another look that says so
 STOPPING_HOLDS = 300.0  # seconds: a machine that said it was about to stop may answer once more before it goes down
 CANNOT_STOP = "The instance cannot stop itself: keep this PC on until the run is done."
+OF_WORKFLOW = "This send belongs to a workflow, which decides itself what happens to the machine."
 UPLOADS = "cache_uploads"  # in the state folder: the packs pulled here while they go up to Hugging Face
 
 
@@ -101,6 +120,10 @@ class SendError(Exception):
     @property
     def message(self) -> str:  # what vastui.sentence() shows
         return str(self)
+
+
+class SendBusy(SendError):
+    """Another program runs the sends and does not know the rules this request needs: try again later."""
 
 
 class _Wait(Exception):
@@ -160,12 +183,46 @@ def after_decision(action: str, facts: dict) -> dict:
 
 
 def kinds_for(after: str, modes: dict) -> dict:
-    """The download rule of every kind for a run that ends with this after-run action: choosing destroy raises every
-    "off" to "end" (the disk is about to go)."""
+    """The download rule of every kind for a run that ends with this after-run action: choosing destroy (or a workflow's
+    hold, which ends in one) raises every "off" to "end" (the disk is about to go)."""
     kinds = rulz_fleet.DOWNLOAD_KINDS
-    if after != "destroy":
+    if after not in ("destroy", "hold"):
         return {}
     return {k: ("end" if modes.get(k, "off") == "off" else modes[k]) for k in kinds}
+
+
+def wanted(s: dict) -> str:
+    """The after-run action of a send."""
+    return "destroy" if (s.get("flow") or {}).get("then") == "delete" else s["after"]
+
+
+def takes_all(s: dict) -> bool:
+    """Whether every kind of file of this send's run is downloaded, whatever the Fleet's rules say."""
+    return s["after"] == "destroy" or bool(s.get("flow"))
+
+
+def holder_state(home=None) -> str:
+    """Which program runs the sends now: "free" (none), "new" (it knows this file's rules, RULES) or "old" (it does not:
+    a workflow's rent and an ending must wait, because it would treat them as sends made by hand). A holder keeps a
+    second lock beside send.lock, so a note left by a program that is gone never speaks for the one that holds the lock
+    now."""
+    home = Path(home) if home else remote.STATE
+
+    def free(name):
+        fh = rulz_fleet.try_lock(home / name)
+        if fh is None:
+            return False
+        fh.close()
+        return True
+    if not (home / "send.lock").exists() or free("send.lock"):
+        return "free"
+    if not (home / "send.rules.lock").exists() or free("send.rules.lock"):
+        return "old"
+    try:
+        rules = json.loads((home / "send.rules.json").read_text(encoding="utf-8"))["rules"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "old"
+    return "new" if isinstance(rules, int) and rules >= RULES else "old"
 
 
 def entries_on(st: dict, iid) -> list[dict]:
@@ -269,6 +326,7 @@ class SendManager:
         self.path = self.home / "sends.json"
         self.lock = QueueLock(self.home / "sends.json.lock")
         self.holder = None
+        self.rules_lock = None
         self.errors: list[str] = []  # what tick() caught (a bug must not stop the other sends)
         self._ticking = threading.Lock()
         self._guard = threading.Lock()
@@ -296,10 +354,31 @@ class SendManager:
         if self.holder is None:
             self.holder = rulz_fleet.try_lock(self.home / "send.lock")
             if self.holder is not None:
+                self._say_rules()
                 self._recover()
         return self.holder is not None
 
+    def _say_rules(self) -> None:
+        """Which rules the holder knows, for holder_state(). Without the second lock this holder counts as an old one,
+        which only makes workflows wait."""
+        path = self.home / "send.rules.json"
+        try:
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"rules": RULES, "pid": os.getpid(), "since": self.now()}), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as e:
+            self.errors.append(f"send.rules.json could not be written: {type(e).__name__}")
+            return
+        for _ in range(20):  # another program's holder_state() takes it for a moment
+            self.rules_lock = rulz_fleet.try_lock(self.home / "send.rules.lock")
+            if self.rules_lock is not None:
+                return
+            time.sleep(0.02)
+
     def release(self) -> None:
+        if self.rules_lock is not None:
+            self.rules_lock.close()
+            self.rules_lock = None
         if self.holder is not None:
             self.holder.close()
             self.holder = None
@@ -314,6 +393,9 @@ class SendManager:
                     s["tree"] = None
                 if (s.get("dcheck") or {}).get("state") == "going":
                     s["dcheck"] = None
+                end = (s.get("flow") or {}).get("end") or {}
+                if (end.get("proof") or {}).get("state") == "going":
+                    end["proof"] = None
         self._running.clear()
         uploads = self.home / UPLOADS  # packs of uploads a closed program never finished: the next run saves again
         if uploads.is_dir():
@@ -615,7 +697,7 @@ class SendManager:
         if s is None or not first:
             return
         self._release_reserved(s)
-        suffix = self._stop_after_failure(s) if stop else ""
+        suffix = self._end_unused(s) if self._unused(s) else self._stop_after_failure(s) if stop else ""
         if suffix:
             self._mut(sid, lambda x: x.update(error=clean(f"{x['error']} {suffix}")))
         self._event("send_failed", send=sid, job=s["job"], instance=s["instance"], error=clean(text) + (
@@ -631,6 +713,8 @@ class SendManager:
             return "This app did not rent or start the instance, so it is left running."
         if any(o["instance"] == iid and o["state"] not in FINAL and o["id"] != s["id"] for o in self._peek()):
             return "Another send is using the instance, so it is left running."
+        if self._held(iid, but=s["id"]):
+            return "A workflow holds the instance, so it is left as it is."
         if s["steps"]["reach"]["state"] == "done":
             verdict, why = self._stop_verdict(iid)
             if verdict == "leave":
@@ -689,6 +773,9 @@ class SendManager:
             if any(x["instance"] == iid and x["state"] in LIVE for x in self._peek()):
                 self._drop_pending(iid)  # a Retry, or another send, uses the instance now: its own end decides
                 self._warn(p["send"], "stop", None)
+                continue
+            if self._held(iid, but=p["send"]):
+                self._drop_pending(iid)
                 continue
             verdict, why = self._stop_verdict(iid)
             if verdict == "stop":
@@ -845,19 +932,20 @@ class SendManager:
 
     def create(self, job: str, config: dict, root, *, instance=None, start: bool = False, rent: dict | None = None,
                choices: dict | None = None, after: str = "stop", idle_minutes: int = 60,
-               update: bool = False, shown=None, press: str | None = None, links: dict | None = None) -> dict:
+               update: bool = False, shown=None, press: str | None = None, links: dict | None = None,
+               flow: dict | None = None) -> dict:
         """Save a send and begin it. With `rent` the instance is rented here (after the send was saved), with
         start=True a stopped instance is started here: both only from a click (`shown`: the price per hour the dialog
         showed for that start; refused when the fresh price is more than 0.5% above it). Raises SendError / MarketError (kind
         "pending": the send exists and waits for the rent's intent). `press`: the caller's id of the click, kept on the
         send (and in its view) so a caller that lost the answer finds exactly this send; `links`: the model-link sources
         the caller's confirm showed (rulz_plan.check_links' answer), used instead of asking Civitai / Hugging Face again,
-        so a link that moved since cannot be sent."""
+        so a link that moved since cannot be sent. `flow` is rent_and_send()'s alone."""
         if bool(instance) == bool(rent):
             raise SendError("Say where to send it: one instance, or an offer to rent (not both).")
         if job_name_problem(job):
             raise SendError(f"Not a job name ({job_name_problem(job)}): {job!r}")
-        if after not in AFTER_RANK:
+        if after not in (FLOW_AFTER.values() if flow else AFTERS):
             raise SendError("After the run: leave running, stop or destroy.")
         if after == "destroy" and instance and not any(r["id"] == int(instance) and not r.get("destroyed")
                                                        for r in self.market.rentals()):
@@ -944,6 +1032,8 @@ class SendManager:
                 "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links),
                 "press": press if isinstance(press, str) and press else None,
                 "timer": self._rental_timer(instance) if instance else None}
+        if flow:
+            send["flow"] = {k: v for k, v in flow.items() if k != "on_asked"}
         if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
             send["caches"] = caches
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
@@ -955,6 +1045,8 @@ class SendManager:
                 raise SendError(f"A run called {job} is already being sent: wait until its run is queued (or cancel "
                                 f"that send), then send again.")
             taken = queued | {x["job"].casefold() for x in live}
+            if flow and any((x.get("flow") or {}).get("key") == flow["key"] for x in data["sends"]):
+                raise SendError("This start key was used before: a rent is never sent a second time.")
             if job.casefold() in taken:
                 # a run of this name waits in the Fleet queue or is running from an earlier send: not refused since
                 # 4.140.0 ("... is already being sent or queued"). The send takes the next free name (the trainer's
@@ -989,10 +1081,14 @@ class SendManager:
                 return self.get(sid)
             self._mut(sid, lambda s: s["steps"]["boot"].update(text="vast.ai is starting it"))
         if rent:
+            within = {}  # (a send made by hand asks exactly as before)
+            if flow:
+                within = {"limits": flow["limits"], "on_asked": lambda record: self._asked(sid, record, flow)}
             try:
                 rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
                                           rent.get("disk"), f"send {job}", rent.get("bid"), sid,
-                                          boot_minutes=None if after == "leave" else rulz_boot.wait_minutes(idle))
+                                          boot_minutes=None if after == "leave" else rulz_boot.wait_minutes(idle),
+                                          **within)
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
                     self._drop(sid)
@@ -1050,7 +1146,8 @@ class SendManager:
                 "per_hour": s["per_hour"], "rented": bool(s["rented"]), "started": bool(s.get("started")),
                 "run": s["run"], "entry": s["entry"],
                 "countdown": None if not s.get("countdown_at") else max(0, round(s["countdown_at"] - now)),
-                "action": s.get("action"), "result": s.get("result") or "", "press": s.get("press")}
+                "action": s.get("action"), "result": s.get("result") or "", "press": s.get("press"),
+                **({"flow": self._flow_view(s)} if s.get("flow") else {})}
 
     def cancel(self, sid: str, instance_action: str = "keep") -> dict:
         """End a send that has not queued its run (its files stay). instance_action "stop": also stop the instance when
@@ -1064,6 +1161,8 @@ class SendManager:
             raise SendError("The run is already queued: stop it from the Fleet (Stop).")
         if instance_action not in ("keep", "stop"):
             raise SendError("Keep the instance running, or stop it.")
+        if s.get("flow") and instance_action == "keep":
+            raise SendError(OF_WORKFLOW)
         if s["step"] == "rent" and s["instance"] is None and (
                 s.get("renting_since") or any(i.get("send") == sid for i in self.market.intents())):
             raise SendError("vast.ai has not answered the rent yet; the app is checking. Try again when that is "
@@ -1092,6 +1191,10 @@ class SendManager:
         if s["instance"] is None:
             return self.get(sid)
         stopped = False
+        if self._unused(s):
+            text = self._end_unused(s)
+            self._mut(sid, lambda x: x.update(result=f"Cancelled. {text}"))
+            return self.get(sid)
         if instance_action == "stop" and (s.get("rented") or s.get("started")) and not any(
                 o["instance"] == s["instance"] and o["state"] not in FINAL for o in self._peek()):
             stopped = self._request_stop(s["instance"], [sid], after_run=False) != "failed"
@@ -1115,6 +1218,8 @@ class SendManager:
             raise SendError(f"No send {sid!r}.")
         if s["state"] != "failed":
             raise SendError("Only a send that failed can be tried again.")
+        if s.get("flow"):
+            raise SendError("A workflow's send is not tried again here: resume the workflow.")
         step = s.get("failed_step") or s["step"]
         if step == "rent" or s["instance"] is None:
             raise SendError("Renting is not tried again: rent another instance.")
@@ -1168,7 +1273,9 @@ class SendManager:
         s = self._raw(sid)
         if s is None:
             raise SendError(f"No send {sid!r}.")
-        if after not in AFTER_RANK:
+        if s.get("flow"):
+            raise SendError(OF_WORKFLOW)
+        if after not in AFTERS:
             raise SendError("After the run: leave running, stop or destroy.")
         if after == "destroy" and not s.get("rented"):
             raise SendError("Destroy is offered only for an instance this app rented.")
@@ -1193,6 +1300,8 @@ class SendManager:
             return
         if s["state"] not in FINAL:
             raise SendError("That send has not ended yet.")
+        if s.get("flow") and not self._flow_over(s):
+            raise SendError("Its machine has not been deleted yet: the workflow still needs this record.")
         self._release_reserved(s)
         self._drop(sid)
         self._plans.pop(sid, None)
@@ -1259,7 +1368,7 @@ class SendManager:
                         self._warn(s["id"], "internal", f"Internal error: {type(e).__name__}")
                     except SendError:
                         pass
-            for part in (self._after_runs, self._pending_stops, self._pending_offs, self._follow_stops):
+            for part in (self._after_runs, self._endings, self._pending_stops, self._pending_offs, self._follow_stops):
                 try:
                     part()
                 except Exception as e:  # noqa: BLE001
@@ -1268,6 +1377,8 @@ class SendManager:
             self._ticking.release()
 
     def _advance_send(self, s: dict) -> None:
+        if s.get("flow") and s["instance"] is not None and not s["flow"].get("price_ok") and self._price_look(s):
+            return
         if s["state"] == "interrupted" or s["step"] in ("reach", "setup", "update", "files", "datasets", "check",
                                                          "queue", "run"):
             if self._guard_instance(s):
@@ -1277,6 +1388,8 @@ class SendManager:
         if step in WORK_STEPS:
             if step != "update" and s["steps"]["reach"]["state"] == "done":
                 self._ensure_reserved(s)
+            if s.get("flow") and not s["flow"].get("sent"):  # from here on the machine may hold something of the user's
+                self._mut(s["id"], lambda x: x["flow"].update(sent=True))
             self._watch(s)
             if s["id"] not in self._running and not self._cancelled(s["id"]):
                 self._running.add(s["id"])
@@ -1323,7 +1436,7 @@ class SendManager:
             text = f"Instance {iid} is running but has not answered for 30 minutes."
             rec = self._run_of(s)
             stopping = s["after"] in ("stop", "destroy") and rec is not None and rec.get("state") in (
-                "done", "error", "ended")
+                "done", "error", "ended") and not self._held(iid, but=sid)
             if stopping:
                 text += " The run is over, so it is being stopped (not destroyed)."
             self._mut(sid, lambda x: x.update(unreach_alerted=True))
@@ -1350,6 +1463,10 @@ class SendManager:
         if itself:
             self._fail(s["id"], itself, stop=False)
             return True
+        ends = (s.get("flow") or {}).get("ends_at")
+        if not running and ends and self.now() >= ends - 60:
+            self._fail(s["id"], "The machine reached its hour limit and stopped itself.", stop=False)
+            return True
         if s["state"] == "interrupted":
             if not running:
                 return True
@@ -1360,7 +1477,8 @@ class SendManager:
                 self._warn(s["id"], "interrupted", None)
                 self._mut(s["id"], lambda x: x.update(state="going"))
                 return False
-            self._mut(s["id"], lambda x: x.update(after="stop" if x["after"] != "leave" else "leave"))
+            self._mut(s["id"], lambda x: x.update(after=x["after"] if x.get("flow") else
+                                                  "stop" if x["after"] != "leave" else "leave"))
             self._fail(s["id"], "The instance was interrupted (a lost bid or a host reboot) and is back with no run "
                                 "going. Continue it from the saved state with Retry on the instance's own page.")
             return True
@@ -1430,7 +1548,7 @@ class SendManager:
         """Nothing on the machine is to stop it any more: the watchdog off, and the boot timer (the agent's disarm
         writes its `off` too). What does not get through now is tried again at each look (_pending_offs), also after the
         send ended."""
-        if not s or s.get("instance") is None:
+        if not s or s.get("instance") is None or s.get("flow") or self._held(s["instance"]):
             return
         armed = bool(s["watch"].get("armed"))
         if armed or self._timer_there(s):  # kept before the machine is asked: this app may be closed while ssh tries
@@ -1534,6 +1652,9 @@ class SendManager:
                               "stopping": now if state["phase"] == "stopping" else
                               said if said and now - said < STOPPING_HOLDS else False})
                 text = "" if state["alive"] else rulz_boot.NO_TIMER_TEXT
+                ends = rulz_boot.cap_ends_at(state, now) if x.get("flow") and state["alive"] else None
+                if ends is not None:
+                    x["flow"]["ends_at"] = ends
                 if state["stop_failed"]:
                     x["warnings"]["can_stop"] = CANNOT_STOP
                 elif x["watch"].get("can_stop") is not False:  # (that one is the watchdog's own answer)
@@ -1563,6 +1684,8 @@ class SendManager:
         minutes = int(timer.get("minutes") or rulz_boot.wait_minutes(s["idle_minutes"]))
         if not timer.get("stopping") and self.now() - (timer.get("from") or s["created"]) < (minutes - 1) * 60:
             return ""
+        if s.get("flow"):
+            return "The machine stopped itself: this PC did not connect in time. Nothing ran on it."
         return rulz_boot.stopped_itself_text(minutes, contacted=bool(timer.get("contact")))
 
     def _switch_off(self, iid, timer: bool, armed: bool) -> bool:
@@ -1583,6 +1706,8 @@ class SendManager:
 
     def _add_off(self, s: dict) -> None:
         """Remember that this machine is to be left running, apart from the send: that may end and be dismissed first."""
+        if s.get("flow") or self._held(s["instance"]):
+            return  # a workflow's guards are not another send's to switch off
         now = self.now()
         with self._edit() as data:
             known = [x for x in data["timer_offs"] if x["instance"] == s["instance"]]
@@ -1686,6 +1811,15 @@ class SendManager:
                 error = (done.stderr or b"").decode("utf-8", "replace").strip() or "ssh did not answer"
             elif s["after"] != "leave":
                 state = rulz_boot.parse_answer(done.stdout)
+                if s.get("flow"):  # its own hour limit has to run before anything is sent there
+                    verdict, why = rulz_boot.cap_check(state, s["flow"]["limits"]["cap"])
+                    if verdict == "bad" or (verdict == "wait" and self._late(s, "reach")):
+                        self._fail(sid, why, step="reach")
+                        return
+                    if verdict == "wait":
+                        self._note(sid, f"waiting for the machine's own hour limit: {why}", waiting=True)
+                        return
+                    self._mut(sid, lambda x: x["flow"].update(cap_ok=True))
         except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError) as e:
             error = str(e) or "ssh did not answer"
         if not error:
@@ -2297,7 +2431,7 @@ class SendManager:
 
     def _entry(self, s: dict, config: dict) -> dict:
         rules = self.fleet.read()["settings"]["download"]
-        modes = kinds_for(s["after"], rules)
+        modes = kinds_for("destroy" if takes_all(s) else s["after"], rules)
         if modes and "states" not in rules and self.fleet.interruptible({"instance": s["instance"]}):
             modes["states"] = "during"  # Automatic on an interruptible rental: "at the end" would be less than that
         if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
@@ -2439,7 +2573,8 @@ class SendManager:
             self._mut(sid, lambda x: x.update(started_event=True))
             self._event("send_started", send=sid, job=s["job"], instance=iid, run=rec["key"])
         self._mut(sid, lambda x: x.update(run=rec["key"]))
-        self._release_reserved(s)
+        if not s.get("flow"):  # (a workflow's machine takes no other run of the queue: its hours are counted)
+            self._release_reserved(s)
         state = rec.get("state")
         if state == "lost":
             snap = self._look(iid, fresh=True)  # lost is final only when no look shows the run (amendment 10)
@@ -2469,11 +2604,11 @@ class SendManager:
         if rec is None:
             self._advance(sid, "download", "")
             return
-        if s["after"] == "destroy":
+        if takes_all(s):
             self._ensure_downloads(rec)
             rec = self._run_of(s) or rec
         if rec.get("final_pull") or self.fleet.downloading(rec["key"]) or (
-                s["after"] == "destroy" and self._states_due(rec, self.fleet.read()["settings"])):
+                takes_all(s) and self._states_due(rec, self.fleet.read()["settings"])):
             self._note(sid, "downloading the run's files", waiting=True)
             return
         if rec.get("pulled_final"):
@@ -2514,8 +2649,16 @@ class SendManager:
                            and s["state"] in ("going", "waiting")}):
             group = [s for s in sends if s["instance"] == iid and s["step"] == "after" and s["state"] in ("going", "waiting")]
             others = [s for s in sends if s["instance"] == iid and s["state"] not in FINAL and s["step"] != "after"]
-            action = mildest([s["after"] for s in group])
+            action = mildest([wanted(s) for s in group])
             ids = [s["id"] for s in group]
+            if self._held(iid):  # a workflow needs this machine (its own send in the group, or one that ended before)
+                for s in group:
+                    self._mut(s["id"], lambda x: x.update(countdown_at=None, action=None, result=(
+                        x["result"] + " The machine is held for the workflow's next step.").strip()))
+                    self._advance(s["id"], "after", "held for the workflow")
+                    if not s.get("flow"):
+                        self._release_reserved(s)
+                continue
             if action == "leave":
                 for s in group:
                     self._mut(s["id"], lambda x: x.update(countdown_at=None, action=None,
@@ -2549,7 +2692,7 @@ class SendManager:
                                + (f" (not destroy: {decision['downgrade']})" if decision["downgrade"] else ""))
                 continue
             # the countdown is over: every condition is looked at again with a fresh snapshot
-            now_action = mildest([s["after"] for s in self._peek() if s["id"] in ids])
+            now_action = mildest([wanted(s) for s in self._peek() if s["id"] in ids])
             facts = self._after_facts(iid, group, [s for s in self._peek() if s["instance"] == iid
                                                    and s["state"] not in FINAL and s["step"] != "after"],
                                       now_action, need=due)
@@ -2586,15 +2729,19 @@ class SendManager:
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}
         if action != "destroy":
             return facts
+        flow = any(x.get("flow") for x in self._peek() if x["instance"] == iid)
+        if flow:  # a proof is only good for a short while
+            need = max(need, self.now() - PROOF_HOLDS)
         ids = {x["id"] for x in self._peek() if x["instance"] == iid}
         ours = [r for r in runs if r.get("send") in ids or r.get("entry") in ids]
-        facts["runs_done"] = bool(ours) and all(r.get("state") == "done" for r in ours)
+        facts["runs_done"] = flow or (bool(ours) and all(r.get("state") == "done" for r in ours))
         facts["no_foreign"] = facts["tests_empty"] = facts["tree_ok"] = False
-        if not ok or not ours:
+        if not ok or not (ours or flow):
             return facts
         gids = [x["id"] for x in group]
         check = (self._raw(gids[0]) or {}).get("dcheck") or {}
-        if check.get("state") == "going" and self.now() - (check.get("started") or 0) > DCHECK_LIMIT:
+        if check.get("state") == "going" and \
+                self.now() - (check.get("started") or 0) > (PROOF_LIMIT if flow else DCHECK_LIMIT):
             check = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "at": self.now()}
             for gid in gids:  # a check that never answered counts as failed: the destroy falls back to a stop
                 self._mut(gid, lambda x: x.update(dcheck=check))
@@ -2605,7 +2752,8 @@ class SendManager:
             for gid in gids:
                 self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": self.now()}))
             keys = [r["key"] for r in ours]
-            if self.executor(iid, ("dcheck", iid), lambda: self._dcheck(iid, gids, keys)) is False:
+            work = (lambda: self._flow_check(iid, gids)) if flow else (lambda: self._dcheck(iid, gids, keys))
+            if self.executor(iid, ("dcheck", iid), work) is False:
                 for gid in gids:
                     self._mut(gid, lambda x: x.update(dcheck=None))
             check = (self._raw(gids[0]) or {}).get("dcheck") or {}
@@ -2613,7 +2761,7 @@ class SendManager:
                 facts["check_pending"] = True
                 return facts
         facts.update(no_foreign=check["no_foreign"], tests_empty=check["tests_empty"], tree_ok=check["tree_ok"])
-        if any(self._states_failed(r, st["settings"]) for r in ours):
+        if not flow and any(self._states_failed(r, st["settings"]) for r in ours):
             facts["tree_ok"] = False
         return facts
 
@@ -2653,7 +2801,7 @@ class SendManager:
         action, ids = decision["action"], [s["id"] for s in group]
         with self._locked():  # the choices as they are now: Keep running wins, and a cancelled send takes no part
             live = [x for x in self._read()["sends"] if x["id"] in ids and x["state"] not in FINAL]
-        now_action = mildest([x["after"] for x in live]) if live else "leave"
+        now_action = mildest([wanted(x) for x in live]) if live else "leave"
         if now_action == "leave":
             for x in live:
                 self._mut(x["id"], lambda y: y.update(countdown_at=None))
@@ -2690,6 +2838,390 @@ class SendManager:
             self._mut(s["id"], lambda x: x.update(countdown_at=None, action=action, result=(x["result"] + " " + result).strip()))
             self._advance(s["id"], "after", result)
             self._release_reserved(s)
+            self._flow_ended(s["id"], action, reason)
+
+    # ---------------------------------------------------------------- a workflow's send (contract section 15)
+
+    def rent_and_send(self, job: str, config: dict, root, *, offer, limits: dict, then: str, on_asked=None,
+                      idle_minutes: int = 60, choices: dict | None = None, update: bool = False,
+                      links: dict | None = None) -> dict:
+        """Rent `offer` within an approval and send a run to it: create() for a workflow. `limits`: Market's
+        approval_limits(..., key=<the start key>); `offer`: Market.choose()'s. `then`: "hold", "stop" or "delete".
+        on_asked(record) is called with the rental's record (rulz_market.rental_record, state "asked") right before the
+        rent is sent, once; when it raises, nothing is rented and no send is left. Returns the send's view (its `flow`
+        part has the key). Raises SendBusy while an older program runs the sends, else as create()."""
+        if then not in FLOW_AFTER:
+            raise SendError("After the step: hold, stop or delete.")
+        if not isinstance(limits, dict) or not limits.get("key") or not limits.get("cap"):
+            raise SendError("A workflow's rent needs its approval and its start key.")
+        self._not_an_older_holder()
+        flow = {"key": limits["key"], "then": then, "limits": dict(limits), "asked": None, "price_ok": False,
+                "price_since": None, "cap_ok": False, "ends_at": None, "sent": False, "over": False, "tests": [],
+                "files": None, "end": None, "on_asked": on_asked}
+        return self.create(job, config, root, rent={"offer": offer}, choices=choices, after=FLOW_AFTER[then],
+                           idle_minutes=idle_minutes, update=update, links=links, flow=flow)
+
+    def _not_an_older_holder(self) -> None:
+        if self.holder is None and holder_state(self.home) == "old":
+            raise SendBusy("Another program of an older version runs the sends. Update or close it, then try again.")
+
+    def _asked(self, sid: str, record: dict, flow: dict) -> None:
+        self._mut(sid, lambda x: (x["flow"].update(asked=record), x.update(label=record["label"])))
+        if flow["on_asked"] is not None:
+            flow["on_asked"](copy.deepcopy(record))
+
+    def _flow_send(self, key: str) -> dict | None:
+        """The send of a start key, as a copy the caller may change."""
+        return copy.deepcopy(next((x for x in self._peek() if (x.get("flow") or {}).get("key") == key), None))
+
+    def add_test(self, key: str, test_id: str) -> None:
+        """Name a LoRA test the workflow starts on its machine, before it is started: its files are then the workflow's
+        and have to be on this PC before a delete. A test nobody named blocks the delete."""
+        if not isinstance(test_id, str) or not re.fullmatch(r"[a-z0-9-]+", test_id):
+            raise SendError(f"Not a test id: {test_id!r}")
+        s = self._flow_send(key)
+        if s is None:
+            raise SendError(f"No rental {key!r}.")
+        self._mut(s["id"], lambda x: x["flow"].update(tests=sorted({*x["flow"]["tests"], test_id})))
+
+    def _held(self, iid, but: str | None = None) -> bool:
+        """Whether a workflow's send holds this machine (also after the send ended): then no other send stops it,
+        destroys it or switches its guards off."""
+        return iid is not None and any(x["instance"] == iid and x["after"] == "hold" and x["id"] != but
+                                       and not (x.get("flow") or {}).get("over") for x in self._peek())
+
+    def _flow_over(self, s: dict) -> bool:
+        """The machine of a workflow's send is gone for good, or there never was one."""
+        if s["flow"].get("over"):
+            return True
+        if s["instance"] is not None:
+            return any(r.get("id") == s["instance"] and r.get("destroyed") for r in self.market.rentals()) or \
+                bool(s["flow"].get("ends_at")) and self._confirmed_gone(s["instance"])
+        return not any(r.get("send") == s["id"] for r in [*self.market.intents(), *self.market.rentals()])
+
+    def _flow_view(self, s: dict) -> dict:
+        f = s["flow"]
+        return {"key": f["key"], "then": f["then"], "ends_at": f["ends_at"], "tests": list(f["tests"]),
+                "files": copy.deepcopy(f["files"]), "end": copy.deepcopy(f["end"])}
+
+    def rental(self, key: str) -> dict | None:
+        """The rental of a start key as the job contract's record (None: this app knows no such key). timerEndsAt is
+        there from the first contact on, so a machine is "starting" until then."""
+        s = self._flow_send(key)
+        if s is None:
+            return None
+        f, iid = s["flow"], s["instance"]
+        rentals, intents = self.market.rentals(), self.market.intents()
+        entry = next((r for r in rentals if r.get("send") == s["id"]), None)
+        if entry is None:
+            intent = next((i for i in intents if i.get("send") == s["id"]), None)
+            if intent is not None:
+                return rulz_market.rental_record(intent, "asked" if intent["state"] == "sending" else "unclear")
+            waiting = s["state"] not in FINAL and s.get("renting_since") and \
+                self.now() - s["renting_since"] < RENT_GRACE
+            return None if not f["asked"] else dict(f["asked"], state="asked" if waiting else "none")
+        row = self._rows().get(entry["id"])
+        resting = row is not None and not row["billing"] and row["status"] != "running"
+        gone = f["over"] or entry.get("destroyed") or (iid is not None and self._flow_over(s))
+        state = ("deleted" if gone else "stopped" if resting else
+                 "running" if f["cap_ok"] and f["ends_at"] else "starting")
+        out = rulz_market.rental_record(entry, state)
+        if f["ends_at"] and state in ("running", "stopped"):
+            out["timerEndsAt"] = int(f["ends_at"] * 1000)
+        out["held"] = state == "running" and iid is not None and s["after"] == "hold" and s["state"] == "done"
+        return out
+
+    # ---- before anything is sent there
+
+    def _price_look(self, s: dict) -> bool:
+        """The contract's price against the approval, before anything else happens there. True: not yet known, or the
+        rental was ended for it."""
+        sid = s["id"]
+        verdict, why = self.market.read_price(s["instance"])
+        if verdict == "ok":
+            self._mut(sid, lambda x: x["flow"].update(price_ok=True))
+            return False
+        since = s["flow"].get("price_since")
+        if verdict == "over":
+            self._fail(sid, f"The machine does not fit the approval: {why}.")
+        elif since is None:
+            self._mut(sid, lambda x: x["flow"].update(price_since=self.now()))
+        elif self.now() - since >= rulz_market.PRICE_WAIT:
+            self._fail(sid, f"The machine's price could not be checked for 5 minutes: {why}.")
+        else:
+            self._note(sid, f"waiting for the machine's price: {why}", waiting=True)
+        return True
+
+    def _unused(self, s: dict) -> bool:
+        """A workflow's machine that this app never sent anything to, and that no other send or run used."""
+        iid = s.get("instance")
+        return bool(s.get("flow")) and iid is not None and not s["flow"].get("sent") and not s["flow"].get("over") and \
+            not any(x["instance"] == iid and x["id"] != s["id"] for x in self._peek()) and \
+            not self.fleet.runs(instance=iid)
+
+    def _end_unused(self, s: dict) -> str:
+        """Delete a machine nothing was sent to; when vast.ai does not do that, stop it."""
+        iid = s["instance"]
+        try:
+            self.market.destroy(iid, require_rental=True)
+        except MarketError as e:
+            if e.kind != "gone":
+                if self._request_stop(iid, [s["id"]], after_run=False) == "failed":
+                    return "It could not be deleted or stopped: stop it on vast.ai, it still bills."
+                return "It could not be deleted, so it was stopped: its disk still bills."
+        self._mut(s["id"], lambda x: x["flow"].update(over=True))
+        return "The machine was deleted: nothing had been sent to it."
+
+    # ---- the proof before a delete
+
+    def _prove(self, iid: int) -> dict:
+        """Everything in output/ on the machine against the files here, by SHA-256: rulz_proof.verdict() plus "error"
+        and "at". What is missing here is fetched once, then everything is hashed again. Whatever goes wrong: not
+        proven."""
+        out = {"proven": False, "missing": [], "left_out": [], "foreign": [], "error": ""}
+        try:
+            sends = [x for x in self._peek() if x["instance"] == iid and x.get("flow")]
+            ids = {x["id"] for x in sends}
+            recs = {r["job"]: r for r in reversed(self.fleet.runs(instance=iid))  # (the newest of a name)
+                    if r.get("send") in ids or r.get("entry") in ids}
+            tests = {t for x in sends for t in x["flow"]["tests"]}
+            if self.fleet.pulls_missing() is not None:
+                raise ValueError("the downloads folder was not found")
+            if (self.fleet.move_state() or {}).get("active"):
+                raise ValueError("the downloads folder is being moved")
+            target = self.fleet.remote_for(self._fleet_inst(iid))
+
+            def root(path):  # a run's files beside its other downloads, everything else below <downloads>/<instance>
+                rec = recs.get(path.partition("/")[0])
+                return self.fleet.pull_folder(rec).parent if rec else self.fleet.pulls / str(iid)
+
+            def place(path):
+                return root(path) / path
+
+            def ask():
+                try:
+                    target.agent("watchdog", "alive")  # (hashing uses no GPU: the watchdog is told somebody is here)
+                except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+                    pass
+                done = target.agent("proof", timeout=PROOF_TIMEOUT)
+                if done.returncode != 0:
+                    raise ValueError((done.stderr or b"").decode("utf-8", "replace").strip()
+                                     or "the machine did not answer")
+                listing = json.loads(done.stdout)
+                return listing, rulz_proof.verdict(rulz_proof.sort_out(listing, recs, tests), place)
+            listing, found = ask()
+            wanted: dict[Path, list[str]] = {}
+            for m in found["missing"]:
+                if m["size"] is not None:  # (else the machine could not read it)
+                    wanted.setdefault(root(m["path"]), []).append(m["path"])
+            if wanted:
+                for dest, names in wanted.items():
+                    dest.mkdir(parents=True, exist_ok=True)
+                    self.fleet.fetch(target, str(listing["base"]), names, dest)
+                found = ask()[1]
+            out.update(found)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            out["proven"], out["error"] = False, clean(str(e) or type(e).__name__)
+        out.update(missing_count=len(out["missing"]), missing=out["missing"][:KEPT_NAMES],
+                   left_out=out["left_out"][:KEPT_NAMES], foreign=out["foreign"][:KEPT_NAMES], at=self.now())
+        return out
+
+    @staticmethod
+    def _unproven(files: dict) -> str:
+        """Why a machine is stopped and not deleted, with the first names."""
+        text = rulz_proof.named(files["missing"], files["foreign"])
+        more = files["missing_count"] - len(files["missing"])
+        return clean("Not every file is proven to be on this PC: " + (files["error"] or text or "no reason was given")
+                     + (f"; and {more} more" if more > 0 else ""))
+
+    def _flow_check(self, iid: int, ids: list[str]) -> None:
+        """_dcheck for a machine with a workflow's send: the proof decides, not how the run ended."""
+        files = self._prove(iid)
+        result = {"state": "done", "no_foreign": not files["foreign"], "tests_empty": True, "tree_ok": files["proven"],
+                  "at": files["at"]}
+        for sid in ids:
+            self._mut(sid, lambda x: x.update(dcheck=result, **(
+                {"flow": dict(x["flow"], files=files)} if x.get("flow") else {})))
+
+    def _flow_ended(self, sid: str, action: str, reason: str) -> None:
+        """After the after-run action of a workflow's send: what became of the machine, and the files that kept it."""
+        s = self._raw(sid)
+        if s is None or not s.get("flow"):
+            return
+        if action == "destroy":
+            self._mut(sid, lambda x: x["flow"].update(over=True))
+        elif reason and s["flow"]["files"] and not s["flow"]["files"]["proven"]:
+            self._warn(sid, "files", self._unproven(s["flow"]["files"]))
+
+    # ---- ending a rental later
+
+    def end_rental(self, key: str, then: str, confirm: int | None = None) -> dict:
+        """End the machine of a start key: "stop" it; "delete" it, but only when every file in output/ is proven to be
+        on this PC, else stop it and name what is missing; or "delete-anyway", with the files on it, for good (only from
+        the user's own click: `confirm` is the instance id their question named). Saves the request and returns
+        ending(key) at once; tick() of whichever process runs the sends does it. A send that was still going ends with it.
+        The same request again changes nothing; another one takes its place. Raises SendBusy while an older program runs the
+        sends, SendError for a key this app does not know."""
+        if then not in ENDINGS:
+            raise SendError("End a rental with stop, delete or delete-anyway.")
+        self._not_an_older_holder()
+        s = self._flow_send(key)
+        if s is None:
+            raise SendError(f"No rental {key!r}.")
+        if then == "delete-anyway" and (s["instance"] is None or confirm != s["instance"]):
+            raise SendError("Deleting a machine with files that are not here needs the user's yes for that machine.")
+
+        def change(x):
+            old = x["flow"]["end"]
+            if old and old["then"] == then and old["state"] == "going":
+                return
+            x["flow"]["end"] = {"then": then, "state": "going", "text": "", "error": None, "asked": self.now(),
+                                "next": 0, "stopping": False, "wait_since": None, "tries": 0, "proof": None}
+        self._mut(s["id"], change)
+        return self.ending(key)
+
+    def ending(self, key: str) -> dict | None:
+        """How an end_rental() stands: {"then", "state": "going" | "done" | "failed", "text", "error": None |
+        "files-missing" | "not-deleted" | "unclear", "missing": [{"path", "size", "why"}], "missing_count", "left_out":
+        [{"what", "why", "files", "size"}], "foreign", "rental": rental(key)}. "failed": the machine still exists
+        although a delete was asked for, or nobody knows whether there is one. None: nothing was asked."""
+        s = self._flow_send(key)
+        end = s and s["flow"]["end"]
+        if not end:
+            return None
+        files = s["flow"]["files"] or {}
+        return {**{k: end[k] for k in ("then", "state", "text", "error")}, "missing": files.get("missing") or [],
+                "missing_count": files.get("missing_count") or 0, "left_out": files.get("left_out") or [],
+                "foreign": files.get("foreign") or [], "rental": self.rental(key)}
+
+    def _endings(self) -> None:
+        going = [x for x in self._peek() if ((x.get("flow") or {}).get("end") or {}).get("state") == "going"]
+        for s in copy.deepcopy(going):
+            try:
+                if self.now() >= s["flow"]["end"]["next"]:
+                    self._end_look(s)
+            except MarketError as e:  # vast.ai or its file did not answer: the next look tries again
+                self._end_set(s["id"], text=clean(e.message), next=self.now() + LOOK_EVERY)
+
+    def _end_set(self, sid: str, **fields) -> None:
+        self._mut(sid, lambda x: x["flow"]["end"].update(fields) if x["flow"]["end"] else None)
+
+    def _end_over(self, s: dict, text: str) -> None:
+        self._mut(s["id"], lambda x: x["flow"].update(over=True))
+        self._end_set(s["id"], state="done", text=text)
+        self._release_reserved(s)
+
+    def _end_look(self, s: dict) -> None:
+        """One step of an ending."""
+        sid, iid, end, now = s["id"], s["instance"], s["flow"]["end"], self.now()
+        if s["state"] not in FINAL:
+            self._end_send(sid)
+        if iid is None:
+            return self._end_unrented(s)
+        if self._flow_over(s) or self._confirmed_gone(iid):
+            return self._end_over(s, "The machine is no longer on your vast.ai account.")
+        row = self._rows().get(iid)
+        if row is None:
+            return self._end_set(sid, text="vast.ai does not list the machine just now", next=now + LOOK_EVERY)
+        resting = not row["billing"] and row["status"] != "running"
+        if end["stopping"]:
+            if resting:
+                return self._end_set(sid, state="failed" if end["error"] else "done", text=end["text"])
+            if not self._stopping(iid):  # (a stop on record is followed and asked again by _follow_stops)
+                self._request_stop(iid, [sid], after_run=False)
+                self._end_set(sid, next=now + END_AGAIN)
+            return None
+        if end["then"] == "stop":
+            return self._end_stop(s, "The machine was stopped: only its disk still bills.", None)
+        if end["then"] == "delete-anyway" or self._unused(s):
+            return self._end_destroy(s)
+        if resting:
+            return self._end_set(sid, state="failed", error="files-missing",
+                                 text="The machine is stopped, so its files cannot be compared with this PC, and it is "
+                                      "not started for that. Only its disk still bills.")
+        others = [x for x in self._peek() if x["instance"] == iid and x["state"] not in FINAL and x["id"] != sid]
+        facts = self._after_facts(iid, [s], others, "stop")
+        wait = [text for name, text in CONDITIONS if not facts.get(name)]
+        if wait:
+            since = end["wait_since"] or now
+            if now - since >= END_WAIT:
+                return self._end_stop(s, f"The machine was stopped, not deleted: {'; '.join(wait)}.", "not-deleted")
+            return self._end_set(sid, wait_since=since, text="waiting: " + "; ".join(wait), next=now + LOOK_EVERY)
+        proof = end["proof"] or {}
+        if proof.get("state") == "going":
+            if now - proof["started"] > PROOF_LIMIT:
+                return self._end_stop(s, "The machine was stopped, not deleted: checking its files took too long.",
+                                      "files-missing")
+            return self._end_set(sid, next=now + LOOK_EVERY)
+        if proof.get("state") == "done" and not proof["proven"]:
+            return self._end_stop(s, "The machine was stopped, not deleted. " + self._unproven(s["flow"]["files"]),
+                                  "files-missing")
+        if proof.get("state") == "done" and now - proof["at"] <= PROOF_HOLDS:
+            return self._end_destroy(s)
+        self._end_set(sid, proof={"state": "going", "started": now}, wait_since=None,
+                      text="comparing the files on the machine with this PC")
+
+        def work():
+            files = self._prove(iid)
+
+            def change(x):
+                if x["flow"]["end"] and (x["flow"]["end"]["proof"] or {}).get("started") == now:
+                    x["flow"]["files"] = files
+                    x["flow"]["end"]["proof"] = {"state": "done", "proven": files["proven"], "at": files["at"]}
+            self._mut(sid, change)
+        if self.executor(iid, ("proof", iid), work) is False:
+            self._end_set(sid, proof=None, next=now + LOOK_EVERY)
+        return None
+
+    def _end_send(self, sid: str) -> None:
+        """A send that is still going ends when its machine does."""
+        with self._guard:
+            self._cancel.setdefault(sid, threading.Event()).set()
+
+        def change(x):
+            x["state"], x["error"], x["countdown_at"] = "cancelled", "Ended by its workflow.", None
+            row = x["steps"].get(x["step"])
+            if row is not None and row["state"] == "going":
+                row.update(state="failed", ended=self.now(), text="Ended by its workflow.")
+        self._mut(sid, change)
+        self._unqueue(sid)
+
+    def _end_unrented(self, s: dict) -> None:
+        """An ending for a rent whose answer never came: a machine that turns up under its label is ended too."""
+        sid = s["id"]
+        rental = next((r for r in self.market.rentals() if r.get("send") == sid), None)
+        if rental is not None:
+            self._adopt_rental(sid, rental)
+            return
+        intent = next((i for i in self.market.intents() if i.get("send") == sid), None)
+        if intent is None:
+            self._end_over(s, "No machine was rented.")
+        elif intent["state"] == "unresolved" and not self.market.check_intent(intent["label"])["found"]:
+            self._end_set(sid, state="failed", error="unclear",
+                          text=clean(f"It is not known whether a machine was rented: vast.ai lists none labelled "
+                                     f"{intent['label']}."))
+        else:
+            self._end_set(sid, text="checking your vast.ai account for the rent", next=self.now() + LOOK_EVERY)
+
+    def _end_stop(self, s: dict, text: str, error: str | None) -> None:
+        self._end_set(s["id"], stopping=True, text=text, error=error)
+        outcome = self._request_stop(s["instance"], [s["id"]], after_run=False)
+        if outcome == "already":
+            self._end_set(s["id"], state="failed" if error else "done")
+
+    def _end_destroy(self, s: dict) -> None:
+        sid, end = s["id"], s["flow"]["end"]
+        try:
+            self.market.destroy(s["instance"], require_rental=True)
+        except MarketError as e:
+            if e.kind != "gone" and (e.definite or end["tries"] + 1 >= END_TRIES):
+                self._end_stop(s, clean(f"The machine was stopped, not deleted: {e.message}"), "not-deleted")
+            else:
+                self._end_set(sid, tries=end["tries"] + 1, next=self.now() + LOOK_EVERY, proof=None,
+                              text=clean(f"vast.ai did not delete it yet: {e.message}"))
+            return
+        self._event("instance_destroyed_after_run", instance=s["instance"], sends=[sid])
+        self._end_over(s, "The machine was deleted.")
 
     # ---------------------------------------------------------------- stops
 

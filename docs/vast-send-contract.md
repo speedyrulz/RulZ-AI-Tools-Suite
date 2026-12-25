@@ -27,13 +27,14 @@ where a guarded import is stated). Only on the PC: nothing of this shows when `V
 | `scripts/vast/rulz_files.py` (new) | Getting one local file or folder onto an instance: resumable ssh upload, Hugging Face bucket route |
 | `scripts/vast/rulz_send.py` (new) | `plan_send()` (what a config needs from this PC), `SendManager` (the job state machine, after-run action) |
 | `scripts/vast/rulz_agent.py` | New commands `file-state`, `file-put`, `file-done`, `file-fetch`, `watchdog`; `files --what tree`; `snapshot` gains `watchdog` |
+| `scripts/vast/rulz_proof.py` | What has to be on this PC before a workflow's machine is deleted (section 15) |
 | `scripts/vast/rulz_remote.py` | `send(..., progress=None)` |
 | `scripts/vast/rulz_fleet.py` | Named push items, push progress, the `sent` link from queue entry to run record |
 | `rulztrainer/vastui.py` (new) | NiceGUI parts: `AccountWatch`, `MarketView`, `SendDialog`, send list. Takes webui.py's helpers as a `kit` object; never imports webui |
 | `webui.py` | Hooks: Rent GPUs tab, credit chip, Run on control, send buttons, background loop |
 
 State: `remote.STATE` (`~/.rulz_vast`, `RULZ_VAST_HOME`): `rentals.json` (+ `.lock`), `sends.json` (+ `.lock`),
-`send.lock` (who runs the sends), `filehash.json`, `market.json` (filters, template, defaults, default bucket).
+`send.lock` (who runs the sends), `send.rules.lock` and `send.rules.json` (what it knows, section 15), `filehash.json`, `market.json` (filters, template, defaults, default bucket).
 Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under its `QueueLock`.
 
 ## 2. Money rules (none may be broken)
@@ -41,7 +42,7 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
 1. Only `Market.rent`, `start`, `stop`, `destroy` and `change_bid` change anything at vast.ai that bills (plus
    `add_ssh_key`, which changes the account). `rent`, `start`, `destroy`, `change_bid`, `add_ssh_key` are called only
    from a click whose dialog shows price and effect, or for `destroy`, also from the after-run action the user picked
-   in the send dialog (rule 6). A restart of the WebUI, a resumed send, the Fleet, the CLI daemon never rent or start.
+   in the send dialog (rule 6), or for a workflow, within the approval its start dialog asked for (section 15). A restart of the WebUI, a resumed send, the Fleet, the CLI daemon never rent or start.
 2. Rent has no idempotency key. Before the PUT an intent (unique label `rulz-trainer-<8 hex>`, offer id, price, send
    id) is written and fsynced.
    - The PUT is sent once, never retried, 429 included. A clear refusal (HTTP 4xx with a JSON body, or 200 with
@@ -60,24 +61,26 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
    is the recorded one, or any instance of the account when the user clicks Destroy on it and confirms (the dialog
    names id, GPU, label, and that the disk with every dataset, model and run on it is gone for good).
 5. A failed setup (rented by the app for this send, never reached a started run) stops the instance, never destroys
-   it, unless the user's after-run choice is "leave running". The message says so.
+   it, unless the user's after-run choice is "leave running". The message says so. (A workflow's machine that nothing was
+   ever sent to is destroyed: section 15.)
 6. After-run action, only for instances this app rented (for others the choice is "leave running" by default, stop
    offered, destroy not offered).
    - Executed by the SendManager when ALL hold: every send of that instance is over; a fresh snapshot (taken for this
      decision) is reachable and shows no job running, an empty queue and no LoRA test; no Fleet queue entry is waiting
      for, being sent to or uncertain on that instance; no download of it is going; its runs' final downloads finished.
    - Then a 3-minute countdown shown in the WebUI with **Keep running**; every condition is checked again at its end.
-     With several sends the mildest choice wins (leave > stop > destroy).
+     With several sends the mildest choice wins (leave > stop > destroy; a workflow's hold is milder than all: section 15).
    - stop: if the final download keeps failing, the instance is still stopped (the disk keeps the files) and the
      message says the files are still there.
    - destroy: additionally requires that EVERY run of that instance on record which this app's sends started ended as
      "done", that no other run exists in its snapshot's job list, and that `files --what tree` of each run is fully
-     present here (path and size, `pull_plan` empty).
+     present here (path and size, `pull_plan` empty). For a workflow's send a SHA-256 proof decides instead (section 15).
      - Anything missing, failed or unclear -> stop instead, with the reason.
      - `tree` = every file below the job folder except `state_*` folders, `remote_render/`, hidden files and `*.part`;
        the newest resume state is downloaded by the Fleet's own rule (`states_mode`), older ones are not.
 7. Backstop for a closed PC: with stop or destroy chosen, a watchdog runs on the instance (section 6), and a timer in the
-   machine's own start command guards it from its start-up until that watchdog does (section 14). Both only stop.
+   machine's own start command guards it from its start-up until that watchdog does (section 14). Both only stop. A
+   workflow's machine also has a limit of hours of its own (section 15).
 8. Every API key, HF token, signed URL, template environment value and Jupyter token stays out of logs, events,
    exceptions shown in the UI, state files and command lines. Templates' and instances' `env` / `extra_env` are used
    only to recognise RulZ Trainer templates and are dropped right after parsing. Errors from urllib are rewritten.
@@ -799,3 +802,133 @@ A second copy of the program ends at once (a lock). The program reads nothing of
   stopped itself.
 - A disk that takes no writes keeps `contact` and `off` from getting through too: the timer then stops a machine on which
   nothing runs, though the PC is there.
+
+## 15. A workflow's rental (an approval, an hour limit, a hold, a proof)
+
+A workflow asks once, before it starts, and then rents, trains, tests and deletes without a further click. So everything
+the click used to decide is kept in an **approval**, and `Market` and `SendManager` hold every rent and every delete to it
+from the send's own record, whoever calls them. Nothing in section 2 is loosened, and a send made by hand asks vast.ai, the
+machine and the user exactly what it asked before.
+
+Nothing in the UI offers any of this. It is for callers in Python (the workflow runner).
+
+### The approval and the choice of a machine (`rulz_market.py`)
+
+`{gpus, pricePerHour, hours, diskGb, mostTraffic, lookHours, mostCost}`, money in dollars. `approval_limits(approval,
+down_gb, up_gb, key) -> limits` checks every number and adds the planned gigabytes, the start key and `cap` (minutes, see
+below). A number that is missing or odd rents nothing.
+
+`offer_problem(offer, limits, ignored) -> (code, why)` refuses an offer that is not one on-demand GPU of exactly a named
+model, is gone, is on the ignored list, has too small a disk, does not stay for the hours and the reserve, or does not fit
+the money:
+
+- The price per hour with the disk (`dph_total` for the approval's disk) is at or under `pricePerHour`, without a tolerance.
+- Price per GB x planned GB, down and up, is at or under `mostTraffic`.
+- Worst case = price x (hours + 30 minutes) + **all** of `mostTraffic`, at or under `mostCost`. The disk is in the price.
+- A price that vast.ai does not show (hour, disk, traffic) never fits.
+
+`choose_offer(offers, limits, ignored) -> {"offer", "worst", "refused"}` takes the cheapest that fits, or a favorite at most
+15% dearer that fits too. `Market.choose(limits, filters)` searches and chooses; an ignored list that cannot be read chooses
+nothing.
+
+### The rent
+
+`SendManager.rent_and_send(job, config, root, offer=, limits=, then=, on_asked=, idle_minutes=, choices=, update=, links=)`,
+with `then` `hold`, `stop` or `delete`.
+
+- Built-in template, on-demand, the approval's disk, always with the start-up timer and the hour limit.
+- The fresh offer (money rule 3) is held to the whole approval again right before the PUT; the 0.5% of rule 3 does not apply.
+- `on_asked(record)` runs after the intent is on disk and before the PUT. When it raises, nothing is sent, the intent and
+  the send are gone, and the caller gets a definite `aborted`. The PUT is sent once and settled by its label only (rule 2).
+- One send per start key; a key that rented is refused for good.
+- The contract's real price is read before anything else happens there, for up to 5 minutes. Over the approval, or still
+  unknown then: the rental ends.
+
+**Ended before use.** A machine this app never sent anything to is deleted, not stopped (it holds nothing; rule 5 is for
+machines that may). "Sent" is noted before the first step that sends. When the delete does not go through it is stopped.
+
+`rental(key)` is the record of the rental, or None:
+`{key, label, state, instance, gpu, pricePerHour, diskPerDay, mostTraffic, startedAt, timerEndsAt, held}`. `state` is `asked`,
+`unclear`, `none`, `starting`, `running`, `stopped` or `deleted`; times are in ms. `pricePerHour` is the higher of the
+offer's and the contract's. `diskPerDay` is null when it is not known. A machine is `starting` until the first contact gave
+`timerEndsAt`.
+
+### The hour limit on the machine (`rulz_boot.py`)
+
+The start command carries a second argument, `cap` = hours x 60 + 30 minutes, and the program of section 14 with one class
+more (`cap_program()`). Without a limit the command is byte for byte what it was. With the built-in template it is 3483
+characters (2845 without), of 4048.
+
+- Running time is added up from the monotonic clock at every look and written (fsync) to `ran`; `state.json` has a second
+  copy. It goes on after a restart of the container or the program, and a clock that is set does not touch it. The time a
+  machine is stopped does not count. A `ran` that is there and cannot be read, without the other copy, means the limit is
+  reached.
+- The limit is looked at **first**. Nothing outranks it: not `off`, standby, a contact, a run or a test.
+- At the limit it asks for the stop: every 60 seconds while refused, every 10 minutes while accepted but still running.
+- **Proof at start-up**: the machine reads its own instance with its own key, the key and the address the stop uses, until
+  that worked once. `state.json` gains `cap`, `ran` (seconds) and `proof` (`ok`, or why not).
+- At the first contact `cap_check(state, minutes)` says `ok`, `wait` or `bad`. Nothing is sent before `ok`. `wait` (vast.ai
+  refuses a good key now and then) is asked again for the 10 minutes of `reach`, then it counts as `bad`, which ends the
+  rental. `cap_ends_at(state, now)` gives `timerEndsAt`, refreshed at later contacts.
+
+### `hold`
+
+A fourth after-run choice, only for these sends: the machine stays up for the workflow's next step.
+
+- Milder than `leave` in the order of rule 6. Unlike `leave` it switches nothing off: the watchdog, the timer and the hour
+  limit stay on. So **the watchdog still stops a held machine on which nothing happens for `idle_minutes`**.
+- Every kind of file is downloaded, as for a destroy (all of a workflow's sends do that).
+- It outlives its send, until the machine is gone. Meanwhile no other send stops it, destroys it or switches its guards off,
+  and it stays reserved: the Fleet queue gives it nothing else.
+- Refused for a workflow's send: `keep`, `set_after`, a cancel that keeps the machine, `retry`, and `dismiss` while the
+  machine exists. Stop on the Rent GPUs tab still works: it is the user's.
+
+### Ending a rental: `end_rental(key, then, confirm=None)`
+
+It saves the request and returns; `tick()` of whichever process runs the sends carries it out, also after a restart.
+`ending(key)` tells how it stands: `{then, state: going|done|failed, text, error: null|files-missing|not-deleted|unclear,
+missing, missing_count, left_out, foreign, rental}`. A send that is still going ends with it.
+
+- `stop`: stopped, and followed until vast.ai says so.
+- `delete`: only with a whole proof (below) at most 2 minutes old, and nothing going on there. A machine that is busy or
+  silent is waited for 10 minutes. Else it is **stopped**, the state is `failed`, and what is missing is named.
+  - A machine that is stopped already cannot be proven and is not started for it: it stays stopped, `failed`.
+  - One that nothing was ever sent to needs no proof.
+- `delete-anyway`: with the files on it. Only from the user's own click; `confirm` is the instance id the question named.
+- A rent whose answer never came: the machine that turns up under its label is ended; `unclear` when none does.
+
+### The proof (`rulz_agent.py proof`, `rulz_proof.py`)
+
+The machine lists **everything** below `output/` with size and SHA-256: hidden files, `*.part` and training states too. Links,
+files that cannot be read and files that changed, came or went while it hashed are `problems`. This PC then compares, reading
+its own files anew each time. What is missing is fetched once (a run's files to its folder, everything else below
+`<downloads>/<instance>/`) and everything is hashed again.
+
+For a workflow's send, right after the run or later, the proof replaces "every run ended as done", the tree and "no LoRA test
+in `output/_tests`" of rule 6. The rest of that rule stays. A list that cannot be read, a time-out (25 minutes for the hashing,
+40 for all of it) or an agent that does not know the command: not proven, so stopped.
+
+| Below `output/` | |
+| --- | --- |
+| Runs this rental's sends started; `_tests/<id>` named with `add_test(key, id)`; anything not in this table | Has to be here, byte for byte |
+| `state_N` before the newest whole one (with `train_state.pt`) of the same folder | Left out and named, but only when that newest one is proven here. The newest states of a race's arms are needed too |
+| `_queue.*`, `_update.*`, `_autostop.json`, `_autotests.json`, `_vram_measured.json`, `_test-start.lock`, `_model_cleanup.lock`, `_watchdog/`, `_fetch/`, `_cachepack/`, `_history/`, `_crops/`, `_regions/`, `_face_refs/`, a run's `remote_render/` | The programs' own notes: left out and named |
+| Any other run or test | Not this workflow's: no delete |
+
+What is left out is in `left_out` (`{what, why, files, size}`), for the workflow's result to show.
+
+### Which program runs the sends
+
+An older program that holds `send.lock` would treat these sends as made by hand. So the holder also locks `send.rules.lock`
+and writes `send.rules.json` (`{"rules": 1, ...}`). `holder_state(home)` answers `free`, `new` or `old`; the lock, not the
+note, says whether the note is the present holder's. `rent_and_send` and `end_rental` raise `SendBusy` while it is `old`.
+
+### What it cannot do
+
+- The machine counts from the start of its own program. What vast.ai bills before the container starts is not in it.
+- A machine whose key works at start-up and is refused later cannot stop itself. It keeps asking, and says so at contact.
+- An older program that takes `send.lock` after a rent does not know these rules, and nothing here can stop it. So a
+  workflow's `delete` is kept as `after: "stop"` with `flow.then: "delete"`: such a program stops the machine, it never
+  deletes it without the proof. A `hold` it takes for "leave running" and switches the watchdog off: then only the hour limit
+  ends the machine.
+- The traffic is planned, not measured: `mostTraffic` is counted in full, and vast.ai's bill is not compared with it.
