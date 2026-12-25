@@ -669,6 +669,8 @@ class ModelLibraryPage:
                     self._index_rebuild_failed_banner(n)
                 elif n.get('id') == 'notes-problem':
                     self._notes_problem_banner(n)
+                elif n.get('id') == 'overrides-problem':
+                    self._overrides_problem_banner(n)
                 elif n.get('id') == 'repairs-problem':
                     self._repairs_problem_banner(n)
 
@@ -840,6 +842,37 @@ class ModelLibraryPage:
             notify_error(f'Could not use the backup: {exc}')
         else:
             notify_ok('The notes backup is in use again.')
+        self._render_notices()
+        if self.library_tab is not None:
+            self.library_tab.refresh()
+
+    def _overrides_problem_banner(self, n: dict[str, Any]) -> None:
+        """overrides.json could not be read: no base model or kind can be set until that is fixed. With a clean backup
+        of a damaged file, one button puts it back (the damaged file is kept aside)."""
+        with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap'):
+            ui.icon('warning_amber')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                ui.label('The base models and kinds you set could not be read; they are read-only until this is '
+                         'fixed.').classes('text-sm font-semibold')
+                if n.get('detail'):
+                    ui.label(str(n['detail'])).classes('text-xs')
+                if n.get('state') == 'damaged' and n.get('backup_ok'):
+                    ui.label('A clean backup exists. Using it keeps the damaged file next to it.').classes('text-xs')
+                    ui.button('Use the backup', icon='restore', color=None,
+                              on_click=lambda _=None: self._restore_overrides_backup()) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('overrides-problem')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    async def _restore_overrides_backup(self) -> None:
+        try:
+            await run.io_bound(self.library.restore_overrides_backup)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not use the backup: {exc}')
+        else:
+            notify_ok('The backup of your base models and kinds is in use again.')
         self._render_notices()
         if self.library_tab is not None:
             self.library_tab.refresh()

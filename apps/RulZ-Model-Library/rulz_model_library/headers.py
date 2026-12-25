@@ -44,6 +44,10 @@ FOLDER_KINDS = {
     'upscale_models': 'upscaler',
     'embeddings': 'embedding',
     'llm': 'llm',
+    # 0.18.0
+    'style_models': 'style_model', 'model_patches': 'model_patch', 'latent_upscale_models': 'latent_upscaler',
+    'audio_encoders': 'audio_encoder', 'hypernetworks': 'hypernetwork', 'gligen': 'gligen',
+    'photomaker': 'photomaker', 'ipadapter': 'ipadapter',
 }
 LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w',
                 '_lora.down.', '_lora.up.')  # the last two: older diffusers files (to_k_lora.down.weight)
@@ -51,6 +55,9 @@ LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.l
 TEXT_ENCODER_NAME = re.compile(r'(?:encoder|decoder)\.(?:block\.\d+\.layer\.|final_layer_norm\.|layer\.\d+\.attention\.)')
 BASE_KEYS = ('ss_base_model_version', 'ss_base_model', 'modelspec.architecture', 'general.name',
              'general.architecture')
+UNREADABLE = 'cannot read the file: '  # how the error of a file that could not be opened or read starts (not damage)
+FAMILY_RULES = 1  # goes up with the rules of layer_family(): a scan then reads each header once more
+OWN_PREFIX = 'rz_'  # metadata keys this app adds in compact(); the file's own keys of that name are dropped
 
 
 class HeaderError(Exception):
@@ -87,7 +94,7 @@ def read_safetensors(path) -> dict:
                 raise HeaderError('header length is past the end of the file (cut off?)')
             raw = f.read(n)
     except OSError as e:
-        raise HeaderError('cannot read the file: %s' % e)
+        raise HeaderError(UNREADABLE + str(e))
     if len(raw) != n:
         raise HeaderError('header is cut off')
     try:
@@ -274,7 +281,7 @@ def read_gguf(path) -> dict:
             if f.tell() > f.size:
                 raise HeaderError('GGUF header is cut off')
     except OSError as e:
-        raise HeaderError('cannot read the file: %s' % e)
+        raise HeaderError(UNREADABLE + str(e))
     except struct.error as e:
         raise HeaderError('GGUF header is damaged: %s' % e)
     return {'metadata': metadata, 'tensor_count': tensor_count}
@@ -286,12 +293,15 @@ SIG_SLICE = 1000  # tensor names per piece of text hashed for a signature
 
 def compact(header: dict, fmt: str) -> dict:
     """A small form of a header for the agent's output and the index: metadata, tensor count, a few hints for
-    classify(), and a signature of the whole header (names, dtypes, shapes, metadata) for comparing copies."""
+    classify(), and a signature of the whole header (names, dtypes, shapes, metadata) for comparing copies.
+
+    The metadata is a new dict: the file's own, without its rz_ keys, plus rz_v (FAMILY_RULES) and, when the layers
+    show it, rz_family (layer_family). The signature covers the file's own metadata only, rz_ keys included."""
     meta = dict(header.get('metadata') or {})
     if fmt == 'gguf':
         count = int(header.get('tensor_count') or 0)
         sig = hashlib.sha1(json.dumps([meta, count], sort_keys=True, default=str).encode('utf-8')).hexdigest()
-        return {'metadata': meta, 'tensor_count': count, 'tensor_hints': {}, 'sig': sig}
+        return {'metadata': _with_own(meta, ''), 'tensor_count': count, 'tensor_hints': {}, 'sig': sig}
     tensors = header.get('tensors') or {}
     names = list(tensors)
     joined = '\n'.join(names)  # no marker holds a newline, so a marker found in it is inside one name
@@ -314,7 +324,247 @@ def compact(header: dict, fmt: str) -> dict:
         sha.update(((', ' if at else '') + encode([part])[2:-2]).encode('utf-8'))
     sha.update(b']]')
     sig = sha.hexdigest()
-    return {'metadata': meta, 'tensor_count': len(names), 'tensor_hints': hints, 'sig': sig}
+    return {'metadata': _with_own(meta, layer_family(tensors, hints['lora'])), 'tensor_count': len(names),
+            'tensor_hints': hints, 'sig': sig}
+
+
+def _with_own(meta: dict, family: str) -> dict:
+    out = file_meta(meta)
+    out['rz_v'] = FAMILY_RULES
+    if family:
+        out['rz_family'] = family
+    return out
+
+
+def file_meta(meta: dict) -> dict:
+    """The metadata without the keys this app added: what the file itself says, for showing it."""
+    return {k: v for k, v in meta.items() if not str(k).startswith(OWN_PREFIX)}
+
+
+# ------------------------------------------------------------------ the model family, from layer names and shapes
+#
+# Every rule here was seen to hold on a public file's real header (0.18.0; the test file has trimmed ones). A file that
+# fits none, or that two families share, gives ''. Families that share all their layers get their general name:
+# FLUX.1 (dev, schnell, Kontext, Krea), SDXL (Pony, Illustrious, NoobAI), Wan 14B T2V (2.1 and 2.2), ...
+
+MODEL_PREFIXES = ('model.diffusion_model.', 'model.model.', 'diffusion_model.', 'net.')
+
+
+def layer_family(tensors: dict, lora=None) -> str:
+    """The family the layers of a safetensors file prove ({name: {'shape': [...]}}), one of family.FAMILIES, or ''.
+    lora: the file has LoRA names (looked up when not given). Never raises on odd shapes."""
+    if lora is None:
+        lora = any(m in n for n in tensors for m in LORA_MARKERS)
+    return _lora_family(tensors) if lora else _model_family(tensors)
+
+
+def _shape(info) -> tuple:
+    shape = info.get('shape') if isinstance(info, dict) else None
+    return tuple(shape) if isinstance(shape, list) and all(type(d) is int for d in shape) else ()
+
+
+def _model_family(tensors: dict) -> str:
+    pre = next((p for p in MODEL_PREFIXES if any(n.startswith(p) for n in tensors)), '')
+
+    def has(k):
+        return pre + k in tensors
+
+    def dim(k, i):
+        shape = _shape(tensors.get(pre + k))
+        return shape[i] if len(shape) > i else None
+
+    if has('input_blocks.0.0.weight') and has('out.2.weight'):  # the UNets
+        if dim('input_blocks.0.0.weight', 0) != 320:
+            return ''
+        if not has('label_emb.0.0.weight'):
+            return {768: 'SD 1.5', 1024: 'SD 2.x'}.get(
+                dim('input_blocks.1.1.transformer_blocks.0.attn2.to_k.weight', 1), '')
+        if (dim('label_emb.0.0.weight', 1) == 2816
+                and dim('input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight', 1) == 2048):
+            return 'SDXL'
+        return ''
+    if has('conv_in.weight') and has('conv_out.weight'):  # the same in diffusers names; encoder_hid_proj: Kolors
+        if (dim('conv_in.weight', 0) == 320 and dim('add_embedding.linear_1.weight', 1) == 2816
+                and not has('encoder_hid_proj.weight')
+                and dim('down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k.weight', 1) == 2048):
+            return 'SDXL'
+        return ''
+    if has('joint_blocks.0.x_block.attn.qkv.weight') and has('x_embedder.proj.weight'):
+        width = dim('joint_blocks.0.x_block.attn.qkv.weight', 1)
+        if width == 2432:
+            return 'SD 3.5 Large'
+        return 'SD 3.5 Medium' if width == 1536 and has('joint_blocks.0.x_block.attn2.qkv.weight') else ''
+    if (has('txt_in.individual_token_refiner.blocks.0.self_attn.qkv.weight')  # before FLUX: the same block names
+            or has('double_blocks.0.img_attn_qkv.weight')):
+        video = _shape(tensors.get(pre + 'img_in.proj.weight'))
+        return 'Hunyuan Video' if len(video) == 5 and video[0] == 3072 else ''
+    if has('double_blocks.0.img_attn.qkv.weight'):
+        hidden, text = dim('double_blocks.0.img_attn.qkv.weight', 1), dim('txt_in.weight', 1)
+        if has('distilled_guidance_layer.in_proj.weight'):
+            return 'Chroma' if hidden == 3072 and text == 4096 else ''
+        if has('double_stream_modulation_img.lin.weight'):
+            return {(6144, 15360): 'FLUX.2 dev', (4096, 12288): 'FLUX.2 Klein 9B',
+                    (3072, 7680): 'FLUX.2 Klein 4B'}.get((hidden, text), '')
+        if (hidden == 3072 and text == 4096 and dim('vector_in.in_layer.weight', 1) == 768
+                and has('double_blocks.18.img_attn.qkv.weight') and has('single_blocks.37.linear1.weight')):
+            # 64: dev, Kontext, schnell (no guidance_in, but so would a de-distilled dev); 128: canny and depth
+            return {64: 'FLUX.1', 128: 'FLUX.1', 384: 'FLUX.1 Fill'}.get(dim('img_in.weight', 1), '')
+        return ''
+    if has('double_stream_blocks.0.block.attn1.to_q_t.weight') and has('caption_projection.0.linear.weight'):
+        return 'HiDream'
+    if (has('blocks.0.cross_attn.k.weight') and has('blocks.0.self_attn.q.weight')
+            and dim('text_embedding.0.weight', 1) == 4096):
+        width, channels = dim('patch_embedding.weight', 0), dim('patch_embedding.weight', 1)
+        if width != 5120:
+            return {3072: 'Wan 2.2 5B', 1536: 'Wan 2.1 1.3B'}.get(width, '')
+        other = tuple(pre + p for p in ('face_adapter.', 'motion_encoder.', 'audio_injector.'))  # animate, s2v
+        if any(n.startswith(other) for n in tensors):
+            return ''
+        if has('img_emb.proj.1.weight'):
+            return 'Wan 2.1 14B I2V'
+        return {36: 'Wan 2.2 14B I2V', 16: 'Wan 14B T2V'}.get(channels, '')
+    if has('transformer_blocks.0.img_mod.1.weight') and has('txt_norm.weight'):
+        return 'Qwen-Image' if dim('img_in.weight', 0) == 3072 and dim('txt_in.weight', 1) == 3584 else ''
+    if (has('transformer_blocks.0.img_mlp.gate_up.weight') and has('txt_in.in_layer.weight')
+            and has('modulation.1.weight')):
+        return 'Qwen-Image 2.1'
+    if has('noise_refiner.0.attention.qkv.weight') and has('cap_embedder.0.weight'):
+        return {(3840, True): 'Z-Image', (2304, False): 'Lumina 2'}.get(
+            (dim('layers.0.attention.out.weight', 0), has('cap_pad_token')), '')
+    if has('blocks.0.adaln_modulation_cross_attn.1.weight'):
+        if has('llm_adapter.blocks.0.cross_attn.q_proj.weight'):
+            return 'Anima'
+        return 'Cosmos Predict2' if dim('x_embedder.proj.1.weight', 1) == 68 else ''
+    if has('txtfusion.projector.weight'):
+        return 'Krea 2'
+    if has('shared_block_modulation.weight') and has('text_embedder.blocks.0.qkv.weight'):
+        return 'MOSS-Image'
+    if has('perceiver.latent_queries'):
+        return 'FIBO 2.0'
+    if has('embed_image_indicator.weight') and has('llm_cond_proj.weight'):
+        return '' if has('ref_latent_proj.weight') else 'Ideogram 4'
+    if has('video_patch_proj.weight') and has('audio_patch_proj.weight') and has('condition_proj.weight'):
+        if has('adaln_t_table'):
+            return 'MiniMax H3' if _shape(tensors[pre + 'adaln_t_table']) == (1025, 8) else ''
+        return 'MiniMax H3' if any(n.startswith(pre + 'time_embedder.') for n in tensors) else ''
+    if (has('patchify_proj.weight') and has('adaln_single.linear.weight')
+            and has('transformer_blocks.0.attn2.to_k.weight')):
+        width = dim('patchify_proj.weight', 0)
+        if not has('audio_patchify_proj.weight'):
+            return {2048: 'LTX-Video 2B', 4096: 'LTX-Video 13B'}.get(width, '')
+        if has('keyframes_abs_pos_embedding'):
+            return 'LTX-2.5'
+        if has('prompt_adaln_single.linear.weight'):
+            return 'LTX-2.3'
+        return 'LTX-2' if width == 4096 else ''
+    return ''
+
+
+_LORA_NAME = re.compile(r'(?:base_model\.model\.|model\.diffusion_model\.|diffusion_model\.|transformer\.|unet\.'
+                        r'|lora_unet_|lycoris_)?(.+?)'
+                        r'\.(?:(lora_down|lora_A(?:\.default)?|lora\.down)|(lora_up|lora_B(?:\.default)?|lora\.up)'
+                        r')\.weight$')
+_LORA_HEAD = re.compile(r'(?:base_model\.model\.|model\.diffusion_model\.|diffusion_model\.|transformer\.|unet\.'
+                        r'|lora_unet_|lycoris_)')
+_LORA_TEXT = ('lora_te', 'text_encoder', 'te_', 'te1_', 'te2_', 'conditioner.')  # the text encoder's own LoRA
+_BLOCK_NO = re.compile(r'((?:^|_)(?:blocks|layers)_)(\d{1,4})(?=_)')
+_TOP_BLOCKS = ('double_blocks_', 'single_blocks_', 'transformer_blocks_', 'single_transformer_blocks_')
+LORA_SHAPES_MAX = 20000  # different modules, block numbers aside (a real LoRA has at most a few hundred)
+
+
+def _lora_family(tensors: dict) -> str:
+    """LoRA files. Each name is reduced once to its module with '_' for '.', the prefix gone and '#' for the block
+    numbers, so every spelling and every block gives the same few modules to look at."""
+    ins, outs, top = {}, {}, {}  # module -> its input widths, its output widths; block list -> its highest number
+    for name, info in tensors.items():
+        if name.startswith(_LORA_TEXT) or name.endswith('.alpha'):
+            continue
+        m = _LORA_NAME.match(name)
+        if m:
+            module, down = m.group(1), m.group(2)
+        else:  # DoRA scales, LoKr, plain weights: only the module's name says something
+            head = _LORA_HEAD.match(name)
+            module, down = name[head.end() if head else 0:].rsplit('.', 1)[0], None
+        module = module.replace('.', '_')
+        for block in _TOP_BLOCKS:
+            if module.startswith(block):
+                number = module[len(block):].split('_', 1)[0]
+                if number.isdigit() and len(number) < 5:
+                    top[block] = max(top.get(block, -1), int(number))
+        module = _BLOCK_NO.sub(r'\1#', module)
+        into, out = ins.setdefault(module, set()), outs.setdefault(module, set())
+        if len(ins) > LORA_SHAPES_MAX:
+            return ''
+        shape = _shape(info) if m else ()
+        if down and len(shape) > 1:
+            into.add(shape[1])
+        elif m and not down and shape:
+            out.add(shape[0])
+
+    def any_of(*parts):
+        return any(all(p in x for p in parts) for x in ins)
+
+    def widths(table, pattern):
+        found = re.compile(pattern)
+        return {w for x, sizes in table.items() if sizes and found.search(x) for w in sizes}
+
+    def one(table, pattern):
+        got = widths(table, pattern)
+        return got.pop() if len(got) == 1 else None
+
+    if any(x.startswith(('down_blocks_', 'input_blocks_', 'up_blocks_', 'output_blocks_', 'mid_block_',
+                         'middle_block_')) for x in ins):
+        return {768: 'SD 1.5', 2048: 'SDXL'}.get(one(ins, r'attn2_to_k$'), '')
+    if any_of('joint_blocks_', '_x_block_'):
+        return 'SD 3.5 Large' if one(ins, r'x_block_attn_qkv$') == 2432 else ''
+    if one(ins, r'^transformer_blocks_#_attn_to_k$') == 2432:
+        return 'SD 3.5 Large'
+    if any_of('context_embedder', 'token_refiner_refiner_blocks'):
+        return 'Hunyuan Video' if one(ins, r'^transformer_blocks_#_attn_to_[kq]$') == 3072 else ''
+    original = 'double_blocks_' in top or 'single_blocks_' in top  # the published names, else those of diffusers
+    if original or 'single_transformer_blocks_' in top or any_of('double_stream_modulation'):
+        if any_of('distilled_guidance_layer') or any_of('_processor_'):
+            return ''
+        hidden = one(ins, r'^(double_blocks_#_(img|txt)_(attn_(qkv|proj)|mlp_0)|single_blocks_#_linear1)$' if original
+                     else r'^(transformer_blocks_#_attn_(to_[qkv]|add_[qkv]_proj)'
+                          r'|single_transformer_blocks_#_(attn_to_(q|k|v|qkv_mlp_proj)|proj_mlp))$')
+        if hidden == 6144:
+            return 'FLUX.2 dev'
+        mlp = widths(outs, r'(img_mlp_0|txt_mlp_0|_ff_linear_in|_ff_context_linear_in)$')
+        linear1 = widths(outs, r'(single_blocks_#_linear1|attn_to_qkv_mlp_proj)$')
+        text = one(ins, r'^(txt_in|context_embedder)$')
+        if hidden == 4096 and (mlp == {24576} or linear1 == {36864} or text == 12288):
+            return 'FLUX.2 Klein 9B'
+        if hidden != 3072:
+            return ''
+        if mlp == {18432} or linear1 == {27648} or text == 7680:
+            return 'FLUX.2 Klein 4B'
+        # FLUX.1, Chroma and Hunyuan Video share names and width: FLUX.1 only with a layer Chroma does not have and
+        # the last of its 19 + 38 blocks (Hunyuan Video has more)
+        own = any(any_of(p) for p in ('_mod_lin', '_modulation_lin', '_norm_linear', '_norm1_linear'))
+        two = top.get('double_blocks_' if original else 'transformer_blocks_', -1)
+        single = top.get('single_blocks_' if original else 'single_transformer_blocks_', -1)
+        return 'FLUX.1' if own and two < 19 and single < 38 and (two == 18 or single == 37) else ''
+    if any_of('double_stream_blocks_', '_block_attn1_to_q_t'):
+        return 'HiDream'
+    if any_of('blocks_', '_cross_attn_k') and any_of('blocks_', '_self_attn_q') and not any_of('_q_proj'):
+        width = one(ins, r'^blocks_#_self_attn_q$')
+        if width == 5120:
+            if any(x.startswith(('face_adapter_', 'motion_encoder_', 'audio_injector_')) for x in ins):
+                return ''  # animate, s2v
+            return 'Wan 2.1 14B I2V' if any_of('_cross_attn_k_img') else 'Wan 14B'
+        return {3072: 'Wan 2.2 5B', 1536: 'Wan 2.1 1.3B'}.get(width, '')
+    if one(ins, r'^layers_#_attention_(to_k|qkv)$') == 3840:
+        return 'Z-Image'
+    if any(x.startswith(('text_fusion_', 'txtfusion_')) for x in ins):
+        return 'Krea 2'
+    if 'transformer_blocks_' in top:
+        if any(any_of(p) for p in ('audio_attn', 'audio_to_video_attn', 'audio_adaln_single')):
+            return 'LTX-2.x' if one(ins, r'^transformer_blocks_#_attn1_to_k$') == 4096 else ''  # 2, 2.3 or 2.5
+        if one(ins, r'^transformer_blocks_#_attn_to_k$') == 3072 and (
+                any_of('_img_mlp_') or any_of('_img_mod_') or top['transformer_blocks_'] == 59):
+            return 'Qwen-Image'
+    return ''
 
 
 def inspect_file(path, fmt: str, size: int = -1):
@@ -335,7 +585,7 @@ def inspect_file(path, fmt: str, size: int = -1):
     except HeaderError as e:
         return None, str(e)
     except OSError as e:
-        return None, 'cannot read the file: %s' % e
+        return None, UNREADABLE + str(e)
     except Exception as e:  # noqa: BLE001 - RecursionError, MemoryError, anything odd: one bad file never aborts a scan
         log.warning('reading the header of %r failed: %r', path, e)
         return None, 'cannot read the header: %s' % (type(e).__name__ if not str(e) else '%s: %s' % (type(e).__name__, str(e)[:200]))
@@ -559,7 +809,7 @@ def gguf_data_end(path) -> int:
             start += (-start) % align
             return start + end
     except OSError as e:
-        raise HeaderError('cannot read the file: %s' % e)
+        raise HeaderError(UNREADABLE + str(e))
     except (struct.error, _Budget) as e:
         raise HeaderError('GGUF header is damaged: %r' % e)
 
@@ -619,6 +869,14 @@ def tensor_facts(path, fmt: str) -> dict:
 
 # ------------------------------------------------------------------ classify
 
+def folder_kind(rel_path: str) -> str:
+    """The kind of the first ComfyUI model-type folder in the path of a file, '' when it is in none."""
+    for p in rel_path.replace('\\', '/').lower().split('/')[:-1]:
+        if p in FOLDER_KINDS:
+            return FOLDER_KINDS[p]
+    return ''
+
+
 def classify(rel_path: str, fmt: str, header):
     """(kind, base_model). The ComfyUI model-type folder in rel_path decides first, then the tensor names, then GGUF
     means llm."""
@@ -629,12 +887,7 @@ def classify(rel_path: str, fmt: str, header):
         hints = compact(header, 'safetensors')['tensor_hints']
     hints = hints or {}
 
-    kind = ''
-    parts = [p.lower() for p in rel_path.replace('\\', '/').split('/')[:-1]]
-    for p in parts:
-        if p in FOLDER_KINDS:
-            kind = FOLDER_KINDS[p]
-            break
+    kind = folder_kind(rel_path)
     if not kind:
         if hints.get('lora') or any(str(k).startswith('ss_') for k in meta):
             kind = 'lora'

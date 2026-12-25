@@ -38,9 +38,7 @@ PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MTIME_TOLERANCE = 0.002  # the same rule as index.same_stat (the agent cannot import the index)
 
 # ComfyUI's model folders that FOLDER_KINDS does not list, so a file under them still matches a name
-EXTRA_MODEL_DIRS = ('style_models', 'gligen', 'hypernetworks', 'photomaker', 'ipadapter', 'instantid', 'pulid',
-                    'insightface', 'sams', 'ultralytics', 'model_patches', 'audio_encoders', 'latent_upscale_models',
-                    'vae_approx', 'diffusers', 'configs')
+EXTRA_MODEL_DIRS = ('instantid', 'pulid', 'insightface', 'sams', 'ultralytics', 'vae_approx', 'diffusers', 'configs')
 MODEL_DIRS = frozenset(set(_headers.FOLDER_KINDS) | set(EXTRA_MODEL_DIRS))
 ALSO_READ = {'controlnet': 't2i_adapter'}  # model folder -> a second one ComfyUI reads for it
 
