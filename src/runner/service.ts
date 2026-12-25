@@ -1,15 +1,18 @@
 import { statfs } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { appsOf, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
+import { vastSteps } from '@shared/flow/approval'
+import { appsOf, newState, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
 import { actOnProcesses } from '../main/process'
 import { findJobApp } from './apps'
 import { readKeepAwake, startHelper, Waker } from './awake'
 import { startCommand } from './command'
 import { Engine, SaveError, type EngineDeps } from './engine'
-import { hashFile, logFile, namesIn, readJson, realDisk } from './files'
+import { approvalCopy, hashFile, logFile, namesIn, readJson, realDisk } from './files'
 import { readCards } from './gpu'
 import { pipeName, takeLock } from './lock'
 import { listAll } from './processes'
+import { realVast } from './vastList'
 
 /** How the runner ends. */
 export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, notSaved: 5 } as const
@@ -17,7 +20,8 @@ export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, 
 /** How long another runner is waited for. */
 export const LOCK_MS = 10_000
 
-export function realDeps(userData: string, log: (line: string) => void): EngineDeps {
+/** `rent`: the launcher said that this run may use vast.ai. Without it nothing here can even ask for the key. */
+export function realDeps(userData: string, log: (line: string) => void, rent = false): EngineDeps {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
   return {
     now: Date.now,
@@ -42,18 +46,28 @@ export function realDeps(userData: string, log: (line: string) => void): EngineD
       act: (items) => actOnProcesses(items, log),
       sleep,
       log
-    })
+    }),
+    ...(rent ? { rent: Object.assign(realVast(userData, realDisk, homedir(), process.env), { approval: (folder: string) => readJson(approvalCopy(userData, folder), 1024 * 1024) }) } : {})
   }
 }
 
-function load(folder: string): { workflow: Workflow; state: RunState | null } | string {
+/** `lost`: why the state cannot be used, of a workflow that may have rented machines all the same. */
+function load(folder: string): { workflow: Workflow; state: RunState | null; lost?: string } | string {
   try {
     const workflow = readWorkflow(readJson(join(folder, 'workflow.json'), 64 * 1024 * 1024))
     if (!workflow) return 'workflow.json is missing, damaged or from a newer version.'
-    const x = readJson(join(folder, 'state.json'))
+    let x: unknown
+    try {
+      x = readJson(join(folder, 'state.json'))
+    } catch (e) {
+      if (!vastSteps(workflow).length) throw e
+      x = null
+    }
     if (x === undefined) return { workflow, state: null }
     const state = readState(x, workflow)
-    return typeof state === 'string' ? `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.` : { workflow, state }
+    if (typeof state !== 'string') return { workflow, state }
+    const why = `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.`
+    return vastSteps(workflow).length ? { workflow, state: newState(workflow), lost: why } : why
   } catch (e) {
     return `The workflow cannot be read: ${e instanceof Error ? e.message : String(e)}`
   }
@@ -63,6 +77,10 @@ export interface ServeOptions {
   userData: string
   folder: string
   version: string
+  /** It may use vast.ai. */
+  rent?: boolean
+  /** Only ends rented machines that nobody works on; what is asked meanwhile is done after that. */
+  endsOnly?: boolean
   lockMs?: number
   /** Tests only. */
   deps?: EngineDeps
@@ -92,7 +110,7 @@ export async function serve(o: ServeOptions): Promise<number> {
   const log = o.log ?? runnerLog(o.folder)
   let deps: EngineDeps | null = null
   try {
-    deps = o.deps ?? realDeps(o.userData, log)
+    deps = o.deps ?? realDeps(o.userData, log, o.rent)
     return await work(o, deps, log)
   } catch (e) {
     log(e instanceof SaveError ? e.message : `Ended by an error: ${whole(e)}`)
@@ -105,7 +123,7 @@ export async function serve(o: ServeOptions): Promise<number> {
 
 async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => void): Promise<number> {
   const dealt = new Set<string>()
-  for (;;) {
+  for (let endsOnly = o.endsOnly === true; ; endsOnly = false) {
     // (before the lock: who asks the pipe is told which apps the workflow uses)
     const first = load(o.folder)
     if (typeof first === 'string') {
@@ -125,7 +143,11 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
         log(now)
         return EXIT.unreadable
       }
-      await new Engine(o.folder, now.workflow, now.state, deps, dealt).run()
+      await new Engine(o.folder, now.workflow, now.state, deps, dealt, { endsOnly, lost: now.lost !== undefined }).run()
+      if (now.lost !== undefined) {
+        log(now.lost)
+        return EXIT.unreadable
+      }
     } finally {
       await lock.release()
     }
@@ -134,8 +156,8 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
   }
 }
 
-/** `--data <userData> --folder <run folder>` */
-export function readArgs(argv: string[]): { userData: string; folder: string } | null {
+/** `--data <userData> --folder <run folder> [--rent] [--ends-only]` */
+export function readArgs(argv: string[]): { userData: string; folder: string; rent?: true; endsOnly?: true } | null {
   const of = (flag: string): string | null => {
     const i = argv.indexOf(flag)
     const v = i < 0 ? undefined : argv[i + 1]
@@ -143,5 +165,6 @@ export function readArgs(argv: string[]): { userData: string; folder: string } |
   }
   const userData = of('--data')
   const folder = of('--folder')
-  return userData && folder ? { userData, folder } : null
+  if (!userData || !folder) return null
+  return { userData, folder, ...(argv.includes('--rent') ? { rent: true } : {}), ...(argv.includes('--ends-only') ? { endsOnly: true } : {}) }
 }

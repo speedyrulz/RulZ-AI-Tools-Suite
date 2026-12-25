@@ -1,10 +1,11 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual } from 'node:crypto'
 import { open, readFile, realpath, stat } from 'node:fs/promises'
-import { extname, join, resolve, sep } from 'node:path'
+import { extname, join, sep } from 'node:path'
 import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
 import { cleanError, cleanLines } from '@shared/flow/redact'
 import { attemptName, newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
+import { runIdOf } from '../runner/files'
 import { insideRoot, readResult } from '../runner/result'
 
 // The run folders as the Workflows window sees them (src/shared/flow/window.ts): a RunId for each folder of runs.json,
@@ -12,10 +13,7 @@ import { insideRoot, readResult } from '../runner/result'
 // a run is found again only among the folders of runs.json, a step's folder only through its state, a picture only
 // through its result.json. No Electron here, so that the tests can load it.
 
-/** The first 16 hex characters of the SHA-256 of the run folder, resolved and in lower case. */
-export function runIdOf(folder: string): RunId {
-  return createHash('sha256').update(resolve(folder).toLowerCase()).digest('hex').slice(0, 16)
-}
+export { runIdOf }
 
 /** The folder of a RunId, only among the run folders the launcher made; null for any other. */
 export function folderOf(id: unknown, folders: string[]): string | null {

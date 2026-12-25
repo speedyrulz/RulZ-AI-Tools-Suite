@@ -141,7 +141,7 @@ describe('the program file of the runner', () => {
   }, 120_000)
   afterAll(() => rmSync(out, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 
-  it('needs nothing but Node, and has nothing that can reach vast.ai', () => {
+  it('needs nothing but Node, and can list the machines on vast.ai but not rent, stop or delete one', () => {
     const found = new Set<string>()
     const outside = new Set<string>()
     const follow = (file: string): void => {
@@ -157,9 +157,20 @@ describe('the program file of the runner', () => {
     expect(modules).toContain('runner/engine.ts')
     // (the check itself works: the launcher has both)
     expect(chunks.find((c) => c.fileName === 'index.js')!.imports).toContain('electron')
-    expect(modules.filter((m) => /vast|rental|keys|electron|main\/(index|apps|ipc|store)/i.test(m))).toEqual([])
+    // Its own client, which knows the list only, the key, and the rules of the record. Not the client of the Rentals page
+    // (main/vastApi.ts, main/rentals.ts), which can stop and delete.
+    expect(modules.filter((m) => /vast|rental|keys|electron|main\/(index|apps|ipc|store)/i.test(m)).sort()).toEqual(['main/keys.ts', 'runner/rentals.ts', 'runner/vastList.ts', 'shared/flow/rentals.ts'])
     const code = chunks.filter((c) => found.has(c.fileName)).map((c) => c.code).join('\n')
-    expect(code).not.toMatch(/require\(["'`]electron|console\.vast\.ai|cloud\.vast\.ai|https:\/\//)
+    expect(code).not.toMatch(/require\(["'`]electron|cloud\.vast\.ai/)
+    // One address, one place that asks it, and only with GET.
+    expect(code.match(/https:\/\/[^"'`\s)]*/g)).toEqual(['https://console.vast.ai/api'])
+    expect(code.match(/\bfetch\(/g)).toHaveLength(1)
+    // (main/process.ts asks the web pages of apps on this PC with node:http, which cannot reach an https address)
+    expect(code.match(/node_http\.\w+/g)).toEqual(['node_http.get'])
+    expect(code.match(/.*(= *require\(["'`](node:)?(https|http2|tls)["'`]\)|["'`](PUT|POST|PATCH|DELETE)["'`]|\/asks\/).*/g)).toBeNull()
+    expect(code.match(/method: *["'`]\w+["'`]/g)).toEqual(['method: "GET"'])
+    const paths = [...code.matchAll(/["'`](\/v\d\/[^"'`]*)/g)].map((m) => m[1].replace(/\$\{.*/, ''))
+    expect(paths.sort()).toEqual(['/v0/instances/', '/v1/instances/?limit='])
   })
 
   it('writes an error that nothing caught into its log', () => {

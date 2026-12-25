@@ -10,6 +10,7 @@ import type { Flow } from './flow'
 import { freeMb, GpuFacts } from './flowFacts'
 import { findPicture, ResultCache, RunCache, ThumbCache, type Picture } from './flowFiles'
 import { FlowNotices } from './flowNotices'
+import { RentalTender } from './flowRentals'
 import { runOptions } from './flowOptions'
 import { flowHandlers, FlowService, type JobAppEntry } from './flowService'
 import { FlowSettingsStore } from './flowSettings'
@@ -33,6 +34,8 @@ export interface WorkflowsOptions {
   installed: ConstructorParameters<typeof FlowService>[0]['installed']
   isBusy(appId: string): boolean
   launch(appId: string): Promise<void>
+  /** This launcher may use vast.ai: only then are rented machines that a workflow left behind ended. */
+  rent(): boolean
   /** A Windows notification; its click opens the Workflows window. */
   notify(title: string, body: string, onClick: () => void): void
   log(line: string): void
@@ -43,7 +46,7 @@ export interface Workflows {
   close(): void
   /** The answer to a rulz://flow/... request. */
   picture(url: string): Promise<Response>
-  /** The notices of the runs, from now on until dispose. */
+  /** The notices of the runs, from now on until dispose, and the end of rented machines that a run left behind. */
   startNotices(): void
   dispose(): void
 }
@@ -209,9 +212,14 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     return opening
   }
 
-  const notices = new FlowNotices({
-    runs: () => o.flow.runs(),
-    notify: (n) => o.notify(n.title, n.body, () => void open().catch((e: unknown) => o.log(`Workflows window: ${String(e)}`))),
+  const notify = (n: { title: string; body: string }): void =>
+    o.notify(n.title, n.body, () => void open().catch((e: unknown) => o.log(`Workflows window: ${String(e)}`)))
+  const notices = new FlowNotices({ runs: () => o.flow.runs(), notify, log: o.log })
+  const tender = new RentalTender({
+    left: () => o.flow.leftRentals(),
+    tend: (folder) => o.flow.tend(folder),
+    idle: (folder) => o.flow.idle(folder),
+    notify,
     log: o.log
   })
 
@@ -219,9 +227,13 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     open,
     close: () => live()?.close(),
     picture: async (url) => pictureResponse(await findPicture(new URL(url), { token, runs: () => o.flow.runs(), results, loaded, thumb: (file, type) => thumbs.get(file, () => makeThumb(file, type)) })),
-    startNotices: () => notices.start(),
+    startNotices: () => {
+      notices.start()
+      if (o.rent()) tender.start()
+    },
     dispose: () => {
       notices.dispose()
+      tender.dispose()
       watch.stop()
     }
   }

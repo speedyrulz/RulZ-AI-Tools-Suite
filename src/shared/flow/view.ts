@@ -30,7 +30,7 @@ export interface Offers {
   resume: boolean
   stop: boolean
   close: boolean
-  /** Only after a plain close that could not end everything for certain. */
+  /** Only after a plain close that could not end everything for certain, a rented machine among it. */
   closeAnyway: boolean
   /** The current step waits for the user: Review, Captions, or a dataset check that said `look` or `stop`. */
   answer: boolean
@@ -68,7 +68,7 @@ export function offersOf(w: Workflow, s: RunState | null, alive: boolean): Offer
     resume: !over && started && (alive ? s.wanted === 'pause' : s.status !== 'waiting-for-you'),
     stop: !over && !busy && (alive || stoppable || !!unsure),
     close: !(busy && s.wanted === 'close'),
-    closeAnyway: !alive && s.status === 'failed' && unsure?.unsure?.after === 'close',
+    closeAnyway: !alive && s.status === 'failed' && (unsure?.unsure?.after === 'close' || s.after === 'closed'),
     answer,
     busy
   }

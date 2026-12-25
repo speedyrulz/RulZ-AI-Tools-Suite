@@ -9,7 +9,7 @@ import type { EngineDeps } from '../../src/runner/engine'
 import { realDisk } from '../../src/runner/files'
 import * as lock from '../../src/runner/lock'
 import { EXIT, logLastError, readArgs, serve } from '../../src/runner/service'
-import { only } from './world'
+import { only, rented } from './world'
 
 /** Called right before the pipe is given back. */
 let beforeRelease: (() => void) | null = null
@@ -101,6 +101,50 @@ describe('the runner from its start to its end', () => {
     expect(await run()).toBe(EXIT.unreadable)
   })
 
+  it('a runner that only ends machines leaves what the user asks to the turn after it', async () => {
+    ask('start')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(status()).toBe('failed')
+    expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    // with nothing asked and nothing to end it does nothing at all
+    const before = readFileSync(join(folder, 'state.json'), 'utf8')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(readFileSync(join(folder, 'state.json'), 'utf8')).toBe(before)
+  })
+
+  it('ends the machines of a workflow whose state is damaged, and never writes over it', async () => {
+    const w = rented('delete') as { steps: object[] }
+    writeFileSync(join(folder, 'workflow.json'), JSON.stringify(w))
+    const out = join(folder, 'steps', '7-train')
+    mkdirSync(out, { recursive: true })
+    const rental = {
+      key: 'rulz-flow-9f3a51c27be04d18', label: 'rulz-trainer-1a2b3c4d', state: 'running', instance: 5, gpu: 'RTX 4090', pricePerHour: 0.7, diskPerDay: 0.5,
+      mostTraffic: 0.5, startedAt: 1_797_780_000_000, timerEndsAt: 1_797_796_200_000
+    }
+    writeFileSync(join(out, 'job.json'), JSON.stringify({ contract: 1, key: rental.key, state: 'started', programs: [], rentals: [rental] }))
+    const asked: string[][] = []
+    const vast = { approval: () => undefined, list: () => Promise.resolve({ ok: [] }), gone: () => Promise.resolve(null), seen: () => false }
+    const can: EngineDeps = {
+      ...deps, rent: vast,
+      app: () => ({ name: 'Trainer', dir, program: 'x', args: [], kinds: ['train', 'rental-end'], version: null }),
+      start: (spec) => {
+        asked.push(spec.args)
+        const end = spec.args[spec.args.indexOf('--out') + 1]
+        writeFileSync(join(end, 'job.json'), JSON.stringify({ contract: 1, key: 'rulz-flow-0000000000000001', state: 'ended', programs: [], rentals: [{ ...rental, state: 'deleted' }] }))
+        writeFileSync(join(end, 'result.json'), JSON.stringify({ contract: 1, kind: 'rental-end', version: '1', items: [], summary: { rentals: [{ key: rental.key, state: 'deleted', missing: [] }] } }))
+        return { pid: 1, startedAt: 1, startedBy: 1, ended: Promise.resolve({ code: 0, last: { event: 'done' }, endedAt: 1 }), letGo: () => undefined, kill: () => undefined }
+      }
+    }
+    for (const text of ['{"version":1', JSON.stringify({ version: 2, status: 'working' })]) {
+      writeFileSync(join(folder, 'state.json'), text)
+      expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps: can, endsOnly: true, log: () => undefined })).toBe(EXIT.unreadable)
+      expect(readFileSync(join(folder, 'state.json'), 'utf8')).toBe(text)
+    }
+    // once: after that the files say that it is gone
+    expect(asked.map((a) => a.slice(0, 3))).toEqual([['run', '--kind', 'rental-end']])
+    expect(JSON.parse(readFileSync(join(folder, 'ends', '1.json'), 'utf8'))).toMatchObject({ settings: { then: 'delete', rentals: [{ key: rental.key, steps: [out] }] } })
+  })
+
   it('never ends without a word in its log', async () => {
     noPipe = true
     ask('start')
@@ -116,6 +160,7 @@ describe('the runner from its start to its end', () => {
 
   it('takes only whole paths', () => {
     expect(readArgs(['--data', dir, '--folder', folder])).toEqual({ userData: dir, folder })
+    expect(readArgs(['--data', dir, '--folder', folder, '--rent', '--ends-only'])).toEqual({ userData: dir, folder, rent: true, endsOnly: true })
     for (const argv of [[], ['--data', dir], ['--data', 'x', '--folder', folder], ['--folder', folder, '--data']]) expect(readArgs(argv)).toBeNull()
   })
 })

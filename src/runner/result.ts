@@ -3,11 +3,14 @@ import { join, sep } from 'node:path'
 import { itemsFromInput, jobOk, resultOk, type JobFile, type JobResult } from '@shared/flow/contract'
 import { readJson } from './files'
 
-/** The long job of a step: none was ever made, its `job.json`, or one that is there and cannot be read. */
-export function readJob(out: string): JobFile | 'none' | 'damaged' {
+/**
+ * The long job of a step: none was ever made, its `job.json`, or one that is there and cannot be read. `by`: the step, whose
+ * approval says whether it may leave its rented machine for the next one.
+ */
+export function readJob(out: string, by?: unknown): JobFile | 'none' | 'damaged' {
   try {
     const x = readJson(join(out, 'job.json'), 8 * 1024 * 1024)
-    return x === undefined ? 'none' : jobOk(x) ? (x as JobFile) : 'damaged'
+    return x === undefined ? 'none' : jobOk(x, by) ? (x as JobFile) : 'damaged'
   } catch {
     return 'damaged'
   }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import {
   appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync,
   statSync, writeFileSync
@@ -65,6 +66,14 @@ export function readJson(file: string, maxBytes = 128 * 1024 * 1024): unknown {
     throw e
   }
 }
+
+/** The first 16 hex characters of the SHA-256 of the run folder, resolved and in lower case. */
+export function runIdOf(folder: string): string {
+  return createHash('sha256').update(resolve(folder).toLowerCase()).digest('hex').slice(0, 16)
+}
+
+/** Where the launcher keeps its own copy of what the user approved for a workflow that rents. Never in the run folder. */
+export const approvalCopy = (userData: string, folder: string): string => join(userData, 'flow', 'approvals', `${runIdOf(folder)}.json`)
 
 /** The names in a folder, in order; none when it is not there. */
 export function namesIn(dir: string): string[] {
