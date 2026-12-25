@@ -3014,3 +3014,56 @@ the Holding folder.
 - The time a rename is repeated is the only wait for a program that has F open; a program that has the damaged file
   loaded keeps using it until it is restarted.
 - Flushing is as good as the drive's word for it.
+
+# 0.18.0: base model and kind
+
+## `family.py` (pure, standard library only)
+
+- `FAMILIES`: the known labels, in display order. `match(text)`, `from_civitai`, `from_modelspec`, `from_arch`: the
+  label a text names, or ''. A label never says more than its text; a text naming two families gives ''. Only the first
+  500 characters count; nothing raises on odd input.
+- `derive(row_kind, meta, civ, run, override, raw=None) -> (label, source)`. Order: override (`you`), Civitai's base
+  model (`civitai`; an unknown one that is not Other or Unknown is shown as written), `modelspec.architecture`
+  (`modelspec`), the run's arch (`run`), `rz_family` (`layers`), `ss_base_model_version`, `ss_base_model`,
+  `general.architecture`, `general.name` (`header`), else the stored raw text (`raw`) or ''. A final kind `llm` keeps
+  its raw text unless overridden.
+- After the override and Civitai the texts are weighed together: a label the layers disprove (`_PROVABLE`: the families
+  the layer rules tell apart in models and LoRAs) is passed over, and a later label of the same family replaces a more
+  general one (`_joined`; the parts of two Wan labels are put together). `source` is that of the last text that did.
+
+## `headers.py`
+
+- `FAMILY_RULES` (1), `layer_family(...)`: the label proven by layer names and shapes, or ''.
+- `compact` adds `rz_v` and, when found, `rz_family` to the metadata after the sig is made (the sig is unchanged); keys
+  starting `rz_` that came from the file are dropped. `file_meta(meta)` gives the metadata without them.
+- `folder_kind(rel)`. New folder kinds: `style_model`, `model_patch`, `latent_upscaler`, `audio_encoder`,
+  `hypernetwork`, `gligen`, `photomaker`, `ipadapter`.
+- `scan.py`: a safetensors or GGUF row without the current `rz_v` is read once more. Hashes and results are kept.
+
+## `overrides.py`: `overrides.json`
+
+`{"version": 1, "items": {sha256: {"kind": str, "base_model": str, "updated_at": float}}}`; '' is automatic, and an entry
+with both '' is removed. The guarantees of `notes.json` (atomic, `.bak` first, damaged, newer or unreadable = read-only,
+never overwritten). A base model is at most 60 characters, one printable line. `notes.json` is not touched.
+
+## Records and Library methods
+
+- `kind`, `base_model`: the final values. `kind_auto`, `kind_from` (`you`, `folder`, `header`), `base_model_auto`,
+  `base_model_from` (`you`, `civitai`, `modelspec`, `run`, `layers`, `header`, `raw`, ''), `base_model_raw`,
+  `override_ok` (the hash is current). `meta` still holds the `rz_` keys: show `headers.file_meta(meta)`.
+- `set_override(key, kind=None, base_model=None)`: None leaves a field, '' makes it automatic. `ValueError` with a
+  sentence (not hashed, read-only, bad value). `family_choices()`, `overrides_status()`, `restore_overrides_backup()`.
+- `notices()` may hold `overrides-problem`. `view_version()` includes the store's revision. Search finds the raw text.
+- The user's kind counts for the filter, facets, search, CSV, Space, the lists and the Inbox suggestion (`suggest_from`
+  `you`). The index, backup manifests and `for_missing` keep the automatic kind.
+- **Accept** copies the choice to the new hash when that hash has none; a failed copy does not fail Accept.
+
+## UI
+
+- Detail panel, **Base model and kind** (drawn when the Library has `set_override`): a select with free text for the
+  base model and one for the kind, each with its source line. A change saves at once off the UI loop with only that
+  field; a refusal is said once and the panel is drawn again. While a select has focus or its list is open, the poll does
+  not redraw the panel; it catches up after the user leaves.
+- A kind or base-model filter whose value no file has any more is cleared (only while there
+  are files and no scan is running).
+- The banner for `overrides-problem` offers **Use the backup** for a damaged file with a clean backup.

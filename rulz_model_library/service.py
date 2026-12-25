@@ -29,7 +29,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
+from . import batch, civitai, config, family, fileops, fsops, hashing, headers, notes, overrides, picklescan, previews
+from . import runs, scan, sources, updates, verify, wsl
 from . import wslhost
 from . import space as space_calc
 from . import backups, inbox, repairs, workflows
@@ -297,6 +298,8 @@ class Library:
         self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
+        # 0.18.0: the base model and kind the user set, in overrides.json, keyed by SHA-256 like the notes
+        self._overrides = overrides.OverridesStore(self._dir)
         self._backups = backups.BackupStore(self._dir)  # 0.16.0
         self._backup_cfg_lock = threading.RLock()  # one change of the backup folder at a time
         self._backup_known = ''  # the last state backups.connection saw ('' = not looked yet)
@@ -449,6 +452,12 @@ class Library:
             self._dismissed.discard('notes-problem')  # a later problem shows again
         if st['read_only'] and 'notes-problem' not in self._dismissed:  # unreadable or damaged: notes are read-only
             out.append({'id': 'notes-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
+                        'backup_ok': bool(st['backup_ok'])})
+        st = self._overrides.status()
+        if not st['read_only']:
+            self._dismissed.discard('overrides-problem')
+        if st['read_only'] and 'overrides-problem' not in self._dismissed:  # 0.18.0: no base model or kind can be set
+            out.append({'id': 'overrides-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
                         'backup_ok': bool(st['backup_ok'])})
         st = self._repairs.status()
         if st['read_only'] and 'repairs-problem' not in self._dismissed:  # 0.17.0: no repair can start
@@ -1393,11 +1402,12 @@ class Library:
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
                 tuple(sorted((r.id, r.kind, r.label) for r in self._roots_all())), self._hash.version,
-                self._extra_rev, self._workflow_ids(), self._updates_on())
+                self._extra_rev, self._workflow_ids(), self._updates_on(), self._overrides.revision)
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
-               tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on())
+               tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on(),
+               self._overrides.revision)
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
@@ -1409,6 +1419,7 @@ class Library:
         civ = self._index.civitai_map()
         pickles = self._index.pickle_map()
         vmap = self._index.verify_map()
+        chosen = self._overrides.items()
         wf_on = set(sig[4])
         upd_map = self._index.update_map() if sig[5] else {}
         wf_rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
@@ -1484,15 +1495,31 @@ class Library:
             vres = verify.valid_result(r, vmap.get((r['side'], r['real_path'])))
             if vres and vres['state'] == 'changed':
                 flags.append(verify.FLAG)
+            # 0.18.0: the final kind and base model, and where they come from (a choice of the user and Civitai's
+            # answer count only while the hash is current)
+            mine = chosen.get(sha) if is_done else None
+            answer = civ.get(sha) if is_done else None
+            in_folder = headers.folder_kind(r['rel'])
+            kind_auto = in_folder or r['kind']
+            kind = (mine and mine['kind']) or kind_auto
+            raw = r['base_model'] or ''
+            base_auto, base_from = family.derive(kind, r['meta'], answer, r.get('run'), '', raw)
+            base_model = base_auto
+            if mine and mine['base_model']:
+                base_model, base_from = mine['base_model'], 'you'
             records.append({
                 'key': r['key'], 'side': r['side'], 'path': r['path'], 'name': r['name'], 'folder': r['folder'],
                 'root_id': r['root_id'], 'root_label': r['root_label'], 'rel': r['rel'], 'size': r['size'],
-                'mtime': r['mtime'], 'format': r['format'], 'kind': r['kind'], 'base_model': r['base_model'] or '',
+                'mtime': r['mtime'], 'format': r['format'], 'kind': kind, 'base_model': base_model,
+                'kind_auto': kind_auto,
+                'kind_from': 'you' if mine and mine['kind'] else 'folder' if in_folder else 'header',
+                'base_model_raw': raw, 'base_model_auto': base_auto, 'base_model_from': base_from,
+                'override_ok': is_done,
                 'meta': r['meta'], 'tensors': r['tensors'], 'header_ok': r['header_ok'], 'error': r['error'] or '',
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'real_id': real_ids[r['key']], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
-                'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
-                'update': self._update_record(civ.get(sha) if is_done else None, upd_map) if sig[5] else None,
+                'hf': hf, 'civitai': answer, 'run': r.get('run'),
+                'update': self._update_record(answer, upd_map) if sig[5] else None,
                 'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
                 'used_by': used_by.get(r['key'], []) if wf_scanned else None,
                 'used_by_complete': wf_complete,
@@ -1564,7 +1591,8 @@ class Library:
 
     @staticmethod
     def _haystack(r: dict) -> str:
-        parts = [r['name'], r['rel'], r['path'], r['kind'], r['base_model'], r['format'], r['root_label']]
+        parts = [r['name'], r['rel'], r['path'], r['kind'], r['base_model'], r['format'], r['root_label'],
+                 r.get('base_model_raw') or '']
         if r['run']:
             parts += [r['run'].get('job', ''), r['run'].get('trigger_word', '')]
         if r['civitai']:
@@ -1881,9 +1909,9 @@ class Library:
     def accept_new_contents(self, key: str) -> dict:
         """The file's contents changed on disk and the user says the new contents are right: the hash the re-check
         found becomes the file's hash, and the notes, tags and favourite of the old hash are copied to it when it has
-        none (the old hash keeps its own). The file itself is not touched. ValueError when the file has no changed
-        result any more, while a file action runs and while a repair of the file is open (0.17.0: it takes the action
-        slot, so neither can start in between). Returns {'ok': True, 'notes': 'copied' | 'exists' | 'none' | 'failed',
+        none, and so are the base model and kind the user set (0.18.0; the old hash keeps its own). The file itself
+        is not touched. ValueError when the file has no changed result any more, while a file action runs and while a
+        repair of the file is open (0.17.0: it takes the action slot, so neither can start in between). Returns {'ok': True, 'notes': 'copied' | 'exists' | 'none' | 'failed',
         'message': text}."""
         self._refuse_if_inert()
         with self._lock:
@@ -1926,11 +1954,19 @@ class Library:
         except ValueError as e:
             outcome = 'failed'
             log.warning('notes were not copied to the new hash: %s', e)
+        kept = True
+        try:
+            self._overrides.copy_to(old, vrow['found'])
+        except Exception as e:  # noqa: BLE001 - the new contents are accepted already
+            kept = False
+            log.warning('the base model and kind were not copied to the new hash: %s', e)
         self._bump_extra()
         text = {'copied': 'Notes, tags and favourite were copied from the old checksum.',
                 'exists': 'The new checksum already has notes, so nothing was copied.',
                 'none': '', 'failed': 'The notes could not be copied.'}[outcome]
         message = 'The new contents are now this file\'s checksum. The file itself was not changed.'
+        if not kept:
+            text = (text + ' The base model and kind you set could not be copied.').strip()
         return {'ok': True, 'notes': outcome, 'message': (message + ' ' + text).strip()}
 
     def _auto_verify_tick(self, now: float | None = None, wall: float | None = None) -> bool:
@@ -2322,6 +2358,46 @@ class Library:
         if entry != before:
             self._bump_extra()
         return entry
+
+    # ------------------------------------------------------------------ base model and kind (0.18.0)
+    #
+    # Records have the final `kind` and `base_model`, what they are without the user's choice (`kind_auto`,
+    # `base_model_auto`), where they come from (`kind_from`, `base_model_from`) and the file's own text
+    # (`base_model_raw`). The index keeps the automatic kind and the raw text only.
+
+    def overrides_status(self) -> dict:
+        """{'state': ok|missing|unreadable|damaged, 'detail', 'read_only', 'backup_ok'} of overrides.json."""
+        return self._overrides.status()
+
+    def restore_overrides_backup(self) -> None:
+        """Only for a damaged overrides.json with a clean backup (the damaged file is kept). ValueError otherwise."""
+        self._refuse_if_inert()
+        self._overrides.restore_backup()
+
+    def set_override(self, key: str, kind: str | None = None, base_model: str | None = None) -> dict:
+        """Set the kind and/or the base model of the content of this file by hand (None leaves a field, '' makes it
+        automatic again). A base model that is a known label but for its case takes the label's spelling. ValueError,
+        with a sentence for the user, when the file is not hashed yet, the store is read-only or a value is not
+        accepted. Returns the new entry {'kind', 'base_model', 'updated_at'}."""
+        self._refuse_if_inert()
+        rec = self.file(key)
+        if rec is None:
+            raise ValueError('That file is not in the library any more.')
+        if not rec.get('override_ok') or not rec.get('sha256'):
+            raise ValueError('Hash this file first: the base model and kind you set belong to the content of a file, '
+                             'not to its name.')
+        if isinstance(base_model, str):
+            base_model = family.spelling(base_model.strip())
+        return self._overrides.set(rec['sha256'], kind=kind, base_model=base_model)
+
+    def family_choices(self) -> list[str]:
+        """The base model names to offer: those in use (known labels and the names the user set), then the other known
+        labels."""
+        records, _ = self._assemble()
+        used = {r['base_model'] for r in records if r['base_model']}
+        own = {r['base_model'] for r in records if r['base_model_from'] == 'you'} - set(family.FAMILIES)
+        return ([f for f in family.FAMILIES if f in used] + sorted(own, key=lambda f: (f.casefold(), f))
+                + [f for f in family.FAMILIES if f not in used])
 
     # ------------------------------------------------------------------ previews (0.3.0, F5)
     #

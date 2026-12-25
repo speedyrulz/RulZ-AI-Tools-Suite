@@ -535,7 +535,7 @@ class InboxTab:
             parts.append(name)
         elif r.get('kind'):
             parts.append(kind_label(str(r['kind'])))
-        base = (civ or {}).get('base_model') or r.get('base_model')
+        base = r.get('base_model') or (civ or {}).get('base_model')  # the clean name first
         if base:
             parts.append(str(base))
         return ' · '.join(parts) if parts else 'Unknown kind'
