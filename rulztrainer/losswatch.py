@@ -29,7 +29,7 @@ import json
 import logging
 import math
 import statistics
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 log = logging.getLogger("rulztrainer")
@@ -147,6 +147,42 @@ class LossWatch:
                 tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
         except OSError as e:  # (as write_table: a full disk or a locked file must not end the run)
             log.warning("Loss watch: could not save the excluded images (%s); they stay excluded in this run", e)
+
+    def state_dict(self) -> dict:
+        """What a training state keeps: every image's record and the expected loss of each sigma bucket, as plain
+        numbers, texts and lists (train_state.pt is read with PyTorch's safe loader)."""
+        with self._lock:
+            return {"epoch": self.epoch, "bucket_sum": list(self.bucket_sum), "bucket_cnt": list(self.bucket_cnt),
+                    "median": self.cohort_median, "fence": self.cohort_fence,
+                    "images": {k: asdict(st) for k, st in self.stats.items()}}
+
+    def load_state_dict(self, state: dict) -> int:
+        """Go on from a training state's records; returns how many images do. An image whose caption changed, or that
+        the state does not know (its path is its name), starts as new; one excluded on disk stays excluded. The epoch
+        in progress starts over: a resumed run draws a new image order, and an epoch closed with images missing from
+        it would judge those a second time on their last epoch."""
+        known = {f.name for f in fields(ImageStat)}
+        kept = 0
+        with self._lock:
+            for key, rec in (state.get("images") or {}).items():
+                now = self.stats.get(key)
+                if now is None or rec.get("caption_hash") != now.caption_hash:
+                    continue
+                kept += 1
+                st = ImageStat(**{k: v for k, v in rec.items() if k in known})
+                st.epoch_sum, st.epoch_n = 0.0, 0
+                if now.excluded:
+                    st.excluded, st.verdict, st.multiplier = True, "excluded", 0.0
+                elif st.verdict == "healthy":  # (the setting may have changed since)
+                    st.multiplier = float(self.cfg.loss_watch_healthy_mult)
+                self.stats[key] = st
+            if not kept:  # another dataset: its expected losses say nothing about this one's images
+                return 0
+            if len(state["bucket_sum"]) == self.n_buckets:  # (loss_watch_buckets changed: learned again)
+                self.bucket_sum, self.bucket_cnt = list(state["bucket_sum"]), list(state["bucket_cnt"])
+            self.epoch = int(state["epoch"])
+            self.cohort_median, self.cohort_fence = state.get("median"), state.get("fence")
+        return kept
 
     # ------------------------------------------------------------ observation
     def active_count(self) -> int:

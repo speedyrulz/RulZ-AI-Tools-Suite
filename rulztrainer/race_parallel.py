@@ -310,8 +310,8 @@ class RaceParallelMixin:
         threads, then each configuration's own optimizer step."""
         from .dataset import load_batch, train_batch
         from .archs import refuse_without_velocity
-        from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
-                              step_grad_norm)
+        from .trainer import (audio_trains, bad_gradients, bad_step_pictures, current_lr, draw_sigmas, free_cuda,
+                              sigma_tokens, step_grad_norm)
 
         refuse_without_velocity(getattr(self, "arch", None), "race_parallel")  # (_forward_backward's own formulas)
         parking = getattr(self, "body_parking", None)
@@ -394,7 +394,9 @@ class RaceParallelMixin:
             taper = lrtaper.before_step(cfg, st["optimizer"], st["step"], who=f"[{v.name}] ")
             if bad_gradients(st["params"], grad_norm):  # the step counts, but nothing of it reaches the LoRA
                 st["bad_steps"] = st.get("bad_steps", 0) + 1  # each configuration's own streak
-                self._skip_bad_step(st["step"] + 1, st["bad_steps"])
+                mine = [i for i, owner in enumerate(owners) if owner == v.idx]
+                self._skip_bad_step(st["step"] + 1, st["bad_steps"], pictures=bad_step_pictures(
+                    [entries[i][1] for i in mine], [lists[i] for i in mine]))
                 if not math.isfinite(by_lane[v.idx]):
                     by_lane[v.idx] = st["losses"][-1] if st["losses"] else 0.0
             else:
