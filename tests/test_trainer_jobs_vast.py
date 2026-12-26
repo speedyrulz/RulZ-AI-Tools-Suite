@@ -406,7 +406,7 @@ def two_trainings_at_once(h):
     kit.until(lambda: h.seen(n, "rental", state="starting"), 90)
     h.w.vast.offers = [h.w.offer(101, machine_id=8)]
     got = train(h, second, out=h.root / "out2")
-    assert got[0] == 0, got
+    assert got[0] == 0, got[1][-5:].__repr__() + got[2][-1500:]  # (a string: pytest cuts a tuple short, and CI once hid the error)
     assert h.end(a, n, timeout=TIME)[0] == 0
     assert h.w.puts == h.w.rents == 2 and h.w.running() == [] and h.w.deletes() == 1
     ids = [i["id"] for i in json.loads((h.root / "out2" / "result.json").read_text(encoding="utf-8"))["items"]]
