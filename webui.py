@@ -14849,9 +14849,10 @@ class Wizard(Guide):
         with self.setting("adapter_mode", "Training adapter",
                           "A small LoRA that stays on while your LoRA trains and off for samples and probes, and is "
                           "never saved into it. Fizgig measured on Qwen-Image 2.1: without one, LoRAs collapse into "
-                          "texture or wobble part-way; with it likeness reached 77 against 56. MiniMax H3's, "
-                          "P-H3-Image's and MiniMax-H3-Image's are ostris' (the ones ai-toolkit uses; H3 has one for "
-                          "each of its two bases). Z-Image Turbo's is Fizgig's (Apache 2.0): Turbo only, Base gets none.",
+                          "texture or wobble part-way; with it likeness reached 77 against 56. MiniMax H3's and "
+                          "P-H3-Image's are ostris' (the ones ai-toolkit uses; H3 has one for each of its two bases). "
+                          "MiniMax-H3-Image's is Fizgig's. Z-Image Turbo's is Fizgig's (Apache 2.0): Turbo only, Base "
+                          "gets none.",
                           show_if=is_qwen, adv=True):
             self.bind(ui.select(ADAPTER_MODES, label="Training adapter"), "adapter_mode").classes("w-full")
         hw = ui.column().classes("w-full gap-3 pt-2")
@@ -24846,7 +24847,10 @@ def build_page(local: bool = True):
                                          "Z-Image Base and the other models use none. A file works on any model (for "
                                          "Ideogram 4.6, ostris' ideogram46_training_adapter_v1.safetensors from "
                                          "ostris/ideogram_4_training_adapter instead: download it and pick it here, not "
-                                         "tested in RulZ AI Trainer yet).")
+                                         "tested in RulZ AI Trainer yet; for MiniMax-H3-Image, "
+                                         "minimax_h3_image_undistill_lora.safetensors from "
+                                         "circlestone-labs/MiniMax-H3-Image-Undistill-Lora, with logit_normal "
+                                         "timesteps, not tested here either).")
                             path_input(f, "training_adapter", "Training adapter file", "file", "", "w-[30rem]")
                             f.w["training_adapter"].parent_slot.parent.bind_visibility_from(w["adapter_mode"], "value",
                                                                                             lambda x: x == "file")
@@ -30204,6 +30208,11 @@ guidance-distilled, so the **training adapter** is on by default: since 4.93.0 F
 (0.15 GB, downloaded; without it Fizgig's LoRAs drew people as caricatures). ostris' adapter, the one ai-toolkit trains
 it with, still works as a file. It is on while the LoRA trains and off for samples and probes, and stays on in a full
 fine-tune.
+
+circlestone-labs' **undistill adapter** (`minimax_h3_image_undistill_lora.safetensors`, 0.62 GB, from
+circlestone-labs/MiniMax-H3-Image-Undistill-Lora) works as a file too. It was made so that the 6 heads take any noise
+level, and diffusion-pipe trains the model with it: use *logit_normal* timesteps (mean 0, std 1), timestep shift 1 and
+1 MP or more. Not tested on a GPU here and not compared with Fizgig's adapter.
 
 Samples render its own 6 steps at CFG 1. MiniMax's pipeline renders anything under 4 MP on a 4 MP canvas and scales
 it down; here a preview renders at the size you set, so set the sample resolution to 4 MP to judge the LoRA at the

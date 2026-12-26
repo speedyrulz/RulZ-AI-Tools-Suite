@@ -33,6 +33,9 @@ from rulztrainer.h3image import vae as V  # noqa: E402
 from rulztrainer.h3image.sampler import h3image_sigmas, sample  # noqa: E402
 
 HEADERS = json.loads((Path(__file__).parent / "fixtures" / "minimax_h3_image_headers.json").read_text("utf-8"))
+UNDISTILL = json.loads((Path(__file__).parent / "fixtures" / "minimax_h3_image_undistill_header.json")
+                       .read_text("utf-8"))
+UNDISTILL_FILE = "minimax_h3_image_undistill_lora.safetensors"  # circlestone-labs/MiniMax-H3-Image-Undistill-Lora
 ARCH = archs.arch_by_name("minimax_h3_image")
 TINY_D = dict(num_attention_heads=2, attention_head_dim=32, hidden_size=48, num_layers=2, num_refiner_layers=1,
               ffn_dim=64, in_channels=24, audio_in_channels=32, patch_size=(1, 2, 2), text_dim=40, freq_dim=256,
@@ -328,6 +331,122 @@ def test_fizgigs_training_adapter_fits_the_port_names(tmp_path):
                "lora_unet_blocks_0_mlp_fc2.alpha": torch.tensor(2.0)}, str(f))
     assert L.attach_training_adapter(tiny, str(f)) == 2
     assert isinstance(tiny.blocks[0].attn.out_proj, L.LoRALinear) and tiny.blocks[0].attn.out_proj.train_up is not None
+
+
+def test_the_undistill_adapter_fits_the_port_names():
+    """circlestone-labs' undistill adapter (what diffusion-pipe trains the model with), by its header: rank 64 on the
+    208 layers ostris' adapter has, ComfyUI's names, no alpha and no PEFT metadata, so it applies at scale 1."""
+    assert UNDISTILL_FILE in UNDISTILL["source"] and UNDISTILL["metadata"] == {"format": "pt"}
+    state = C.original_to_port(meta_state({k: v for k, v in HEADERS["dit_bf16"].items()}), interleaved=False,
+                               heads=0, head_dim=0)
+    with torch.device("meta"):
+        model = MiniMaxH3Transformer.from_config(C.config_from_state(state))
+    modules = dict(model.named_modules())
+    adapter = UNDISTILL["adapter"]
+    names = {k.split(".lora_")[0][len("diffusion_model."):] for k in adapter}
+    assert set(adapter) == {f"diffusion_model.{n}.lora_{x}.weight" for n in names for x in "AB"} and len(names) == 208
+    assert names == {k.split(".lora_")[0][len("diffusion_model."):] for k in HEADERS["adapter"]}  # ostris' layers
+    assert names == set(ARCH.lora_module_names(model, [*ARCH.default_targets, "token_refiner"], None))
+    entries = L.parse_comfy_lora(meta_state(adapter))  # as attach_training_adapter reads it
+    assert set(entries) == names
+    for name, (kind, down, up, scale) in entries.items():
+        m = modules[name]
+        assert kind == "lora" and scale == 1.0 and ARCH.lora_module_name(name) == name
+        assert tuple(down.shape) == (64, m.in_features) and tuple(up.shape) == (m.out_features, 64), name
+
+
+def test_the_undistill_adapter_trains_any_noise_level_through_its_head(tmp_path):
+    """A file with the adapter's names (no alpha) attached to a tiny port: every layer matches, and a training forward
+    at any noise level, on a sampling step or between two, is the model with B @ A merged into its weights, each through
+    the one output head whose interval holds the level. Off for samples: the plain model."""
+    from safetensors.torch import save_file
+
+    ours, _, _ = pair(4)
+    merged, _, _ = pair(4)
+    names = ARCH.lora_module_names(ours, [*ARCH.default_targets, "token_refiner"], None)
+    assert len(names) == 3 * 4  # 2 blocks and 1 token-refiner block
+    state, gen = {}, torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for n in names:
+            m = merged.get_submodule(n)
+            a, b = (torch.randn(*shape, generator=gen) * 0.5 for shape in ((3, m.in_features), (m.out_features, 3)))
+            state[f"diffusion_model.{n}.lora_A.weight"], state[f"diffusion_model.{n}.lora_B.weight"] = a, b
+            m.weight += b @ a
+    save_file(state, str(tmp_path / UNDISTILL_FILE), metadata={"format": "pt"})
+    x, enc = torch.randn(4, 24, 4, 4, generator=gen), torch.randn(4, 5, 40, generator=gen)
+    sigma = torch.tensor([1.0, 0.8, 0.63, 0.2])  # the tiny grid is 1, 0.8, 0.45: two on it, two between
+    with torch.no_grad():
+        plain = ours(x, sigma * 1000, enc, None)
+        assert L.attach_training_adapter(ours, str(tmp_path / UNDISTILL_FILE), rename=ARCH.lora_module_name) == 12
+        got, want = ours(x, sigma * 1000, enc, None), merged(x, sigma * 1000, enc, None)
+        assert torch.allclose(got, want, atol=1e-4, rtol=1e-3) and not torch.allclose(got, plain, atol=1e-2)
+        assert merged.pdd_weights(sigma).tolist() == [[1, 0, 0], [1, 1, 0], [1, 1, 0], [1, 0, 1]]
+        L.set_extras_enabled(ours, True)
+        assert torch.allclose(ours(x, sigma * 1000, enc, None), plain, atol=1e-5)
+
+
+def test_an_arbitrary_noise_level_trains_the_head_of_its_interval():
+    """Between two sampling steps the head is the earlier step's (the interval grid[k] >= sigma > grid[k + 1]), and a
+    level within 1e-5 of a grid point is on it: ComfyUI's pdd_grid_span, which diffusion-pipe trains the undistill
+    adapter by, computed here its own way. The trainer's levels (k / 1000) reach it unchanged through t = 1000 sigma."""
+    from rulztrainer.trainer import sample_sigmas
+
+    grid = list(H3_IMAGE_PDD_SIGMAS)
+
+    def upstream(sigma):  # searchsorted over the interval starts, as comfy/ldm/minimax_h3 does
+        return max([k for k in range(6) if grid[k] >= sigma - 1e-5], default=0)
+
+    for k in range(1, 6):
+        g = grid[k]
+        assert [pdd_span(grid, s) for s in (g + 2e-5, g + 5e-6, g, g - 2e-5)] == [(k - 1, k), *[(k, k + 1)] * 3], k
+    assert pdd_span(grid, 1.0) == (0, 1) and pdd_span(grid, 0.001) == pdd_span(grid, 0.0) == (5, 6)
+    # the 1000-step grid's points either side of each step: 0.968 is still above 0.9675 (head 0), 0.967 is not
+    edges = {0.968: 0, 0.967: 1, 0.888: 1, 0.887: 2, 0.751: 2, 0.75: 3, 0.533: 3, 0.532: 4, 0.233: 4, 0.232: 5}
+    assert {s: pdd_span(grid, s)[0] for s in edges} == edges
+    levels = torch.arange(1, 1001) / 1000
+    for s, back in zip(levels.tolist(), ((levels * 1000.0) / 1000.0).tolist()):
+        assert pdd_span(grid, s)[0] == pdd_span(grid, back)[0] == upstream(s), s
+    # logit-normal timesteps (mean 0, std 1, shift 1: the undistill adapter's own) reach all six heads, one per row
+    cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image", timestep_sampling="logit_normal")
+    assert (cfg.logit_mean, cfg.logit_std, cfg.timestep_shift) == (0.0, 1.0, 1.0)
+    drawn = sample_sigmas(cfg, 20000, torch.Generator().manual_seed(6), tokens=4096, arch=ARCH)
+    assert set(drawn.mul(1000).round().sub(drawn * 1000).abs().gt(1e-3).tolist()) == {False}
+    share = torch.tensor([pdd_span(grid, s)[0] for s in drawn.tolist()]).bincount(minlength=6) / len(drawn)
+    normal = torch.distributions.Normal(0.0, 1.0)  # each head's share: the bell's mass between its two grid points
+    cdf = [1.0, *(float(normal.cdf(torch.logit(torch.tensor(g)))) for g in grid[1:6]), 0.0]
+    assert share.tolist() == pytest.approx([a - b for a, b in zip(cdf, cdf[1:])], abs=0.012)
+    six = MiniMaxH3Transformer(**{**TINY, "pdd_steps": 6, "pdd_sigmas": None})
+    weights = six.pdd_weights(torch.tensor([0.99, 0.9, 0.8, 0.6, 0.4, 0.1]))
+    assert weights[:, 1:].tolist() == torch.eye(6)[:, 1:].tolist()
+
+
+def test_the_undistill_adapter_turns_the_noise_level_warning_round():
+    """The log said "trains at noise levels between them, which sampling never uses" whatever the training adapter was.
+    circlestone-labs' undistill adapter is made for those levels: no warning with it, and one with reference instead."""
+    import inspect
+
+    from rulztrainer.config import MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER, is_undistill_adapter
+    from rulztrainer.trainer import Trainer
+
+    def notes(adapter, **kw):
+        return ARCH.reference_exact_note(TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image", training_adapter=adapter,
+                                                     **kw))
+
+    assert MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER["file"] == UNDISTILL_FILE
+    assert MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER["repo"] in UNDISTILL["source"]
+    for path in (UNDISTILL_FILE, f"/loras/{UNDISTILL_FILE}", "D:\\loras\\MiniMax_H3_Image_Undistill_LoRA.safetensors"):
+        assert is_undistill_adapter(path)
+        (level, text), = notes(path, timestep_sampling="logit_normal")
+        assert level == "info" and "output head" in text and "never uses" not in text
+        first, *rest = notes(path, timestep_sampling="reference", clean_share="40")
+        assert first[0] == "warning" and "timestep_sampling: logit_normal" in first[1] and "undistill" in first[1]
+        assert rest == notes("auto", timestep_sampling="reference", clean_share="40") and rest[0][0] == "info"
+    for path in ("auto", "", "D:/undistill/minimax_h3_image_training_adapter_v1.safetensors"):  # the file's own name
+        assert not is_undistill_adapter(path)
+        assert [x[0] for x in notes(path, timestep_sampling="logit_normal")] == ["warning"]
+        assert notes(path, timestep_sampling="reference") == []
+    run = inspect.getsource(Trainer._run)  # the trainer logs these notes, not a second copy of their text
+    assert "reference_exact_note(cfg)" in run and "which sampling never uses" not in run
 
 
 def test_released_folder_shards_map_onto_the_port():
@@ -907,6 +1026,13 @@ def test_detection_downloads_and_caches(tmp_path):
     TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
                 training_adapter="D:/loras/fizgig_minimax_h3_image_training_adapter.safetensors").validate()
     assert family_named_in("ostris/minimax_h3_training_adapter") == "minimax_h3"
+    # circlestone-labs' undistill adapter for it, usable by path (auto stays Fizgig's), refused on H3 itself
+    undistill = f"D:\\loras\\{UNDISTILL_FILE}"
+    assert family_named_in(undistill) == family_named_in("circlestone-labs/MiniMax-H3-Image-Undistill-Lora") == \
+        "minimax_h3_image"
+    TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image", training_adapter=undistill).validate()
+    with pytest.raises(ValueError, match="another model's files"):
+        TrainConfig(model_path="MiniMaxAI/MiniMax-H3", training_adapter=undistill).validate()
     TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
                 training_adapter="D:/loras/minimax_h3_image_training_adapter_v1.safetensors").validate()
     with pytest.raises(ValueError, match="another model's files"):
@@ -969,6 +1095,16 @@ def test_wizard_recommends_the_h3_image_setup():
     one = webui.wizard_recommendations(cfg, "style", [{"total": 16311}], None)
     assert one["multi_gpu"][0] == "off" and 20 <= one["block_swap"][0] <= 30 and one["lora_rank"][0] == 32
     assert one["text_encoder_file_quant"][0] == "nvfp4_awq"
+    # an undistill adapter set by path is followed, with its own noise levels, not swapped back for the default
+    own = webui.wizard_recommendations(TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
+                                                   training_adapter=f"/loras/{UNDISTILL_FILE}"), "character",
+                                       [{"total": 16311}], None)
+    assert own["adapter_mode"][0] == "file" and own["timestep_sampling"][0] == "logit_normal"
+    assert own["timestep_shift"][0] == 1.0 and own["resolutions"][0] == [1.0]
+    other = webui.wizard_recommendations(TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
+                                                     training_adapter="/loras/other.safetensors"), "character",
+                                         [{"total": 16311}], None)
+    assert other["adapter_mode"][0] == "auto" and other["timestep_sampling"][0] == "reference"
     assert webui.N_BLOCKS["minimax_h3_image"] == 50 and "minimax_h3_image" in webui.EXTRA_TARGETS["token_refiner"][0]
     assert set(webui.file_quant_options("minimax_h3_image", "model")) == {"int8_convrot", "bf16", "w4a8"}
     assert set(webui.file_quant_options("minimax_h3_image", "text")) == {"int8_convrot", "nvfp4_awq", "bf16"}
