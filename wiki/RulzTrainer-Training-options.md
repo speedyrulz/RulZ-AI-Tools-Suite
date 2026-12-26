@@ -2365,7 +2365,9 @@ point on.
 
 Buckets keep the pixel count of the selected resolution (like ai-toolkit): 0.25 MP is ~512x512 of area, 4 MP
 ~2048x2048, whatever the aspect ratio. `min_bucket_side` / `max_bucket_side` only bite on extreme aspect ratios; the
-minimum is capped at half the resolution and the maximum raised to twice it.
+minimum is capped at half the resolution and the maximum raised to twice it. A bucket is never longer than the model has
+positions for (4096 px on Anima, 8192 px on Z-Image and FIBO 2.0); only resolutions above 4 MP or a raised
+`max_bucket_side` get that far.
 
 </details>
 
