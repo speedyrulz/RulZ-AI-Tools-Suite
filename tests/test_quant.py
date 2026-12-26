@@ -266,7 +266,8 @@ def test_fused_rotate_quant_matches_rotate_then_eager(device):
             # the fused kernel keeps the rotated values in fp32 (hi/lo split through the second dot), the two-step
             # path rounds them to bf16 (rel 2^-8): the row amax, hence the scale, differs by up to one bf16 ulp and
             # the int8 values by at most 1 LSB (|a - b| <= 0.5 LSB before rounding)
-            assert torch.allclose(s_t, s_e, rtol=2 ** -7, atol=0), (m, k, dt)
+            # (the all-zero row apart: its scale is each one's floor, 1e-12 here and 1e-30 there, times an int8 of 0)
+            assert torch.allclose(s_t[1:], s_e[1:], rtol=2 ** -7, atol=0), (m, k, dt)
             assert (q_t.int() - q_e.int()).abs().max() <= 1, (m, k, dt)
             assert q_t[0].abs().max() == 0 and q_t.abs().max() <= 127
             # against an fp64 rotation the fused result is the closer one (~0% mismatches vs ~5% for bf16 two-step)
