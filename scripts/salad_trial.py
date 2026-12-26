@@ -19,6 +19,7 @@ the billing is one of the questions. The report never holds the API key or an ad
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import ctypes
 import hashlib
@@ -314,6 +315,31 @@ def load_state() -> dict | None:
 # ---------------------------------------------------------------- the trial
 
 
+def host_prints(known: str) -> dict[str, list[str]]:
+    """Every usual way to write the fingerprint of each key in a known_hosts text: {key type: forms}, SHA256 first."""
+    found = {}
+    for line in known.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or line.startswith("#"):
+            continue
+        try:
+            blob = base64.b64decode(parts[2], validate=True)
+        except ValueError:
+            continue
+        sha, md5 = hashlib.sha256(blob), hashlib.md5(blob, usedforsecurity=False)
+        found[parts[1]] = ["SHA256:" + base64.b64encode(sha.digest()).decode(), sha.hexdigest(), md5.hexdigest(),
+                           parts[2]]
+    return found
+
+
+def plain_print(text: str) -> str:
+    """A fingerprint without its label, padding and colons. Only hex ignores upper and lower case."""
+    words = [w for w in text.split() if not w.isdigit() and not w.startswith(("ssh-", "ecdsa-", "("))]
+    text = re.sub(r"^(SHA256|MD5):", "", words[0] if words else "", flags=re.I).rstrip("=")
+    bare = text.replace(":", "")
+    return bare.lower() if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", bare) else text
+
+
 class Trial:
     def __init__(self, api: Api, name: str, key: Path, minutes: int, now=time.monotonic, sleep=time.sleep,
                  run=subprocess.run, say=print):
@@ -424,13 +450,24 @@ class Trial:
         return row
 
     def host_key(self, expected) -> str:
-        shown = self.ssh_run(["ssh-keygen", "-l", "-f", (self.folder / "known_outer").as_posix()]).stdout.decode(
-            "utf-8", "replace")
+        """Compare the host key with the API's fingerprint. A difference is a result, not the end: the API does not
+        document the fingerprint's format or which key it is for, and the trial sends nothing secret."""
+        known = self.folder / "known_outer"
+        used = host_prints(known.read_text("utf-8", "replace") if known.is_file() else "")
         if not expected:
             return "the API gives no fingerprint"
-        if expected not in shown:
-            raise TrialError("The ssh host key is not the one SaladCloud's API names. Stopping.")
-        return "matches the API's fingerprint"
+        try:  # every key the machine offers, not only the one ssh chose
+            scan = self.ssh_run(["ssh-keyscan", "-T", "10", "-p", str(self.conn["port"]), self.conn["host"]], timeout=40)
+            offered = host_prints(scan.stdout.decode("utf-8", "replace"))
+        except OSError:
+            offered = {}
+        want = plain_print(str(expected))
+        for where, prints in (("the one ssh used", used), ("offered, not the one ssh used", offered)):
+            for kind, forms in prints.items():
+                if want in map(plain_print, forms):
+                    return f"matches the API's fingerprint ({kind}, {where})"
+        shown = {kind: forms[0] for kind, forms in {**offered, **used}.items()}
+        return f"DOES NOT MATCH: the API says {str(expected)[:200]!r}, ssh shows {shown or 'no key'}"
 
     # -------- tests
 
