@@ -288,6 +288,19 @@ def test_run_check_finds_groups_faces_framing_and_resolution(dataset):
     assert not list((dataset / ".rulz_cache").glob("*.tmp"))  # written whole, no temporary file left
 
 
+def test_pictures_that_share_a_caption_file_are_named(dataset):
+    """p04.jpg beside p04.png reads the same p04.txt: if they are two photos, one has the wrong caption."""
+    Image.new("RGB", (800, 800), (9, 9, 90)).save(dataset / "p04.jpg")
+    report = DC.run_check(dataset)
+    assert report["shared_captions"] == "" and not any("same name" in w for w in report["warnings"])  # no captions
+    (dataset / "p04.txt").write_text("a woman", encoding="utf-8")
+    (dataset / "p05.txt").write_text("a woman", encoding="utf-8")
+    report = DC.run_check(dataset)
+    line, = [w for w in report["warnings"] if "same name" in w]
+    assert "1 caption file is shared" in line and "p04.txt (p04.jpg, p04.png)" in line and "p05" not in line
+    assert DC.load_report(dataset)["warnings"] == report["warnings"]
+
+
 def test_caches_make_a_rerun_read_only_changed_files(dataset):
     DC.run_check(dataset)
     assert len(FakeChecker.calls) == 13 and len(FakeFaces.calls) == 13 and len(FakeBody.calls) == 13

@@ -60,6 +60,7 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - Each picture has its caption and the **Face ref** and **Body ref** ticks.
 - **Train on this dataset** ticks it for training.
 - Pictures can be `.png`, `.jpg`, `.jpeg`, `.jfif`, `.jpe`, `.webp`, `.bmp` or `.avif` files. Other picture types (`.heic`, `.heif`, `.tif`, `.gif`, `.jxl`) do not train. The dataset page, the start warnings and the log say how many are left out. Save them as JPG or PNG to train on them.
+- `a.jpg` and `a.png` in one folder both train with the caption `a.txt`. If they are different pictures, give each its own name and caption file. The start warnings, the log and **Check dataset** name them.
 - **Delete dataset** works on an opened dataset, and only for folders made in `datasets/`. On Windows it moves the folder to the Recycle Bin. Where there is none (Linux, Docker, vast.ai) it deletes the folder for good. A Hugging Face zip dataset has **Forget** instead. A dataset a run reads is refused.
 
 ## Check dataset
@@ -71,6 +72,7 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - A set that is nearly all frontal.
 - Too few full-body or close face photos.
 - Photos that would be upscaled at your training resolution.
+- Pictures with the same name and different endings, which share one caption file.
 
 It saves its report in the dataset (`.rulz_cache/check.json`). A later Check only reads changed pictures. A current report's first warning also shows with the start warnings.
 
