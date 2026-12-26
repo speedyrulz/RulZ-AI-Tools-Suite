@@ -963,8 +963,8 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   only this run's own checkpoints and states (and those it resumed from), so a job name used again neither deletes
   the new run's saves nor an earlier run's files.
 - **Training states** (`save_state`, on by default, keeps the newest 1) let you resume where a run stopped, with the
-  best score, patience and likeness scale it had. Point *Resume from training state folder* at a `state_XXXXXX` folder
-  in the job's output. Races and full fine-tunes keep no states.
+  best score, patience and likeness scale it had, and with the per-image loss watch's records. Point *Resume from
+  training state folder* at a `state_XXXXXX` folder in the job's output. Races and full fine-tunes keep no states.
 - **Changing the learning rate on resume.** A resumed run takes the learning rate you set now (with Hull, `hull_rho`),
   at the same point of its schedule, and the log says so (since 4.170.1; before, the saved rate stayed). Automagic,
   Keel and Prodigy + Schedule-Free keep the rate they found.
@@ -2283,6 +2283,9 @@ All of them are race keys.
 **Per-image loss watch** (`loss_watch`, off by default) tracks every picture's noise-normalised loss and gives a
 verdict each epoch. `per_image_lr` (off) acts on the verdicts: a stuck picture is throttled to x0.5 then x0.25, an
 exhausted one to x0.6 (not with Automagic or Keel).
+
+A run resumed from a training state goes on with every picture's record, so a throttled picture stays throttled. A
+picture whose caption changed starts as new, and a state from an older version has no records.
 
 | Threshold | Default | What it does |
 | --- | --- | --- |

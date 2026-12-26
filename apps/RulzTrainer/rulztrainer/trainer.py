@@ -1464,6 +1464,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
+        self.resumed_loss_watch = None  # the per-image loss watch's (None: a state without one, or an older one)
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
         self._md_logged: set[int] = set()  # the same for module_dropout
@@ -2812,6 +2813,8 @@ class Trainer(RaceParallelMixin):
         if self.race_rows is None:
             self._enter_stage(self.res_stage, step, initial=True)
             self.loss_watch = self._make_loss_watch(items, optimizer)
+            if cfg.resume_state and self.loss_watch is not None:
+                self._resume_loss_watch(step)
             self.region_watch = self._make_region_watch(items, step)
             # (a fine-tune stepping in the backward pass has stepped before the multiplier is known: per_image_lr
             # then weights the loss, as it does at a batch size above 1)
@@ -4090,6 +4093,8 @@ class Trainer(RaceParallelMixin):
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
+                "loss_watch": (self.loss_watch.state_dict()
+                               if getattr(self, "loss_watch", None) is not None else None),
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                 # the mode it was saved with; states without the key are single-check runs)
                 # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
@@ -4541,6 +4546,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_loss_watch = st.get("loss_watch")
         self.resumed_people = st.get("people_likeness")  # None in a single-check run's state (and older ones)
         self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         self._check_experts_state(st.get("experts"), int(st["step"]))
@@ -6551,8 +6557,25 @@ class Trainer(RaceParallelMixin):
         log.info("Loss watch on: %d images, %d sigma buckets, %s; exclusion after %s", len(items),
                  cfg.loss_watch_buckets, mode, cfg.loss_watch_exclude_after or "never")
         if watch.active_count() < len(items):
+            self.loss_watch = watch  # (the weights are read from it: images excluded earlier sit out from the start)
             self._refresh_batcher_weights()
         return watch
+
+    def _resume_loss_watch(self, step: int) -> None:
+        """The loss watch goes on where the resumed training state left it, so a throttled image is not trained at the
+        full rate again for the epochs its verdict takes to come back."""
+        state, self.resumed_loss_watch = self.resumed_loss_watch, None
+        if not state:
+            log.info("Loss watch: the training state holds no record of it (saved without it, or by an earlier "
+                     "version), so every image starts as new")
+            return
+        kept = self.loss_watch.load_state_dict(state)
+        log.info("Loss watch: %d of %d images go on with their record from the training state (epoch %d)%s", kept,
+                 len(self.loss_watch.stats), self.loss_watch.epoch,
+                 "" if kept == len(self.loss_watch.stats) else "; the others start as new (new here, or their caption "
+                                                               "changed)")
+        self._refresh_batcher_weights()  # (images excluded since then sit out)
+        self.status.update(loss_watch=self.loss_watch.summary(step))
 
     def _split_holdout(self, cfg, items) -> list:
         """holdout_images: the photos kept out of training leave `items` (with everything made from them) and wait in
