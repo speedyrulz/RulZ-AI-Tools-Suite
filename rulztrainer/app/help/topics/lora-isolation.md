@@ -20,7 +20,7 @@ summary: LoRA Isolation keeps your subject off everyone else in a picture, after
 
 ## What it does
 
-- Every caption that names a subject also trains without its trigger, held to the model without the LoRA (DOP).
+- Every caption that names a subject also trains without its trigger, held to the model without the LoRA (DOP). There `gweltman at a cafe` becomes `a man at a cafe`, and `gweltman, a young man walking` becomes `a young man walking`.
 - The trigger is joined to its class word: `gwelt, a man` trains as `gweltman`. Prompt with that word. The sample and probe prompts are rewritten.
 - Each person gets side-by-side pictures of one of their photos next to a generated stranger, captioned stranger first.
 - Several subjects, one per dataset with its own *Trigger* on the dataset rows, balance.
