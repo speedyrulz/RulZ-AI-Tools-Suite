@@ -10841,8 +10841,25 @@ step needs more.
 
 How: torch's non-reentrant checkpoint saves a block's inputs before it installs its own hooks for the block's insides,
 so saved-tensor hooks around the `checkpoint()` call (`checkpointing.checkpointed`, used by every model family) see
-exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU. After OneTrainer's activation
-offloading. Needs gradient checkpointing.
+exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU until it is two blocks ahead of
+the copies. After OneTrainer's activation offloading. Needs gradient checkpointing.
+
+</details>
+
+<details><summary>How much GPU memory waits for the copies</summary>
+
+The CPU queues the work and runs ahead of the GPU, and an input's GPU memory is free only once its copy has run.
+
+- **Copies to RAM.** The CPU waits before a block until all but the last two blocks' copies have run. Without that, as
+  many inputs stayed on the GPU as the CPU was blocks ahead, and the peak depended on how far that was.
+- **Copies back.** They take their memory from the pool the blocks' own work uses, as block swap's copies do, so it is
+  free again as soon as the block is done with it. Before, it came from a pool only the copying could use, and stayed
+  taken until the GPU had caught up.
+- Inputs that wait in ordinary RAM (below) still come back the old way.
+- In a simulation with a GPU that runs as late as it can, one step over 20 checkpointed blocks held 46 pieces of memory
+  the size of an input. Now it holds 11, for 6 blocks as for 50 (without the option: 26).
+- The order of the copies is tested on the CPU with that simulation. **This has not run on a GPU**: the memory it saves
+  and its effect on the step time are not measured. After OneTrainer (#1649), which waits at two blocks too.
 
 </details>
 

@@ -13,8 +13,22 @@ How: torch's non-reentrant checkpoint saves its inputs (`_NoopSaveInputs`) befor
 hooks for the block's insides, so saved-tensor hooks wrapped around the `checkpoint()` call see exactly the block's
 inputs (checkpointing.checkpointed). Only tensors that need a gradient and hold `min_bytes` or more go: the hidden
 states, not the rotary tables, masks and timestep vectors every block shares. Unlike torch's save_on_cpu the copy out
-does not stop the CPU, and nothing waits in the backward that could have streamed in ahead. (OneTrainer offloads
-activations the same way since #1476.)
+does not stop the CPU (up to the limit below), and nothing waits in the backward that could have streamed in ahead.
+(OneTrainer offloads activations the same way since #1476.)
+
+How much GPU memory waits for the GPU. The CPU queues work and runs ahead of the GPU, and an input's memory is free only
+once its copy out has run: with nothing to stop the CPU, as many inputs stayed on the GPU as it was blocks ahead.
+- Copy out: a block's inputs are queued, then the CPU waits until the copies of all but the last `max_inflight` blocks
+  have run. The inputs of at most that many blocks are held for their copies, however many blocks there are.
+- Copy back: as block swap copies weights in (rulztrainer.blockswap, "Where a copy's GPU memory comes from"). The GPU
+  tensor is allocated from the compute stream's memory, the side stream fills it once the compute stream has passed
+  that point, and the compute stream waits for the copy before the block runs. So the memory is free for the next
+  kernels as soon as the trainer lets it go, and the side stream keeps no memory of its own. A copy that went unused (an
+  error, a graph that is dropped) is tagged with record_stream as it goes: the side stream may still be writing it.
+- An input in ordinary RAM comes back the older way, as block swap's do: into the side stream's memory, tagged with
+  record_stream where it is used. That copy holds the CPU until it is done; waiting for the compute stream too would
+  leave the GPU idle.
+(After OneTrainer's #1649, which caps the run-ahead at two blocks as well.)
 
 How the RAM is taken. PyTorch's pinned-memory allocator rounds every request up to the next power of two
 (rulztrainer.blockswap), so inputs pinned one by one took up to twice their size: 256 MB for each 129 MB input of an H3
@@ -29,6 +43,7 @@ is ordinary memory (the copies are slower), and with too little RAM for that too
 logged once per GPU."""
 from __future__ import annotations
 
+import collections
 import logging
 import threading
 import weakref
@@ -49,23 +64,28 @@ class _Saved:
     """One offloaded tensor: its copy in a slab, the event that says the copy is done, and the one packed before it
     (a weak reference: autograd's saved inputs own these, so memory goes as the backward frees them)."""
 
-    __slots__ = ("cpu", "done", "device", "gpu", "loaded", "prev", "used", "__weakref__")
+    __slots__ = ("cpu", "locked", "done", "device", "side", "gpu", "loaded", "owner", "prev", "used", "__weakref__")
 
-    def __init__(self, cpu):
-        self.cpu = cpu  # its place in the slab: free again once this object is gone
-        self.done = self.device = self.prev = None  # set by the pack
+    def __init__(self, cpu, locked):
+        self.cpu, self.locked = cpu, locked  # its place in the slab, free again once this object is gone; page-locked?
+        self.done = self.device = self.side = self.prev = None  # set by the pack (side: the stream of its copies)
         self.gpu = None  # streamed back ahead of its unpack
         self.loaded = None  # the event that says that copy is done
+        self.owner = None  # the stream whose memory `gpu` took (None: the side stream's own)
         self.used = False  # unpacked (its recomputation ran)
+
+    def __del__(self):
+        if self.gpu is not None and self.owner is not None:  # streamed back and never used: it may still be copying in
+            self.gpu.record_stream(self.side)
 
 
 class _Slab:
     """One piece of RAM, filled from its start: its memory, the bytes in use, and weak references to what is there."""
 
-    __slots__ = ("memory", "size", "used", "saved")
+    __slots__ = ("memory", "locked", "size", "used", "saved")
 
-    def __init__(self, memory: torch.Tensor):
-        self.memory, self.size = memory, memory.numel()
+    def __init__(self, memory: torch.Tensor, locked: bool):
+        self.memory, self.locked, self.size = memory, locked, memory.numel()
         self.used, self.saved = 0, []
 
 
@@ -109,7 +129,7 @@ class Slabs:
             if slab is None:
                 return None
             off = blockswap._align(slab.used)
-            saved = _Saved(slab.memory[off:off + n].view(t.dtype).view(t.shape))
+            saved = _Saved(slab.memory[off:off + n].view(t.dtype).view(t.shape), slab.locked)
             slab.used = off + n
             slab.saved.append(weakref.ref(saved))
             return saved
@@ -122,13 +142,12 @@ class Slabs:
         to_come = expected - alive % expected if expected else alive + 1
         plan, _ = blockswap.plan_slabs([n] * to_come, _slab_cap(blockswap._align(n)))
         with _GROWING:
-            memory = self._memory(plan[0])
-        if memory is None:
-            return None
-        self.slabs.append(_Slab(memory))
-        return self.slabs[-1]
+            slab = self._memory(plan[0])
+        if slab is not None:
+            self.slabs.append(slab)
+        return slab
 
-    def _memory(self, size: int) -> torch.Tensor | None:
+    def _memory(self, size: int) -> _Slab | None:
         """`size` bytes of RAM: page-locked, else ordinary, else None."""
         free = blockswap.free_ram()
 
@@ -142,7 +161,7 @@ class Slabs:
             try:
                 memory = blockswap._pinned_empty(size)
                 self.locked_bytes += size
-                return memory
+                return _Slab(memory, True)
             except RuntimeError:
                 self.can_lock = False  # (asking again for every block of every step would only cost time)
         if room(RAM_HEADROOM_GB):
@@ -151,7 +170,7 @@ class Slabs:
                 self.ordinary_bytes += size
                 self._say("ordinary", "Activation offload%s: not page-locking more RAM (%s); further block inputs wait "
                           "in ordinary memory (copies to and from the GPU are slower)", self.name, why)
-                return memory
+                return _Slab(memory, False)
             except (RuntimeError, MemoryError):
                 pass
         self._say("gpu", "Activation offload%s: too little RAM free%s for more block inputs; those that do not fit "
@@ -167,18 +186,24 @@ class Slabs:
 class ActivationOffload:
     """Saved-tensor hooks that keep checkpointed blocks' inputs in RAM (see the module docstring). One per model copy;
     CUDA only (`enabled` is False without CUDA, and checkpointed() then skips it). model: the one whose blocks are
-    checkpointed, for the slabs' sizes."""
+    checkpointed, for the slabs' sizes. max_inflight: how many blocks' copies out may be waiting for the GPU."""
 
-    def __init__(self, min_bytes: int = MIN_BYTES, ahead: int = 2, model: torch.nn.Module | None = None):
+    def __init__(self, min_bytes: int = MIN_BYTES, ahead: int = 2, model: torch.nn.Module | None = None,
+                 max_inflight: int = 2):
         self.enabled = torch.cuda.is_available()
         self.min_bytes, self.ahead = int(min_bytes), max(0, int(ahead))
         self.model = weakref.ref(model) if model is not None else None  # (weak: the model holds this object)
         self.streams: dict[torch.device, torch.cuda.Stream] = {}
         self.slabs: dict[torch.device, Slabs] = {}
+        self.max_inflight = max(1, int(max_inflight))
+        self.calls = 0  # checkpoint() calls so far: the inputs of one block belong together
+        self.inflight: dict[torch.device, collections.deque] = {}  # (call, the event its last copy out is done at)
         self.last = None  # weak reference to the last packed _Saved
         self.offloaded = 0  # bytes sent to RAM since the last take_bytes()
 
     def hooks(self):
+        """The hooks for one checkpoint() call."""
+        self.calls += 1
         return torch.autograd.graph.saved_tensors_hooks(self._pack, self._unpack)
 
     def take_bytes(self) -> int:
@@ -213,6 +238,17 @@ class ActivationOffload:
             s = self.streams[device] = torch.cuda.Stream(device)
         return s
 
+    def _throttle(self, device: torch.device, done) -> None:
+        """Let the GPU catch up until only the last max_inflight blocks' copies out are still to run; done: the event of
+        the newest copy. Counted in blocks, not tensors: a block may save several inputs (image and text streams), and
+        two tensors' worth would have the CPU wait for the block before this one, and the GPU then for the CPU."""
+        inflight = self.inflight.setdefault(device, collections.deque())
+        if inflight and inflight[-1][0] == self.calls:  # another input of the same block
+            inflight.pop()
+        inflight.append((self.calls, done))
+        while len(inflight) > self.max_inflight:
+            inflight.popleft()[1].synchronize()
+
     def _pack(self, t: torch.Tensor):
         if (not t.is_cuda or not t.requires_grad or t.layout != torch.strided
                 or t.numel() * t.element_size() < self.min_bytes):
@@ -232,30 +268,49 @@ class ActivationOffload:
             saved.done = torch.cuda.Event()
             saved.done.record(side)
         src.record_stream(side)  # its memory is not handed out again before the copy has read it
-        saved.device, saved.prev = device, self.last
+        saved.device, saved.side, saved.prev = device, side, self.last
         self.last = weakref.ref(saved)
         self.offloaded += src.numel() * src.element_size()
+        self._throttle(device, saved.done)
         return saved
 
     def _load(self, saved: _Saved) -> None:
-        side = self._stream(saved.device)
-        with torch.cuda.stream(side):
-            side.wait_event(saved.done)
-            saved.gpu = saved.cpu.to(saved.device, non_blocking=True)
-            saved.loaded = torch.cuda.Event()
-            saved.loaded.record(side)
+        """Queue the copy back to the GPU (see the module docstring)."""
+        side, loaded = saved.side, torch.cuda.Event()
+        if not saved.locked:  # the side stream's memory (record_stream where it is used)
+            with torch.cuda.stream(side):
+                side.wait_event(saved.done)
+                gpu = saved.cpu.to(saved.device, non_blocking=True)
+                loaded.record(side)
+            saved.gpu, saved.loaded = gpu, loaded
+            return
+        owner = torch.cuda.current_stream(saved.device)
+        gpu = torch.empty_like(saved.cpu, device=saved.device)
+        after_alloc = torch.cuda.Event()
+        after_alloc.record(owner)
+        try:
+            with torch.cuda.stream(side):
+                side.wait_event(after_alloc)  # every kernel that still uses what was in this memory has run
+                side.wait_event(saved.done)
+                gpu.copy_(saved.cpu, non_blocking=True)
+                loaded.record(side)
+        except BaseException:  # the copy may be queued: it lands before the memory is handed out again
+            gpu.record_stream(side)
+            raise
+        saved.gpu, saved.loaded, saved.owner = gpu, loaded, owner
 
     def _unpack(self, saved):
         if isinstance(saved, torch.Tensor):
             return saved
         if saved.gpu is None:
             self._load(saved)
-        gpu, loaded = saved.gpu, saved.loaded
-        saved.gpu = saved.loaded = None
-        saved.used = True
         cur = torch.cuda.current_stream(saved.device)
-        cur.wait_event(loaded)
-        gpu.record_stream(cur)  # made on the side stream, used on this one
+        cur.wait_event(saved.loaded)
+        gpu = saved.gpu
+        if saved.owner is None or not cur == saved.owner:  # the side stream's memory, or another stream's
+            gpu.record_stream(cur)
+        saved.gpu = saved.loaded = saved.owner = None
+        saved.used = True
         prev, n = saved.prev, 0
         while prev is not None and n < self.ahead:  # the blocks the backward reaches next
             p = prev()
