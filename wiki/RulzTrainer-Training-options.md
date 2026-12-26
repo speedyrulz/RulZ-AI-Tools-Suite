@@ -807,6 +807,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
+| `skip_unreadable_images` | off | What to do with pictures that are cut off (an interrupted copy or upload). Off: the run stops before it loads the model and names all of them. On (*Skip unreadable pictures*): it trains without them, control pairs, regularisation pictures and likeness references included, and lists them in the log. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
 | `cache_dir` | `<dataset>/.rulz_cache` | Where the latents and text embeddings are cached. `recache` rebuilds them. |
 

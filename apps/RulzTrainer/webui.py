@@ -4797,6 +4797,7 @@ class Form:
             caption_dropout_keep_trigger=bool(v("caption_dropout_keep_trigger")),
             cep_gamma=float(v("cep_gamma") or 0),
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
+            skip_unreadable_images=bool(v("skip_unreadable_images")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
             psoft_svd=str(v("psoft_svd") or "lowrank"),
@@ -24533,6 +24534,12 @@ def build_page(local: bool = True):
                                     .tooltip("Rebuilds every cache (latents, text embeddings, face and body analysis, "
                                              "region maps) instead of reusing what is on disk. Slow: use it only when "
                                              "a cache looks wrong.")
+                                w["skip_unreadable_images"] = ui.switch("Skip unreadable pictures",
+                                                                        value=d.skip_unreadable_images) \
+                                    .tooltip("Pictures that are cut off or damaged, for example after an interrupted "
+                                             "copy. Off: the run stops before it loads the model and names all of "
+                                             "them. On: it leaves them out with a warning in the log and trains on "
+                                             "the rest.")
                         subhead("Automatic crops (character LoRAs)")
                         with fields():
                             w["crop_augment"] = ui.select(["none", "face", "face+bust"], value=d.crop_augment,
