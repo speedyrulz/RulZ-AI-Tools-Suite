@@ -61,8 +61,10 @@ PYTHON = "PATH=/venv/main/bin:/opt/conda/bin:$PATH:/usr/lib/wsl/lib python3 -"  
 TEXT_LIMIT = 1000
 BOOT = "; ".join((
     "rm -f /tmp/rulz-ready /tmp/rulz-exit",
-    "for try in 1 2 3; do [ -x /usr/sbin/sshd ] && break; "
-    "(apt-get update && apt-get install -y openssh-server) > /tmp/rulz-boot.log 2>&1; done",
+    # apt without pipelining (a proxy on the way may answer it with 400), and only what sshd needs
+    "a='apt-get -o Acquire::Retries=3 -o Acquire::http::Pipeline-Depth=0'",
+    "for try in 1 2 3 4; do [ -x /usr/sbin/sshd ] && break; [ $try = 1 ] || sleep 5; "
+    "($a update && $a install -y --no-install-recommends openssh-server) > /tmp/rulz-boot.log 2>&1; done",
     "mkdir -p /run/sshd /root/.ssh", "chmod 700 /root/.ssh",
     "echo \"$RULZ_PUBKEY\" > /root/.ssh/authorized_keys", "chmod 600 /root/.ssh/authorized_keys",
     "ssh-keygen -A >> /tmp/rulz-boot.log 2>&1",
@@ -315,6 +317,10 @@ def load_state() -> dict | None:
 # ---------------------------------------------------------------- the trial
 
 
+class NodeError(TrialError):
+    """This machine is no good: another one may be."""
+
+
 def host_prints(known: str) -> dict[str, list[str]]:
     """Every usual way to write the fingerprint of each key in a known_hosts text: {key type: forms}, SHA256 first."""
     found = {}
@@ -440,7 +446,7 @@ class Trial:
             done = self.ssh_run(self.outer("cat /tmp/rulz-ready"))
             if NO_SSHD.encode() in done.stdout:
                 text = done.stdout.decode("utf-8", "replace").replace(NO_SSHD, "").strip()
-                raise TrialError("This node could not install the ssh server (not a verdict on SaladCloud): "
+                raise NodeError("This node could not install the ssh server (not a verdict on SaladCloud): "
                                  + text[-300:])
             denied += b"Permission denied" in done.stderr + done.stdout
             if denied >= 20:
@@ -651,7 +657,19 @@ class Trial:
         self.deadline = self.now() + self.limit
         self.started, began = True, self.now()
         self.api.do(self.name, "start")
-        row = self.reach()
+        for more in (True, True, False):
+            try:
+                row = self.reach()
+                break
+            except NodeError as e:
+                if not more:
+                    raise
+                self.note(f"  {e}\n  Trying another machine")
+                if not self.stop():
+                    raise TrialError("The group did not stop.") from None
+                save_state(self.name, False, self.api.place)
+                began = self.now()
+                self.api.do(self.name, "start")
         self.result("start_to_ready_s", round(self.now() - began))
         self.attempt("salad_ssh", lambda: self.channel(self.outer))
         self.attempt("nested_ssh", lambda: self.channel(self.nested))

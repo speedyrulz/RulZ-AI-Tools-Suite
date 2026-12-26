@@ -401,3 +401,22 @@ def test_a_disk_check_without_an_answer_is_a_failed_test_not_the_end():
     report = trial(cloud)
     assert report["ended"] == "complete" and "huh" in report["results"]["restart"]
     assert report["results"]["stop_and_start"].startswith("FAILED") and report["stopped"]
+
+
+def test_a_machine_without_sshd_is_left_for_another_within_the_time_limit():
+    cloud = Cloud()
+    answer, asked = cloud.answer, []
+
+    def first_is_bad(c, i):
+        if c[-1].startswith("cat /tmp/rulz-ready"):
+            asked.append(1)
+            if len(asked) == 1:
+                return subprocess.CompletedProcess(c, 0, b"RULZ-NO-SSHD\nE: 400", b"")
+        return answer(c, i)
+    cloud.answer = first_is_bad
+    report = trial(cloud, False)
+    assert report["ended"] == "complete" and report["stopped"] and cloud.calls.count("POST start") == 2
+    cloud = Cloud()
+    cloud.answer = lambda c, i: subprocess.CompletedProcess(c, 0, b"RULZ-NO-SSHD\nE: 400", b"")
+    report = trial(cloud)
+    assert "E: 400" in report["ended"] and report["stopped"] and cloud.calls.count("POST start") == 3
