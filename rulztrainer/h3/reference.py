@@ -413,11 +413,11 @@ def ensure_vision_weights(cfg, model_dir: Path | None) -> None:
         if Path(repo).expanduser().is_dir() or repo.count("/") != 1:
             raise FileNotFoundError(f"sample_reference_images: the vision tower's shard {', '.join(missing)} is "
                                     f"missing from {te_dir}")
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Reference pictures: downloading the text encoder's vision tower shard (%s, about 3.3 GB for "
                  "MiniMaxAI/MiniMax-H3) from %s to %s", ", ".join(missing), repo, te_dir)
-        snapshot_download(repo, local_dir=str(model_dir), allow_patterns=[f"text_encoder/{f}" for f in missing])
+        hf_snapshot(repo, local_dir=str(model_dir), allow_patterns=[f"text_encoder/{f}" for f in missing])
     for f in shards:  # (header only: a quantized tower is refused now, not after the language model loaded)
         why = vision_problem(f, _file_dtypes(te_dir / f))
         if why:

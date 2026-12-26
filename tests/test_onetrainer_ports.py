@@ -73,6 +73,9 @@ def test_hf_xet_download_cap_on_import_and_a_set_value_wins():
 @pytest.mark.parametrize("smi, default, build, warns", [
     ("| NVIDIA-SMI 581.57   Driver Version: 581.57   CUDA Version: 13.0 |", "cu130", "cu130", False),
     ("CUDA Version: 13.1", "cu128", "cu128", False),  # never newer than the default
+    # newer drivers name it "CUDA UMD Version" (the user-mode driver's; the line is OneTrainer's, not seen on a card)
+    ("| NVIDIA-SMI 610.10   KMD Version: 610.10   CUDA UMD Version: 13.2 |", "cu130", "cu130", False),
+    ("CUDA UMD Version: 12.8", "cu130", "cu128", True),
     ("CUDA Version: 12.9", "cu130", "cu128", True),
     ("CUDA Version: 12.6", "cu130", "cu126", True),
     ("CUDA Version: 12.4", "cu130", "cu126", True),  # older than any build: the oldest, with a stronger warning
@@ -83,6 +86,25 @@ def test_torch_index_follows_the_driver(smi, default, build, warns):
     got, warning = torch_index.pick(torch_index.driver_cuda(smi), default)
     assert got == build and bool(warning) is warns
     assert torch_index.driver_cuda("CUDA Version: 12.8") == (12, 8)
+    assert torch_index.driver_cuda("CUDA UMD Version: 13.2") == (13, 2)
+
+
+def test_a_process_path_windows_cannot_decode_does_not_stop_the_installer(monkeypatch):
+    """Plain nvidia-smi lists the running programs: a folder like C:\\Users\\Ákos left subprocess without an output on
+    a Windows PC, because its code page does not define every byte."""
+    from types import SimpleNamespace
+
+    said = "| Driver Version: 576.80   CUDA Version: 12.8 |\n|  1234  C+G  C:\\Users\\Ákos\\app.exe |".encode("utf-8")
+
+    def run(argv, *, capture_output=False, text=None, encoding=None, errors=None, timeout=None):
+        try:
+            return SimpleNamespace(stdout=said.decode(encoding or "cp1252", errors or "strict"))
+        except UnicodeDecodeError:  # the reader thread dies
+            return SimpleNamespace(stdout=None)
+
+    monkeypatch.setattr(torch_index.shutil, "which", lambda name: name)
+    monkeypatch.setattr(torch_index.subprocess, "run", run)
+    assert torch_index.driver_cuda(torch_index.smi_output()) == (12, 8)
 
 
 def test_installers_use_the_index_script_and_docker_builds_as_root():

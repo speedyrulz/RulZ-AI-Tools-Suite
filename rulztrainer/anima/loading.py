@@ -273,9 +273,9 @@ def resolve_helper_dir(tokenizer_path: str = "", models_dir: str = "models") -> 
     snap = Path(ensure_hf_snapshot(HELPER_REPO, "the Anima tokenizers", allow_patterns=HELPER_PATTERNS))
     if not ((snap / "t5_tokenizer" / "tokenizer.json").is_file() and (snap / "tokenizer").is_dir()):
         # a snapshot cached by another run of this repo (the Qwen tokenizer alone, say): fetch the rest, a few MB
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
-        snap = Path(snapshot_download(HELPER_REPO, allow_patterns=HELPER_PATTERNS))
+        snap = Path(hf_snapshot(HELPER_REPO, allow_patterns=HELPER_PATTERNS))
     return snap
 
 
@@ -457,7 +457,7 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
         return p.resolve()
     local = Path(models_dir) / model_path.replace("/", "__")
     named = named_file(model_path)
-    from huggingface_hub import hf_hub_download, snapshot_download
+    from ..downloads import hf_file, hf_snapshot
 
     if named is not None and named[1] != HF_FILES["transformer_file"]:
         # (2.9B: its DiT from its repo, the rest from Anima's; Turbo: a name, not a repo of its own, so its DiT from Anima's)
@@ -467,12 +467,12 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
             return local.resolve()
         log.info("Downloading %s to %s (the DiT, and Anima's text encoder and VAE)...", model_path, local)
         for repo, filename, dest in wanted:
-            hf_hub_download(repo, filename, local_dir=str(dest))
+            hf_file(repo, filename, local_dir=str(dest))
         return local.resolve()
     if all((local / rel).is_file() for rel in HF_FILES.values()):
         return local.resolve()
     log.info("Downloading %s to %s (the DiT, text encoder and VAE, about 5.7 GB)...", model_path, local)
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=list(HF_FILES.values()))
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=list(HF_FILES.values()))
     return local.resolve()
 
 

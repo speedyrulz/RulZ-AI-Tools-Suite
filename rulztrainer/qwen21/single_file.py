@@ -229,10 +229,10 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
         return cand.parent
     local = Path(models_dir) / "tokenizer__Qwen-Image-2.1"
     if not (local / "tokenizer_config.json").is_file():
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Downloading the Qwen-Image 2.1 tokenizer to %s", local)
-        tmp = Path(snapshot_download(TOKENIZER_REPO, allow_patterns=[f"processor/{f}" for f in TOKENIZER_FILES]))
+        tmp = Path(hf_snapshot(TOKENIZER_REPO, allow_patterns=[f"processor/{f}" for f in TOKENIZER_FILES]))
         local.mkdir(parents=True, exist_ok=True)
         for f in TOKENIZER_FILES:
             if (tmp / "processor" / f).is_file():

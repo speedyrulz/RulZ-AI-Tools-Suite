@@ -44,7 +44,7 @@ import torch.nn.functional as F
 from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import device_total_gb, pad_rows
 from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
@@ -565,11 +565,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     if text_encoder_ready(local / "text_encoder") and all(  # (an interrupted download: resumed)
             component_ready(d) for d in (tdir, local / "vae", local / "audio_vae")):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s (%s: about 66 GB of transformer, 54 GB of text encoder shards, 11 GB of VAEs) to %s",
              path, "Ref2VA" if ref else "FL2VA", local)
-    snapshot_download(path, local_dir=str(local), allow_patterns=_allow_patterns(ref))
+    hf_snapshot(path, local_dir=str(local), allow_patterns=_allow_patterns(ref))
     return local.resolve()
 
 

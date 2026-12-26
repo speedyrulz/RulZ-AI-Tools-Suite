@@ -32,6 +32,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from rulztrainer import promptcheck
+from rulztrainer.pictures import MEDIA_TYPES
 
 from .answers import JSONResponse
 from . import configfiles
@@ -41,8 +42,6 @@ BASE = "/train/checks"
 KINDS = ("crops", "regions", "faces", "body", "scan", "model", "files")
 KEEP_SECONDS = 600.0  # a finished job is answered this long after it ended
 PICTURE_CAP = 24
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-               ".bmp": "image/bmp"}
 FILE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
 # (the output sub-folder the classic function writes, the picture names it writes there)
 PREVIEW_DIRS = {"crops": ("_crops", "crop_*.jpg"), "regions": ("_regions", "region_*.jpg"),
@@ -459,7 +458,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             if path:
                 try:
                     r = Path(path).resolve()
-                    if r.is_relative_to(out) and r.is_file() and r.suffix.lower() in IMAGE_TYPES:
+                    if r.is_relative_to(out) and r.is_file() and r.suffix.lower() in MEDIA_TYPES:
                         p = r
                         keep.add(r.name)
                 except (OSError, ValueError):
@@ -596,14 +595,14 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             out = (app_root() / "output").resolve()
             try:
                 p = path.resolve()
-                ok = p.is_relative_to(out) and p.is_file() and p.suffix.lower() in IMAGE_TYPES
+                ok = p.is_relative_to(out) and p.is_file() and p.suffix.lower() in MEDIA_TYPES
             except (OSError, ValueError):
                 ok = False
             if not ok:
                 raise ApiError(404, "picture", "That picture is gone.")
-            return send_file(p, request, IMAGE_TYPES[p.suffix.lower()], FILE_HEADERS)
+            return send_file(p, request, MEDIA_TYPES[p.suffix.lower()], FILE_HEADERS)
         try:
-            if path.suffix.lower() not in IMAGE_TYPES or not path.is_file():
+            if path.suffix.lower() not in MEDIA_TYPES or not path.is_file():
                 raise OSError("not a picture")
             data = thumb_bytes(path)
         except Exception:  # noqa: BLE001 - a photo that cannot be read has no thumbnail

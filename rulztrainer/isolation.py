@@ -196,7 +196,7 @@ def strangers(models_dir: str | Path = "models") -> list[tuple[Path, dict]]:
     """[(image, {"description", "sex", ..., "mask": person mask path or None}), ...]: the 32 strangers, downloaded once
     (about 28 MB) at the pinned revision into <models_dir>/strangers__fizgig. A folder from another revision, or one
     without its mask files (the revision before 24 Nov 2026 had none), is downloaded again."""
-    from huggingface_hub import snapshot_download
+    from .downloads import hf_snapshot
 
     d = Path(models_dir) / "strangers__fizgig"
     mark = d / "revision.txt"
@@ -210,8 +210,8 @@ def strangers(models_dir: str | Path = "models") -> list[tuple[Path, dict]]:
             current = False
     if not current:
         log.info("LoRA Isolation: downloading the strangers (%s, CC BY 4.0)", STRANGERS_REPO)
-        snapshot_download(STRANGERS_REPO, repo_type="dataset", revision=STRANGERS_REVISION, local_dir=str(d),
-                          allow_patterns=["stranger_*.png", "strangers.json", "README.md"])
+        hf_snapshot(STRANGERS_REPO, repo_type="dataset", revision=STRANGERS_REVISION, local_dir=str(d),
+                    allow_patterns=["stranger_*.png", "strangers.json", "README.md"])
         mark.write_text(STRANGERS_REVISION + "\n", encoding="utf-8")
     people = json.loads(listing.read_text(encoding="utf-8"))
     out = []

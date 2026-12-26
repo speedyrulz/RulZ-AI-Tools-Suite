@@ -32,12 +32,12 @@ from . import clarity as CL
 from . import combined as CB
 from .caption_text import read_caption_text
 from .history import probe_racer as _probe_racer
+from .pictures import IMAGE_EXTS
 from . import regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
 BAND, BAND_INK, BAND_MUTED = "#1f2937", "#ffffff", "#b6c0cf"
 BLUE, ORANGE, AQUA, YELLOW, GOLD, RED = "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#c98500", "#c9413f"
-IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 SWEEP_COLORS = {"face": "#FF3B30", "hair": "#b87400", "skin": "#d64570", "clothes": "#357ac2",
                 "background": "#16865d", "subject": INK}
 PROBE_RE = re.compile(r"^(?:(?P<racer>.+)_)?step(?P<step>\d{6})_(?:(?P<person>[A-Za-z0-9]+)_)?(?P<kind>face|body|check-[^_]+)_(?P<seed>\d+)\.(?:png|jpg|jpeg|webp)$")
@@ -125,7 +125,7 @@ def dataset_images(root: Path, cfg: dict, limit: int = 4000) -> list[Path]:
     for spec in cfg.get("datasets") or []:
         folder = _resolve(root, spec.get("path") if isinstance(spec, dict) else spec)
         try:
-            out += sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_TYPES)[:limit]
+            out += sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)[:limit]
         except OSError:
             pass
     return out

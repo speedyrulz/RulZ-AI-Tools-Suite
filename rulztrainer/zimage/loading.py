@@ -27,7 +27,7 @@ import torch
 
 from .. import quant as Q
 from ..config import ZIMAGE_VARIANT_DATA, TrainConfig, resolve_zimage_variant
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import auto_quant, flux3_gpu_gb
 from ..fibo.loading import place_text_encoder
 from ..flux2 import single_file as fsf
@@ -202,10 +202,8 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
     local = Path(models_dir) / f"tokenizer__{TE_REPO.split('/')[-1]}"
     if not (local / "tokenizer" / "tokenizer_config.json").is_file():
         try:
-            from huggingface_hub import snapshot_download
-
             log.info("Downloading the Z-Image tokenizer to %s", local)
-            snapshot_download(TE_REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
+            hf_snapshot(TE_REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])
         except Exception as e:  # noqa: BLE001
             log.warning("Z-Image tokenizer download failed (%s: %s); using Qwen/Qwen3-4B's", type(e).__name__, e)
             return fsf.resolve_tokenizer("", models_dir, "4b")
@@ -381,11 +379,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
     if component_ready(local / "transformer") and (patterns is not None or (
             component_ready(local / "text_encoder") and component_ready(local / "vae"))):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (%s)...", model_path, local, "the transformer, about 12 GB" if patterns else
              "transformer, text encoder and VAE, about 21 GB")
-    snapshot_download(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
+    hf_snapshot(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
     return local.resolve()
 
 
