@@ -350,6 +350,14 @@ class World:
         m.jobs["mine"].update(step=1, total=100_000, stage="training")
         m.configs["mine"] = {"steps": 100_000, "save_every": 50_000}
 
+    def own_entry(self, iid):
+        """A run of the user's waits for this machine in the Fleet's queue (which is paused)."""
+        path = self.home / "fleet" / "state.json"
+        st = json.loads(path.read_text(encoding="utf-8"))
+        st["queue"]["paused"] = True
+        st["queue"]["waiting"].append({"id": "mine-1", "job": "mine", "instance": str(iid), "config": {}, "added": self.clock.t})
+        path.write_text(json.dumps(st), encoding="utf-8")
+
     def own_run_ends(self, iid):
         self.machines[iid].out["mine/train.log"] = b"done\n"
         tb.BootMachine.finish(self.machines[iid], "done")
@@ -429,6 +437,8 @@ class World:
                     self.vast.instances = shown
             self.look()
             return {"code": code, "text": text}
+        elif what == "alive":
+            return {"down": self.machines[int(q["iid"])].down}
         elif what in ("agent", "run", "fetch", "send"):
             m = self.machines.get(int(q["iid"]))
             if m is None:  # (a machine of the user's own, which does not answer)
@@ -449,7 +459,7 @@ class World:
                 top = q["base"].removeprefix("/out").strip("/")
                 if self.odd_file == "never" and any(n.endswith("extra.bin") for n in q["files"]):
                     q["files"] = [n for n in q["files"] if not n.endswith("extra.bin")]
-                return {"slow": q.get("slow"),
+                return {"slow": q.get("slow"), "takes": q.get("takes"),
                         "files": {n: base64.b64encode(m.out[f"{top}/{n}".strip("/")]).decode() for n in q["files"]
                                   if f"{top}/{n}".strip("/") in m.out}}
             done = shell.run(q["shell"], in_folder=False) if what == "run" else \
