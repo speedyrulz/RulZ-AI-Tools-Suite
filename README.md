@@ -132,8 +132,8 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
 <details><summary>How the installers pick the build, and a box without a display</summary>
 
 - Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
-  (`scripts/torch_index.py`) and install the newest of cu130, cu128 and cu126 it runs, never newer than their default,
-  with a warning to update the driver (after OneTrainer).
+  (`scripts/torch_index.py`; newer drivers print it as "CUDA UMD Version") and install the newest of cu130, cu128 and
+  cu126 it runs, never newer than their default, with a warning to update the driver (after OneTrainer).
 - On a headless box (no display) the WebUI has no native Browse dialogs: Browse opens a browser of that machine's
   files inside the page instead, and datasets can be uploaded on the Dataset tab.
 

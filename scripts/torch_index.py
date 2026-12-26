@@ -2,8 +2,8 @@
 
 A CUDA build newer than the driver supports installs fine but then sees no GPU (torch.cuda.is_available() is False),
 so the newest of cu130 / cu128 / cu126 that the driver runs is picked, never newer than --default. nvidia-smi's header
-says what the driver supports ("CUDA Version: 12.8"). No nvidia-smi, or no such line: --default.
-(OneTrainer does the same since #1572.)
+says what the driver supports ("CUDA Version: 12.8", or "CUDA UMD Version: 13.2" from newer drivers, after OneTrainer
+cb08c51). No nvidia-smi, or no such line: --default. (OneTrainer does the same since #1572.)
 
     python scripts/torch_index.py                  # Windows' default: cu130 when the driver runs it
     python scripts/torch_index.py --default cu128  # Linux's default
@@ -23,7 +23,7 @@ BUILDS = (("cu130", (13, 0)), ("cu128", (12, 8)), ("cu126", (12, 6)))  # newest 
 
 def driver_cuda(smi_output: str) -> tuple[int, int] | None:
     """The CUDA version nvidia-smi's header says the driver supports, or None."""
-    m = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", smi_output)
+    m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", smi_output)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
@@ -51,7 +51,8 @@ def smi_output() -> str:
     if not smi:
         return ""
     try:
-        return subprocess.run([smi], capture_output=True, text=True, timeout=30).stdout
+        # (it lists the running programs' paths: a letter Windows' own code page does not know must not lose it all)
+        return subprocess.run([smi], capture_output=True, encoding="utf-8", errors="replace", timeout=30).stdout or ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
