@@ -2992,6 +2992,8 @@ is named in the log with how many (since 4.47.0).
     - Out again within one state interval of that point: it carries on one step lighter.
     - The order: turn off `nvfp4_backward_cache`, gradient checkpointing on, no blocks keeping their activations
       (`checkpoint_keep_blocks: 0`), then an eighth of the model's blocks more block swap (at least 2).
+    - When page-locking system RAM failed (`CUDA error: out of memory`) and `activation_offload` is on, that is turned
+      off first: fewer kept blocks and more block swap would both page-lock more RAM.
   - GPU memory before the first state was due: one fresh start, one step lighter. Later, with no state to carry on
     from (a race, a full fine-tune, `save_state` off), it stops: a fresh start would throw away the steps trained.
   - System memory (Python's `MemoryError`, Windows' "paging file is too small", or Linux killing the process): one
@@ -10882,12 +10884,32 @@ vectors every block shares). The freed memory goes to `checkpoint_keep_blocks: -
 `block_swap` swap fewer blocks. It costs the same bytes over the PCIe link twice per step, next to block swap's own
 traffic.
 
-The log reports how much went to RAM in steps 1 and 3.
+The log reports how much went to RAM in steps 1 and 3 and how much RAM is page-locked for it, and again when a later
+step needs more.
 
 How: torch's non-reentrant checkpoint saves a block's inputs before it installs its own hooks for the block's insides,
 so saved-tensor hooks around the `checkpoint()` call (`checkpointing.checkpointed`, used by every model family) see
 exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU. After OneTrainer's activation
 offloading. Needs gradient checkpointing.
+
+</details>
+
+<details><summary>How much RAM it page-locks, and what happens when there is too little</summary>
+
+- **Packed into slabs.** PyTorch's pinned-memory allocator rounds every allocation up to the next power of two, so
+  inputs pinned one by one took up to twice their size, which the log did not count.
+  - They are now packed into slabs, as block swap's weights are. For MiniMax H3 clips of 12,583 tokens (129 MB per
+    block, 50 blocks) that is 7.25 GB instead of 12.5 GB for 6.3 GB of inputs, and for Krea 2 at 1 MP 1.4 GB instead
+    of 1.75 GB (computed from the tensor sizes, not measured on a machine).
+  - The slabs are kept for the whole run. A slab is only written again once nothing saved in it is needed any more; a
+    step that needs more (a larger bucket, fewer kept blocks) adds slabs. After AkaneTendo25's musubi-tuner (b1d4131).
+- **Too little RAM does not end the run.** Each is logged once per GPU:
+  - RAM is page-locked only while 4 GB stays free after it (the same head-room as block swap). Without that, or when
+    page-locking fails, further inputs wait in ordinary RAM: the copies are slower.
+  - With less than 1 GB left after that, the inputs that do not fit stay on the GPU, as without the option, and take
+    GPU memory.
+- The packing, the fallbacks and the restored values are tested on the CPU with a stand-in for the allocator; this
+  version has not run on a GPU yet. The measurements below are from the version before it.
 
 </details>
 
