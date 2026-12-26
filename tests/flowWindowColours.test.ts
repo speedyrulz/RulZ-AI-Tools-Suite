@@ -44,6 +44,15 @@ describe('the Workflows window has no raw colour', () => {
     expect(rawColours('a.tsx', '<path fill="red" />').length).toBe(1)
     expect(rawColours('a.tsx', "const x = 'rz-tint--blue'")).toEqual([])
   })
+  it('its scroll bars and boxes follow the theme, everywhere and as in the launcher', () => {
+    const rule = (css: string, selector: string): string => css.replace(/\/\*[\s\S]*?\*\//g, '').split('}').map((r) => r.split('{')).filter(([s]) => s.trim() === selector).map(([, b]) => b.replace(/\s+/g, ' ')).join(' ')
+    const own = readFileSync(join(ROOT, 'flow.css'), 'utf-8')
+    const launcher = readFileSync(join(ROOT, '..', 'styles.css'), 'utf-8')
+    expect(rule(own, ':root')).toMatch(/color-scheme: dark;/)
+    expect(rule(own, '[data-theme="light"]')).toMatch(/color-scheme: light;/)
+    expect(rule(own, '*').trim()).toBe('scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;')
+    expect(rule(launcher, '*').trim()).toBe(rule(own, '*').trim())
+  })
   for (const f of files(ROOT)) {
     it(relative(ROOT, f).replace(/\\/g, '/'), () => {
       expect(rawColours(f, readFileSync(f, 'utf-8'))).toEqual([])

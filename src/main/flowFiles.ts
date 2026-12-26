@@ -3,8 +3,8 @@ import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
 import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
 import { cleanError, cleanLines } from '@shared/flow/redact'
-import { attemptName, newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
-import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
+import { attemptName, newState, nextStep, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
+import { RUN_ID, type ItemView, type LogLine, type RowMachine, type RunId, type RunRow, type StepReport, type StepResult } from '@shared/flow/window'
 import { runIdOf } from '../runner/files'
 import { wasBegun } from '../runner/ledger'
 import { insideRoot, readResult } from '../runner/result'
@@ -78,7 +78,7 @@ export function stateOf(run: LoadedRun): RunState {
 const OVER = ['stopped', 'failed', 'done', 'closed']
 
 /** The row of the Runs page. */
-export function rowOf(run: LoadedRun, alive: boolean): RunRow {
+export function rowOf(run: LoadedRun, alive: boolean, machine?: RowMachine): RunRow {
   const s = stateOf(run)
   const n = run.workflow.steps.findIndex((x) => x.id === s.step)
   const steps = Object.values(s.steps)
@@ -92,10 +92,12 @@ export function rowOf(run: LoadedRun, alive: boolean): RunRow {
     step: s.step,
     stepNumber: n + 1,
     steps: run.workflow.steps.length,
+    ...(nextStep(run.workflow, s) === null ? { allDone: true as const } : {}),
     progress: s.steps[s.step]?.progress ?? null,
     startedAt: starts.length ? Math.min(...starts) : null,
     endedAt: OVER.includes(shown) && ends.length ? Math.max(...ends) : null,
-    label: run.folder
+    label: run.folder,
+    ...(machine ? { machine } : {})
   }
 }
 

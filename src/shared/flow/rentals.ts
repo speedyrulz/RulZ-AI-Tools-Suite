@@ -273,8 +273,8 @@ export function perDayText(r: Rental, price?: number): string {
   return v === null ? 'and the price of its disk is not known' : `and costs ${usd(v)} per day`
 }
 
-/** What happened to a rental, as a line of the run page. */
-export function changeText(n: RentalNote): string {
+/** What happened to a rental, as a line of the run page. `stopping`: the workflow is, so nothing comes that a machine is held for. */
+export function changeText(n: RentalNote, stopping = false): string {
   const r = n.rental
   switch (r.state) {
     case 'asked':
@@ -286,7 +286,7 @@ export function changeText(n: RentalNote): string {
     case 'starting':
       return `Rented: ${machineText(r)} for ${usd(n.price)} per hour. It is starting.`
     case 'running':
-      return r.held ? `The ${machineText(r)} is kept for the next step.` : `The ${machineText(r)} runs.`
+      return r.held ? `The ${machineText(r)} ${stopping ? 'is handed over, so that it can be ended' : 'is kept for the next step'}.` : `The ${machineText(r)} runs.`
     case 'stopped':
       return `The ${machineText(r)} is stopped, ${perDayText(r)}.`
     case 'deleted':

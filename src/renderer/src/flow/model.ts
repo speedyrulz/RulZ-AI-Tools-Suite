@@ -2,8 +2,10 @@
 // words. The rules for which buttons a run offers are not here: they are `offersOf` in src/shared/flow/view.ts.
 import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type Workflow } from '@shared/flow/run'
 import { unsureStep } from '@shared/flow/view'
-import type { ItemView, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
-import { appName } from './workflow'
+import { usd } from '@shared/flow/rentals'
+import type { ItemView, RowMachine, RunRow, RunView, Shown, StepReport, StepStateV } from '@shared/flow/window'
+import { leftMachines, limitText, rentedNow, rentedRows, settledSince, spentTile, vastPlace, whenText, type Rented } from './rent'
+import { appName, hoursText, usdUp } from './workflow'
 
 /**
  * What the items of a step (its pictures and captions) depend on, or null while they can still change by themselves: the
@@ -63,6 +65,14 @@ export function elapsedMs(view: RunView, now: number): number | null {
   const ends = steps.map((s) => s.endedAt).filter((x): x is number => x !== null)
   const end = view.alive || ends.length === 0 ? now : Math.max(...ends)
   return Math.max(0, end - start)
+}
+
+/** How long it waited for the user in its looks, up to `now` for one that still waits. */
+export function waitedMs(view: RunView, now: number): number {
+  return view.workflow.steps.reduce((sum, s) => {
+    const st = view.state.steps[s.id]
+    return s.type === 'review' && st.startedAt !== null ? sum + Math.max(0, (st.endedAt ?? (st.state === 'waiting-for-you' ? now : st.startedAt)) - st.startedAt) : sum
+  }, 0)
 }
 
 // ---------- steps ----------
@@ -132,8 +142,24 @@ export interface Badge {
   icon?: 'check' | 'clock' | 'warn' | 'stop'
 }
 
-/** The badge of a whole run. `start`: made but never begun. `unsure`: a close that did not end everything. */
-export function runBadge(shown: Shown, start: boolean, unsure: boolean): Badge {
+const MACHINE_BADGE: Record<Exclude<RowMachine, 'closed-left'>, Badge> = {
+  ending: { tone: 'neutral', label: 'Ending a machine', icon: 'stop' },
+  left: { tone: 'warn', label: 'A machine is left', icon: 'warn' },
+  unclear: { tone: 'warn', label: 'Look at vast.ai', icon: 'warn' },
+  unread: { tone: 'warn', label: 'Machine not known', icon: 'warn' },
+  'none-found': { tone: 'warn', label: 'No machine found', icon: 'warn' }
+}
+
+/**
+ * The badge of a whole run. `start`: made but never begun. `unsure`: a close that did not end everything. `machine`: what its
+ * rented machines need, said before what became of the steps. A run that can go on by itself or waits keeps its own word.
+ */
+export function runBadge(shown: Shown, start: boolean, unsure: boolean, machine?: RowMachine): Badge {
+  // (a workflow whose state is lost is failed first of all; the line beside it says that its machines are not known)
+  if (machine === 'unread' && shown === 'failed') machine = undefined
+  // (closed anyway with a machine still listed: the row says it, the badge stays Closed)
+  if (machine === 'closed-left') machine = undefined
+  if (machine === 'ending' || (machine && ['failed', 'stopped', 'done', 'closed'].includes(shown))) return MACHINE_BADGE[machine]
   if (unsure) return { tone: 'warn', label: 'Not stopped for certain', icon: 'warn' }
   if (start) return { tone: 'neutral', label: 'Not started', icon: 'clock' }
   switch (shown) {
@@ -150,7 +176,75 @@ export function runBadge(shown: Shown, start: boolean, unsure: boolean): Badge {
 }
 
 /** The badge of a run in a list: one that never started is `stopped` (or `interrupted`) with no start time. */
-export const rowBadge = (r: RunRow): Badge => runBadge(r.shown, r.startedAt === null && (r.shown === 'interrupted' || r.shown === 'stopped'), false)
+export const rowBadge = (r: RunRow): Badge => runBadge(r.shown, r.startedAt === null && (r.shown === 'interrupted' || r.shown === 'stopped'), false, r.machine)
+
+/** What the band says: a heading, a text, and whether the text is the error of the step. */
+export interface BandWords {
+  heading: string
+  text: string
+  error?: true
+}
+
+/** The band of a run whose rented machine is what matters now; null when its steps are. */
+export function rentedBand(view: RunView, r: Rented, now: number): BandWords | null {
+  const m = view.money
+  const s = view.state
+  const here = nextStep(view.workflow, s)
+  const at = here ? s.steps[here.id] : null
+  switch (r.phase) {
+    case 'ending': {
+      const by = !here ? 'All steps are done. ' : s.after === 'stopped' ? 'You stopped this workflow. ' : s.after === 'closed' ? 'You closed this workflow. ' : s.after === 'failed' ? 'This workflow could not go on. ' : ''
+      const how = s.end?.how ?? s.asked?.how ?? 'delete'
+      const many = r.machines.length > 1
+      // (nobody knows whether it is there at all)
+      if (r.machine?.instance === null) return { heading: 'Looking for the machine on vast.ai', text: `${by}This can take 10 minutes.` }
+      return { heading: many ? 'Ending the rented machines' : 'Ending the rented machine', text: `${by}${how === 'delete' || how === 'end' ? `${many ? 'A machine' : 'The machine'} is deleted once every one of its files is on this PC.` : 'This takes a few minutes.'}` }
+    }
+    case 'none-found': {
+      const nothing = m!.known && m!.spent === 0 && m!.rentals.every((x) => x.instance === null)
+      return {
+        heading: r.ask && r.ask.lookHours > 0 ? `No machine was found in ${hoursText(r.ask.lookHours)}` : 'No machine was found',
+        text: `${nothing ? 'Nothing was rented and nothing was spent. ' : ''}The steps before this one are done and stay as they are.`
+      }
+    }
+    case 'unclear': {
+      const x = r.machine!
+      return { heading: 'Nobody knows whether a machine was rented', text: `${m!.questions.length ? 'vast.ai did not answer when it was asked' : 'This workflow was cut off after vast.ai was asked'} for one ${x.gpu}${x.startedAt === null ? '' : ` at ${whenText(x.startedAt, now)}`}. ${m!.questions.length ? 'Look there yourself, then say here what you saw.' : 'Resume or Stop looks there again, and ends the machine if it is there. You can look there yourself too.'}` }
+    }
+    case 'left': {
+      if (view.shown === 'interrupted') return null
+      if (view.lost) return null
+      const said = here && at?.state === 'failed' && !settledSince(view, here) ? at.error : null
+      if (said?.code === 'files-missing') return { heading: here!.type === 'job' && here!.kind === 'train' ? 'The training is not all here' : 'The test is not all here', text: said.message, error: true }
+      const n = leftMachines(m!).length
+      const plain = n > 1 ? `They are not deleted.${m!.questions.length ? ' Decide below what becomes of each.' : ''}` : `It is not deleted.${m!.questions.length ? ' Decide below what becomes of it.' : ''}`
+      return { heading: n > 1 ? 'Rented machines are left' : r.machine?.state === 'stopped' ? 'A stopped machine is left' : 'A rented machine is left', text: `${here ? '' : 'All steps are done. '}${m!.error ?? said?.message ?? plain}` }
+    }
+    case 'unread':
+      return { heading: 'Its machines are not known', text: m!.error ?? 'Some files of this workflow cannot be read.' }
+    default:
+      return null
+  }
+}
+
+/** The tiles that are about a rented machine; the others are the page's own. */
+export function rentedTiles(view: RunView, r: Rented): { first: { label: string; value: string; sub?: string; what: 'price' | 'training' } | null; money: { label: string; value: string; sub: string } } | null {
+  const m = view.money
+  if (!m || !r.step) return null
+  const train = view.state.steps[r.step.id]
+  const p = train.progress
+  const first =
+    r.phase === 'none-found' && r.ask ? { label: 'Highest price', value: usdUp(r.ask.pricePerHour), sub: 'per hour, as you approved', what: 'price' as const } :
+    p?.total && train.state !== 'waiting' ? { label: 'Training', value: num(p.done ?? 0), sub: `of ${num(p.total)} steps${train.state === 'stopped' ? ' when stopped' : train.state === 'failed' ? ' when last seen' : ''}`, what: 'training' as const } : null
+  // (asked for and no answer yet: there may be a machine that costs money, so "Spent $0.00" would be too sure)
+  const maybe = ['unclear', 'asked', 'ending'].includes(r.phase) ? r.machines.find((x) => x.state === 'asked' || x.state === 'unclear') : undefined
+  if (maybe) {
+    // (what earlier machines of the workflow cost stays in view)
+    const spent = !m.known && !m.spent ? ' · spent so far not known' : m.spent > 0 ? ` · ${m.known ? '' : 'at least '}${usd(m.spent)} spent` : ''
+    return { first, money: { label: 'Could cost', value: maybe.worst === null ? 'Not known' : usdUp(maybe.worst), sub: `at most, if it is there${spent}${spent ? ` · ${limitText(m)}` : ''}` } }
+  }
+  return { first, money: { label: 'Spent', ...spentTile(m) } }
+}
 
 /** The badge of one step. */
 export function stepBadge(st: StepStateV): Badge {
@@ -168,6 +262,32 @@ export function stepBadge(st: StepStateV): Badge {
   }
 }
 
+/** What the error of a step on vast.ai is called. */
+const RENT_ERROR: Record<string, { badge: string; value: string }> = {
+  'no-offer': { badge: 'No machine', value: 'No machine' },
+  'rental-unclear': { badge: 'Not known', value: 'Not known' },
+  'files-missing': { badge: 'Files missing', value: 'Failed' }
+}
+function rentError(view: RunView, s: Step): { badge: string; value: string } | null {
+  const st = view.state.steps[s.id]
+  if (st.state !== 'failed' || vastPlace(s) === null || !st.error) return null
+  const now = settledSince(view, s)
+  return now ? (now.none ? RENT_ERROR['no-offer'] : null) : (RENT_ERROR[st.error.code] ?? null)
+}
+
+/** The badge of a step in the list of a run: for a workflow with a rented machine also what became of that. */
+export function stepBadgeIn(view: RunView, s: Step): Badge {
+  const st = view.state.steps[s.id]
+  const error = rentError(view, s)
+  if (error && !st.unsure) return { tone: 'warn', label: error.badge, icon: 'warn' }
+  const r = rentedNow(view)
+  if (r.phase === 'ending' && r.machines.some((x) => x.step === s.id) && st.state === 'stopped') return { tone: 'neutral', label: 'Stopping', icon: 'stop' }
+  if (st.state === 'waiting' && restsRented(view)) return { tone: 'neutral', label: 'Not started', icon: 'clock' }
+  return stepBadge(st)
+}
+/** A workflow with a step on vast.ai that nobody works on, or that is only ending its machines: no step waits for its turn. */
+export const restsRented = (view: RunView): boolean => !!view.money && (!view.alive || rentedNow(view).phase === 'ending')
+
 const left = (view: RunView, review: ReviewStep): number => view.state.corrections[review.of]?.leaveOut.length ?? 0
 
 /** Under a node of the run path: how far the step is. */
@@ -176,6 +296,9 @@ export function stepValue(view: RunView, s: Step, index: number): string {
   const res = view.results[s.id] ?? null
   const gpu = s.type === 'job' && typeof s.where.gpu === 'string' ? view.gpus[s.where.gpu] ?? null : null
   if (st.unsure) return 'Not stopped'
+  const error = rentError(view, s)
+  if (error) return error.value
+  if (st.state === 'stopped' && rentedNow(view).phase === 'ending' && rentedNow(view).machines.some((x) => x.step === s.id)) return 'Stopping'
   switch (st.state) {
     case 'done':
       if (s.type === 'review') return `${num(Math.max(0, (view.results[s.of]?.done ?? 0) - left(view, s)))} kept`
@@ -192,11 +315,12 @@ export function stepValue(view: RunView, s: Step, index: number): string {
     case 'waiting-for-app': return 'Waiting for the app'
     case 'failed': return 'Failed'
     case 'stopped': return 'Stopped'
-    default: return index > 0 && st.attempt === 0 ? 'Waiting' : 'Not started'
+    default: return restsRented(view) ? 'Not started' : index > 0 && st.attempt === 0 ? (vastPlace(s) !== null ? 'vast.ai' : 'Waiting') : 'Not started'
   }
 }
 
 const gpuText = (view: RunView, s: JobStep): string => {
+  if (s.where.place === 'vast') return 'on vast.ai'
   const g = typeof s.where.gpu === 'string' ? view.gpus[s.where.gpu] ?? null : null
   return g ? `on this PC, GPU ${g.index}` : 'on this PC'
 }
@@ -207,6 +331,15 @@ export function stepMeta(view: RunView, s: Step): string {
   const res = view.results[s.id] ?? null
   const took = st.startedAt !== null && st.endedAt !== null ? ` · ${duration(st.endedAt - st.startedAt)}` : ''
   if (st.unsure) return `Closed with ${st.unsure.programs.length} program${st.unsure.programs.length === 1 ? '' : 's'} that may still run`
+  const since = settledSince(view, s)
+  if (since) return `On vast.ai · ${since.text.charAt(0).toLowerCase()}${since.text.slice(1, -1)}`
+  if (rentError(view, s)) {
+    const r = view.money?.rentals.filter((x) => x.step === s.id).pop()
+    if (st.error!.code === 'rental-unclear' && r?.startedAt) return `On vast.ai · asked for one ${r.gpu} at ${whenText(r.startedAt, Date.now())}`
+    const p = st.progress
+    if (st.error!.code === 'files-missing' && p?.total) return `On vast.ai · last seen at ${num(p.done ?? 0)} of ${num(p.total)}`
+    return st.error!.code === 'no-offer' ? vastPlace(s)! : st.error!.message
+  }
   if (st.state === 'failed') return st.error?.message ?? st.problems[0]?.message ?? 'It did not finish.'
   if (st.state === 'running' || st.state === 'checking') {
     const p = st.progress
@@ -235,8 +368,10 @@ export function stepMeta(view: RunView, s: Step): string {
       default: return `Tested ${gpuText(view, s)}${took}`
     }
   }
-  if (st.state === 'stopped') return 'Stopped before it finished'
+  if (st.state === 'stopped') return vastPlace(s) !== null && st.progress?.total ? `On vast.ai · stopped at ${num(st.progress.done ?? 0)} of ${num(st.progress.total)}` : 'Stopped before it finished'
   if (s.type === 'review') return `You look at the ${reviewKind(view.workflow, s)} first`
+  const vast = vastPlace(s)
+  if (vast !== null) return vast
   switch (s.kind) {
     case 'crawl': return 'Collects the pictures'
     case 'prepare': return 'Crops and cleans them'
@@ -291,9 +426,15 @@ export function closeRows(view: RunView): CloseRow[] {
 
 /** The two lines of a run's progress column in the Runs list. */
 export function runProgressText(r: RunRow): { head: string; sub: string } {
-  const head = r.shown === 'done' ? 'All steps done' : `Step ${r.stepNumber} of ${r.steps}, ${stepIdName(r.step)}`
+  const head = r.shown === 'done' || r.allDone ? 'All steps done' : `Step ${r.stepNumber} of ${r.steps}, ${stepIdName(r.step)}`
   const p = r.progress
   const sub =
+    r.machine === 'ending' ? 'Ending its machine' :
+    r.machine === 'left' ? 'A rented machine is left' :
+    r.machine === 'unclear' ? 'Maybe a machine was rented' :
+    r.machine === 'unread' ? 'Its machines are not known' :
+    r.machine === 'none-found' ? 'No machine was found' :
+    r.machine === 'closed-left' ? 'vast.ai still listed a machine' :
     p && p.total ? `${num(p.done ?? 0)} of ${num(p.total)}` :
     p ? p.text :
     r.shown === 'waiting-for-you' ? 'Needs your answer' :
@@ -305,6 +446,13 @@ export function runProgressText(r: RunRow): { head: string; sub: string } {
     r.shown === 'done' ? 'Open the result' : ''
   return { head, sub }
 }
+
+/** The run waits for an answer: a look, or something about a rented machine. */
+export const needsUser = (r: RunRow): boolean => r.shown === 'waiting-for-you' || (r.machine !== undefined && r.machine !== 'ending' && r.machine !== 'closed-left')
+
+/** The run the rail shows: the one that works, else one with a machine that costs money or may, else one that waits. */
+export const runCardRow = (runs: RunRow[], live: string | null): RunRow | undefined =>
+  runs.find((r) => r.id === live) ?? runs.find((r) => r.machine && r.machine !== 'none-found' && r.machine !== 'ending' && r.machine !== 'closed-left') ?? runs.find(needsUser)
 
 export interface SearchEntry {
   key: string
@@ -495,8 +643,9 @@ export function howItWent(view: RunView, saves: number): { label: string; text: 
   if (typeof trained === 'number') rows.push({ label: 'Pictures', text: typeof found === 'number' ? `${num(trained)} trained on, of ${num(found)} found` : `${num(trained)} trained on` })
   const train = view.workflow.steps.find((s): s is JobStep => s.type === 'job' && s.kind === 'train')
   const config = train && typeof train.settings.config === 'object' && train.settings.config !== null ? (train.settings.config as { name?: unknown }).name : null
-  if (typeof config === 'string') rows.push({ label: 'Training', text: `Config ${config}${gpuText(view, train!).replace(/^on this PC/, ', on this PC')}` })
+  if (typeof config === 'string') rows.push({ label: 'Training', text: `Config ${config}, ${gpuText(view, train!)}` })
   if (saves > 0) rows.push({ label: 'Tested', text: `${num(saves)} save${saves === 1 ? '' : 's'}` })
+  for (const text of rentedRows(view.money, Date.now(), duration)) rows.push({ label: 'Rented', text })
   const ms = elapsedMs(view, Date.now())
   if (ms !== null) rows.push({ label: 'Total time', text: duration(ms) })
   return rows

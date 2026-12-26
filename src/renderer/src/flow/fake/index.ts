@@ -2,13 +2,15 @@
 // browser, with no launcher behind it. main.tsx installs it only when `window.flow` is missing. Names, pictures, prices and
 // scores are made up. It answers requests with the real rules (`answerRequest`), so the buttons it takes are the ones the
 // runner would take.
-import { answerRequest, newState, readWorkflow, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
+import { approveRent } from '@shared/flow/approval'
+import { answerRequest, newState, nextStep, readWorkflow, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import type {
   Draft, Facts, FlowApi, FlowSettings, FolderPick, GpuFact, ItemView, LogLine, Options, Overview, Result, RunId, RunRow, RunView, StepReport, StepResult, StepStateV
 } from '@shared/flow/window'
 import { currentStep } from '../model'
 import { buildWorkflow, defaultAnswers, type Answers } from '../workflow'
 import { art } from './art'
+import { carryOut, fakeMachine, fakeMoney, earlier, finishedOn, liveRun, oddRuns, restingRuns, type LivePhase } from './rented'
 
 const DAY = 86_400_000
 const GPU: GpuFact = { uuid: 'GPU-0a1b2c3d-0001-0002-0003-000000000001', index: 0, name: 'Made-up RTX 4090', totalMb: 24_576, freeMb: 12_900 }
@@ -44,6 +46,8 @@ interface Fake {
   view: RunView
   items: Record<string, ItemView[]>
   started: number | null
+  /** What was approved to be spent, for a run with a step on vast.ai. */
+  limit: number
 }
 
 const pid = (n: number): RunId => `a1b2c3d4e5f6${String(n).padStart(4, '0')}`
@@ -91,9 +95,9 @@ function line(at: number, text: string, step: string | null = null, level: LogLi
   return { at, level, text, step }
 }
 
-function answers(name: string, trigger: string, both = true): Answers {
+function answers(name: string, trigger: string, both = true, trainOn: Answers['trainOn'] = 'this-pc'): Answers {
   return {
-    ...defaultAnswers(), name, trigger, website: 'https://example.com/gallery', keep: 'clear photos of the person, alone', gpu: GPU.uuid,
+    ...defaultAnswers(), trainOn, name, trigger, website: 'https://example.com/gallery', keep: 'clear photos of the person, alone', gpu: GPU.uuid,
     lookAfterCollect: both, lookAfterCaption: both, prompt: OPTIONS.caption.prompt[0], config: OPTIONS.train.config[0], prompts: OPTIONS['lora-test'].prompts[0]
   }
 }
@@ -120,22 +124,26 @@ function testItems(scored: boolean): ItemView[] {
   return out
 }
 
-function world(now: number): Record<RunId, Fake> {
+function world(now: number, phase: LivePhase, odd: boolean): Record<RunId, Fake> {
   const runs: Record<RunId, Fake> = {}
   const gpus = { [GPU.uuid]: GPU }
-  const make = (n: number, w: Workflow, s: RunState, o: { alive?: boolean; results?: Record<string, StepResult | null>; log?: LogLine[]; items?: Record<string, ItemView[]> }): Fake => {
+  const make = (n: number, w: Workflow, s: RunState, o: { alive?: boolean; results?: Record<string, StepResult | null>; log?: LogLine[]; items?: Record<string, ItemView[]>; limit?: number; lost?: true }): Fake => {
     const id = pid(n)
     const results: Record<string, StepResult | null> = Object.fromEntries(w.steps.map((x) => [x.id, null]))
     Object.assign(results, o.results ?? {})
     const alive = o.alive ?? false
     const starts = Object.values(s.steps).map((x) => x.startedAt).filter((x): x is number => x !== null)
-    const view: RunView = { id, name: w.name, label: `D:\\workflows\\${w.name}`, workflow: w, state: s as RunView['state'], shown: shownStatus(s, alive), alive, log: o.log ?? [], results, gpus }
-    return (runs[id] = { view, items: o.items ?? {}, started: starts.length ? Math.min(...starts) : null })
+    const view: RunView = { id, name: w.name, label: `D:\\workflows\\${w.name}`, workflow: w, state: s as RunView['state'], shown: shownStatus(s, alive), alive, log: o.log ?? [], results, gpus, ...(o.lost ? { lost: true as const } : {}) }
+    return (runs[id] = { view, items: o.items ?? {}, limit: o.limit ?? 8, started: starts.length ? Math.min(...starts) : null })
   }
 
-  // 1. working: captioning
-  {
-    const w = buildWorkflow(answers('mira_v1', 'mira_v1'))
+  // 1. working: captioning, or something with its rented machine
+  if (phase !== 'before') {
+    const { n, w, s, ...o } = liveRun(phase, buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast')), now)
+    if (odd) s.rentals = [earlier(12, now), ...(s.rentals ?? [])]
+    make(n, w, s, o)
+  } else {
+    const w = buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast'))
     const s = blank(w)
     const t = now - 72 * 60_000
     begin(s, 'collect', t, t + 38 * 60_000)
@@ -178,18 +186,20 @@ function world(now: number): Record<RunId, Fake> {
     s.step = 'look-captions'
     make(3, w, s, { results: { collect: result(120), prepare: result(24, 3), caption: result(24) }, items: { caption: captioned('c', 24, 4) }, log: [line(t + 70 * 60_000, 'Captioning is done. 4 captions have a problem.', 'look-captions', 'warning')] })
   }
-  // 4. finished, scored
+  // 4. finished, scored; vast.ai did not answer after its machine was deleted
   {
-    const w = buildWorkflow(answers('tomas_v2', 'tomas_v2'))
+    const w = buildWorkflow(answers('tomas_v2', 'tomas_v2', true, 'vast'))
     const s = blank(w)
     const t = now - 3 * DAY
     let at = t
     for (const x of w.steps) {
-      begin(s, x.id, at, at + 25 * 60_000)
-      at += 26 * 60_000
+      const minutes = x.id === 'train' ? 270 : 25
+      begin(s, x.id, at, at + minutes * 60_000)
+      at += (minutes + 1) * 60_000
     }
     s.status = 'done'
     s.step = 'test'
+    finishedOn(s, 5, false)
     make(4, w, s, {
       results: { collect: result(260), prepare: result(230, 30), caption: result(230), check: result(212, 18, { verdict: 'ok', reasons: [] }), train: result(4), test: result(80, 0, { best: { save: 'step-001500', strength: 0.8, score: 78.4 } }) },
       items: { test: testItems(true) }, log: [line(at, 'The test is done. The best save is step 1,500 at strength 0.8.', 'test')]
@@ -197,7 +207,7 @@ function world(now: number): Record<RunId, Fake> {
   }
   // 5. finished, no reference photos
   {
-    const a = answers('tomas_v1', 'tomas_v1', false)
+    const a = answers('tomas_v1', 'tomas_v1', false, 'vast')
     const w = buildWorkflow(a)
     const s = blank(w)
     let at = now - 4 * DAY
@@ -207,6 +217,7 @@ function world(now: number): Record<RunId, Fake> {
     }
     s.status = 'done'
     s.step = 'test'
+    finishedOn(s, 6, true)
     make(5, w, s, {
       results: { collect: result(180), prepare: result(170, 10), caption: result(170), check: result(170), train: result(3), test: result(60, 0, { best: null }) },
       items: { test: testItems(false) }, log: [line(at, 'No reference photos were given, so the pictures are not scored and there is no best save.', 'test')]
@@ -282,6 +293,9 @@ function world(now: number): Record<RunId, Fake> {
     s.status = 'stopped'
     make(10, w, s, { log: [line(now - 8 * DAY + 600_000, 'You stopped the run.', null)] })
   }
+  // 11 and on: a rented machine is left, or may be
+  const vast = (name: string): Workflow => buildWorkflow(answers(name, name, true, 'vast'))
+  for (const { n, w, s, tested, ...o } of [...restingRuns(vast, now), ...(odd ? oddRuns(vast, now) : [])]) make(n, w, s, { ...o, ...(tested ? { items: { test: testItems(false) } } : {}) })
   return runs
 }
 
@@ -295,13 +309,19 @@ export interface FakeOptions {
   /** The theme the window starts in. */
   theme?: 'dark' | 'light'
   now?: number
+  /** What the run that works is doing with its rented machine. */
+  machine?: LivePhase
+  /** Also what happens seldom: see `oddRuns`. The run that works has a stopped machine of an earlier try then. */
+  odd?: boolean
+  /** This launcher may not rent, or the Trainer that is installed is too old to. */
+  noRent?: 'launcher' | 'trainer'
 }
 
 /** The fake `window.flow`. */
 export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
   const now = opt.now ?? Date.now()
   const delay = opt.delay ?? 0
-  const runs = world(now)
+  const runs = world(now, opt.machine ?? 'before', opt.odd ?? false)
   const listeners = new Set<(c: { overview: boolean; run: RunId | null }) => void>()
   const settings: FlowSettings = { keepAwake: true, theme: opt.theme ?? 'dark' }
   let runsFolder = 'D:\\workflows'
@@ -319,12 +339,13 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     const index = v.workflow.steps.findIndex((s) => s.id === here.id)
     const ends = Object.values(v.state.steps).map((s) => s.endedAt).filter((x): x is number => x !== null)
     const over = v.shown === 'done' || v.shown === 'closed' || v.shown === 'stopped' || v.shown === 'failed'
-    return { id: v.id, name: v.name, shown: v.shown, step: here.id, stepNumber: index + 1, steps: v.workflow.steps.length, progress: st.progress, startedAt: f.started, endedAt: over && ends.length ? Math.max(...ends) : null, label: v.label }
+    return { id: v.id, name: v.name, shown: v.shown, step: here.id, stepNumber: index + 1, steps: v.workflow.steps.length, ...(nextStep(v.workflow, v.state) === null ? { allDone: true as const } : {}), progress: st.progress, startedAt: f.started, endedAt: over && ends.length ? Math.max(...ends) : null, label: v.label, ...(v.money && fakeMachine(v) ? { machine: fakeMachine(v) } : {}) }
   }
 
   const refresh = (f: Fake): void => {
     f.view.shown = shownStatus(f.view.state, f.view.alive)
     const gpuId = (f.view.workflow.steps.find((s) => s.type === 'job' && typeof s.where.gpu === 'string') as { where: { gpu: string } } | undefined)?.where.gpu
+    f.view.money = fakeMoney(f.view.workflow, f.view.state, f.view.alive, f.limit, now, f.view.lost)
     f.view.gpus = gpuId ? { [gpuId]: cards.find((c) => c.uuid === gpuId) ?? null } : {}
   }
   Object.values(runs).forEach(refresh)
@@ -363,10 +384,10 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     },
     facts: () => {
       const apps: Facts['apps'] = {}
-      for (const [app, kinds] of Object.entries({ 'rulz-image-crawler': ['crawl'], 'image-preparer': ['prepare'], 'training-captioner': ['caption'], 'rulz-trainer': ['dataset-check', 'train', 'lora-test'] })) {
+      for (const [app, kinds] of Object.entries({ 'rulz-image-crawler': ['crawl'], 'image-preparer': ['prepare'], 'training-captioner': ['caption'], 'rulz-trainer': ['dataset-check', 'train', 'lora-test', ...(opt.noRent === 'trainer' ? [] : ['rental-end'])] })) {
         apps[app] = { installed: true, version: '1.0.0', kinds }
       }
-      return wait<Facts>({ apps, gpus: cards, diskFreeMb: 412_000, runsFolder })
+      return wait<Facts>({ apps, gpus: cards, diskFreeMb: 412_000, runsFolder, noRent: opt.noRent === 'launcher' ? 'Only the installed launcher may use vast.ai, so a step on a rented machine cannot be done here.' : null })
     },
     options: (app, kind) => {
       void app
@@ -382,9 +403,11 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     create: (draft: Draft) => {
       const w = readWorkflow(draft.workflow)
       if (!w) return wait<Result<RunId>>({ error: 'That workflow is not valid.' })
+      const rent = approveRent(w, draft.limit)
+      if (typeof rent === 'string') return wait<Result<RunId>>({ error: rent })
       const id = pid(++made)
       const state = newState(w)
-      const f: Fake = { view: { id, name: w.name, label: `${runsFolder}\\${w.name}`, workflow: w, state: state as RunView['state'], shown: 'interrupted', alive: false, log: [], results: Object.fromEntries(w.steps.map((s) => [s.id, null])), gpus: {} }, items: {}, started: null }
+      const f: Fake = { view: { id, name: w.name, label: `${runsFolder}\\${w.name}`, workflow: w, state: state as RunView['state'], shown: 'interrupted', alive: false, log: [], results: Object.fromEntries(w.steps.map((s) => [s.id, null])), gpus: {} }, items: {}, started: null, limit: rent?.limit ?? 0 }
       runs[id] = f
       refresh(f)
       emit(id)
@@ -408,7 +431,9 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
       if ('no' in a) return wait<string | null>(a.no)
       v.state = a.state as RunView['state']
       const s = v.state
-      if (request.request === 'start' || request.request === 'resume' || request.request === 'continue') {
+      s.handled = [...s.handled, `request-${s.handled.length + 1}`]
+      if (request.request === 'rental') carryOut(s, now)
+      else if (request.request === 'start' || request.request === 'resume' || request.request === 'continue') {
         const here = currentStep(v)
         const st = s.steps[here.id]
         if (st.state !== 'waiting-for-you' || here.type === 'job') {
@@ -440,6 +465,7 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     },
     openFolder: () => wait<string | null>(null),
     openInApp: () => wait<string | null>(null),
+    openRentals: () => wait<string | null>(null),
     settings: () => wait({ ...settings }),
     setSettings: (change) => {
       Object.assign(settings, change)

@@ -9,13 +9,13 @@ import { jobOk, obj, type JobFile, type Obj } from '@shared/flow/contract'
 import { exists, machineText, NO_ANSWER, openNote, perDayText } from '@shared/flow/rentals'
 import { appsOf, nextStep, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import { sendPathOk } from '@shared/sendTo'
-import type { MoneyView } from '@shared/flow/window'
+import type { MoneyView, RowMachine } from '@shared/flow/window'
 import type { CatalogApp, InstalledInfo } from '@shared/types'
 import { approvalCopy, listed, realDisk } from '../runner/files'
 import { jobOpen, readSpend, straysOf } from '../runner/ledger'
 import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
 import { listAll, stillListed, type Proc } from '../runner/processes'
-import { moneyOf, rentedOf } from './flowMoney'
+import { machineOf, moneyOf, rentedOf } from './flowMoney'
 import type { LeftRental } from './flowRentals'
 
 // The launcher's side of the workflow runner (docs/workflow-runner.md): it makes run folders, writes requests, starts the
@@ -376,6 +376,16 @@ export class Flow {
     if (!vastSteps(workflow).length) return null
     const [approval, copy] = await Promise.all([readJson(join(folder, 'approval.json')), readJson(approvalCopy(this.o.userData, folder))])
     return moneyOf(folder, workflow, state, approval, copy, alive, this.now())
+  }
+
+  /** What of its rented machines is left for the user, for the list of runs. */
+  machine(folder: string, workflow: Workflow, state: RunState | null, alive: boolean): RowMachine | undefined {
+    return machineOf(folder, workflow, state, alive, this.now())
+  }
+
+  /** Why this launcher may not rent a machine; null when it may. */
+  noRent(): string | null {
+    return this.o.rent?.() ? null : NO_RENT
   }
 
   /** The workflows that have a rented machine to be ended while no runner works on them. */

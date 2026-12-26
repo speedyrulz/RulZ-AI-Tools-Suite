@@ -21,7 +21,7 @@ function Row({ r, now }: { r: RunRow; now: number }): React.JSX.Element {
   const frac = r.progress && r.progress.total ? Math.min(1, (r.progress.done ?? 0) / r.progress.total) : null
   // a run that waits for an answer opens the screen of that answer (the steps of the one workflow this window makes)
   const answer = r.shown === 'waiting-for-you' ? ({ 'look-pictures': 'review', 'look-captions': 'captions', check: 'captions' } as Record<string, 'review' | 'captions'>)[r.step] : undefined
-  const to = answer ? hrefOf({ page: answer, id: r.id, step: r.step }) : r.shown === 'done' ? hrefOf({ page: 'result', id: r.id }) : hrefOf({ page: 'run', id: r.id })
+  const to = answer ? hrefOf({ page: answer, id: r.id, step: r.step }) : r.shown === 'done' && !r.machine ? hrefOf({ page: 'result', id: r.id }) : hrefOf({ page: 'run', id: r.id })
   return (
     <a className="rz-row fl-runrow" href={to}>
       <div>
@@ -46,7 +46,7 @@ export function Runs(): React.JSX.Element {
   const [filter, setFilter] = useState<RunGroup | 'all'>('all')
   const now = Date.now()
   const runs = overview.state === 'ready' ? overview.data.runs : []
-  const count = (g: RunGroup): number => runs.filter((r) => groupOf(r.shown) === g).length
+  const count = (g: RunGroup): number => runs.filter((r) => groupOf(r.shown, r.machine) === g).length
   return (
     <>
       <PageHead
@@ -70,7 +70,7 @@ export function Runs(): React.JSX.Element {
         {GROUPS.filter((g) => (filter === 'all' || filter === g.id) && count(g.id) > 0).map((g) => (
           <section key={g.id} aria-labelledby={`g-${g.id}`} className="fl-group">
             <h2 className="rz-rows__h" id={`g-${g.id}`}>{g.title} <span>{count(g.id)}</span></h2>
-            {runs.filter((r) => groupOf(r.shown) === g.id).map((r) => <Row key={r.id} r={r} now={now} />)}
+            {runs.filter((r) => groupOf(r.shown, r.machine) === g.id).map((r) => <Row key={r.id} r={r} now={now} />)}
           </section>
         ))}
       </div>

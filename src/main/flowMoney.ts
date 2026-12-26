@@ -1,9 +1,8 @@
-import { approvedLimit, endOf, vastSteps } from '@shared/flow/approval'
-import {
-  costOf, exists, foldNotes, gone, joinNotes, openNote, perDay, totalsOf, type RentalNote
-} from '@shared/flow/rentals'
+import { approvedLimit, vastSteps } from '@shared/flow/approval'
+import { exists, foldNotes, gone, joinNotes, openNote, totalsOf, type RentalNote } from '@shared/flow/rentals'
 import type { RunState, Workflow } from '@shared/flow/run'
-import type { MoneyView, RentalQuestion, RentalView } from '@shared/flow/window'
+import { leftOfClosed, rentalQuestions, rentalView } from '@shared/flow/view'
+import type { MoneyView, RowMachine } from '@shared/flow/window'
 import { mayHaveRented, readRentals, readSpend, renterOf, spendLost } from '../runner/ledger'
 
 // What a workflow with steps on vast.ai costs, and which rented machines it still has, for the launcher: worked out from the
@@ -27,25 +26,23 @@ export function rentedOf(folder: string, w: Workflow, state: RunState | null, no
   return { notes: foldNotes(joinNotes(state?.rentals ?? [], spend.notes), files, renterOf(w), now), unread, lost: spendLost(folder, w, state, spend) }
 }
 
-const view = (n: RentalNote, now: number): RentalView => {
-  const r = n.rental
-  const cost = costOf(n, now)
-  return {
-    key: r.key, step: n.step, label: r.label, state: r.state, instance: r.instance, gpu: r.gpu, pricePerHour: n.price, diskPerDay: r.diskPerDay,
-    perDay: perDay(r, n.price), spent: cost?.spent ?? null, worst: cost && cost.spent + cost.committed, startedAt: r.startedAt, timerEndsAt: r.timerEndsAt,
-    held: r.held === true, vanished: n.vanished === true
-  }
-}
-
-/** What only the user can decide, while nobody works on the workflow. */
-function questionsOf(w: Workflow, notes: RentalNote[]): RentalQuestion[] {
-  return notes.flatMap((n): RentalQuestion[] => {
-    const r = n.rental
-    if (gone(r)) return []
-    const what = { key: r.key, label: r.label, instance: r.instance, gpu: r.gpu, perDay: perDay(r, n.price), missing: n.missing ?? null, missingCount: n.missingCount ?? null }
-    const again: RentalQuestion[] = openNote(n) || endOf(w, n.step) === 'delete' ? [{ ask: 'end', ...what }] : []
-    return [...again, { ask: exists(r) ? 'delete-anyway' : 'dismiss', ...what }]
-  })
+/** What of its machines the user has to know in the list of runs; undefined when nothing. */
+export function machineOf(folder: string, w: Workflow, state: RunState | null, alive: boolean, now: number): RowMachine | undefined {
+  if (!vastSteps(w).length) return undefined
+  if (alive) return state?.end || state?.after || state?.asked ? 'ending' : undefined
+  const over = state?.status === 'done' || state?.status === 'closed'
+  // (the files are not read again for each of the old runs)
+  if (over && !state.unread?.length && (state.rentals ?? []).every((n) => gone(n.rental)) && !state.look?.left.length) return undefined
+  const rented = rentedOf(folder, w, state, now)!
+  const there = rented.notes.filter((n) => !gone(n.rental))
+  if (there.some((n) => !exists(n.rental))) return 'unclear'
+  if (there.length) return 'left'
+  // (closed anyway, which leaves `rentalError`: the user saw it and closed it all the same. A plain close gets here too, with a
+  // machine that was deleted and that vast.ai still lists: that one nobody was told of.)
+  if (state?.look?.left.length) return state.status === 'closed' ? leftOfClosed(state.rentalError ?? null, state.look, now) : 'left'
+  if (state?.status === 'closed') return undefined
+  if (rented.unread.length || rented.lost) return 'unread'
+  return state?.status === 'failed' && state.steps[state.step]?.error?.code === 'no-offer' ? 'none-found' : undefined
 }
 
 /** `alive`: a runner works on it, so nothing can be answered now. */
@@ -64,11 +61,11 @@ export function moneyOf(folder: string, w: Workflow, state: RunState | null, app
     limit: typeof said === 'string' ? null : said.limit,
     limitError: typeof said === 'string' ? said : null,
     spent, committed, known: known && !unread.length && !lost,
-    rentals: notes.map((n) => view(n, now)),
+    rentals: notes.map((n) => rentalView(n, now)),
     unread,
     look: old ? null : look,
     ending: alive && !!state?.end,
     error: gone ? LOST : (state?.rentalError ?? null),
-    questions: alive || working || !state ? [] : questionsOf(w, notes)
+    questions: alive || working || !state ? [] : rentalQuestions(w, notes)
   }
 }
