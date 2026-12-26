@@ -93,6 +93,9 @@ class Arch:
     block_token_px = 16  # pixels per latent cell (an 8x VAE, 2x2 patches)
     latent_tag = ""  # latent cache file suffix: families with another VAE must not reuse each other's latents
     size_multiple = 16  # training buckets are multiples of this many pixels
+    # the longest side in pixels the model has positions for (dataset.bucket_size keeps buckets within it); None: the
+    # positions are computed for any size
+    max_side: int | None = None
     # sound (LTX-2.3, LTX-2.5, MiniMax H3): clips carry their own sound (dataset: has_audio, LoadedBatch.audio), the
     # model's audio stream trains on it, and sample clips are saved with sound
     trains_audio = False
@@ -547,6 +550,7 @@ class FiboArch(Arch):
                      "embed": "patch/timestep embedders and final layer"}
     default_targets = ARCH_DEFAULT_TARGETS["fibo2"]
     text_prefixes = ("perceiver.",)
+    max_side = 8192  # its rope tables hold 512 rows and columns (axes_lens)
     supports_single_files = True  # ComfyUI's FIBO 2.0 diffusion model, Qwen3-VL-4B text encoder and Flux2 VAE files
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["fibo2"]
 
@@ -2777,6 +2781,7 @@ class ZImageArch(Arch):
                         "colors")  # Base samples with it (CFG 4); Turbo, at CFG 1, ignores it
     latent_tag = "_flux1vae"  # the FLUX.1 VAE's latents (not the FLUX.2 VAE's: those are the untagged ones)
     size_multiple = 16
+    max_side = 8192  # its rope tables hold 512 rows and columns (axes_lens)
 
     def __init__(self):
         from .zimage import loading
@@ -2912,6 +2917,7 @@ class AnimaArch(Arch):
                         "chromatic aberration")  # the model card's recommended negative (Base samples with it; Turbo ignores it)
     latent_tag = "_qwenvae"  # the Qwen-Image VAE exactly as Krea 2 reads it: the latent caches are shared
     size_multiple = 16
+    max_side = 4096  # its rope refuses more than 256 x 256 patches (anima/model.py VideoRopePosition3DEmb)
     max_text_tokens = 512  # the DiT's text length
 
     def __init__(self):

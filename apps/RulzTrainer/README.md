@@ -2371,6 +2371,10 @@ the bf16 one on both seeds (combined likeness 62.3 vs 51.1 averaged over the las
 
 Configs that set `int8_backward` keep it; set `bf16` for the exact backward.
 
+The error stays at about 1% however small the gradients are. It used to grow for a token whose largest gradient (with the
+weight scale folded in) was under 1e-12, and under 4e-15 the token's gradient was lost. Picture runs were about 1000 times
+above that, long clips with gradient accumulation closer to it. Checked on the CPU, not on a GPU.
+
 <details><summary>When int8 layers fall back to another path</summary>
 
 - CPU tensors and shapes the int8 kernel rejects (in/out features not multiples of 8) use the dequantize path silently.
@@ -2921,6 +2925,9 @@ image and resolution, so a second run at the same resolutions starts immediately
 - The minimum is capped at half the resolution, so a 0.25 MP bucket keeps ~512x512 of area (ai-toolkit style) instead of
   getting a 512 short edge.
 - The maximum is raised to twice the resolution so 4 MP buckets keep their area too.
+- A bucket is never longer than the model has positions for: 4096 px on Anima, 8192 px on Z-Image and FIBO 2.0. It is
+  rescaled to that length with its shape kept. Only resolutions above 4 MP or a raised `max_bucket_side` get that far;
+  before, such a run stopped at its first step, after caching.
 - The old single `resolution` (a side length) still works when `resolutions` is empty.
 
 </details>
@@ -4922,7 +4929,8 @@ These levers change the training objective and data for likeness, all off by def
 - **Keel on Automagic 3** (`optimizer: keel3`, `keel3_fb`): the same on Automagic 3's step and lr controller; not raced yet; see *Keel* above.
 
 The face analysis cache is `<dataset>/.rulz_cache/faces.json`; the Train tab has preview buttons for region
-maps and crops.
+maps and crops. It and the body analysis (`bodies.json`) are saved about once a minute while they run, so a run stopped
+on the way goes on from there.
 
 The **Identity training preset** (a switch in the Train tab's Job section, `--preset identity` on the CLI, or
 `preset: identity` recorded in the YAML) applies the whole recommendation in one go and restores your previous settings

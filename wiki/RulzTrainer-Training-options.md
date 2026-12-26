@@ -822,7 +822,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
 | `skip_unreadable_images` | off | What to do with pictures that are cut off (an interrupted copy or upload). Off: the run stops before it loads the model and names all of them. On (*Skip unreadable pictures*): it trains without them, control pairs, regularisation pictures and likeness references included, and lists them in the log. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
-| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents and text embeddings are cached. `recache` rebuilds them. |
+| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents, text embeddings and the face and body analysis are cached. A run stopped on the way goes on from what is there (the analysis is saved about once a minute). `recache` rebuilds them. |
 
 **`step_up_holdout` in detail.** The held-out photos' score comes from the region sweeps. It says what the model learns of
 the person on photos it never trained on.
@@ -2384,7 +2384,9 @@ point on.
 
 Buckets keep the pixel count of the selected resolution (like ai-toolkit): 0.25 MP is ~512x512 of area, 4 MP
 ~2048x2048, whatever the aspect ratio. `min_bucket_side` / `max_bucket_side` only bite on extreme aspect ratios; the
-minimum is capped at half the resolution and the maximum raised to twice it.
+minimum is capped at half the resolution and the maximum raised to twice it. A bucket is never longer than the model has
+positions for (4096 px on Anima, 8192 px on Z-Image and FIBO 2.0); only resolutions above 4 MP or a raised
+`max_bucket_side` get that far.
 
 </details>
 
