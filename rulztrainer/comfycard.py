@@ -395,6 +395,13 @@ def _write_card(sources: list[Path], targets: list[Path], picks: Path | None) ->
                         if k in ("turbo_lora", "turbo_lora_2", "sample_lora", "sampling_note") and isinstance(v, str)})
     else:
         card["strength"], card["strength_source"] = 1.0, NOT_TESTED
+        levels = cfg.sample_levels() if cfg is not None else ()
+        if levels:  # (the run's samples only: a LoRA test renders at the model's own schedule)
+            from .samplesigmas import shown
+
+            how["steps"] = len(levels) - 1
+            notes.append(f"The run's samples used the noise levels {shown(levels)} (sample_sigmas): in ComfyUI, type "
+                         "them into a ManualSigmas node.")
     how = dict(how or {})
     render = (pick or {}).get("render")
     if isinstance(render, dict) and not (cfg is not None and lightning_pair(cfg)):

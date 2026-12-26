@@ -71,17 +71,19 @@ def sample_sigmas(model, steps: int, height: int, width: int) -> torch.Tensor:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=STEPS, cfg=1.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None, noise=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, noise=None, sigmas=None) -> torch.Tensor:
     """Returns normalized latents [1, 128, H/16, W/16] (fp32), the trainer's layout. `shift` and `skip_layer` are accepted
     for the shared sampler signature and ignored. noise: the starting noise [1, C, H/16, W/16] (default: drawn from
-    seed on the CPU, as the other samplers do)."""
+    seed on the CPU, as the other samplers do). sigmas: a whole schedule instead of sigmas_f64(steps); it goes to the
+    0 it ends in, which Ideogram's own does not."""
     h, w = height // 16, width // 16
     if noise is None:
         gen = torch.Generator("cpu").manual_seed(seed)
         latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
     else:
         latents = noise.to(device, torch.float32).clone()
-    sigmas = sigmas_f64(steps, h * 16, w * 16)
+    sigmas = (sigmas_f64(steps, h * 16, w * 16) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float64))
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     guided = float(cfg) > 1.0 and neg_embeds is not None
     if guided:
