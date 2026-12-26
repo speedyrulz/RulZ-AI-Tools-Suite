@@ -23,8 +23,10 @@ in the user's Google Drive. The user's decisions (2026-12-26):
 - `files.copy` of 100 MB took 1.9 s and gave the same size and sha256. The copy, once shared, came whole over 8 connections
   (twice, 40 and 65 MB/s, to this PC) while the original stayed private. `files.list` finds shared copies by
   `appProperties` and by `visibility='anyoneWithLink'`. A deleted copy answered 404 within 0.2 s.
-- **Not measured yet, and a condition for building the rest:** files of several GB, from a rental's address, and the same
-  file several times in a day.
+- From a rental (2026-12-26, GTX 1070 Ti in South Korea): 2 GB four times and 8 GB twice, each checked by sha256. All six
+  were right; 1,434 answers were 206 without a redirect, plus one timeout that a retry mended. 8 connections gave 7, 18,
+  29, 34 and 35 MB/s, 16 gave 39. A copy of 8 GB took 1.5 s and was open 0.5 s after it was shared. Daily limits were not
+  reached; larger files and more downloads a day are untried.
 
 ## 2. Lending a file (`rulz_drive.py`)
 
@@ -35,7 +37,7 @@ The kept file is never shared. Each download gets its own **copy**, which is sha
 - Order: `files.copy` into the folder `Lent` with `appProperties {rulz: "lent", until, pc, pid, began}`; check that the
   copy's size and sha256 are the entry's; then the permission; then a look at the address from this PC (`bytes=0-0`, up to
   30 s) before it goes to the rental. A copy is private until its marks are on it.
-- `until` is a hard end, set once: 15 minutes + size at 5 MB/s, at most 12 hours. After it the copy is deleted, whatever
+- `until` is a hard end, set once: 15 minutes + size at 2 MB/s, at most 12 hours. After it the copy is deleted, whatever
   the rental says, and the download fails with a readable line.
 - **Google is the ledger.** Nothing about a lend is kept on this PC. `sweep_lent()` lists the files with the mark and
   deletes each one that is past `until`, or whose program on this PC has ended (`pc` is a random id of this PC kept in the
@@ -176,5 +178,36 @@ Files that the user put into Drive outside this app, unpacking a Drive zip on th
 
 ## 11. Order of building
 
-1. Measure on a real rental (section 1). 2. Lending, the rental's download, uploads from this PC, the library. 3. Datasets.
+1. Measure on a real rental (section 1; done). 2. Lending, the rental's download, uploads from this PC, the library. 3. Datasets.
 4. Continue from a LoRA. 5. Caches. 6. Test images.
+
+## 12. Interfaces fixed before parallel work
+
+```
+# scripts/vast/rulz_drive.py (standard library only)
+lent_address(fid) -> str                      # the one builder; lent_address_ok(url) -> bool: section 3's exact form
+lend_seconds(size) -> int                     # section 2's hard end
+Drive.lend(entry, seconds=None)               # context manager -> address: Callable[[], str]
+Drive.sweep_lent() -> int                     # copies deleted; Drive.lent() -> [{"name", "since", "until", "here"}]
+Drive.put(path, to, *, size, sha256, marks, pending, began=None, progress=None, cancel=None) -> entry + {"at"}
+Drive.get(entry, path, *, progress=None, cancel=None) -> None       # to this PC, checked, then renamed
+Drive.marked(kind=None) -> [entry + {"marks"}]                      # files with an appProperties "rulz" of this app
+Drive.begin(path, size, sha256, marks=None)   # as now, with marks
+Drive.disconnect(leave=False), Drive.set_client(id, secret, leave=False)
+    # DriveError kind "lent" when copies could not be deleted; leave=True goes on. .names has the names.
+entry = {"id", "name", "parent", "size", "sha256"}; marks = {"rulz": "dataset"|"lora"|"cache", "uid": uid}
+progress(done, total); cancel is a threading.Event or None; a cancel raises DriveError("cancelled", ...)
+
+# scripts/vast/rulz_files.py
+fetch_signed(...)                             # as now; state "withheld" asks again after 2, 4, 8 ... 60 s
+fetch_from_drive(remote, drive, entry, dest, *, progress=None, cancel=None, sleep=...) -> {"dest", "size", "sha256"}
+    # FilesError kinds: "withheld" (Google kept refusing), "expired" (the hard end), as now otherwise
+fetch_zip(remote, source, dest, *, drive=None, entry_of=None, **as fetch_from_repo)   # entry_of(uid) -> entry
+
+# rulztrainer/drivelib.py (~/.rulztrainer/drive_library.json; RULZ_DRIVE_LIBRARY_FILE overrides it for tests)
+class Library(path=None): items(kind=None), get(uid), entry(uid), add(kind, entry, state, **more) -> uid,
+    update(uid, **fields), drop(uid), rebuild(drive) -> int, loras(runs) , problem() -> str
+uid_of(sha256) -> str                         # its first 16 hex
+lora_value(uid, name) -> "drive-lora:<uid>/<name>"; parse_lora(value) -> (uid, name) | None    # the one predicate
+class LibraryError(ValueError)                # its text may be shown
+```
