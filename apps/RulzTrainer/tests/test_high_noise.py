@@ -127,7 +127,39 @@ def test_features_that_need_the_native_grid_force_full_size():
     assert HN.native_reason(cfg, _regions(), region_watch_on=True)
     assert HN.native_reason(cfg, _regions(), face_gain_on=True)
     assert HN.native_reason(_cfg(region_class_weights="face=2"), _regions())
-    assert HN.native_reason(cfg, _regions(parts=torch.zeros(3, 8, 8, dtype=torch.uint8)))
+    # a parts map that is only carried (the region sweeps and held-out photos make one) blocks nothing
+    parts = torch.zeros(3, 8, 8, dtype=torch.uint8)
+    assert HN.native_reason(_cfg(region_weights=True, region_sweep_every=1), _regions(parts=parts)) is None
+    assert HN.native_reason(cfg, _regions(parts=parts), region_watch_on=True)
+    assert HN.native_reason(_cfg(optimizer="hull", hull_regions="parts"), _regions(parts=parts))
+
+
+def test_the_settings_that_block_a_whole_run_are_named():
+    assert HN.config_reasons(_cfg()) == []
+    # the sweeps, region weights and Keel without its face gain leave the small latents alone
+    assert HN.config_reasons(_cfg(optimizer="keel3", region_weights=True, region_sweep_every=1)) == []
+    assert HN.config_reasons(_cfg(optimizer="keel3", region_weights=True, keel_face_gain=1.0)) == ["keel_face_gain"]
+    assert HN.config_reasons(_cfg(region_weights=True, background_kept="quarter")) == ["background_kept"]
+    assert HN.config_reasons(_cfg(region_watch=True)) == ["region_watch"]
+    assert HN.config_reasons(_cfg(id_loss_weight=0.1, attn_localize=True)) == ["id_loss_weight", "attn_localize"]
+
+
+def test_the_log_says_when_they_start_and_why_a_batch_stayed_full_size():
+    cfg = _cfg(steps=50000, high_noise_from=0.25)
+    s = HN.Stats()
+    assert HN.start_step(cfg, cfg.steps) == 12500
+    assert s.text(12500) == "small latents start after step 12500"
+    assert HN.past_start(cfg, 12500, 50000) and not HN.past_start(cfg, 12499, 50000)
+    odd = _cfg(high_noise_from=0.25)
+    assert HN.start_step(odd, 10) == 3 and HN.past_start(odd, 3, 10) and not HN.past_start(odd, 2, 10)
+    small = torch.zeros(1)
+    s.add(True)
+    s.add(False, HN.full_size_reason(cfg, small, "background_kept"))
+    s.add(False, HN.full_size_reason(cfg, small, None))
+    s.add(False, HN.full_size_reason(cfg, small, None))
+    s.add(False, HN.full_size_reason(cfg, None, None))
+    assert s.text(12500) == ("1 of 5 batches on small latents (full size: 2 noise not above 0.5, 1 background_kept, "
+                             "1 a picture without a small latent)")
 
 
 def test_region_maps_are_resized_to_the_small_grid():
