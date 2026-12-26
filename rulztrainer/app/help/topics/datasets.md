@@ -59,6 +59,7 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - **Copy from a folder** copies the images and captions of a folder on that machine. Sub-folders are kept. Files the dataset already has are left alone.
 - Each picture has its caption and the **Face ref** and **Body ref** ticks.
 - **Train on this dataset** ticks it for training.
+- Pictures can be `.png`, `.jpg`, `.jpeg`, `.jfif`, `.jpe`, `.webp`, `.bmp` or `.avif` files. Other picture types (`.heic`, `.heif`, `.tif`, `.gif`, `.jxl`) do not train. The dataset page, the start warnings and the log say how many are left out. Save them as JPG or PNG to train on them.
 - **Delete dataset** works on an opened dataset, and only for folders made in `datasets/`. On Windows it moves the folder to the Recycle Bin. Where there is none (Linux, Docker, vast.ai) it deletes the folder for good. A Hugging Face zip dataset has **Forget** instead. A dataset a run reads is refused.
 
 ## Check dataset

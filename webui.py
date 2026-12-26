@@ -59,7 +59,7 @@ from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hol
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import AVIF_EXTS, to_rgb
+from rulztrainer.pictures import IMAGE_EXTS, MEDIA_TYPES, UNREAD_EXTS, left_out_note, to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
@@ -6940,7 +6940,6 @@ def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width:
     return f.w[key]
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 PAGE_SIZE = 24
 THUMB_SIZE = 512
 LOOK_SHOWN = 48  # look filter results shown before Show all
@@ -6957,7 +6956,7 @@ def _serve_image(path: str):
     p = Path(path)
     if p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
         raise HTTPException(status_code=404, detail="Not Found")
-    return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
+    return FileResponse(p, media_type=MEDIA_TYPES[p.suffix.lower()], headers={"Cache-Control": "max-age=86400"})
 
 
 VIDEO_SAMPLE_EXTS = {".mp4"}
@@ -7023,7 +7022,7 @@ def _serve_blind(token: str):
     p = BLIND_TOKENS.lookup(token)
     if p is None or p.suffix.lower() not in IMAGE_EXTS or not p.is_file():
         raise HTTPException(status_code=404, detail="Not Found")
-    return FileResponse(p, headers={"Cache-Control": "private, max-age=7200"})
+    return FileResponse(p, media_type=MEDIA_TYPES[p.suffix.lower()], headers={"Cache-Control": "private, max-age=7200"})
 
 
 @app.get("/rz-lora")
@@ -9147,6 +9146,25 @@ def list_dataset_images_audio(folder: str, control_dir: str = "") -> tuple[list[
     return [p for p in both if p.suffix.lower() not in sounds], [p for p in both if p.suffix.lower() in sounds]
 
 
+def dataset_left_out(folder, control_dir: str = "") -> str:
+    """The sentence about the dataset's pictures of a type that is not read (.heic, .tif ...), "" when it has none."""
+    return left_out_note(list_dataset_images(str(folder), control_dir, exts=IMAGE_EXTS | UNREAD_EXTS))
+
+
+def left_out_warnings(cfg: TrainConfig) -> list[str]:
+    """dataset_left_out of every dataset folder of the run and of its regularisation folder, each folder once."""
+    folders = [(sp.path, sp.control_dir) for sp in cfg.dataset_specs()] + [(cfg.reg_dir, "")]
+    out, seen = [], set()
+    for path, control_dir in folders:
+        if not path or not Path(path).is_dir() or _real_key(path) in seen:
+            continue
+        seen.add(_real_key(path))
+        text = dataset_left_out(path, control_dir)
+        if text:
+            out.append(f"{Path(path).name}: {text}")
+    return out
+
+
 def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | None:
     """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
     and file stem, any image extension). Returns None when the dataset has no control folder. `images`: the dataset's
@@ -11178,6 +11196,8 @@ def build_dataset_tab(f: Form):
                 spinner = ui.spinner(size="sm")
                 spinner.visible = False
                 info = ui.label("").classes("text-sm")
+            left_out_label = ui.label("").classes("rz-hint rz-warn")
+            left_out_label.visible = False
             edit_pairs_label = ui.label("").classes("rz-hint")
             with edit_pairs_label:
                 edit_pairs_tip = ui.tooltip("")
@@ -11808,6 +11828,8 @@ def build_dataset_tab(f: Form):
         else:
             info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
                 else "No images yet: upload some, or copy a folder."
+        left_out_label.text = await run.io_bound(dataset_left_out, state["open"], cdir)
+        left_out_label.visible = bool(left_out_label.text)
         pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
         pline, ptip = edit_pairs_text(pairs)
         pline = pline or unset_control_hint(state["open"])
@@ -13055,9 +13077,9 @@ def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
 
 
 def start_warnings(cfg: TrainConfig) -> list[str]:
-    """The usual mistakes, said before a run starts (never a block): images with no caption, captions that already
-    hold the trigger word (RulZ AI Trainer puts it at the start of every caption, so it would be there twice) and a
-    learning rate well outside the model's usual range."""
+    """The usual mistakes, said before a run starts (never a block): images with no caption, pictures of a type that is
+    not read, captions that already hold the trigger word (RulZ AI Trainer puts it at the start of every caption, so it
+    would be there twice) and a learning rate well outside the model's usual range."""
     import re
 
     from rulztrainer.archs import get_arch
@@ -13107,6 +13129,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                 if pattern.search(text):
                     doubled += 1
                     doubled_words.add(trigger)
+    out += left_out_warnings(cfg)
     if missing:
         out.append(f"{missing} of {images} images have no caption: they train on "
                    + ("the trigger word alone." if cfg.trigger_word else "an empty prompt."))
@@ -13210,6 +13233,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                 empty = not data.get("recordings")
         if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
+            out += [("warning", w) for w in left_out_warnings(cfg)]  # (a folder of .heic photos: why it reads as empty)
         else:
             out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
@@ -30518,14 +30542,12 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
         look_body_drop=lambda device: lookfilter.drop_body("models", device))
 
 
-def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path], list[Path]]:
-    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS, the same for AUDIO_EXTS) from one walk of the
-    folder (the new UI's list and pictures page)."""
-    both = list_dataset_images(str(folder), cdir, exts=set(IMAGE_EXTS) | set(VIDEO_EXTS) | set(AUDIO_EXTS))
-    images, sounds = {e.lower() for e in IMAGE_EXTS}, {e.lower() for e in AUDIO_EXTS}
-    return ([p for p in both if p.suffix.lower() in images],
-            [p for p in both if p.suffix.lower() not in images and p.suffix.lower() not in sounds],
-            [p for p in both if p.suffix.lower() in sounds])
+def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS, for AUDIO_EXTS and for UNREAD_EXTS) from one walk
+    of the folder (the new UI's list and pictures page)."""
+    kinds = (IMAGE_EXTS, set(VIDEO_EXTS), set(AUDIO_EXTS), UNREAD_EXTS)
+    found = list_dataset_images(str(folder), cdir, exts=set().union(*kinds))
+    return tuple([p for p in found if p.suffix.lower() in exts] for exts in kinds)
 
 
 def look_gpu_claim(device: str) -> tuple[str | None, str | None]:

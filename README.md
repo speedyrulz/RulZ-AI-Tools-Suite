@@ -7689,9 +7689,16 @@ of your own) without first making a merged checkpoint.
 
 ## Dataset page
 
-A dataset's pictures are PNG, JPEG, WebP or BMP files, and AVIF (`.avif`, since 4.154.0, as in Fizgig) wherever the
-installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11 and later). Without the codec an
-AVIF file is left out, as other files are.
+A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
+4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
+3.11 and later). `x.jpg` and `x.jfif` beside each other are two pictures that share the caption `x.txt`, as `x.jpg` and
+`x.png` are.
+
+HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
+the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
+the start warnings). A file with a readable picture of the same name beside it is not counted: an original next to its
+converted copy. Save the others as JPG or PNG to train on them; RulZ Image Preparer does that for HEIC, HEIF, TIFF and
+AVIF.
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
