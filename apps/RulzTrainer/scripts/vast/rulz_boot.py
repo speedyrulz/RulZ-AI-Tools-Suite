@@ -249,13 +249,16 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------- the same program with an hour limit
 
 CAP_RESERVE = 30  # minutes the machine's own limit is later than the approved hours: time to fetch the files
+CAP_WINDOW = 30  # minutes a machine whose limit was reached before runs after each new start: time to fetch the files
 PROOF_OK = "ok"  # what `proof` says once the machine read its own instance with its own key
 PROOF_NEVER = "no CONTAINER_ID or CONTAINER_API_KEY"  # and the one reason that no later try can change
 
 # Only a workflow's rent carries this (contract section 15). It is BOOT_PROGRAM with the class below on top: a machine
 # without a limit gets exactly the program it always got. The seconds the machine ran are added up from the monotonic
 # clock and kept in two files. The limit is looked at first at every look, by code that cannot raise, and nothing that
-# keeps a machine up (off, standby, contact, a run, a clock that was set) is asked before it.
+# keeps a machine up (off, standby, contact, a run, a clock that was set) is asked before it. `end` is the count at which
+# this start of the container stops: the limit, or CAP_WINDOW later than the count at a start that found it reached. It is
+# set once per start and kept with the count, so nothing but a new start of the container gives a new one.
 _CAP_CLASS = r'''def number(data, name):
     # (-1 when it is not one; NaN is not one either)
     value = data.get(name)
@@ -269,28 +272,47 @@ class Cap(Timer):
         self.proof = ""
         self.mono = time.monotonic()
         self.next = self.mono
+        self.end = 60 * self.cap
+        # (no line break in state.json's text: a shell's echo, on the way to the PC, may write it out)
+        known = isinstance(self.key, str)
+        if known:
+            self.key = self.key.strip()
         # the higher count of the two files; a file that is there but cannot be read, and no other: the limit is reached
         kept = load(self.folder + "ran")
-        self.ran = max(number(kept, "ran"), number(load(self.folder + "state.json"), "ran"))
-        fresh = self.ran < 0
-        if fresh:
-            self.ran = 60 * self.cap if os.path.exists(self.folder + "ran") else 0
-        # the same start of the container: the time without this program counts too. A new start: nobody knows how long
-        # the last one went on after its last count, so more than the longest time between two counts is added (15 s of
-        # sleep and two requests of 30 s). It can only end the machine earlier
-        if kept.get("key") == self.key and number(kept, "mono") >= 0:
+        copy = load(self.folder + "state.json")
+        self.ran = max(number(kept, "ran"), number(copy, "ran"))
+        add = 120
+        if self.ran < 0:
+            self.ran = self.end
+            if not os.path.exists(self.folder + "ran"):
+                self.ran = add = 0
+        # the same start of the container: the time without this program counts too. A new start (or the second copy):
+        # nobody knows how long it went on after the last count, so more than the longest time between two counts is
+        # added (15 s of sleep and two requests of 30 s). It can only end the machine earlier
+        whole = number(kept, "ran") >= 0
+        if not whole:
+            kept = copy
+        same = kept.get("key") == self.key
+        if same and number(kept, "mono") >= 0:
             self.ran += max(0, self.mono - kept["mono"])
-        elif not fresh:
-            self.ran += 120
+            if whole:
+                add = 0
+        self.ran += add
+        # (a key that is only a time cannot tell a new start from a new program: no more time then)
+        if same:
+            self.end = max(self.end, number(kept, "end"))
+        elif self.ran >= self.end and known:
+            self.end = self.ran + 1800
 
     def save(self, phase, **more):
-        Timer.save(self, phase, cap=self.cap, ran=int(self.ran), proof=self.proof, **more)
+        more.update(cap=self.cap, ran=int(self.ran), end=int(self.end), key=self.key, mono=self.mono, proof=self.proof)
+        Timer.save(self, phase, **more)
 
     def count(self):
         now = time.monotonic()
         self.ran += max(0, now - self.mono)
         self.mono = now
-        data = json.dumps({"ran": self.ran, "mono": now, "key": self.key}).ljust(200)
+        data = json.dumps({"ran": self.ran, "end": self.end, "mono": now, "key": self.key}).ljust(200)
         path = self.folder + "ran"
         try:
             with open(path + ".tmp", "w") as f:
@@ -308,7 +330,7 @@ class Cap(Timer):
 
     def tick(self):
         self.count()
-        if self.ran < 60 * self.cap:
+        if self.ran < self.end:
             if self.proof != "ok":
                 self.proof = self.stop(None, "GET")[13:] or "ok"
             return Timer.tick(self)
@@ -455,8 +477,9 @@ def timer_state(raw) -> dict | None:
     out = {"alive": alive, "phase": phase, "off": bool(raw.get("off")),
            "minutes": minutes if isinstance(minutes, int) and minutes > 0 else None,
            "stop_failed": alive and failed}
-    if "cap" in raw:  # a machine with an hour limit: its minutes, the seconds it ran, whether it could read itself
-        for name in ("cap", "ran"):
+    if "cap" in raw:  # a machine with an hour limit: its minutes, the seconds it ran, the count at which this start of
+        # it ends, whether it could read itself
+        for name in ("cap", "ran", "end"):
             value = raw.get(name)
             out[name] = value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
         out["proof"] = str(raw.get("proof") or "")[:80]
@@ -487,7 +510,19 @@ def cap_check(state: dict | None, minutes) -> tuple[str, str]:
 
 
 def cap_ends_at(state: dict, now: float) -> float | None:
-    """When (epoch seconds) a machine with an hour limit stops itself if it keeps running from now on."""
+    """When (epoch seconds) a machine with an hour limit stops itself if it keeps running from now on: at its limit, or at
+    the end of the CAP_WINDOW it has after a start that found the limit reached."""
     if state.get("cap") is None or state.get("ran") is None:
         return None
-    return now + max(0, 60 * state["cap"] - state["ran"])
+    return now + max(0, max(60 * state["cap"], state.get("end") or 0) - state["ran"])
+
+
+def cap_reached(state: dict | None) -> bool:
+    """Whether a machine (timer_state()'s answer) has used up its hour limit. It never gets hours again, so nothing is
+    started on it: when it runs, then for CAP_WINDOW minutes after a start, to fetch files."""
+    return bool(state) and None not in (state.get("cap"), state.get("ran")) and state["ran"] >= 60 * state["cap"]
+
+
+def cap_window(state: dict | None) -> bool:
+    """Whether a machine is in that time now: started again after its limit was reached."""
+    return cap_reached(state) and state["alive"] and state["ran"] < (state.get("end") or 0)
