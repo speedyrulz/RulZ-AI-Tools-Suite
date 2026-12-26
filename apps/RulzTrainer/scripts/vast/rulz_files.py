@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Getting one local file or folder onto a vast.ai instance (docs/vast-send-contract.md, section 5).
 
-Two routes, both ending in models/sent/<sha256[:12]>/<name> (a folder: models/sent/<tree digest12>/<name>/) with a
+Three routes, all ending in models/sent/<sha256[:12]>/<name> (a folder: models/sent/<tree digest12>/<name>/) with a
 record on the instance, so a file that is already there at its size is skipped:
 
 - Straight upload over ssh, resumable: `file-state` says how many bytes of <name>.part are there, the rest goes in 64 MB
@@ -11,6 +11,8 @@ record on the instance, so a file that is already there at its size is skipped:
 - Hugging Face bucket: the PC uploads to the bucket, asks huggingface.co for the signed address WITHOUT following its
   redirect (the token stays on this PC), and gives only that short-lived address to the instance (`file-fetch`, on ssh
   stdin), which downloads it in ranges over 16 connections.
+- Google Drive (docs/drive-to-rentals-contract.md, section 3): the same download from the address of a copy that is lent
+  while it lasts (fetch_from_drive; rulz_drive.Drive.lend makes and deletes the copy).
 
 Everything that talks to something takes its collaborator as an argument (remote, api, opener, sleep, sender) so the
 tests need no ssh and no network. Nothing here puts a token or a signed address in a message, a file or a command
@@ -50,6 +52,7 @@ BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
 HASH_BLOCK = 8 * 1024 * 1024
 CACHE_EVERY = 5.0  # seconds between writes of filehash.json while a folder is hashed
+CLOCK = time.monotonic  # for the hard end of a download from Google Drive (tests replace it)
 HOST_SUFFIXES = (".huggingface.co", ".hf.co")  # and huggingface.co itself: the hosts a signed address may name
 # Civitai's download bucket (Cloudflare R2), https only: where a Civitai model link's signed address points
 # (rulztrainer.modellink.R2_HOST; the same pattern is in rulz_agent's FETCH_PROGRAM)
@@ -60,7 +63,7 @@ _cache_lock = threading.Lock()
 
 class FilesError(Exception):
     """A transfer that can't go on; the message is safe to show (no token, no address). kind: cancelled, ssh, checksum,
-    local, remote, hf, expired."""
+    local, remote, hf, expired, withheld (Google Drive kept refusing to hand out the file)."""
 
     def __init__(self, message: str, kind: str = "error"):
         super().__init__(message)
@@ -724,21 +727,39 @@ def signed_address(bucket_id: str, bucket_path: str, token: str | None, *, opene
     raise FilesError("Hugging Face answered with the file itself, not an address to fetch it from.", "hf")
 
 
+def _bytes_there(state: dict, size: int) -> int:
+    """The bytes a download's state says are there, for a progress bar: a whole number from 0 to size, whatever the
+    instance sent."""
+    done = state.get("done")
+    return max(0, min(done, size)) if type(done) is int else 0
+
+
 def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress=None, cancel=None,
                  sleep=time.sleep, poll: float = 5.0, max_refresh: int = 8) -> dict:
     """Have the instance download one file into `dest` (below models/sent) from a signed address: address() asks for
     a fresh one (on this PC, with the token), it goes to `file-fetch` on ssh stdin, `fetch-state` is polled; an expired
-    address (401/403 there) or an interrupted download gets a fresh address and goes on from the done ranges.
+    address (401/403 there) or an interrupted download gets a fresh address and goes on from the done ranges. A file
+    Google Drive did not hand out ("withheld") does too, after a wait of 2, 4, 8 ... 60 s.
     progress(bytes, size). Returns {"dest", "size", "sha256"}. FilesError: kind "hf", "remote" (the download failed
-    there: checksum, host), "ssh", "expired" after max_refresh fresh addresses, "cancelled"."""
+    there: checksum, host), "ssh", "expired" or "withheld" after max_refresh fresh addresses, "cancelled"."""
     check_dest(dest)
     retry = _Retry(sleep, cancel)
+    withheld, last = 0, False  # how often so far, and whether the last round ended so
     for _ in range(max_refresh + 1):
+        if last:
+            _check(cancel)
+            sleep(min(60, 2 ** withheld))
+            _check(cancel)
         config = json.dumps({"url": address(), "size": size, "sha256": sha256}).encode("utf-8")
         _, state = retry.ask(remote, "file-fetch", dest, config=config)
         config = b""
         pause = min(poll, FIRST_POLL)
         while True:
+            state = _answer(state, "file-fetch")
+            last = state.get("state") == "withheld"
+            if last:
+                withheld += 1
+                break
             if state.get("state") == "done":
                 if progress:
                     progress(size, size)
@@ -749,11 +770,14 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
                 raise FilesError(scrub(state.get("error") or "The download on the instance failed."), "remote")
             retry.ok()  # a good answer: the next drops count from nothing again
             if progress:
-                progress(int(state.get("done") or 0), size)
+                progress(_bytes_there(state, size), size)
             sleep(pause)
             pause = min(poll, pause * 2)
             _check(cancel)
             _, state = retry.ask(remote, "fetch-state", dest)
+    if last:
+        raise FilesError("Google Drive did not hand out the file. Its daily limit for a shared file is a likely "
+                         "reason: try again later.", "withheld")
     raise FilesError("The download kept expiring: try again.", "expired")
 
 
@@ -846,7 +870,10 @@ def zip_dest(source: dict) -> str:
 def fetch_from_repo(remote, source: dict, dest: str, *, token: str | None = None, opener=None, progress=None,
                     cancel=None, sleep=time.sleep, poll: float = 5.0, max_refresh: int = 8) -> dict:
     """The instance downloads a repository file (an hf_zip dataset's zip: source = {repo_type, repo_id, path, commit,
-    sha256, size}) into dest, pinned to the checked commit: fetch_signed with repo_signed_address."""
+    sha256, size}) into dest, pinned to the checked commit: fetch_signed with repo_signed_address. A source in Google
+    Drive is refused: fetch_zip is its way."""
+    if source.get("store") == "drive":
+        raise FilesError("That zip is in Google Drive, not on Hugging Face.", "local")
     check_dest(dest)
     if not re.fullmatch(r"[0-9a-f]{40}", str(source.get("commit") or "")):
         raise FilesError("The zip has no checked commit: check the dataset again.", "hf")
@@ -857,6 +884,105 @@ def fetch_from_repo(remote, source: dict, dest: str, *, token: str | None = None
                         dest, size, sha, progress=progress, cancel=cancel, sleep=sleep, poll=poll,
                         max_refresh=max_refresh)
 
+
+# ---------------------------------------------------------------- a file kept in Google Drive
+
+DRIVE_LATE = ("The instance did not finish the download from Google Drive in time, so the file is no longer lent to "
+              "it. What has arrived stays there: try again.")
+# what the instance's program may say of a failed download, and what this PC says then: its own text is never repeated,
+# because it knows the copy's id and may write it into anything
+DRIVE_FAILURES = (("No space left", "the instance's disk is full"),
+                  ("The checksum differs", "what arrived is not the file (its checksum differs)"),
+                  ("The file there is", "the file has another size than it should"),
+                  ("HTTP error", "Google kept answering with an error"))
+
+
+def _drive_failure(message: str) -> str:
+    why = next((said for word, said in DRIVE_FAILURES if word in message), "")
+    return f"The instance could not download the file from Google Drive{': ' + why if why else ''}."
+
+
+def _fetched(retry: _Retry, remote, dest: str, size: int) -> bool:
+    """The instance says the file is there whole already."""
+    _, state = retry.ask(remote, "fetch-state", dest)
+    state = _answer(state, "fetch-state")
+    return state.get("state") == "done" and state.get("size") == size
+
+
+def fetch_from_drive(remote, drive, entry: dict, dest: str, *, progress=None, cancel=None, sleep=time.sleep,
+                     poll: float = 5.0, max_refresh: int = 8) -> dict:
+    """The instance downloads a file this app keeps in Google Drive (entry: {"id", "name", "parent", "size", "sha256"})
+    into dest: fetch_signed with the addresses of a copy that is lent (drive.lend) until this returns or raises, in any
+    way. A file that is there already is not lent at all. It ends at rulz_drive.lend_seconds(size) at the latest,
+    whatever the instance says; what has arrived stays there for the next call. cancel() is asked as everywhere here.
+    FilesError: kind "withheld" (Google kept refusing), "expired" (the end was reached, or the download kept stopping),
+    else as fetch_signed. A rulz_drive.DriveError goes through as it is: the caller asks its `waits`."""
+    import rulz_drive
+
+    check_dest(dest)
+    size, sha = entry.get("size"), str(entry.get("sha256") or "").lower()
+    if type(size) is not int or size < 0 or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise FilesError("The file in Google Drive has no checked size or sha256.", "local")
+    seconds = rulz_drive.lend_seconds(size)
+    end = CLOCK() + seconds
+
+    def over() -> bool:  # looked at wherever a cancel is: before and after every wait, before every question
+        if CLOCK() >= end:
+            raise FilesError(DRIVE_LATE, "expired")
+        return cancel is not None and cancel()
+
+    def nap(wait: float) -> None:
+        sleep(min(wait, max(0.1, end - CLOCK())))
+
+    def address(lent) -> str:
+        _check(over)  # (after the end this would lend another copy)
+        try:
+            url = lent()
+        except rulz_drive.DriveError as e:
+            if e.kind != "expired":
+                raise
+            raise FilesError(DRIVE_LATE, "expired") from None  # the end came while Google was asked
+        if not rulz_drive.lent_address_ok(url):
+            raise FilesError("The address of the file in Google Drive cannot be used.", "local")
+        return url
+
+    try:
+        if _fetched(_Retry(nap, over), remote, dest, size):
+            if progress:
+                progress(size, size)
+            return {"dest": dest, "size": size, "sha256": sha}
+        _check(over)
+        with drive.lend(entry, seconds) as lent:
+            return fetch_signed(remote, lambda: address(lent), dest, size, sha, progress=progress, cancel=over,
+                                sleep=nap, poll=poll, max_refresh=max_refresh)
+    except FilesError as e:
+        if e.kind != "remote":
+            raise
+        raise FilesError(_drive_failure(e.message), "remote") from None
+
+
+def fetch_zip(remote, source: dict, dest: str, *, drive=None, entry_of=None, token: str | None = None, opener=None,
+              progress=None, cancel=None, sleep=time.sleep, poll: float = 5.0, max_refresh: int = 8) -> dict:
+    """The instance downloads a dataset's zip or its saved cache, from where source["store"] says it is: "drive" with
+    fetch_from_drive (drive: the rulz_drive.Drive; entry_of(uid): the library's entry of the file), else Hugging Face
+    with fetch_from_repo. The entry must be the file the source names, by size and sha256."""
+    ways = {"progress": progress, "cancel": cancel, "sleep": sleep, "poll": poll, "max_refresh": max_refresh}
+    if source.get("store") != "drive":
+        return fetch_from_repo(remote, source, dest, token=token, opener=opener, **ways)
+    if drive is None or entry_of is None:
+        raise FilesError("That zip is in Google Drive, which cannot be reached from here.", "local")
+    try:
+        entry = entry_of(source.get("uid"))
+    except ValueError as e:  # drivelib.LibraryError: its text may be shown
+        raise FilesError(scrub(e), "local") from None
+    if not isinstance(entry, dict):
+        raise FilesError("That zip is not in this app's list of Google Drive files any more.", "local")
+    if (entry.get("sha256"), entry.get("size")) != (str(source.get("sha256") or "").lower(), source.get("size")):
+        raise FilesError("The zip in Google Drive is not the one that was checked: check the dataset again.", "local")
+    return fetch_from_drive(remote, drive, entry, dest, **ways)
+
+
+# ---------------------------------------------------------------- a model link's file
 
 def _link_signed(source: dict) -> str:
     """modellink.signed_address on this PC (with its tokens), its refusals as FilesError kind "hf"."""

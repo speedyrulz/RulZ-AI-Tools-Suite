@@ -211,3 +211,28 @@ uid_of(sha256) -> str                         # its first 16 hex
 lora_value(uid, name) -> "drive-lora:<uid>/<name>"; parse_lora(value) -> (uid, name) | None    # the one predicate
 class LibraryError(ValueError)                # its text may be shown
 ```
+
+## 13. Interfaces for the features
+
+```
+# rulztrainer/drivezip.py: datasets/.rulz_drive_zips.json (section 6); QueueLock across programs
+list_sources(root=None, digests=True) -> rows with every key of hfzip._view's rows (repo_type "drive", repo_id "",
+    revision "", link "", commit "") and: store "drive", uid, encrypted, packed (bool), missing_password (bool)
+source_containing(path, root) -> row | None            # as hfzip's; the planner asks both modules
+password_for(name, root=None) -> str | None; set_password(name, password, root=None)
+save_dataset(name, password, *, drive, library, root=None, progress=None, cancel=None) -> row   # Save, and Save again
+add_zip(path, name, password, *, drive, library, root=None, progress=None, cancel=None) -> row
+remove_source(name, root=None, delete_folder=False) -> bool     # delete_folder only with "unzipped", never "packed"
+set_save_cache(name, on, root=None); set_cache(name, {"uid", "sha256", "size", "saved"} | None, root=None)
+uses(uid) -> [dataset names]                           # over the datasets folders the app knows
+# plan entry of a Drive zip (rulz_plan.py)
+{"path", "name", "kind": "hf_zip", "files": 0, "bytes", "protected", "save_cache"?,
+ "source": {"store": "drive", "repo_type": "drive", "repo_id": "", "path", "commit": "", "uid", "sha256", "size",
+            "encrypted", "cache"?: {"store": "drive", "uid", "path", "sha256", "size"}}}
+# plan entry of a Drive LoRA: as a model link's
+{"keys", "path": <drive-lora value>, "name", "bytes", "kind": "link", "standard": None, "dest",
+ "source": {"store": "drive", "uid", "name", "sha256", "size"}}
+# rulz_drive.py
+class CachePack(str)       # as `job` of hash_files and send_file: the agent's --cachepack <dataset name>
+send_file(..., marks=None)
+```
