@@ -126,6 +126,15 @@ export function stopLine(s: RemoteBlock['stop'], now: number): { text: string; t
   return { text: `Stop run: the instance refused${s.error ? `: ${s.error}` : ''}${when ? ` (${when})` : ''}. Nothing was stopped.`, tone: 'err' }
 }
 
+export function askLine(s: RemoteBlock['ask'], now: number): { text: string; tone: 'info' | 'err' } | null {
+  if (!s) return null
+  const name = s.what === 'save' ? 'Save now' : 'Sample now'
+  const when = agoText(s.at, now)
+  if (s.state === 'sending') return { text: `${name}: asking the instance.`, tone: 'info' }
+  if (s.state === 'sent') return { text: `${name}: the instance got it${when ? `, ${when}` : ''}. The trainer does it after the current step.`, tone: 'info' }
+  return { text: `${name}: the instance refused${s.error ? `: ${s.error}` : ''}${when ? ` (${when})` : ''}`, tone: 'err' }
+}
+
 export function queuedLine(r: Pick<RemoteBlock, 'queued' | 'waiting_for_download'>): string {
   if (r.waiting_for_download) return 'Waiting for a download on this instance to finish before the next look.'
   if (r.queued) return 'The next look at the instance is queued.'

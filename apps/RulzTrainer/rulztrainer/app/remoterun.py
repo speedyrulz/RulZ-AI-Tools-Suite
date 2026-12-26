@@ -16,8 +16,9 @@ files go to a bounded cache (size, count and age limits) under the Fleet's own f
 outside every downloads root (the cache is off when it does not), and eviction only deletes the cache's own opaque
 names. Error texts pass through testroutes.redact (a vast.ai error can carry a request address with the key).
 
-Nothing here changes a run but Stop run (Fleet.stop_run, bound to a server re-read of the run) and Download now
-(Fleet.pull_now into the Fleet downloads folder, in the background)."""
+Nothing here changes a run but Stop run (Fleet.stop_run, bound to a server re-read of the run), Save now and Sample now
+(one file the trainer takes after its current step) and Download now (Fleet.pull_now into the Fleet downloads folder, in
+the background)."""
 from __future__ import annotations
 
 import copy
@@ -43,6 +44,7 @@ from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
+from .. import livereq
 from .answers import JSONResponse
 from .runs import FLEET_STATES, Run, RunFile, is_inside, safe_parts, split_id
 from .security import ApiError
@@ -368,6 +370,7 @@ class Relay:
         self._fetch: dict[tuple, dict] = {}  # (key, rel) -> {"state", "error", "at"}
         self._stops: set[str] = set()  # runs whose stop is on its way (the duplicate guard)
         self._stop_state: dict[str, dict] = {}  # key -> the last Stop run's outcome (status answer: remote.stop)
+        self._ask_state: dict[str, dict] = {}  # key -> the last Save now / Sample now's (status answer: remote.ask)
         self._downloads: dict[tuple[str, str], dict] = {}  # (run, "pc" or "drive"): this page's last press for it
         self._read: tuple = (-1e18, None, None)  # (when, state, snapshots)
         self._view: tuple = (None, -1e18, None)
@@ -976,20 +979,7 @@ class Relay:
         fresh = {"job": job, "instance": _int(rec.get("instance")), "label": (inst or {}).get("label")}
         if body.get("confirm") is not True or body.get("job") != job or str(body.get("instance")) != iid:
             raise ApiError(409, "confirm", f"Stop {job} on instance {iid}? Confirm with this run's job and instance.")
-        if rec.get("state") != "running":
-            raise ApiError(409, "state", "This run is not running now.")
-        if not isinstance(inst, dict) or inst.get("gone"):
-            raise ApiError(409, "state", GONE_NOTE)
-        if job in (st.get("instances") or {}):
-            raise ApiError(409, "state", "This run's job name is also an instance number: stop it from the classic "
-                                         "Fleet tab.")
-        try:
-            same = [r for r in fl.runs(state="running") if str(r.get("job") or "") == job]
-            matched = list(fl.runs(state="running", job=job))
-        except Exception as e:  # noqa: BLE001
-            raise ApiError(503, "unavailable", redact(str(e)) or "The Fleet's runs could not be read.") from e
-        if len(same) != 1 or len(matched) != 1 or same[0].get("key") != key or matched[0].get("key") != key:
-            raise ApiError(409, "state", "Another running run has this job name: stop it from the classic Fleet tab.")
+        self._one_running(fl, st, rec, inst, "stop it from the classic Fleet tab.")
         with self._lock:
             if key in self._stops:
                 raise ApiError(409, "busy", "A stop of this run is already on its way.")
@@ -1029,6 +1019,76 @@ class Relay:
             raise ApiError(503, "unavailable", "The stop could not be started.") from e
         return {"ok": True, "started": True, "message": f"Stopping {job}: the trainer saves the LoRA after the "
                                                         "current step, then ends.", "run": fresh}
+
+    def _one_running(self, fl, st: dict, rec: dict, inst, instead: str) -> None:
+        """Refuse unless this run is running on an instance that is there, the only running run of its job name."""
+        key, job = str(rec.get("key")), str(rec.get("job") or "")
+        if rec.get("state") != "running":
+            raise ApiError(409, "state", "This run is not running now.")
+        if not isinstance(inst, dict) or inst.get("gone"):
+            raise ApiError(409, "state", GONE_NOTE)
+        if job in (st.get("instances") or {}):
+            raise ApiError(409, "state", f"This run's job name is also an instance number: {instead}")
+        try:
+            same = [r for r in fl.runs(state="running") if str(r.get("job") or "") == job]
+            matched = list(fl.runs(state="running", job=job))
+        except Exception as e:  # noqa: BLE001
+            raise ApiError(503, "unavailable", redact(str(e)) or "The Fleet's runs could not be read.") from e
+        if len(same) != 1 or len(matched) != 1 or same[0].get("key") != key or matched[0].get("key") != key:
+            raise ApiError(409, "state", f"Another running run has this job name: {instead}")
+
+    def ask(self, rec_seen: dict, body) -> dict:
+        """Save now or Sample now ({"what": "save" | "sample"}): the run is checked as for Stop run (no confirm: nothing
+        is lost by it), and the instance's own status decides there whether the trainer takes it (rulz_agent ask)."""
+        what = body.get("what") if isinstance(body, dict) else None
+        if not isinstance(what, str) or what not in livereq.FILES:
+            raise ApiError(400, "bad_request", 'what: "save" or "sample".')
+        key = str(rec_seen["key"])
+        fl = self.fleet()
+        if fl is None:
+            raise ApiError(503, "unavailable", "The Fleet is not available here.")
+        rec = self.record(key)
+        if rec is None:
+            raise ApiError(404, "run", "No such run.")
+        self.forget_read()
+        st, _ = self.fleet_state()
+        inst = (st.get("instances") or {}).get(str(rec.get("instance")))
+        self._one_running(fl, st, rec, inst, "ask for it from the classic Fleet tab.")
+        job = str(rec.get("job") or "")
+        with self._lock:
+            if key in self._stops:
+                raise ApiError(409, "state", livereq.STOPPING)
+            if (self._ask_state.get(key) or {}).get("state") == "sending":
+                raise ApiError(409, "busy", "The last one is still on its way to the instance.")
+            self._ask_state[key] = {"what": what, "state": "sending", "error": None, "at": self.now()}
+        target_inst = dict(inst)
+
+        def work():
+            error = None
+            try:  # (never tried twice, as a stop: one that came through would save or render again)
+                done = capped_agent(fl.remote_for(target_inst), ("ask", what, "--job", job), 2**20, retry=False)
+                if done.returncode != 0:
+                    raise RelayError((done.stderr or b"").decode("utf-8", "replace").strip() or "the instance refused")
+            except (Exception, SystemExit) as ex:  # noqa: BLE001
+                error = redact(str(ex) or type(ex).__name__) or "It did not reach the instance."
+            with self._lock:
+                self._ask_state[key] = {"what": what, "state": "refused" if error else "sent", "error": error,
+                                        "at": self.now()}
+
+        try:
+            self.spawn(work)
+        except Exception as e:  # noqa: BLE001
+            with self._lock:
+                self._ask_state.pop(key, None)
+            raise ApiError(503, "unavailable", "It could not be sent.") from e
+        return {"ok": True, "started": True, "message": f"Asking the instance: {livereq.ASKED[what]}"}
+
+    def ask_view(self, key: str) -> dict | None:
+        """The last Save now / Sample now of this run from this page: {"what", "state": "sending" | "sent" | "refused",
+        "error", "at"}, or None."""
+        with self._lock:
+            got = self._ask_state.get(key)
+            return dict(got) if got else None
 
     def stop_view(self, key: str) -> dict | None:
         """The last Stop run of this run from this page: {"state": "sending" | "sent" | "refused", "error", "reply",
@@ -1359,7 +1419,7 @@ def _summary(rec: dict) -> dict:
 _STATUS_TYPES = {"samples": list, "saved": list, "states": list, "probes": list, "face_scores": list, "losses": list,
                  "grad_norms": list, "step_times": list, "race": dict, "peak_mem": dict, "stage": str, "error": str,
                  "run_id": str, "step": (int, float), "total": (int, float), "done": bool, "clock": dict,
-                 "clock_racers": dict, "clock_of": str, "lr_pools": dict}
+                 "clock_racers": dict, "clock_of": str, "lr_pools": dict, "requests": dict}
 _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "face_scores": dict}
 
 
@@ -1370,7 +1430,8 @@ _STATUS_KEYS = frozenset((
     "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
     "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
     "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer",
-    "clock", "clock_racers", "clock_of"))  # (the training time: the charts' Time axis)
+    "clock", "clock_racers", "clock_of",  # (the training time: the charts' Time axis)
+    "requests"))  # (what Save now and Sample now find: livereq.py)
 
 
 def _clock(v) -> dict | None:
@@ -1423,6 +1484,8 @@ def clean(raw: dict | None, job: str) -> dict | None:
             continue
         if k == "lr_pools" and (v := _lr_pools(v)) is None:
             continue
+        if k == "requests":
+            v = {what: str(v[what] or "")[:200] for what in livereq.FILES if what in v}
         if k == "clock_racers":
             v = {str(n): c for n, c in ((n, _clock(x)) for n, x in v.items()) if c is not None}
         if k == "probes":
@@ -1452,6 +1515,7 @@ def status_answer(run: Run, hooks) -> dict:
               "summary": _summary(rec), "history": getattr(run, "history_id", None),
               "download": relay.download_view(key) if relay is not None else None,
               "stop": relay.stop_view(key) if relay is not None else None,
+              "ask": relay.ask_view(key) if relay is not None else None,
               "actions": {"stop": state == "running" and inst_ok, "download": inst_ok}}
     return {"id": run.id, "canonical": run.canonical, "kind": "fleet", "state": state, "interrupted": False,
             "where": {"place": "vast.ai", "detail": str(rec.get("gpu") or "")}, "files": status is not None,
@@ -1685,9 +1749,9 @@ def fleet_row(lister, rec: dict, instances: dict, relay: Relay, costs: dict) -> 
 
 
 def register(api, ui, *, json_body, no_store: dict) -> None:
-    """POST /runs/{id}/fleet/stop and /runs/{id}/fleet/download (api.mount calls this on a PC only: an instance has
-    no Fleet). Both are allowed from other devices (the owner's phone), behind the page's token; Stop needs its
-    confirm."""
+    """POST /runs/{id}/fleet/stop, /runs/{id}/fleet/ask and /runs/{id}/fleet/download (api.mount calls this on a PC
+    only: an instance has no Fleet). All are allowed from other devices (the owner's phone), behind the page's token;
+    Stop needs its confirm."""
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
@@ -1705,6 +1769,13 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         instance in the background; its outcome is GET /runs/{id}/status's remote.stop."""
         run = fleet_run(run_id)  # first: a 404 before the relay is touched
         return reply(ui.relay.stop(run.fleet_record(), body), 202)
+
+    @api.post("/runs/{run_id}/fleet/ask")
+    def api_fleet_ask(run_id: str, body=Depends(json_body)) -> Response:
+        """{"what": "save" | "sample"}: Save now or Sample now on the instance. 202; its outcome is GET
+        /runs/{id}/status's remote.ask."""
+        run = fleet_run(run_id)  # first: a 404 before the relay is touched
+        return reply(ui.relay.ask(run.fleet_record(), body), 202)
 
     @api.post("/runs/{run_id}/fleet/download")
     def api_fleet_download(run_id: str, body=Depends(json_body)) -> Response:

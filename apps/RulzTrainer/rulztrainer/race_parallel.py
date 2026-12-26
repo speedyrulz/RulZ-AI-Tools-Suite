@@ -473,9 +473,10 @@ class RaceParallelMixin:
                                    **clock_status(getattr(self, "race_clocks", {}), v))
 
     # ------------------------------------------------------------ events of a lane after a step
-    def _rp_events(self, v) -> bool:
-        """Loss-watch epoch end, checkpoint and sample of a lane after its step. True when something loaded other
-        weights into the wrappers (the lanes then carry theirs again)."""
+    def _rp_events(self, v, asked=()) -> bool:
+        """Loss-watch epoch end, checkpoint and sample of a lane after its step (asked: Save now and Sample now, which
+        go to every lane training now). True when something loaded other weights into the wrappers (the lanes then
+        carry theirs again)."""
         st, cfg = v.state, v.cfg
         step, hit = st["step"], False
         watch = st.get("loss_watch")
@@ -489,10 +490,18 @@ class RaceParallelMixin:
         if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # 0: the final save only
             with self._rp_bound(v):
                 self.save(self._rp_view(v), step)
+        elif "save" in asked and step < cfg.steps:
+            with self._rp_bound(v):
+                self._asked_job(f"The save of {v.name} at step {step}", lambda: self.save(self._rp_view(v), step))
         if cfg.sample_prompts and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
             with self._rp_bound(v):
                 self._rp_load_render(v)
                 self._side_job(f"Sampling at step {step}", lambda: self.sample_images(self.replicas[0][0], step))
+            hit = True
+        elif "sample" in asked and step < cfg.steps:
+            with self._rp_bound(v):
+                self._rp_load_render(v)
+                self._asked_job(f"Sampling at step {step}", lambda: self.sample_images(self.replicas[0][0], step))
             hit = True
         sweep = st.get("sweep")  # its own region sweep, on its own step count (report only)
         if sweep is not None and sweep.due(step, last=step >= cfg.steps):
@@ -552,9 +561,10 @@ class RaceParallelMixin:
         Returns "done", "stop" (a stop was requested) or "changed" (a lane was dropped by hand)."""
         while lanes and any(v.state["step"] < (target if target is not None else v.cfg.steps) for v, _ in lanes):
             self._rp_step(lanes)
+            asked = self._take_requests(any(v.state["step"] < v.cfg.steps for v, _ in lanes))
             moved = False
             for v, _ in list(lanes):
-                moved = self._rp_events(v) or moved
+                moved = self._rp_events(v, asked) or moved
             if moved:
                 self._rp_place(lanes)  # events loaded other weights: every lane carries its own again
             if self._rp_manual_drops(lanes):
@@ -587,6 +597,7 @@ class RaceParallelMixin:
         self.dp.train(True)
         self._setup_checkpointing(items, backprop)
         self.status.update(stage="training", step=0)
+        self._offer_requests()
         self.rp_t0 = time.time()
         pe = base.probe_every
         stopped = False
@@ -619,6 +630,7 @@ class RaceParallelMixin:
             free_cuda()
             self._race_report()
         if stopped:
+            self._offer_requests(False)
             self._rp_stop_save(lanes)
             self.crash_save = None
             self._race_report()
@@ -670,6 +682,7 @@ class RaceParallelMixin:
                 if stop:
                     log.info("Likeness controller: stopping at step %d", win.state["step"])
                 self._rp_place(lanes)
+        self._offer_requests(False)
         step = win.state["step"]
         with self._rp_bound(win):
             self._rp_load_render(win)

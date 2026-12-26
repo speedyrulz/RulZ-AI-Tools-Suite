@@ -698,6 +698,30 @@ lists the same:
 
 </details>
 
+**Save now and Sample now** sit beside *Stop* (on a run's page in the new UI, in the bar at the bottom of the classic
+one, and on a vast.ai run). They save the LoRA, or render your sample prompts, once after the current step, and the run
+goes on.
+
+<details><summary>What Save now and Sample now do</summary>
+
+- They do what a scheduled save or sample round does: the same file names, the averaged weights with `lora_ema`, the
+  likeness scores of the samples, and a save counts for *Checkpoints to keep* (`keep_checkpoints`).
+- The training itself stays the same: the run draws the same pictures and the same noise as without them.
+- Pressed for a step that saves or samples anyway, nothing is done twice. After the last step, or after *Stop*, the
+  final save and the final samples follow by themselves.
+- *Sample now* needs sample prompts; without them it is off, or says so. Both work only while the run trains its steps:
+  not while it loads or caches, and not in the likeness reward stage.
+- A full fine-tune saves at the end of its cycle, when every window has trained alike.
+- A race saves and samples the configuration that trains now. A race side by side on several GPUs does it for each one
+  that trains at that moment.
+- A save or a render that fails is logged and the run goes on.
+- The buttons leave a file in the job folder (`SAVE_NOW`, `SAMPLE_NOW`) that the trainer removes as it takes it. An
+  instance on vast.ai needs a RulZ AI Trainer that knows them.
+
+They were tested with small runs on a CPU, not yet on a GPU or on a rented instance.
+
+</details>
+
 **Training queue.** *Add to queue* (next to *Start training*, and on the wizard's last page) saves the current
 settings as a run that starts by itself when the one running now, and every run queued before it, is done. The WebUI
 is what starts the next run, so keep it running.
@@ -1218,6 +1242,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
+| `ask save`, `ask sample` | Save now and Sample now: once, after the current step; the run goes on |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It only adds and overwrites |
 | `push PATH FOLDER`, `ssh -- COMMAND` | Copies files up (a dataset into `datasets`); runs anything in the install folder |
 
@@ -1592,6 +1617,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 | `wait`, `events` | Blocks until an event that needs a look (`--on KIND` picks others, `--timeout S` exits 2); the list of what happened. Each reader (`--reader NAME`) is given every event once |
 | `daemon`, `tick` | The loop that does the work; one look |
 | `stop NAME`, `stop NAME --kill` | The WebUI's Stop or Kill on the instance that runs that job |
+| `ask save NAME`, `ask sample NAME` | Save now or Sample now of that job: once, after its current step; the run goes on |
 | `update ID`, `update ID --check` | The instance's RulZ AI Trainer to the newest, its WebUI restarted. `--discard` replaces files changed there (by `rulz_remote.py sync`), `--force` updates under a running job, `--reinstall` installs the requirements anyway |
 | `reboot ID` | vast.ai stops and starts its container. `--kill` even while a run goes (it is killed, no final save); `--force` past every guard (a run, an update, a run being sent, a reboot under way) |
 | `webui ID` | The address of its own WebUI with the portal's sign-in token; `--open` opens it in the browser here |
@@ -3087,6 +3113,11 @@ a real out-of-memory failure yet.
 - **A render that fails.** A sample round, a probe or a self-training round that fails (out of memory, say) is logged
   with its traceback and training goes on without it. A failure before the first step still stops the run: nothing is
   lost, and it is usually a setting.
+  - In a sample round only the picture that failed is missing: the others are saved and scored as usual, and the log
+    names the prompt. The round counts as failed only when no picture came out. After OneTrainer's #1688.
+  - When a sample runs out of GPU memory, the pictures of that size and larger are left out of that round and smaller
+    ones still render; with several GPUs, one that has the room renders them. The next round tries them all again.
+  - A probe round still counts as a whole, since its score compares a fixed set of pictures.
 - **Whole files.** LoRA files, training states, full fine-tune deltas, cached latents, text features and region maps
   are written to `<name>.tmp` and moved into place, so a crash or a full disk never leaves a torn file or costs the
   last good `<job>_best`.
