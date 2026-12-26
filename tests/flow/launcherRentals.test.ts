@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -509,6 +509,15 @@ describe('what the Workflows window is given', () => {
     const look = { at: NOW, sure: true, left: [{ key: KEY, instance: 5, label: 'a', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 1 }], why: null }
     setState(folder, (x) => Object.assign(x, { status: 'done', look }))
     expect(await machine()).toBe('left')
+    // closed the plain way with one that was deleted and is still listed as stopped: nobody was told
+    const deleted = [{ rental: rental('deleted'), at: NOW, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt: NOW }]
+    setState(folder, (x) => Object.assign(x, { status: 'closed', look, rentals: deleted }))
+    expect(await machine()).toBe('left')
+    // closed anyway: the user saw it, so it is only a quiet word
+    setState(folder, (x) => Object.assign(x, { status: 'closed', after: 'closed', rentalError: 'vast.ai still lists it.', look, rentals: deleted }))
+    expect(await machine()).toBe('closed-left')
+    setState(folder, (x) => Object.assign(x, { status: 'closed', rentals: deleted }))
+    expect(await machine()).toBeUndefined()
     rmSync(join(folder, 'steps'), { recursive: true })
     setState(folder, (x) => {
       Object.assign(x, { status: 'failed', step: '7-train' })
@@ -534,7 +543,17 @@ describe('what the Workflows window is given', () => {
     job(folder, rental('running'), 'started')
     expect(await first()).toMatchObject({ endedAt: null })
     job(folder, rental('stopped'))
-    expect(await first()).toMatchObject({ endedAt: NOW, perDay: 0.5 })
+    expect(await first()).toMatchObject({ endedAt: NOW, deletedAt: null, perDay: 0.5 })
+    // deleted three hours after that: the first time stays, and is not the time of the deletion
+    const file = join(folder, 'steps', '7-train', 'job.json')
+    const seen = (settledAt: number): void => setState(folder, (x) => Object.assign(x, { status: 'failed', rentals: [{ rental: rental('stopped'), at: settledAt, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt }] }))
+    seen(NOW - 3 * 3_600_000)
+    job(folder, rental('deleted'))
+    utimesSync(file, NOW / 1000, NOW / 1000)
+    expect(await first()).toMatchObject({ state: 'deleted', endedAt: NOW - 3 * 3_600_000, deletedAt: null })
+    // stopped and deleted by one command
+    seen(NOW - 60_000)
+    expect(await first()).toMatchObject({ endedAt: NOW - 60_000, deletedAt: NOW })
   })
 
   it('that what a workflow was doing is lost', async () => {

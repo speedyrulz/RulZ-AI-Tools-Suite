@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { RentalQuestion, RunView } from '@shared/flow/window'
 import { useData } from '../data'
-import { askedOf, boxFor, costPerDay, deleteWords, machineHeading, machineName, missingList, perHourText, saveWords, whenText, type Asked, type Box } from '../rent'
+import { askedOf, boxFor, costPerDay, deleteWords, lineHasCost, machineHeading, machineName, missingList, perHourText, rentedNow, saveWords, whenText, type Asked, type Box } from '../rent'
 import { Badge, PanelCard, StatusLine, TintTile } from '../ui/parts'
 import { Dialog } from '../ui/modal'
 import { badgeIcon } from '../badges'
@@ -103,7 +103,7 @@ function DeleteAnyway({ a, busy, answer, onClose }: { a: Asked; busy: boolean; a
   )
 }
 
-function Machine({ view, a, first, resume }: { view: RunView; a: Asked; first: boolean; resume: boolean }): React.JSX.Element {
+function Machine({ view, a, primary, cost, resume }: { view: RunView; a: Asked; primary: boolean; cost: boolean; resume: boolean }): React.JSX.Element {
   const { answerRental, answered } = useData()
   const [box, setBox] = useState<Box | null>(null)
   const busy = answered(view)
@@ -116,8 +116,7 @@ function Machine({ view, a, first, resume }: { view: RunView; a: Asked; first: b
     if (ask) setBox(ask)
     else answer(q)
   }
-  // (one primary button in the view: that of the first machine)
-  const main = `rz-btn ${first ? 'rz-btn--primary' : 'rz-btn--secondary'}`
+  const main = `rz-btn ${primary ? 'rz-btn--primary' : 'rz-btn--secondary'}`
   const sent = busy && <p className="fl-hint" role="status">Asked. It shows here once it is worked on.</p>
 
   if (a.dismiss) {
@@ -137,6 +136,7 @@ function Machine({ view, a, first, resume }: { view: RunView; a: Asked; first: b
           <dd>Press <b>Look once more</b>. It is found by its label and ended.</dd>
           <dt>It is not there</dt>
           <dd>Press <b>It is not there</b>. The app looks once more, then forgets it.</dd>
+          {cost && <><dt>Cost</dt><dd>{costPerDay(r)}</dd></>}
         </dl>
         <div className="fl-row">
           <a className="rz-btn rz-btn--secondary" href={VAST_INSTANCES} target="_blank" rel="noreferrer"><I.ExternalLink className="rz-icon" aria-hidden />Open vast.ai</a>
@@ -165,7 +165,7 @@ function Machine({ view, a, first, resume }: { view: RunView; a: Asked; first: b
         {a.end && (stopped ? <><dt>Save the files</dt><dd>You start the machine, then they are fetched and it is deleted.</dd></> : <><dt>End it</dt><dd>Its files are fetched, then it is ended as you approved.</dd></>)}
         {a.deleteAnyway && <><dt>Delete anyway</dt><dd>What is only on it is lost, and it costs nothing any more.</dd></>}
         {resume && stopped && <><dt>Resume</dt><dd>Goes on with the workflow, on another rented machine when it needs one. This one stays until you delete it.</dd></>}
-        {!first && <><dt>Cost</dt><dd>{costPerDay(r)}</dd></>}
+        {cost && <><dt>Cost</dt><dd>{costPerDay(r)}</dd></>}
       </dl>
       <div className="fl-row">
         {a.end && (stopped
@@ -180,7 +180,11 @@ function Machine({ view, a, first, resume }: { view: RunView; a: Asked; first: b
   )
 }
 
-/** The panels of every machine there is something to decide about; nothing while the runner works on the workflow. */
-export function Machines({ view, resume }: { view: RunView; resume: boolean }): React.JSX.Element {
-  return <>{askedOf(view.money).map((a, i) => <Machine key={a.machine.key} view={view} a={a} first={i === 0} resume={resume} />)}</>
+/**
+ * The panels of every machine there is something to decide about; nothing while the runner works on the workflow. `primary`: the
+ * page has no other primary button, so the first machine gets it.
+ */
+export function Machines({ view, resume, primary }: { view: RunView; resume: boolean; primary: boolean }): React.JSX.Element {
+  const cost = !lineHasCost(rentedNow(view))
+  return <>{askedOf(view.money).map((a, i) => <Machine key={a.machine.key} view={view} a={a} primary={primary && i === 0} cost={cost} resume={resume} />)}</>
 }

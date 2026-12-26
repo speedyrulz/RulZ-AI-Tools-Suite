@@ -2,14 +2,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { settled } from '@shared/flow/rentals'
 import { offersOf, unsureStep } from '@shared/flow/view'
-import type { FlowRequest, JobStep } from '@shared/flow/run'
+import { nextStep, type FlowRequest, type JobStep } from '@shared/flow/run'
 import type { Result, RunId, RunView, StepReport } from '@shared/flow/window'
 import { useData, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
 import {
   answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
 } from '../model'
-import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, unreadText } from '../rent'
+import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, settledSince, unreadText } from '../rent'
 import { stepIcon } from '../icons'
 import { appName, hoursText } from '../workflow'
 import { badgeIcon } from '../badges'
@@ -19,7 +19,7 @@ import { RunBand } from '../ui/RunBand'
 import { Dialog } from '../ui/modal'
 import * as I from '../ui/icons'
 import { Loading } from './Loading'
-import { Machines } from './Machines'
+import { Machines, VAST_INSTANCES } from './Machines'
 
 const num = (n: number): string => n.toLocaleString('en-US')
 
@@ -170,7 +170,7 @@ export function RunPage({ id, onDraft }: { id: RunId; onDraft: SetDraft }): Reac
   return <Run view={load.data} onDraft={onDraft} />
 }
 
-function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX.Element {
+export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX.Element {
   const { flow, fail, overview, answered } = useData()
   const [boxOpen, setBoxOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -186,6 +186,8 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
   const badge = rented.phase === 'ending' && view.state.after === 'stopped' ? { tone: 'neutral' as const, label: 'Stopping', icon: 'stop' as const } : runBadge(view.shown, offers.start, offers.closeAnyway && !!unsure, view.lost ? undefined : rowMachine(rented))
   const done = w.steps.filter((s) => view.state.steps[s.id].state === 'done').length
   const finished = view.shown === 'done'
+  // (its machine may still be left, or be ended just now: the result is there all the same)
+  const allDone = !view.lost && nextStep(w, view.state) === null
   const row = overview.state === 'ready' ? overview.data.runs.find((r) => r.id === view.id) : undefined
   const frac = fracOf(hereState.progress)
   const stepsFrac = w.steps.length ? done / (w.steps.length + 1) : 0
@@ -200,7 +202,7 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
   }
   const answerAt = offers.answer ? here : null
 
-  const why = view.shown === 'failed' && here.type === 'job' && hereState.attempt > 0 && (!offers.closeAnyway || !!hereState.error) &&
+  const why = view.shown === 'failed' && !allDone && here.type === 'job' && hereState.attempt > 0 && (!offers.closeAnyway || !!hereState.error) &&
     // (the panel of the machine, or what can be done, already says why)
     !['no-offer', 'rental-unclear', 'rental-left', 'files-missing'].includes(hereState.error?.code ?? '') ? here : null
 
@@ -235,6 +237,9 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
   } else if (finished) {
     heading = 'All steps are done'
     text = 'The LoRA and its test are ready on the result page.'
+  } else if (allDone && view.shown !== 'closed') {
+    heading = 'All steps are done'
+    text = `The result is ready. ${view.money?.error ?? 'It is not known whether its machine is ended. Resume or Stop looks again.'}`
   } else if (view.shown === 'interrupted') {
     heading = 'Not working right now'
     text = `Nothing was working on it. Resume it to carry on at step ${n}, ${name.toLowerCase()}.`
@@ -243,7 +248,8 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
     text = 'It was set up and approved, but it never began. Start it to begin.'
   } else if (view.shown === 'failed') {
     heading = `Step ${n} did not finish`
-    text = hereState.error?.message ?? 'Read what happened below.'
+    const since = settledSince(view, here)
+    text = since ? `${since.text}${offers.resume ? ' Resume goes on with this step.' : ''}` : hereState.error?.message ?? 'Read what happened below.'
     bandSaysError = !!hereState.error
   } else if (view.shown === 'paused') {
     heading = 'Paused'
@@ -273,18 +279,17 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
     { icon: <I.ListChecks className="rz-icon" aria-hidden />, tint: 'teal' as const, label: 'Steps done', value: `${done} of ${w.steps.length}` }
   ]
 
-  const finish = { id: 'finish', done: finished }
   const nodes = [
     ...w.steps.map((s, i) => {
       const st = view.state.steps[s.id]
       const look = stepLook(s)
-      const state = st.unsure || st.state === 'failed' ? ('warn' as const) : st.state === 'done' ? ('done' as const) : s.id === here.id && !finished ? ('now' as const) : ('wait' as const)
+      const state = st.unsure || st.state === 'failed' ? ('warn' as const) : st.state === 'done' ? ('done' as const) : s.id === here.id && !allDone ? ('now' as const) : ('wait' as const)
       return {
         id: s.id, name: `${i + 1} ${stepName(w, s)}`, value: stepValue(view, s, i), icon: stepIcon(look.icon), tint: look.tint, state,
-        current: s.id === here.id && !finished, onClick: () => document.getElementById(`step-${s.id}`)?.scrollIntoView({ block: 'center' })
+        current: s.id === here.id && !allDone, onClick: () => document.getElementById(`step-${s.id}`)?.scrollIntoView({ block: 'center' })
       }
     }),
-    { id: finish.id, name: `${w.steps.length + 1} Finish`, value: finished ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: finished ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
+    { id: 'finish', name: `${w.steps.length + 1} Finish`, value: allDone ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: allDone ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
   ]
 
   const line = view.lost ? null : machineLine(view, rented, now)
@@ -292,6 +297,7 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
   const left = view.money && !view.alive && !line && (view.lost || view.money.rentals.length > 0 || view.money.look || view.money.unread.length > 0) ? leftLine(view.money, now) : null
   const unread = view.money && rented.phase !== 'unread' ? unreadText(view.money) : null
   const known = view.lost ? leftMachines(view.money) : []
+  const openVast = <a className="rz-btn rz-btn--secondary rz-btn--sm" href={VAST_INSTANCES} target="_blank" rel="noreferrer"><I.ExternalLink className="rz-icon" aria-hidden />Open vast.ai</a>
   const openRentals = <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void flow.openRentals().then((no) => no && fail(no))}><I.Server className="rz-icon" aria-hidden />Open Rentals</button>
   const again = async (): Promise<void> => {
     const r = await flow.draftFrom(view.id)
@@ -312,10 +318,10 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
         actions={
           <>
             {answerAt && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: answerRoute(w, answerAt.id), id: view.id, step: answerAt.id })}><I.Eye className="rz-icon" aria-hidden />{answerAt.type === 'review' ? 'Review' : 'Look at the check'}</button>}
-            {finished && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
+            {allDone && <button type="button" className={`rz-btn ${asked.length > 0 ? 'rz-btn--secondary' : 'rz-btn--primary'}`} onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
             {offers.start && <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => void send({ request: 'start' })}><I.Play className="rz-icon" aria-hidden />Start</button>}
             {noneFound && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void again()}><I.SlidersHorizontal className="rz-icon" aria-hidden />Use these settings again</button>}
-            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished || asked.length > 0 ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy || answered(view)} onClick={() => void send({ request: 'resume' })}>{noneFound ? <I.Search className="rz-icon" aria-hidden /> : <I.Play className="rz-icon" aria-hidden />}{noneFound ? 'Look again' : 'Resume'}</button>}
+            {offers.resume && <button type="button" className={`rz-btn ${answerAt || allDone || asked.length > 0 ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy || answered(view)} onClick={() => void send({ request: 'resume' })}>{noneFound ? <I.Search className="rz-icon" aria-hidden /> : <I.Play className="rz-icon" aria-hidden />}{noneFound ? 'Look again' : 'Resume'}</button>}
             {offers.pause && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'pause' })}><I.Pause className="rz-icon" aria-hidden />Pause</button>}
             {offers.stop && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || offers.busy} onClick={() => void send({ request: 'stop' })}><I.Stop className="rz-icon" aria-hidden />Stop</button>}
             {offers.closeAnyway ? (
@@ -335,10 +341,10 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
         <RunBand ring={{ bar: ringBar, kind: ringKind, label: `${name}${row?.progress ? ` ${row.progress.text}` : ''}` }} heading={heading} text={text}>
           <Stats items={tiles} />
         </RunBand>
-        {line && <StatusLine tone={line.tone} icon={line.icon} button={rented.phase === 'unread' || (rented.phase === 'left' && asked.length === 0) ? openRentals : undefined}>{line.text}</StatusLine>}
-        {known.map((x) => <StatusLine key={x.key} tone="warn" icon="server">{x.title}. {x.detail}</StatusLine>)}
-        {left && <StatusLine tone={left.tone} button={left.rentals ? openRentals : undefined}>{left.text}</StatusLine>}
-        {unread && <StatusLine tone="warn" button={left?.rentals ? undefined : openRentals}>{unread}</StatusLine>}
+        {line && <StatusLine tone={line.tone} icon={line.icon} button={rented.phase === 'unread' || (rented.phase === 'left' && asked.length === 0) ? openRentals : rented.phase === 'unclear' && asked.length === 0 ? openVast : undefined}>{line.text}</StatusLine>}
+        {known.map((x, i) => <StatusLine key={x.key} tone="warn" icon="server" button={i === 0 && !unread ? openRentals : undefined}>{x.title}. {x.detail}</StatusLine>)}
+        {left && !known.length && <StatusLine tone={left.tone} button={left.rentals ? openRentals : undefined}>{left.text}</StatusLine>}
+        {unread && <StatusLine tone="warn" button={left?.rentals && !known.length ? undefined : openRentals}>{unread}</StatusLine>}
         {view.money?.limitError && <StatusLine tone="warn">{view.money.limitError}</StatusLine>}
         {offers.closeAnyway && unsure?.unsure && (
           <StatusLine tone="warn">
@@ -358,14 +364,14 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
           </dl>
         </PanelCard>
       )}
-      <Machines view={view} resume={offers.resume} />
+      <Machines view={view} resume={offers.resume} primary={!answerAt} />
       {why && <WhyStopped view={view} step={why} error={bandSaysError ? null : hereState.error?.message ?? hereState.verdict?.reasons.join(' ') ?? null} />}
       <section className="rz-steps fl-steps" aria-label="Steps">
         {w.steps.map((s, i) => {
           const st = view.state.steps[s.id]
           const look = stepLook(s)
           const b = stepBadgeIn(view, s)
-          const nowStep = s.id === here.id && !finished
+          const nowStep = s.id === here.id && !allDone
           const reviewDone = s.type === 'review' && st.state === 'done'
           const waiting = st.state === 'waiting-for-you' || (s.type === 'job' && st.state === 'failed' && st.verdict?.verdict === 'stop' && offers.answer && s.id === here.id)
           return (
@@ -397,9 +403,9 @@ function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX
             <div className="rz-row__name">Finish</div>
             <div className="rz-row__meta">{view.money ? 'The LoRA, the test pictures, the scores and the cost' : 'The LoRA, the test pictures and the scores'}</div>
           </div>
-          <div><Badge tone={finished ? 'ok' : 'neutral'} icon={badgeIcon(finished ? 'check' : 'clock')}>{finished ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting'}</Badge></div>
+          <div><Badge tone={allDone ? 'ok' : 'neutral'} icon={badgeIcon(allDone ? 'check' : 'clock')}>{allDone ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting'}</Badge></div>
           <div className="rz-step__act">
-            {finished && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
+            {allDone && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
           </div>
         </div>
       </section>

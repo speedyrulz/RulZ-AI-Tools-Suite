@@ -22,6 +22,8 @@ export interface FakeRun {
   unread?: string[]
   results?: Record<string, StepResult | null>
   log?: LogLine[]
+  /** Its test is done, so it has test pictures. */
+  tested?: true
 }
 
 /** The money of a run as main would give it (src/main/flowMoney.ts). */
@@ -54,13 +56,14 @@ interface Machine {
   traffic?: number
   held?: true
   missing?: string[]
+  instance?: number
 }
 
 function machine(n: number, m: Machine): RentalNote {
   const there = !['asked', 'unclear', 'none'].includes(m.state)
   return {
     rental: {
-      key: key(n), label: `rulz-trainer-${String(n).padStart(8, '0')}`, state: m.state, instance: there ? 31_415_926 : null, gpu: 'RTX 4090', pricePerHour: 0.74,
+      key: key(n), label: `rulz-trainer-${String(n).padStart(8, '0')}`, state: m.state, instance: there ? (m.instance ?? 31_415_926) : null, gpu: 'RTX 4090', pricePerHour: 0.74,
       diskPerDay: 0.5, mostTraffic: m.traffic ?? 0.15, startedAt: m.startedAt, timerEndsAt: there && m.timer !== false ? m.startedAt + 8.5 * HOUR_MS : null, ...(m.held ? { held: true as const } : {})
     },
     at: m.settledAt ?? m.startedAt, step: 'train', outs: ['steps/train'], hours: 8, price: 0.74, settledAt: m.settledAt ?? null,
@@ -147,8 +150,9 @@ export function restingRuns(make: (name: string) => Workflow, now: number): Fake
   // 14 to 16. a stopped machine with files that are only on it
   {
     const w = make('ivo_v1')
+    // (seen to be stopped well after its own timer, so its hours are used up)
     const settledAt = now - 10 * HOUR_MS
-    const began = settledAt - 8.5 * HOUR_MS
+    const began = settledAt - 8.7 * HOUR_MS
     const s = before(w, 'check', began)
     const why = 'This PC was off when the machine reached its hours. It stopped by itself, and 3 of its files are not on this PC.'
     at(s, 'train', began, { state: 'failed', endedAt: now - 9 * MIN, progress: { text: 'Training on the rented machine', done: 2100, total: 3000 }, error: { code: 'files-missing', message: why } })
@@ -184,6 +188,70 @@ export function restingRuns(make: (name: string) => Workflow, now: number): Fake
   return runs
 }
 
+/** A stopped machine of an earlier try, whose files the user has not decided about. */
+export const earlier = (n: number, now: number, price = 0.5): RentalNote => {
+  const x = machine(n, { state: 'stopped', startedAt: now - 30 * HOUR_MS, settledAt: now - 28 * HOUR_MS, missing: ['output/last.safetensors'], instance: 27_182_818 })
+  return { ...x, rental: { ...x.rental, diskPerDay: price } }
+}
+
+/** What happens seldom, only with `?odd=1`: more than one machine, one that was cut off, and a machine left after the last step. */
+export function oddRuns(make: (name: string) => Workflow, now: number): FakeRun[] {
+  const runs: FakeRun[] = []
+  const files = ['output/last.safetensors']
+  const trained = (name: string, more: Partial<StepStateV>): { w: Workflow; s: RunState; began: number } => {
+    const w = make(name)
+    const began = now - 9 * HOUR_MS
+    const s = before(w, 'check', began)
+    at(s, 'train', began, more)
+    s.status = 'failed'
+    return { w, s, began }
+  }
+  // two stopped machines
+  {
+    const { w, s, began } = trained('two_v1', { state: 'failed', endedAt: now - 20 * MIN, error: { code: 'files-missing', message: 'One of its files is not on this PC, so the machine was not deleted.' } })
+    s.rentals = [earlier(5, now, 0.7), machine(6, { state: 'stopped', startedAt: began, settledAt: now - 20 * MIN, missing: files })]
+    runs.push({ n: 16, w, s, limit: 20, results: RESULTS })
+  }
+  // one that nobody knows of, and a stopped one beside it
+  {
+    const { w, s } = trained('mix_v1', { state: 'failed', endedAt: now - 5 * MIN, error: { code: 'rental-unclear', message: 'vast.ai did not answer whether the machine was rented.' } })
+    s.rentals = [earlier(7, now), machine(8, { state: 'unclear', startedAt: now - 9 * MIN, traffic: 1 })]
+    s.after = 'failed'
+    s.rentalError = 'It is not known whether a machine was rented.'
+    runs.push({ n: 17, w, s, limit: 20, results: RESULTS })
+  }
+  // cut off while it asked for a machine
+  {
+    const { w, s } = trained('cut_v1', { progress: { text: 'Renting a machine' } })
+    s.status = 'working'
+    s.rentals = [machine(9, { state: 'asked', startedAt: now - 9 * MIN, traffic: 1 })]
+    runs.push({ n: 18, w, s, limit: 8, results: RESULTS })
+  }
+  // every step is done, and the machine could not be ended
+  {
+    const w = make('late_v1')
+    const s = before(w, 'test', now - 10 * MIN, 40)
+    s.step = 'test'
+    s.status = 'failed'
+    s.after = 'done'
+    s.rentals = [machine(10, { state: 'running', startedAt: now - 90 * MIN })]
+    s.rentalError = 'vast.ai did not answer, so the machine could not be ended.'
+    s.look = { at: now - 8 * MIN, sure: false, left: [], why: NO_ANSWER }
+    runs.push({ n: 19, w, s, limit: 8, tested: true, results: { ...RESULTS, train: { done: 4, leftOut: 0, summary: {} }, test: { done: 60, leftOut: 0, summary: { best: null } } } })
+  }
+  // closed anyway, with a machine that only vast.ai still lists
+  {
+    const { w, s, began } = trained('shut_v1', { state: 'stopped', endedAt: now - 60 * MIN })
+    s.status = 'closed'
+    s.after = 'closed'
+    s.rentals = [machine(11, { state: 'deleted', startedAt: began, settledAt: now - 60 * MIN })]
+    s.rentalError = 'vast.ai still lists the RTX 4090 (instance 31415926) as running, for $17.76 per day.'
+    s.look = { at: now - 55 * MIN, sure: true, left: [{ key: key(11), instance: 31_415_926, label: 'rulz-trainer-00000011', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 17.76 }], why: null }
+    runs.push({ n: 20, w, s, limit: 8, results: RESULTS })
+  }
+  return runs
+}
+
 /** Gives a finished run the machine it was trained and tested on. `sure`: vast.ai was asked afterwards, and said that none is left. */
 export function finishedOn(s: RunState, n: number, sure: boolean): void {
   const from = s.steps.train.startedAt!
@@ -203,7 +271,9 @@ export function carryOut(s: RunState, now: number): void {
     return
   }
   n.rental = { ...n.rental, state: n.rental.instance === null ? 'none' : 'deleted' }
-  n.settledAt = now
+  // (the first time it was stopped or gone stays; the file that says it is deleted is written now)
+  n.settledAt ??= now
+  n.at = now
   delete n.missing
   delete n.missingCount
   s.look = SURE(now)

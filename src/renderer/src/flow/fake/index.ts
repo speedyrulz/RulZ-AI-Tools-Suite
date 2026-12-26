@@ -10,7 +10,7 @@ import type {
 import { currentStep } from '../model'
 import { buildWorkflow, defaultAnswers, type Answers } from '../workflow'
 import { art } from './art'
-import { carryOut, fakeMachine, fakeMoney, finishedOn, liveRun, restingRuns, type LivePhase } from './rented'
+import { carryOut, fakeMachine, fakeMoney, earlier, finishedOn, liveRun, oddRuns, restingRuns, type LivePhase } from './rented'
 
 const DAY = 86_400_000
 const GPU: GpuFact = { uuid: 'GPU-0a1b2c3d-0001-0002-0003-000000000001', index: 0, name: 'Made-up RTX 4090', totalMb: 24_576, freeMb: 12_900 }
@@ -124,7 +124,7 @@ function testItems(scored: boolean): ItemView[] {
   return out
 }
 
-function world(now: number, phase: LivePhase): Record<RunId, Fake> {
+function world(now: number, phase: LivePhase, odd: boolean): Record<RunId, Fake> {
   const runs: Record<RunId, Fake> = {}
   const gpus = { [GPU.uuid]: GPU }
   const make = (n: number, w: Workflow, s: RunState, o: { alive?: boolean; results?: Record<string, StepResult | null>; log?: LogLine[]; items?: Record<string, ItemView[]>; limit?: number; lost?: true }): Fake => {
@@ -140,6 +140,7 @@ function world(now: number, phase: LivePhase): Record<RunId, Fake> {
   // 1. working: captioning, or something with its rented machine
   if (phase !== 'before') {
     const { n, w, s, ...o } = liveRun(phase, buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast')), now)
+    if (odd) s.rentals = [earlier(12, now), ...(s.rentals ?? [])]
     make(n, w, s, o)
   } else {
     const w = buildWorkflow(answers('mira_v1', 'mira_v1', true, 'vast'))
@@ -293,7 +294,8 @@ function world(now: number, phase: LivePhase): Record<RunId, Fake> {
     make(10, w, s, { log: [line(now - 8 * DAY + 600_000, 'You stopped the run.', null)] })
   }
   // 11 and on: a rented machine is left, or may be
-  for (const { n, w, s, ...o } of restingRuns((name) => buildWorkflow(answers(name, name, true, 'vast')), now)) make(n, w, s, o)
+  const vast = (name: string): Workflow => buildWorkflow(answers(name, name, true, 'vast'))
+  for (const { n, w, s, tested, ...o } of [...restingRuns(vast, now), ...(odd ? oddRuns(vast, now) : [])]) make(n, w, s, { ...o, ...(tested ? { items: { test: testItems(false) } } : {}) })
   return runs
 }
 
@@ -309,6 +311,8 @@ export interface FakeOptions {
   now?: number
   /** What the run that works is doing with its rented machine. */
   machine?: LivePhase
+  /** Also what happens seldom: see `oddRuns`. The run that works has a stopped machine of an earlier try then. */
+  odd?: boolean
   /** This launcher may not rent, or the Trainer that is installed is too old to. */
   noRent?: 'launcher' | 'trainer'
 }
@@ -317,7 +321,7 @@ export interface FakeOptions {
 export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
   const now = opt.now ?? Date.now()
   const delay = opt.delay ?? 0
-  const runs = world(now, opt.machine ?? 'before')
+  const runs = world(now, opt.machine ?? 'before', opt.odd ?? false)
   const listeners = new Set<(c: { overview: boolean; run: RunId | null }) => void>()
   const settings: FlowSettings = { keepAwake: true, theme: opt.theme ?? 'dark' }
   let runsFolder = 'D:\\workflows'

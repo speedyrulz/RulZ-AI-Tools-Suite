@@ -10,7 +10,7 @@ export type RunGroup = 'running' | 'waiting' | 'finished'
 /** The group of the Runs page a run is listed in. One that is over but left something about a rented machine waits for the user. */
 export function groupOf(shown: Shown, machine?: RowMachine): RunGroup {
   const group = groupOfShown(shown)
-  return machine && machine !== 'ending' && group === 'finished' ? 'waiting' : group
+  return machine && machine !== 'ending' && machine !== 'closed-left' && group === 'finished' ? 'waiting' : group
 }
 
 function groupOfShown(shown: Shown): RunGroup {
@@ -45,6 +45,15 @@ export interface Offers {
   busy: boolean
 }
 
+/**
+ * When a machine was deleted, or null. `settledAt` is the first time it was known to be stopped **or** gone, and `at` the time of
+ * the file that says it is gone. Only when both say the same is it the time of the deletion: a machine may have been stopped
+ * days before, and a file may be written again, or be read for the first time, long after.
+ */
+const SAME_MS = 10 * 60_000
+const deletedAt = (n: RentalNote): number | null =>
+  n.rental.state === 'deleted' && !n.vanished && n.settledAt !== null && Math.abs(n.settledAt - n.at) <= SAME_MS ? n.at : null
+
 /** One rented machine as the window is given it. */
 export function rentalView(n: RentalNote, now: number): RentalView {
   const r = n.rental
@@ -52,7 +61,7 @@ export function rentalView(n: RentalNote, now: number): RentalView {
   return {
     key: r.key, step: n.step, label: r.label, state: r.state, instance: r.instance, gpu: r.gpu, pricePerHour: n.price, diskPerDay: r.diskPerDay,
     perDay: perDay(r, n.price), spent: cost?.spent ?? null, worst: cost && cost.spent + cost.committed, startedAt: r.startedAt, timerEndsAt: r.timerEndsAt,
-    endedAt: n.settledAt, held: r.held === true, vanished: n.vanished === true
+    endedAt: n.settledAt, deletedAt: deletedAt(n), held: r.held === true, vanished: n.vanished === true
   }
 }
 

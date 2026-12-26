@@ -7,7 +7,10 @@ body { font: var(--text-body); background: var(--bg); color: var(--text); overfl
 a { color: var(--link); }
 button { font: inherit; color: inherit; }
 ::placeholder { color: var(--faint); opacity: 1; }
-:root { --rz-ring: 2px; }
+:root { --rz-ring: 2px; color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+/* one scroll bar everywhere, the page's and every box's, as in the launcher's own window (src/renderer/src/styles.css) */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 :focus-visible { outline-width: var(--rz-ring); }
 .rz-tnum { font-variant-numeric: tabular-nums; }
 .fl-grow { flex: 1 1 auto; min-width: 0; }

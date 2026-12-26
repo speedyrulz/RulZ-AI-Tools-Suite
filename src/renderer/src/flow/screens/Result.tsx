@@ -54,7 +54,7 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
     <>
       <PageHead
         title={view.name}
-        back={{ label: 'Back to Runs', onClick: () => go({ page: 'runs' }) }}
+        back={view.shown === 'done' ? { label: 'Back to Runs', onClick: () => go({ page: 'runs' }) } : { label: 'Back to the run', onClick: () => go({ page: 'run', id: view.id }) }}
         badge={<Badge icon={<I.Check className="rz-icon rz-icon-sm" aria-hidden />}>Finished</Badge>}
         actions={
           <>

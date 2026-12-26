@@ -10,12 +10,12 @@ import { requestOk } from '@shared/flow/contract'
 import { NO_ANSWER, usd } from '@shared/flow/rentals'
 import { answerRequest, readRequest, readWorkflow, type JobStep, type Workflow } from '@shared/flow/run'
 import { groupOf, offersOf } from '@shared/flow/view'
-import type { Facts, FlowApi, MoneyView, RentalQuestion, RentalView, RunView } from '@shared/flow/window'
+import type { Facts, FlowApi, MoneyView, RentalQuestion, RentalView, RunRow, RunView, StepStateV } from '@shared/flow/window'
 import { makeFakeFlow, type FakeOptions } from '../src/renderer/src/flow/fake'
 import { LIVE_PHASES } from '../src/renderer/src/flow/fake/rented'
-import { howItWent, needsUser, rentedBand, rentedTiles, rowBadge, runBadge, runCardRow, stepBadgeIn, stepMeta, stepValue } from '../src/renderer/src/flow/model'
+import { howItWent, needsUser, rentedBand, rentedTiles, rowBadge, runBadge, runCardRow, runProgressText, stepBadgeIn, stepMeta, stepValue } from '../src/renderer/src/flow/model'
 import {
-  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, leftLine, leftMachines, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, spentTile, unreadText, whenText
+  answerer, answerLocked, askedOf, boxFor, costPerDay, deleteWords, leftLine, leftMachines, lineHasCost, machineLine, missingList, rentalRequest, rentedNow, rentedRows, requestMark, rowMachine, saveWords, settledSince, spentTile, unreadText, whenText
 } from '../src/renderer/src/flow/rent'
 import {
   answersFromWorkflow, buildWorkflow, defaultAnswers, fieldProblems, gpusText, GPU_CHOICES, mostItCosts, noVast, problemsOf, readLimit, setupSteps, trainAsk, usdUp, type Answers, type RentAnswers
@@ -46,7 +46,7 @@ async function view(flow: FlowApi, name: string): Promise<RunView> {
 }
 const rental = (over: Partial<RentalView> = {}): RentalView => ({
   key: 'rulz-flow-0000000000000001', step: 'train', label: 'rulz-trainer-00000001', state: 'stopped', instance: 5, gpu: 'RTX 4090', pricePerHour: 0.74, diskPerDay: 0.5, perDay: 0.5,
-  spent: 6.44, worst: 6.44, startedAt: NOW - 9 * HOUR, timerEndsAt: NOW - 0.5 * HOUR, endedAt: NOW - 0.5 * HOUR, held: false, vanished: false, ...over
+  spent: 6.44, worst: 6.44, startedAt: NOW - 9 * HOUR, timerEndsAt: NOW - 1.5 * HOUR, endedAt: NOW - 0.5 * HOUR, deletedAt: null, held: false, vanished: false, ...over
 })
 const money = (over: Partial<MoneyView> = {}): MoneyView => ({
   limit: 8, limitError: null, spent: 6.44, committed: 0, known: true, rentals: [rental()], unread: [], look: null, ending: false, error: null, questions: [], ...over
@@ -191,7 +191,7 @@ describe('what was spent, and whether a rental is left', () => {
   })
   it('"No rentals left" only when vast.ai was sure and named none', () => {
     const none = (m: MoneyView): boolean => /No rentals left/.test(leftLine(m, NOW).text)
-    const gone = rental({ state: 'deleted', perDay: 0 })
+    const gone = rental({ state: 'deleted', perDay: 0, deletedAt: NOW - 0.5 * HOUR })
     const left = [{ key: 'k', instance: 7, label: 'x', gpu: 'RTX 5090', status: 'running', billing: null, perDay: null }]
     expect(leftLine(money({ rentals: [gone], look: { at: NOW, sure: true, left: [], why: null } }), NOW)).toEqual({ tone: 'ok', text: 'No rentals left. vast.ai was asked at 15:11.', rentals: false })
     for (const look of [null, { at: NOW, sure: false, left: [], why: NO_ANSWER }, { at: NOW, sure: false, left: [], why: 'The list was cut off.' }, { at: NOW, sure: true, left, why: null }]) {
@@ -201,10 +201,23 @@ describe('what was spent, and whether a rental is left', () => {
     }
     expect(leftLine(money({ rentals: [gone] }), NOW).text).toMatch(/not known yet/)
     expect(leftLine(money({ rentals: [gone], look: { at: NOW, sure: false, left: [], why: NO_ANSWER } }), NOW).text).toBe('The machine was deleted at 14:41, but vast.ai did not answer afterwards, so it is not certain that no rental is left.')
-    const listed = leftLine(money({ look: { at: NOW, sure: true, left, why: null } }), NOW).text
+    const listed = leftLine(money({ rentals: [gone], look: { at: NOW, sure: true, left, why: null } }), NOW).text
     expect(listed).toMatch(/RTX 5090, number 7/)
     expect(listed).toMatch(/not known/)
     expect(listed).not.toMatch(/\$0/)
+  })
+  it('the time of a deletion only where it is known: a machine may have been stopped long before', () => {
+    const look = { at: NOW, sure: false, left: [], why: NO_ANSWER }
+    // stopped at 14:41, deleted nobody knows when
+    const gone = rental({ state: 'deleted', perDay: 0 })
+    expect(leftLine(money({ rentals: [gone], look }), NOW).text).toMatch(/^The machine was deleted, but/)
+    expect(leftLine(money({ rentals: [gone] }), NOW).text).not.toMatch(/14:41/)
+    expect(rentedRows(money({ rentals: [gone] }), NOW, String)[0]).toMatch(/^One RTX 4090, at most \d+, deleted$/)
+    // two of them have two times
+    expect(leftLine(money({ rentals: [gone, rental({ state: 'deleted', perDay: 0, deletedAt: NOW })], look }), NOW).text).toMatch(/^Its machines were deleted, but/)
+    // one that is still there: nothing is said to be deleted
+    expect(leftLine(money({ rentals: [rental(), gone], look }), NOW).text).toBe('RTX 4090, number 5, is stopped and costs $0.50 per day until you delete it.')
+    expect(rentedRows(money(), NOW, String)[0]).toMatch(/, stopped by 14:41$/)
   })
   it('names what cannot be read', () => {
     expect(unreadText(money())).toBeNull()
@@ -308,10 +321,18 @@ describe('the questions about a machine', () => {
     expect(of({ pricePerHour: 0 }).costs).toMatch(/not known/)
     expect(of({ pricePerHour: 0 }).costs).not.toMatch(/\$/)
     expect(of({}, { known: false }).warn).toMatch(/not fully known/)
-    // stopped by the user long before its timer: a start goes on with its hours
-    const early = of({ endedAt: NOW - 6 * HOUR })
-    expect(early.runs).toMatch(/longer than 30 minutes/)
-    expect(early.costs).toMatch(/for each half hour/)
+    // stopped long before its timer, or so near to it that the clocks may differ: a start goes on with its hours
+    for (const endedAt of [NOW - 6 * HOUR, NOW - 1.5 * HOUR, NOW - 1.5 * HOUR + 9 * 60_000, null]) {
+      const early = of({ endedAt })
+      expect(early.runs).toMatch(/may run longer than 30 minutes/)
+      expect(early.costs).toMatch(/for each half hour/)
+    }
+    expect(of({ endedAt: NOW - 1.5 * HOUR + 10 * 60_000 }).runs).toMatch(/^Up to 30 minutes/)
+    // its own timer is not known to run, so nothing says that it stops by itself
+    const none = of({ timerEndsAt: null })
+    expect(none.runs).toMatch(/^It is not known whether its own timer runs/)
+    expect(none.runs).not.toMatch(/stops by itself/)
+    expect(none.costs).not.toMatch(/At most/)
   })
 })
 
@@ -341,7 +362,8 @@ describe('the pretend runs', () => {
       return machineLine(v, rentedNow(v), NOW)!.text
     }
     expect(await line('before')).toBe('Nothing is rented yet. A machine is rented when step 7 starts.')
-    expect(await line('looking')).toMatch(/RTX 4090 or 5090 at \$0\.80 per hour at most until about 20:46.*Keep this PC on/)
+    expect(await line('looking')).toMatch(/RTX 4090 or 5090 at \$0\.80 per hour at most, for up to 6 hours, then stops and asks you\. Keep this PC on/)
+    expect(await line('looking')).not.toMatch(/until about|\d\d:\d\d/)
     expect(await line('asked')).toMatch(/not known yet whether it was rented\. Keep this PC on/)
     expect(await line('starting')).toMatch(/number 31415926, costs \$0\.74 per hour\. Keep this PC on/)
     for (const p of ['running', 'held'] as const) {
@@ -402,6 +424,80 @@ describe('the pretend runs', () => {
   })
 })
 
+describe('more than one machine, and what is settled since', () => {
+  const ending = async (keys: string[], how: 'delete' | 'stop' = 'delete', over: Partial<RentalView>[] = [{}, {}]): Promise<string> => {
+    const v = await view(fake({ machine: 'ending' }), 'mira_v1')
+    const two = [rental({ key: 'one', instance: 111, state: 'running', endedAt: null, timerEndsAt: NOW + HOUR, ...over[0] }), rental({ key: 'two', instance: 222, state: 'running', endedAt: null, timerEndsAt: NOW + HOUR, ...over[1] })]
+    const at = { ...v, state: { ...v.state, end: { ...v.state.end!, keys, how } }, money: { ...v.money!, rentals: two } }
+    return machineLine(at, rentedNow(at), NOW)!.text
+  }
+  it('names the very machines that are being ended, and the others as what they are', async () => {
+    const first = await ending(['one'])
+    expect(first).toMatch(/^RTX 4090, number 111, still costs \$0\.74 per hour\./)
+    expect(first).toMatch(/RTX 4090, number 222, is not ended/)
+    expect(await ending(['one'], 'stop')).toMatch(/^RTX 4090, number 111, is being stopped/)
+    const both = await ending(['one', 'two'])
+    expect(both).toMatch(/^2 machines are being ended: RTX 4090, number 111 and RTX 4090, number 222\. Those that still run cost \$1\.48 per hour together\./)
+    expect(both).toMatch(/You can close this window/)
+    expect(await ending(['one', 'two'], 'delete', [{}, { timerEndsAt: null }])).toMatch(/Keep this PC on/)
+    // the state was lost, so nobody knows which
+    const none = await ending([])
+    expect(none).toBe('Its rented machines are being ended. You can close this window.')
+  })
+  it('while it looks for a machine: a stopped one of an earlier try still costs money', async () => {
+    const v = await view(fake({ machine: 'looking', odd: true }), 'mira_v1')
+    const { text } = machineLine(v, rentedNow(v), NOW)!
+    expect(rentedNow(v).phase).toBe('looking')
+    expect(text).toMatch(/^No new machine is rented yet\./)
+    expect(text).toMatch(/number 27182818, is stopped and costs \$0\.50 per day/)
+  })
+  it('a step says what is true once its machine is settled, not what its old error says', async () => {
+    const flow = fake()
+    const old = 'The rented RTX 4090 (instance 31415926) could not be ended, and costs $0.50 per day.'
+    const after = async (name: string, ask: RentalQuestion['ask'], error?: StepStateV['error']): Promise<{ v: RunView; train: string[]; text: string }> => {
+      const was = await view(flow, name)
+      expect(await flow.send(was.id, rentalRequest(was.money!.questions.find((q) => q.ask === ask)!))).toBeNull()
+      const v = await view(flow, name)
+      if (error) v.state.steps.train.error = error
+      const i = v.workflow.steps.findIndex((s) => s.id === 'train')
+      const s = v.workflow.steps[i]
+      return { v, train: [stepValue(v, s, i), stepMeta(v, s), stepBadgeIn(v, s).label], text: settledSince(v, s)?.text ?? '' }
+    }
+    const ivo = await view(flow, 'ivo_v1')
+    expect(settledSince(ivo, step(ivo.workflow, 'train'))).toBeNull()
+    const gone = await after('ivo_v1', 'delete-anyway', { code: 'rental-left', message: old })
+    expect(gone.train).toEqual(['Failed', 'On vast.ai · its machine was deleted', 'Failed'])
+    expect(gone.text).toBe('Its machine was deleted.')
+    const none = await after('noor_v1', 'dismiss')
+    expect(none.train).toEqual(['No machine', 'On vast.ai · no machine was rented', 'No machine'])
+    // the test of a training has the machine of that training
+    const test = { ...gone.v, state: { ...gone.v.state, steps: { ...gone.v.state.steps, test: { ...gone.v.state.steps.train } } } }
+    expect(settledSince(test, step(test.workflow, 'test'))?.text).toBe('Its machine was deleted.')
+    // vast.ai still lists it, so it is not settled
+    const m = gone.v.money!
+    const listed = { ...gone.v, money: { ...m, look: { at: NOW, sure: true, left: [{ key: m.rentals[0].key, instance: 1, label: 'x', gpu: 'RTX 4090', status: 'exited', billing: false, perDay: 0.5 }], why: null } } }
+    expect(settledSince(listed, step(listed.workflow, 'train'))).toBeNull()
+    // an older one is still there: the band does not repeat the old error about the newer one
+    const older = { ...gone.v, money: { ...m, rentals: [rental({ key: 'old', step: 'other', instance: 7 }), ...m.rentals] } }
+    expect(rentedBand(older, rentedNow(older), NOW)!.text).toBe('It is not deleted.')
+  })
+  it('closed anyway with a machine that vast.ai still lists: a quiet word, and no more questions', async () => {
+    const flow = fake({ odd: true })
+    const row = (await flow.overview()).runs.find((r) => r.name === 'shut_v1')!
+    expect(row).toMatchObject({ shown: 'closed', machine: 'closed-left' })
+    expect(rowBadge(row)).toMatchObject({ label: 'Closed', tone: 'neutral' })
+    expect(runProgressText(row).sub).toBe('vast.ai still listed a machine')
+    expect([needsUser(row), groupOf(row.shown, row.machine), runCardRow([row], null)]).toEqual([false, 'finished', undefined])
+    const v = await view(flow, 'shut_v1')
+    expect(leftLine(v.money!, NOW)).toMatchObject({ tone: 'warn', rentals: true, text: expect.stringMatching(/^vast\.ai still lists RTX 4090, number 31415926 \(\$17\.76 per day\)/) as string })
+    // closed the plain way: nobody was told of it, so it asks for a look
+    const plain = { ...v, money: { ...v.money!, error: null } }
+    const told: RunRow = { ...row, machine: rowMachine(rentedNow(plain)) }
+    expect(told.machine).toBe('left')
+    expect([needsUser(told), rowBadge(told).label]).toEqual([true, 'A machine is left'])
+  })
+})
+
 describe('the list and the rail', () => {
   it('a run with a machine left or an open answer waits for the user, and is counted', async () => {
     const { runs } = await fake().overview()
@@ -437,7 +533,7 @@ describe('Close anyway', () => {
   it('names a machine that a close left, and its price per day, with no program running', async () => {
     const v = await view(fake(), 'sana_v1')
     expect(offersOf(v.workflow, v.state, v.alive, v.lost).closeAnyway).toBe(true)
-    expect(leftMachines(v.money)).toEqual([{ key: v.money!.rentals[0].key, title: 'RTX 4090, number 31415926', detail: 'Costs $17.76 per day.' }])
+    expect(leftMachines(v.money)).toEqual([{ key: v.money!.rentals[0].key, title: 'RTX 4090, number 31415926', detail: 'Costs $17.76 per day.', perDay: 17.76 }])
   })
   it('names one that only vast.ai still lists, and none that is gone', () => {
     const left = [{ key: 'other', instance: 9, label: 'x', gpu: 'RTX 5090', status: 'running', billing: true, perDay: 12 }]
@@ -453,7 +549,7 @@ describe('the screens', () => {
   let ui: Record<string, Any>
   beforeAll(async () => {
     vi.stubGlobal('document', { visibilityState: 'visible' })
-    const files = ['data.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx']
+    const files = ['data.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx', 'screens/RunPage.tsx']
     ui = Object.assign({}, ...(await Promise.all(files.map((f) => import(/* @vite-ignore */ `${at}/${f}`))))) as Record<string, Any>
   })
   const draw = (part: string, props: Record<string, unknown>): string =>
@@ -475,14 +571,91 @@ describe('the screens', () => {
   })
   it('the panels of a machine: one primary button, and vast.ai opens as any outside link', async () => {
     const primary = (html: string): number => html.split('rz-btn--primary').length - 1
-    const unclear = draw('Machines', { view: await view(fake(), 'noor_v1'), resume: true })
+    const unclear = draw('Machines', { view: await view(fake(), 'noor_v1'), resume: true, primary: true })
     expect(primary(unclear)).toBe(1)
     expect(unclear).toMatch(/<a [^>]*href="https:\/\/cloud\.vast\.ai\/instances\/" target="_blank" rel="noreferrer"/)
     expect(unclear).toMatch(/Look once more/)
-    const missing = draw('Machines', { view: await view(fake(), 'ivo_v1'), resume: true })
+    const missing = draw('Machines', { view: await view(fake(), 'ivo_v1'), resume: true, primary: true })
     expect(primary(missing)).toBe(1)
     expect(missing).toContain('output/ivo_v1/train.log')
-    for (const v of [await view(fake({ machine: 'running' }), 'mira_v1'), await view(fake(), 'tomas_v2'), await view(fake(), 'lena_v1')]) expect(draw('Machines', { view: v, resume: true })).not.toMatch(/<button|<a |rz-panelcard/)
+    for (const v of [await view(fake({ machine: 'running' }), 'mira_v1'), await view(fake(), 'tomas_v2'), await view(fake(), 'lena_v1')]) expect(draw('Machines', { view: v, resume: true, primary: true })).not.toMatch(/<button|<a |rz-panelcard/)
+  })
+  const page = (v: RunView): string => draw('Run', { view: v, onDraft: () => undefined })
+  const primaries = (html: string): string[] => [...html.matchAll(/<button[^>]*rz-btn--primary[^>]*>(.*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]*>/g, ''))
+  it('two machines: the line gives what they cost together, and each panel its own cost, the newest first', async () => {
+    const v = await view(fake({ odd: true }), 'two_v1')
+    const r = rentedNow(v)
+    expect(machineLine(v, r, NOW)!.text).toBe('2 machines are left. Together they cost $1.20 per day until they are deleted.')
+    expect(rentedBand(v, r, NOW)!.heading).toBe('The training is not all here')
+    expect(askedOf(v.money).map((a) => a.machine.key)).toEqual([r.machine!.key, v.money!.rentals[0].key])
+    const html = page(v)
+    expect(html).toMatch(/number 31415926.*A stopped machine costs \$0\.50 per day.*number 27182818.*A stopped machine costs \$0\.70 per day/s)
+    expect(primaries(html)).toEqual(['Save the files'])
+    // one of them has no known price: no sum
+    const some = { ...v, money: { ...v.money!, rentals: v.money!.rentals.map((x, i) => (i ? x : { ...x, perDay: null })) } }
+    expect(machineLine(some, rentedNow(some), NOW)!.text).toMatch(/^2 machines are left\. What they cost together is not known/)
+    // one machine: the line has its cost, so the panel has not
+    const one = await view(fake(), 'ivo_v1')
+    expect(lineHasCost(rentedNow(one))).toBe(true)
+    expect(page(one).split('$0.50 per day').length - 1).toBe(1)
+  })
+  it('a machine nobody knows of beside a stopped one: both are named, first the one to look for, with what was spent in view', async () => {
+    const v = await view(fake({ odd: true }), 'mix_v1')
+    const r = rentedNow(v)
+    expect([r.phase, r.machine!.state]).toEqual(['unclear', 'unclear'])
+    expect(askedOf(v.money)[0].machine.key).toBe(r.machine!.key)
+    expect(machineLine(v, r, NOW)!.text).toBe('Until this is settled, no other workflow can rent a machine. RTX 4090, number 27182818, is stopped and costs $0.50 per day until you delete it.')
+    const spent = v.money!.spent
+    expect(spent).toBeGreaterThan(0)
+    expect(rentedTiles(v, r)!.money).toEqual({ label: 'Could cost', value: '$7.29', sub: `at most, if it is there · ${usd(spent)} spent · limit $20.00` })
+    const vague = { ...v, money: { ...v.money!, known: false } }
+    expect(rentedTiles(vague, r)!.money.sub).toContain(`at least ${usd(spent)} spent`)
+    expect(rentedTiles({ ...v, money: { ...v.money!, known: false, spent: 0 } }, r)!.money.sub).toMatch(/not known/)
+    const html = page(v)
+    expect(html).toMatch(/If it is there, it costs \$17\.76 per day until it is ended\./)
+    expect(html).toMatch(/A stopped machine costs \$0\.50 per day/)
+    expect(primaries(html)).toEqual(['Look once more'])
+  })
+  it('cut off while it asked for a machine: no answer is wanted that cannot be given, and vast.ai is one press away', async () => {
+    const v = await view(fake({ odd: true }), 'cut_v1')
+    expect([v.shown, v.money!.questions.length, rentedNow(v).phase]).toEqual(['interrupted', 0, 'unclear'])
+    const html = page(v)
+    expect(html).not.toMatch(/say here what you saw|did not answer/)
+    expect(html).toMatch(/Resume or Stop looks there again/)
+    expect(html).toMatch(/href="https:\/\/cloud\.vast\.ai\/instances\/"/)
+    expect(offersOf(v.workflow, v.state, v.alive)).toMatchObject({ resume: true, stop: true })
+    // Stop: the runner looks for it, and nobody knows that it is there
+    const stop: RunView = { ...v, alive: true, shown: 'working', state: { ...v.state, after: 'stopped', end: { n: 1, keys: [v.money!.rentals[0].key], how: 'delete', command: null } } }
+    const r = rentedNow(stop)
+    expect(machineLine(stop, r, NOW)!.text).toMatch(/^vast\.ai is asked whether the machine it was asked for is there\..*If it is there, it costs \$0\.74 per hour/)
+    expect(machineLine(stop, r, NOW)!.text).not.toMatch(/still costs/)
+    expect(rentedBand(stop, r, NOW)!.heading).toBe('Looking for the machine on vast.ai')
+    expect(rentedTiles(stop, r)!.money).toMatchObject({ label: 'Could cost', value: '$7.29' })
+  })
+  it('every step is done and the machine is left: the result is one press away, and nothing says that a step failed', async () => {
+    const v = await view(fake({ odd: true }), 'late_v1')
+    expect(v.shown).toBe('failed')
+    const html = page(v)
+    expect(html).toMatch(/See the result/)
+    expect(html).not.toMatch(/Not started|Why it stopped|did not finish/)
+    expect(html).toMatch(/All steps are done\. vast\.ai did not answer/)
+    expect(html).toMatch(/Finish<\/div>.*Done/s)
+    // the machine is what there is to decide about
+    expect(primaries(html)).toEqual(['End it'])
+    const cut = page({ ...v, shown: 'interrupted', state: { ...v.state, status: 'working' }, money: { ...v.money!, questions: [] } })
+    expect(cut).toMatch(/All steps are done/)
+    expect(cut).not.toMatch(/carry on at step/)
+    expect(primaries(cut)).toEqual(['See the result'])
+  })
+  it('has one primary button in every state', async () => {
+    for (const machine of LIVE_PHASES) {
+      const flow = fake({ machine, odd: true })
+      for (const r of (await flow.overview()).runs) expect(primaries(page(await view(flow, r.name))).length, `${r.name}, ${machine}`).toBeLessThanOrEqual(1)
+    }
+    // a look that waits, with a machine of an earlier try left
+    const juno = await view(fake(), 'juno_v1')
+    const two = await view(fake({ odd: true }), 'two_v1')
+    expect(primaries(page({ ...juno, money: two.money }))).toHaveLength(1)
   })
   it('Help says what can be rented, not that it comes later', () => {
     const html = draw('Help', { onClose: () => undefined })

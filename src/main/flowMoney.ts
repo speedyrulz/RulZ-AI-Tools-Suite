@@ -29,17 +29,18 @@ export function rentedOf(folder: string, w: Workflow, state: RunState | null, no
 /** What of its machines the user has to know in the list of runs; undefined when nothing. */
 export function machineOf(folder: string, w: Workflow, state: RunState | null, alive: boolean, now: number): RowMachine | undefined {
   if (!vastSteps(w).length) return undefined
-  if (alive) return state?.end || state?.after ? 'ending' : undefined
+  if (alive) return state?.end || state?.after || state?.asked ? 'ending' : undefined
   const over = state?.status === 'done' || state?.status === 'closed'
   // (the files are not read again for each of the old runs)
-  if (over && !state.unread?.length && (state.rentals ?? []).every((n) => gone(n.rental)) && (state.status === 'closed' || !state.look?.left.length)) return undefined
+  if (over && !state.unread?.length && (state.rentals ?? []).every((n) => gone(n.rental)) && !state.look?.left.length) return undefined
   const rented = rentedOf(folder, w, state, now)!
   const there = rented.notes.filter((n) => !gone(n.rental))
   if (there.some((n) => !exists(n.rental))) return 'unclear'
   if (there.length) return 'left'
-  // (closed anyway: the user said that nothing more is to be done about these)
+  // (closed anyway, which leaves `rentalError`: the user saw it and closed it all the same. A plain close gets here too, with a
+  // machine that was deleted and that vast.ai still lists: that one nobody was told of.)
+  if (state?.look?.left.length) return state.status === 'closed' && state.rentalError ? 'closed-left' : 'left'
   if (state?.status === 'closed') return undefined
-  if (state?.look?.left.length) return 'left'
   if (rented.unread.length || rented.lost) return 'unread'
   return state?.status === 'failed' && state.steps[state.step]?.error?.code === 'no-offer' ? 'none-found' : undefined
 }
