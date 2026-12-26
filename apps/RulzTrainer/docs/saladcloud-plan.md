@@ -1,7 +1,8 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
 Status: plan, not built. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
-own billing**: the owner decides how to go on (Owner decisions, 5). (See "Phase 0 answers so far" and
+own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner's go is open (Owner
+decisions, 5). (See "Phase 0 answers so far" and
 [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
@@ -132,6 +133,12 @@ measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and 
 - **An exit does not end the billing (question 2).** With `restart_policy: never` the group stayed `running`, and within
   41 seconds of the exit a new instance was being created on the same machine. The trial stopped the group then, so the
   new instance was not seen running (billed). The boot timer of vast.ai cannot work here by exiting.
+- **SaladCloud's schedule does end it.** (RTX 3060, small image, one run.) A planned end (`scaling-actions`, 0 replicas)
+  was moved 8 minutes later while the group ran. Nothing happened at the old time; the machine was gone 3 seconds after the
+  new one, and none came back in 10 minutes. The two changes showed no sign of a restart (same instance and `update_time`).
+- **For the app:** `PATCH` with the hyphenated names (`scheduled-scaling-enabled`, `scaling-actions`) and read it back. Cron
+  in UTC with day and month. The group keeps the status `running` with 0 replicas: look at `replicas` and the instances.
+- **Start with a small image:** 24 seconds to running. The long waits above are the image download.
 - **Restart: the disk stays**, on the same instance and machine (question 6: only a stop loses it).
 - **Slow starts are common:** in the last trial 3 of 5 starts were still downloading the image after 23 to 25
   minutes; the other two were ready in 5 and 8. Downloading is not billed, but a send must give up and try another node.
@@ -174,9 +181,11 @@ review on the PC.
    cheaper one?
 4. Is it acceptable that version 1 needs the PC on for recovery (recommended), or should phase 5 come first?
 5. Go or no-go, now that an exit does not end the billing. If the PC goes off during a run, something else has to stop it:
-   - **Salad's scheduled scaling (recommended, if a small trial proves it).** The group gets a schedule on Salad's side
-     that sets it to 0 replicas (`scaling_actions`, cron times, UTC). The PC moves the time forward while it is on. Its
-     docs allow 0 replicas and bill only running instances, but do not promise how quickly it acts.
+   - **Go, with Salad's scheduled scaling (recommended: the trial proved it once).** The group gets a schedule on Salad's
+     side that sets it to 0 replicas, and the PC moves the time forward while it is on. The spending limit stays in the
+     schedule as a second entry. **It ends the billing, not the risk to the run:** when the PC stays off past the planned
+     time, the disk goes with the machine, and everything not downloaded is lost (until phase 5). So the time ahead is a
+     choice between paying longer and losing the run.
    - Accept it: with the PC off, billing goes on until the prepaid credit is gone (auto-recharge off).
    - No-go: stay with vast.ai.
 
