@@ -1584,6 +1584,7 @@ class Trainer(RaceParallelMixin):
         self.ft = None  # finetune.FineTuner while a full fine-tune runs
         self.block_swap = None  # blockswap.BlockSwap when block_swap is on
         self.act_offload: list = []  # actoffload.ActivationOffload per model copy when activation_offload is on
+        self.act_ram = (0, 0)  # the RAM they held when it was last logged: (page-locked, ordinary) bytes
         self.ft_rotate_steps = 1
         self.ft_pending_save = False
         self.ft_window = 0
@@ -2571,7 +2572,7 @@ class Trainer(RaceParallelMixin):
             from .actoffload import ActivationOffload
 
             for m, _, _ in self.replicas:
-                m.activation_offload = ActivationOffload()
+                m.activation_offload = ActivationOffload(model=m)
                 self.act_offload.append(m.activation_offload)
             log.warning("activation_offload is experimental (measured on an RTX 5090 only): checkpointed blocks' "
                         "inputs wait in pinned RAM until the backward. Check the step time and peak VRAM against a run "
@@ -3411,12 +3412,8 @@ class Trainer(RaceParallelMixin):
             self.la_now = step
             phase = None
             compute_done += 1
-            if self.act_offload and compute_done in (1, 3):  # step 1 may include the checkpoint calibration
-                log.info("Activation offload: %.2f GB of block inputs sent to RAM in step %d",
-                         sum(o.take_bytes() for o in self.act_offload) / 1e9, step)
-            elif self.act_offload:
-                for o in self.act_offload:
-                    o.take_bytes()
+            if self.act_offload:
+                self._log_act_offload(step, compute_done in (1, 3))  # (step 1 may include the checkpoint calibration)
             if prof is not None:
                 prof.stop(time.perf_counter() - t_step)
             if snap is not None:
@@ -5515,6 +5512,18 @@ class Trainer(RaceParallelMixin):
             self.status.update(checkpoint_memory=dict(figures))
         except Exception as e:  # noqa: BLE001
             log.debug("Calibration figures not kept: %s", e)
+
+    def _log_act_offload(self, step: int, due: bool) -> None:
+        """What activation_offload sent to RAM in this step and the RAM it holds for it: when due, and whenever a step
+        needed more RAM than those before it."""
+        sent = sum(o.take_bytes() for o in self.act_offload)
+        held = tuple(sum(n) for n in zip(*(o.ram_bytes() for o in self.act_offload)))
+        if not due and held == self.act_ram:
+            return
+        self.act_ram = held
+        log.info("Activation offload: %.2f GB of block inputs sent to RAM in step %d"
+                 " (%.2f GB of RAM page-locked for them%s)", sent / 1e9, step, held[0] / 1e9,
+                 f", {held[1] / 1e9:.2f} GB of ordinary RAM" if held[1] else "")
 
     def _alloc_retries(self) -> dict[str, int]:
         """cudaMalloc retries per training GPU so far: the allocator ran out, freed its cache and tried again (slow)."""

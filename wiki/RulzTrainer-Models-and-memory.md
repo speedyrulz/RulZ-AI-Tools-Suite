@@ -132,6 +132,10 @@ less block swap, at the cost of extra PCIe traffic.
 - Measured on an RTX 5090 with Krea 2 at 1 MP: no speed cost and 0.9 GB less with every block checkpointed; with
   automatic kept blocks 16 instead of 13 kept and 3.5% faster for a rank-32 LoRA, but no gain for a rank-64 Keel LoRA.
 - Not measured on 16 GB cards: compare the step time and peak memory with a run without it.
+- The inputs are packed into slabs of locked RAM, like block swap's weights. Locked one by one they took up to twice
+  their size: 12.5 GB for 6.3 GB on MiniMax H3 clips of 12,583 tokens, now 7.25 GB (computed, not measured).
+- With less than 4 GB of RAM left free, or when locking fails, further inputs wait in ordinary RAM (slower copies); with
+  almost no RAM left they stay on the GPU. The log says so once and the run goes on. Not run on a GPU yet.
 
 **Keep attention outputs** (`checkpoint_save_attention`, v4.8.0, experimental) makes checkpointed blocks keep their
 attention results, so the backward's recompute skips attention; the results are unchanged.

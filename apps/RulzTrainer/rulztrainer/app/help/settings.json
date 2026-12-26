@@ -1713,7 +1713,7 @@
   ]
  },
  "oom_retries": {
-  "long": "When a run ends because GPU or system memory ran out, the WebUI starts it again by itself, before the next queued run, from its newest training state when there is one: first on the same settings, then one step lighter (the FP4 backward cache off, then checkpointing on, then no kept blocks, then more block swap) if it runs out again at about the same point. With no state yet, it makes one lighter fresh restart, and only before the first state was due; a run out of system memory gets one retry on the same settings and then stops. This many tries at most. Default 3; 0 is off. Batch size, resolution and precision are never changed. The failed try's logs are kept as `train_oom1.log` and `console_oom1.log`.",
+  "long": "When a run ends because GPU or system memory ran out, the WebUI starts it again by itself, before the next queued run, from its newest training state when there is one: first on the same settings, then one step lighter (activation offloading off when locking system RAM failed, else the FP4 backward cache off, then checkpointing on, then no kept blocks, then more block swap) if it runs out again at about the same point. With no state yet, it makes one lighter fresh restart, and only before the first state was due; a run out of system memory gets one retry on the same settings and then stops. This many tries at most. Default 3; 0 is off. Batch size, resolution and precision are never changed. The failed try's logs are kept as `train_oom1.log` and `console_oom1.log`.",
   "topics": [
    "memory-and-speed",
    "training-states"
