@@ -1564,7 +1564,7 @@
   ]
  },
  "max_bucket_side": {
-  "long": "**Largest bucket side (px)** (`max_bucket_side`) is the largest side a bucket may have. Default 2048.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits, adjusted to the resolution: the effective smallest never exceeds half the training side and the effective largest is never below twice it.",
+  "long": "**Largest bucket side (px)** (`max_bucket_side`) is the largest side a bucket may have. Default 2048.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits, adjusted to the resolution: the effective smallest never exceeds half the training side and the effective largest is never below twice it. A bucket is never longer than the model has positions for: 4096 px on Anima, 8192 px on Z-Image and FIBO 2.0.",
   "topics": [
    "datasets",
    "training-resolutions"

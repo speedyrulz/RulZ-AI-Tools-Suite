@@ -248,8 +248,12 @@ def _stem_shared(p: Path, media=None) -> bool:
     media = IMAGE_EXTS if media is None else media
     key = os.path.normcase(p.stem)  # (on Windows a.png and A.jpg share a.txt)
     try:
-        return any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in media
-                   for q in p.parent.iterdir())
+        # the names first, the disk last: is_file() for every entry of a folder of 20,000 pictures took 0.3 s, once for
+        # each picture moved, and far longer on a network drive
+        with os.scandir(p.parent) as entries:
+            near = [e.name for e in entries if os.path.normcase(e.name).startswith(key)]
+        return any(os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in media and q.is_file()
+                   for q in (p.parent / n for n in near))
     except OSError:
         return False
 
