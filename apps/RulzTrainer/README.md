@@ -132,8 +132,8 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
 <details><summary>How the installers pick the build, and a box without a display</summary>
 
 - Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
-  (`scripts/torch_index.py`) and install the newest of cu130, cu128 and cu126 it runs, never newer than their default,
-  with a warning to update the driver (after OneTrainer).
+  (`scripts/torch_index.py`; newer drivers print it as "CUDA UMD Version") and install the newest of cu130, cu128 and
+  cu126 it runs, never newer than their default, with a warning to update the driver (after OneTrainer).
 - On a headless box (no display) the WebUI has no native Browse dialogs: Browse opens a browser of that machine's
   files inside the page instead, and datasets can be uploaded on the Dataset tab.
 
@@ -152,6 +152,9 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
   saturates a home connection; RulZ AI Trainer sets `HF_XET_FIXED_DOWNLOAD_CONCURRENCY=8` (found by OneTrainer), which
   still fills a fast link.
   - Set the variable yourself for another number.
+- **An expired Hugging Face login.** Hugging Face refuses an expired or revoked login even for a public model. The
+  trainer then downloads once more without it and says so once in the log (after Fizgig). Gated and private repos still
+  need a login that works: the run stops and says to log in again (`hf auth login`, or a new `HF_TOKEN`).
 
 </details>
 
@@ -7695,9 +7698,16 @@ of your own) without first making a merged checkpoint.
 
 ## Dataset page
 
-A dataset's pictures are PNG, JPEG, WebP or BMP files, and AVIF (`.avif`, since 4.154.0, as in Fizgig) wherever the
-installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11 and later). Without the codec an
-AVIF file is left out, as other files are.
+A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
+4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
+3.11 and later). `x.jpg` and `x.jfif` beside each other are two pictures that share the caption `x.txt`, as `x.jpg` and
+`x.png` are.
+
+HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
+the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
+the start warnings). A file with a readable picture of the same name beside it is not counted: an original next to its
+converted copy. Save the others as JPG or PNG to train on them; RulZ Image Preparer does that for HEIC, HEIF, TIFF and
+AVIF.
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,

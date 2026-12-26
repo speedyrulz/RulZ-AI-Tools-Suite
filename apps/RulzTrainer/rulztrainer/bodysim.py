@@ -52,18 +52,19 @@ class SilhouetteScorer:
         import torch
         from transformers import Sam3Model, Sam3Processor
 
-        from .downloads import ensure_hf_snapshot
+        from .downloads import ensure_hf_snapshot, with_login_retry
 
         self.torch = torch
         if not Path(model_id).expanduser().is_dir():  # repo id: make sure it is cached, with progress
             ensure_hf_snapshot(model_id, "SAM 3", progress, allow_patterns=["*.json", "*.txt", "model.safetensors"])
         if progress:
             progress("Loading SAM 3 weights (3.4 GB)...", None)
-        self.processor = Sam3Processor.from_pretrained(model_id)
+        # (cached by now, but transformers still asks the Hub about a repo id's files, with the login)
+        self.processor = with_login_retry(model_id, Sam3Processor.from_pretrained, model_id)
         self.device = device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
         # bf16 on a GPU (1.7 GB instead of 3.4 GB); fp32 on the CPU, where bf16 convolutions are slow
         self.dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
-        self.model = Sam3Model.from_pretrained(model_id, dtype=self.dtype).eval()
+        self.model = with_login_retry(model_id, Sam3Model.from_pretrained, model_id, dtype=self.dtype).eval()
         self.threshold = threshold
         self.held = False  # True inside hold(): the model stays on the GPU between images
         log.info("SAM 3 loaded from %s (%.1fM params), scoring on %s",

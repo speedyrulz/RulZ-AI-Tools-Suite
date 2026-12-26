@@ -27,6 +27,21 @@ from PIL import Image, ImageCms, ImageOps
 # out, as before, rather than failing on them halfway through a run.
 AVIF_EXTS = frozenset({".avif"}) if ".avif" in Image.registered_extensions() else frozenset()
 
+# The one list of the pictures the Trainer reads: every other module takes it from here, so a type added to it trains,
+# shows, is copied, scored and sent everywhere at once. .jfif (how some Windows browsers save a JPEG) and .jpe are
+# plain JPEG files under another name.
+JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jfif", ".jpe"})
+IMAGE_EXTS = frozenset({".png", ".webp", ".bmp"}) | JPEG_EXTS | AVIF_EXTS
+# What a page is told a picture is. Named here because Python's own table does not know every one of them, and a
+# browser does not show a picture that is sent as something else.
+MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif",
+               **{ext: "image/jpeg" for ext in JPEG_EXTS}}
+# Pictures that are not read: they are left out of a dataset, and the log, the start warnings and the dataset page
+# say so (left_out_note), as nothing else tells that a folder of phone photos trains only in part.
+UNREAD_EXTS = frozenset({".heic", ".heif", ".jxl", ".tif", ".tiff", ".gif", ".avif"}) - IMAGE_EXTS
+PREPARER_EXTS = frozenset({".heic", ".heif", ".tif", ".tiff", ".avif"})  # those RulZ Image Preparer converts
+LEFT_OUT_NAMED = 5  # file names left_out_note lists before "and N more"
+
 log = logging.getLogger("rulztrainer")
 
 ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")
@@ -50,6 +65,35 @@ def skipped(path: Path, root: Path | None = None) -> bool:
         except ValueError:
             return any(p in SKIP_DIRS for p in parts)
     return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
+
+
+def left_out(files) -> list[Path]:
+    """Of a folder's files (any types), the pictures that are not read (UNREAD_EXTS). One that lies beside a picture of
+    the same name that is read is not counted: an original kept next to its converted copy is not missing."""
+    files = [Path(p) for p in files]
+    unread = [p for p in files if p.suffix.lower() in UNREAD_EXTS]
+    if not unread:
+        return []
+    read = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in IMAGE_EXTS}
+    return [p for p in unread if (p.parent, p.stem.lower()) not in read]
+
+
+def left_out_note(files) -> str:
+    """The sentence about left_out(files): how many of each type, a few names, what to do. "" when there are none."""
+    files = left_out(files)
+    if not files:
+        return ""
+    kinds: dict[str, int] = {}
+    for p in files:
+        kinds[p.suffix.lower()] = kinds.get(p.suffix.lower(), 0) + 1
+    counts = ", ".join(f"{n} {ext}" for ext, n in sorted(kinds.items(), key=lambda x: (-x[1], x[0])))
+    named = ", ".join(p.name for p in files[:LEFT_OUT_NAMED])
+    more = f" and {len(files) - LEFT_OUT_NAMED} more" if len(files) > LEFT_OUT_NAMED else ""
+    one = len(files) == 1
+    return (f"{len(files)} picture{' is' if one else 's are'} left out, because the Trainer does not read "
+            f"{'its type' if one else 'their types'}: {counts} ({named}{more}). Save {'it' if one else 'them'} as JPG "
+            f"or PNG to train on {'it' if one else 'them'}"
+            + ("; RulZ Image Preparer can do that." if PREPARER_EXTS.issuperset(kinds) else "."))
 
 
 def has_alpha(im: Image.Image) -> bool:

@@ -23,10 +23,10 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import AVIF_EXTS, SKIP_DIRS, colour_tag, file_colour_tag, file_has_alpha, has_alpha, skipped, to_rgb  # noqa: F401
+from .pictures import (IMAGE_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag, file_has_alpha, has_alpha,  # noqa: F401
+                       left_out_note, skipped, to_rgb)
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 @dataclass
@@ -455,14 +455,18 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         n_skipped_videos = 0
         rec_files: list[tuple[Path, int, str]] = []  # (sound file, folder repeats, folder): decided after the walk
         n_sound_left = 0
+        unread: list[Path] = []  # pictures of a type that is not read (.heic, .tif ...)
         folders: dict[str, list[int]] = {}  # folder_repeats: folder -> [its N, pictures]
         first_item = len(items)
         controls = {}
+        unread_controls: list[Path] = []
         if control and control.is_dir():
             for ref in sorted(control.rglob("*")):
                 if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not skipped(ref, control):
                     rel = ref.relative_to(control)
                     controls.setdefault((rel.parent, rel.stem), []).append(ref)
+                elif ref.suffix.lower() in UNREAD_EXTS and ref.is_file() and not skipped(ref, control):
+                    unread_controls.append(ref)
         used = set()
         missing = []
         aspect_mismatch = 0
@@ -495,6 +499,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     n_sound_left += 1
                 continue
             if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
+                if p.suffix.lower() in UNREAD_EXTS and p.is_file() and not skipped(p, root):
+                    unread.append(p)
                 continue
             ref = None
             if control:
@@ -552,10 +558,15 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         masks.report(cfg, arch)
         if rec_files:
             n_images += _add_recordings(items, rec_files, first_item, cfg, spec, root, cache, tag, arch, folders)
+        left = left_out_note([*unread, *(it.image for it in items[first_item:])]) if unread else ""
+        if left:
+            log.warning("Dataset %s: %s", root, left)
         if missing:
+            of_control = left_out_note(unread_controls)
             raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
                              "same subfolder and file name as its picture, letter case included, any image type): "
-                             + ", ".join(map(str, missing[:10])))
+                             + ", ".join(map(str, missing[:10]))
+                             + (f". In the control folder {of_control}" if of_control else ""))
         if control:
             log.info("Dataset %s: %d orphan control picture(s) ignored", root, sum(len(v) for v in controls.values()) - len(used))
             if aspect_mismatch:
@@ -586,7 +597,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             if n_sound_left and rec_family:
                 raise ValueError(f"No images found in {root}: its {n_sound_left} sound recording(s) are left out "
                                  "because audio_loss_weight is 0 (set it above 0 to train a voice from them)")
-            raise ValueError(f"No images found in {root}")
+            raise ValueError(f"No images found in {root}" + (f": {left}" if left else ""))
         if masks.gone and len(items) == first_item:
             raise ValueError(f"Every picture in {root} is painted over completely (Ignore areas), so there is nothing to "
                              "train: clear the ignored areas of the pictures you want to train")
@@ -841,6 +852,7 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     items: list[Item] = []
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
+    unread: list[Path] = []  # pictures of a type that is not read (.heic, .tif ...)
     n_images = n_videos = n_fallback = 0
     fallback = str(cfg.reg_caption or "").strip()  # for a picture with no caption of its own
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
@@ -854,6 +866,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             n_videos += 1
             continue
         if p.suffix.lower() not in IMAGE_EXTS:
+            if p.suffix.lower() in UNREAD_EXTS and p.is_file():
+                unread.append(p)
             continue
         try:
             w, h, transparent, colour = scan_header(p)
@@ -898,8 +912,11 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
                          "Every regularisation picture needs a caption that describes it (and does not use the "
                          "trigger word); caption them, move them out of the folder, or set reg_caption to one caption "
                          "for all of them, e.g. \"a woman\"")
+    left = left_out_note([*unread, *(it.image for it in items)]) if unread else ""
     if not n_images:
-        raise ValueError(f"No images found in the regularisation folder {root}")
+        raise ValueError(f"No images found in the regularisation folder {root}" + (f": {left}" if left else ""))
+    if left:
+        log.warning("Regularisation folder %s: %s", root, left)
     if triggered:
         log.warning("Regularisation: %d caption(s) use a trigger word of this run (%s): those pictures teach the "
                     "trigger what they show. Take the word out of their captions", len(triggered), _named(triggered))

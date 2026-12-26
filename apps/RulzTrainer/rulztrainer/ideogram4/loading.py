@@ -43,7 +43,7 @@ from types import SimpleNamespace
 import torch
 
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import auto_quant, pad_rows
 from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
@@ -171,13 +171,12 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", download: boo
         return local.resolve()
     if not download:
         raise FileNotFoundError(f"Model not found locally: {model_path} (looked in {local})")
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (transformer, text encoder, VAE; about %d GB)...", model_path, local,
              35 if family == "ideogram46" else 18)
     try:
-        snapshot_download(model_path, local_dir=str(local),
-                          ignore_patterns=IGNORE_PATTERNS_46 if family == "ideogram46" else IGNORE_PATTERNS)
+        hf_snapshot(model_path, local_dir=str(local),
+                    ignore_patterns=IGNORE_PATTERNS_46 if family == "ideogram46" else IGNORE_PATTERNS)
     except Exception as e:  # noqa: BLE001
         from ..flux3.loading import gated_error, is_gated_error
 

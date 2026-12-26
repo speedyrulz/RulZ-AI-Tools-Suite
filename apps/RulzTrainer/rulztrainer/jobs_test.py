@@ -19,7 +19,6 @@ from . import rulz_job as rj
 
 KINDS = ("face", "body", "both")
 STOP_WAIT = 45.0  # seconds the test gets after STOP to finish its picture and write what it has
-REF_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 MAX_CELLS = 2000  # loratest.MAX_CELLS
 
 
@@ -43,9 +42,11 @@ def prompts_of(value) -> tuple[list[dict], list[int]]:
 
 
 def pictures(folders: list[str]) -> list[str]:
+    from .pictures import IMAGE_EXTS
+
     out = []
     for f in folders:
-        out += sorted(str(p) for p in Path(f).iterdir() if p.is_file() and p.suffix.lower() in REF_TYPES)
+        out += sorted(str(p) for p in Path(f).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
     return out
 
 

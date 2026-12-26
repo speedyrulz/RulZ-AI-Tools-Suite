@@ -131,6 +131,13 @@ Start the run again: the download picks up where it stopped.
   weights.
 - An InsightFace pack that stopped unpacking is unpacked again the same way.
 
+## Hugging Face refused the saved login
+
+Hugging Face refuses an expired or revoked login, even for a public model. RulZ AI Trainer then downloads the model
+without it and says so once in the log. A gated or private repo needs a login that works, so the run stops there: log in
+again with `hf auth login`, or put a new token into the `HF_TOKEN` environment variable if yours comes from there. To
+forget an old login, run `hf auth logout`.
+
 ## The Monitor says "No face scores in this run" (4.123.1)
 
 The face model could not be loaded, so the run trains without likeness scores: no likeness chart, no best checkpoint by
