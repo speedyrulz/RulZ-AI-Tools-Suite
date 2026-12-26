@@ -382,6 +382,7 @@ class SendManager:
         # a finished one read, with what identifies them (_unchanged). Not known (after a restart): proven again
         self._proving: dict[int, dict] = {}
         self._proven: dict[int, tuple[str, dict]] = {}
+        self._deletes: set[str] = set()  # the endings whose delete this program sent itself
         self._ran_seen: dict[int, float] = {}  # when a workflow's machine was last seen running
         self._settled: set[str] = set()  # sends whose end this process has written down everywhere (_settle_over)
         self._caching: set[str] = set()  # sends whose cache step has a worker now
@@ -1787,6 +1788,12 @@ class SendManager:
         ends = rulz_boot.cap_ends_at(state, seen) if state and state["alive"] else None
         return {} if ends is None else {"ends_at": ends, "ends_seen": seen, "left": None,
                                         **({"spent": True} if rulz_boot.cap_reached(state) else {})}
+
+    def past_limit(self, iid) -> bool:
+        """A workflow rented this machine and its hour limit is used up: after a start it runs for half an hour, to save
+        its files, and then stops itself. For one at rest the time it had left when it stopped tells."""
+        flows = [x["flow"] for x in self._peek() if x["instance"] == iid and x.get("flow")]
+        return self._past_limit(iid) or any(f.get("left") is not None and f["left"] <= CAP_PER_START for f in flows)
 
     def _past_limit(self, iid) -> bool:
         """Whether this machine's own hour limit is used up, as far as this app knows: nothing new goes there. (The
@@ -3732,12 +3739,13 @@ class SendManager:
     def _still_proven(self, s: dict) -> bool:
         """Whether a delete that vast.ai took and did not do may be asked again for a machine that rests now, where
         nothing can be compared any more: right after the first one, when nobody saw it run since, and with the files of
-        this PC as the proof read them (after a restart nobody knows). A machine that was never used had no proof."""
+        this PC as the proof read them. After a restart nobody knows, also for a machine that was never used and so
+        had no proof."""
         iid, end = s["instance"], s["flow"]["end"]
         if end.get("ran") or self.now() - end["told"] > PROOF_HOLDS:
             return False
         if not end["proof"]:
-            return True
+            return end["id"] in self._deletes
         name, seen = self._proven.get(iid) or ("", {})
         return bool(name) and name == (s["flow"]["files"] or {}).get("here") and rulz_proof.still_here(seen)
 
@@ -3850,6 +3858,7 @@ class SendManager:
                 return self._end_stop(s, text, "not-deleted")
             return self._end_set(s, refused=text, next=now + LOOK_EVERY,
                                  text=clean(f"vast.ai did not delete it yet: {e.message}"))
+        self._deletes.add(end["id"])
         self._end_set(s, told=now, ran=False, text="vast.ai was told to delete the machine", next=now + LOOK_EVERY)
         return None
 

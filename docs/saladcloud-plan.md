@@ -124,6 +124,23 @@ Phase 1 ships alone. Phases 2 to 4 ship as **one** user-facing release: without 
 Question 3 needs one run per card generation. It uses a stock PyTorch image, so the start time of our own image and
 block swap stay open until phase 2. The billing after an exit has to be read from the Portal's usage page.
 
+### Phase 0 answers so far
+From the trial of 2026-12-26 (UTC): RTX 3090, community, high priority, $0.20 per hour, from a Windows PC. One node, so speeds are
+one example. Still open: question 2 (billing after an exit), question 3 for RTX 40 and 50, a restart, and the
+Portal's usage.
+- **Connection: works.** The nested sshd kept exit codes, separate stderr, 8-bit data both ways and the end of stdin,
+  with Windows' OpenSSH. The host key equals the API's fingerprint (the ssh-ed25519 key).
+- **Salad's own ssh is not a shell.** It seems to split a command on spaces and start one program: `&&`, `;`, `>` and
+  `if` do nothing. Plain `cat` also did not give the same bytes back. Use it only for `/usr/sbin/sshd -i` and `cat FILE`.
+- **Speed:** 595 Mbit/s from Hugging Face; 35 Mbit/s to the PC and 7 Mbit/s from it (its own line may be the limit).
+- **Machine:** Windows with WSL2, driver 621.01, 24 CPUs, 31.5 GB RAM shown (24 ordered), 888 GB free disk, 8 GB
+  `/dev/shm`. bf16 training, 2 GB of pinned memory (14 and 24 GB/s) and torch.compile work.
+- **Start to ready:** 8 minutes with the 4.3 GB PyTorch image, 6 after a stop on another node.
+- **Bad nodes happen:** on the next run a node could not download an Ubuntu package (HTTP 400), so nothing should be
+  installed at boot: our image has to hold everything, sshd included.
+- **Stop:** no instance was left within 1 second. The next start gave another instance on another machine, so the disk
+  is gone (question 6).
+
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
 every send step, state cut off mid-download, failed final download before a stop, move limit, spending limit, key never
