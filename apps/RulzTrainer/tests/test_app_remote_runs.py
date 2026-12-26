@@ -542,7 +542,7 @@ def test_routes_taking_a_run_id_in_the_body_get_nothing_from_the_instance(world)
     warm(world, world.live)
     relay = world.ui.relay
     touched = []
-    for name in ("view", "entry", "request_file", "kick", "cached_rels", "download", "stop"):
+    for name in ("view", "entry", "request_file", "kick", "cached_rels", "download", "stop", "ask"):
         real = getattr(relay, name)
         setattr(relay, name, (lambda real, name: lambda *a, **k: touched.append(name) or real(*a, **k))(real, name))
     fid = world.live
@@ -746,6 +746,62 @@ def test_stop_run_errors_are_redacted_and_never_retried(world):
     stop = get(world, f"/runs/{world.live}/status").json()["remote"]["stop"]
     assert stop["state"] == "refused" and FAKE_KEY not in json.dumps(stop) and len(calls) == 1
     assert world.fleet.load_run(world.live.split(":", 1)[1]).get("stopped_by_user") is None
+
+
+# ---------------------------------------------------------------- Save now and Sample now
+
+
+def ask_spy(world, iid, answer=None):
+    """The demo instance's ask, recorded, as stop_spy."""
+    remote = world.fleet.remote_for({"id": int(iid)})
+    real, calls = remote.agent, []
+
+    def agent(*args, **kw):
+        if args and args[0] == "ask":
+            calls.append((args, kw))
+            return answer or demo_runs.DemoDone(out=json.dumps({"job": args[3], "asked": args[1]}))
+        return real(*args, **kw)
+
+    remote.agent = agent
+    return calls
+
+
+def test_save_now_goes_to_the_runs_instance_once_with_its_outcome_on_the_status(world):
+    calls, path = ask_spy(world, demo_runs.DEMO_FLEET_LIVE), f"/runs/{world.live}/fleet/ask"
+    phone = TestClient(world.app, base_url=BASE, client=PHONE)
+    assert get(world, f"/runs/{world.live}/status").json()["remote"]["ask"] is None
+    for body in ({}, {"what": "stop"}, {"what": 1}, []):
+        assert post(world, path, body, client=phone).status_code == 400
+    assert phone.post("/api/v1" + path, json={"what": "save"}).status_code == 401  # (no token: refused)
+    pending = []
+    real, world.ui.relay.spawn = world.ui.relay.spawn, pending.append
+    assert post(world, path, {"what": "save"}, client=phone).status_code == 202 and calls == []
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["what"] == "save" and ask["state"] == "sending"
+    r = post(world, path, {"what": "sample"})
+    assert r.status_code == 409 and r.json()["error"] == "busy"
+    pending.pop()()
+    assert calls == [(("ask", "save", "--job", demo_runs.DEMO_REMOTE_JOB), {"retry": False})]
+    assert get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]["state"] == "sent"
+    world.ui.relay.spawn = real
+    assert not world.fleet.load_run(world.live.split(":", 1)[1]).get("stopped_by_user")
+
+
+def test_what_the_instance_refuses_is_said_without_a_key(world):
+    calls = ask_spy(world, demo_runs.DEMO_FLEET_LIVE, demo_runs.DemoDone(
+        err=f"This run has no sample prompts. api_key={FAKE_KEY}", code=1))
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "sample"}).status_code == 202
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["state"] == "refused" and "no sample prompts" in ask["error"] and FAKE_KEY not in json.dumps(ask)
+    world.fleet.update_run(world.live.split(":", 1)[1], lambda rec: rec.update(state="done"))
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "save"}).status_code == 409 and len(calls) == 1
+
+
+def test_what_the_trainer_offers_comes_through_from_the_instance():
+    clean = remoterun.clean({"step": 3, "requests": {"save": "", "sample": "No prompts.", "rm": "x"}}, "job")
+    assert clean["requests"] == {"save": "", "sample": "No prompts."}
+    assert "requests" not in remoterun.clean({"step": 3, "requests": "yes"}, "job")
+    assert "requests" not in remoterun.clean({"step": 3, "requests": None}, "job")
 
 
 # ---------------------------------------------------------------- review fixes 1 and 3

@@ -70,7 +70,7 @@ again, however old the Fleet's last look has become.
 
 - `GET /runs/{run_id}`, `/status`, `/pictures`, `/log`, `/saved`, `/config`, `/files/{path}`
 - `POST /runs/{run_id}/to-draft` (Continue from a pulled state, as before)
-- `POST /runs/{run_id}/fleet/stop`, `POST /runs/{run_id}/fleet/download`
+- `POST /runs/{run_id}/fleet/stop`, `POST /runs/{run_id}/fleet/ask`, `POST /runs/{run_id}/fleet/download`
 
 A new route is refused for `fleet:` ids until it is added to the list (`tests/test_app_remote_runs.py` walks the route
 table). `FleetRun.disk_folder()` stays `None` and its Run file operations stay empty: only `runview`'s explicit
@@ -110,6 +110,8 @@ Log lines are redacted the same way (keys and tokens, user@host, IP addresses, a
                       "bytes_done", "bytes_total", "kinds", "error", "manual"},
   "stop": null | {"state": "sending" | "sent" | "refused", "error": redacted text | null,
                   "reply": the agent's state ("stopping"...) | null, "at": epoch},   (the last Stop run from this PC)
+  "ask": null | {"what": "save" | "sample", "state": "sending" | "sent" | "refused", "error": redacted text | null,
+                 "at": epoch},                             (the last Save now or Sample now from this PC)
   "actions": {"stop": bool, "download": bool}
 }
 ```
@@ -166,6 +168,17 @@ by job name), once, never retried.
 Its outcome is `remote.stop` of the status answer: `sending`, then `sent` (with the agent's `reply`) or `refused`
 (with a redacted `error`, e.g. the agent refused because another job runs there now). Allowed from other devices (the
 owner's phone), behind the page token.
+
+## POST /runs/{fleet id}/fleet/ask
+
+Body `{"what": "save" | "sample"}`: Save now or Sample now, once after the run's current step. The same checks as Stop
+run but no confirm (nothing is lost by it): 409 `state` when the run is not running or not the only one of its name, the
+instance is gone, or a stop is on its way; 409 `busy` while the last one is still being sent; 400 for another `what`.
+
+Then **202** `{"ok": true, "started": true, "message"}`, and `rulz_agent ask <what> --job <job>` goes to the instance in
+the background, once, never retried. The agent reads the trainer's `status.requests` there and refuses with the reason
+(no sample prompts, not training its steps, a Trainer that does not know it). The outcome is `remote.ask`. The page's
+buttons follow `status.requests` of the relayed status. Allowed from other devices, behind the page token.
 
 ## POST /runs/{fleet id}/fleet/download
 

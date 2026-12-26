@@ -62,7 +62,7 @@ def pulls_root() -> Path:
 
 REMOTE_DIR = "/workspace/RulzTrainer"
 PYTHON = '"$(test -x /venv/main/bin/python && echo /venv/main/bin/python || echo python3)"'
-AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "stop", "queue", "snapshot",
+AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "stop", "ask", "queue", "snapshot",
                   "record", "update", "webui", "test-status", "test-stop", "file-state", "file-done", "file-fetch",
                   "fetch-state", "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack",
                   "cache-pack-state", "cache-place", "cache-state", "proof", "drive-hash", "drive-put",
@@ -71,8 +71,8 @@ CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a loca
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
 SHORT_CALL_TIMEOUT = 120  # seconds for a snapshot, status or stop: ssh alive but hung must not wait for ever
-SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "queue", "snapshot", "record", "webui",
-                  "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
+SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "ask", "queue", "snapshot", "record",
+                  "webui", "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
                   "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack", "cache-pack-state",
                   "cache-state", "drive-put", "drive-state"}  # agent commands that only read or touch a file
 # (file-done, cache-place, proof and drive-hash hash: no limit;
@@ -1013,8 +1013,10 @@ def main(argv=None) -> int:
         if rest and rest[0] in AGENT_COMMANDS:
             words, config = agent_args(rest)
             # never run twice by a reconnect: an update, a start, and a stop (a Stop that was delivered but whose
-            # answer was lost would otherwise hit the next job of the queue; a Kill that worked would be refused)
-            once = words[0] in ("start", "stop", "test-stop") or (words[0] == "update" and "--check" not in words)
+            # answer was lost would otherwise hit the next job of the queue; a Kill that worked would be refused; an
+            # ask that came through would save or render twice)
+            once = (words[0] in ("start", "stop", "ask", "test-stop")
+                    or (words[0] == "update" and "--check" not in words))
             return forward(Remote(opts.instance, opts.key, opts.dir).agent(*words, config=config, retry=not once))
         args = parser().parse_args(argv)
         if args.func is not cmd_connect:

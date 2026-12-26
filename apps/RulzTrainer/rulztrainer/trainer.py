@@ -36,6 +36,7 @@ from . import eva
 from . import hra as hra_mod
 from . import history
 from . import int8_attention
+from . import livereq
 from . import lora as lora_mod
 from . import lora_merge
 from . import lrtaper
@@ -1444,6 +1445,7 @@ class Trainer(RaceParallelMixin):
         # a drop asked of an earlier run of this job name (Drop, then Kill or a crash) must not drop this run's row
         (self.job_dir / "RACE_DROP").unlink(missing_ok=True)
         (self.job_dir / "RACE_PICK").unlink(missing_ok=True)
+        livereq.clear(self.job_dir)  # (Save now / Sample now likewise)
         self.device = torch.device(cfg.device)
         self.arch = get_arch(cfg)  # confirmed against the model's transformer config once the model dir is resolved
         self.vae = None
@@ -3166,6 +3168,7 @@ class Trainer(RaceParallelMixin):
 
         self.crash_save = crash_save
         retry_jobs = None  # (per_rep, step_images) of a step that ran out of memory, trained again as they were
+        self._offer_requests()
         while step < cfg.steps or self._race_running():
             if (self.ft is not None and step > start_step and step % self.ft_rotate_steps == 0
                     and step != self.ft_rotated_at):  # (an out-of-memory retry of a step must not rotate twice)
@@ -3553,15 +3556,27 @@ class Trainer(RaceParallelMixin):
                 watched = self.region_watch.end_epoch(step)
                 log.info("Region watch epoch %d: %s", watched["epoch"], regionwatch.describe(watched))
                 self.status.update(region_watch=watched)
-            if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # 0: the final save only
+            asked = self._take_requests(step < cfg.steps)  # Save now / Sample now; one that falls on a scheduled save
+            if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # or round is that one
                 if self.ft is not None and not self._finetune_cycle_done(step):
                     self.ft_pending_save = True  # saved at the end of the cycle: every window trained alike
                 else:
                     self.save(injected, step)
+            elif "save" in asked or self.ft_pending_save == "asked":
+                if self.ft is not None and not self._finetune_cycle_done(step):
+                    if not self.ft_pending_save:
+                        self.ft_pending_save = "asked"  # (at the end of the cycle too)
+                        log.info("Save now: a full fine-tune saves at the end of its cycle")
+                elif step < cfg.steps:
+                    self.ft_pending_save = False  # (first: a save that fails is not tried again at the next cycle)
+                    self._asked_job(f"The save at step {step}", lambda: self.save(injected, step))
             elif self.ft is not None and self.ft_pending_save and self._finetune_cycle_done(step) and step < cfg.steps:
                 self.save(injected, step)
             if self._samples_on() and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
                 self._side_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
+                model.train()
+            elif "sample" in asked:
+                self._asked_job(f"Sampling at step {step}", lambda: self._sample_round(model, step))
                 model.train()
             if self.sample_worker is not None:  # sample_async: finish a sample round the second GPU has rendered
                 self._side_job(f"The samples at step {step}", lambda: self._sample_take(step))
@@ -3642,6 +3657,7 @@ class Trainer(RaceParallelMixin):
             if self.stop_file.exists():
                 log.info("Stop requested at step %d", step)
                 break
+        self._offer_requests(False)
         self.la_closed = True  # (the loop is over: a result still out is recorded, but no switch is made)
         if self.probe_worker is not None:  # a probe still rendering when training stopped: its score still counts
             probe_safely(lambda: self._probe_async_take(step, optimizer, scheduler, wait=True))
@@ -4269,6 +4285,56 @@ class Trainer(RaceParallelMixin):
         # clean-up in there would hand nothing back)
         free_cuda()
         return fallback
+
+    # ------------------------------------------------------------ Save now and Sample now (livereq.py)
+    def _offer_requests(self, on: bool = True) -> None:
+        """Tell the web pages which of Save now and Sample now this run takes, for as long as it trains its steps. Off
+        again after the last one: the final save and the final samples follow, so what was asked too late goes."""
+        if on:
+            offered = {"save": "", "sample": "" if self._samples_on() else livereq.NO_PROMPTS}
+            self.status.update(requests=offered)
+            return
+        self.status.update(requests=None)
+        for what in livereq.clear(self.job_dir):
+            log.info("%s now came after the last step: the final %s", what.capitalize(),
+                     "samples come next" if what == "sample" and self._samples_on() else "save is next")
+
+    def _take_requests(self, more_steps: bool) -> set:
+        """What Save now and Sample now asked for since the last optimizer step, each once: its file is removed as it is
+        taken, before the work, so a failure does not repeat it at every step. Nothing at the last step or once a Stop
+        is there: the final save and the final samples come right after."""
+        if not more_steps or self.stop_file.exists():
+            return set()
+        asked = set()
+        for what, name in livereq.FILES.items():
+            try:
+                (self.job_dir / name).unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as e:  # Windows: held open by a scanner; taken at the next step
+                log.debug("%s could not be taken yet: %s", name, e)
+                continue
+            asked.add(what)
+            log.info("%s now: asked for", what.capitalize())
+        if "sample" in asked and not self._samples_on():
+            asked.discard("sample")
+            log.warning("Sample now: %s Nothing is rendered.", livereq.NO_PROMPTS)
+        return asked
+
+    def _asked_job(self, what: str, job) -> None:
+        """A save or a sample round somebody asked for: a failure never ends the run (_side_job), and the global random
+        streams (dropout draws from them) go on where they were, so the run trains the same with and without it."""
+        import numpy as np
+
+        cards = sorted({torch.device(d).index or 0 for d in (*self.devices, self.device)
+                        if torch.device(d).type == "cuda"})
+        py, np_state = random.getstate(), np.random.get_state()
+        try:
+            with torch.random.fork_rng(devices=cards):
+                self._side_job(what, job)
+        finally:
+            random.setstate(py)
+            np.random.set_state(np_state)
 
     def _save_compile_cache(self) -> None:
         t0 = time.time()

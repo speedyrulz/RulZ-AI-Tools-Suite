@@ -447,7 +447,7 @@ class Train:
                 raise rj.JobError("failed", f"The training was not started: {bad}.")
         # webui._start_run_checked's resets, before job.json: what is in the folder now was written by this start
         oom_recovery.reset(run_dir)
-        for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):
+        for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW"):
             (run_dir / stale).unlink(missing_ok=True)
         (run_dir / "train.log").write_text("", encoding="utf-8")
         (run_dir / "console.log").write_bytes(b"")

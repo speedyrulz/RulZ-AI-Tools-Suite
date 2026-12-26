@@ -555,6 +555,8 @@ looks at a time, the other shows what it sees.
 - **Find instances** asks vast.ai which instances are running: new RulZ AI Trainer ones join, stopped and destroyed ones
   are marked.
 - **Stop run** is that instance's Stop.
+- **Save now** and **Sample now** ask its run for one save, or one round of samples, after the current step; the run goes
+  on. The instance's RulZ AI Trainer must be new enough to know them, else the page says so.
 - **Open WebUI** and the card's **⋮** menu: see below.
 - **Takes queued runs** keeps the queue off an instance when switched off.
 - **Download files** (3.39.0) fetches files of the card's run now (its running run, else its newest).
