@@ -45,6 +45,7 @@ Limits:
 
 - It frees about 0.8 GB on H3 at 1 MP (an estimate). Use the freed memory to keep activations in more blocks, or to swap fewer blocks.
 - The cost is PCIe traffic.
+- The RAM is locked (it cannot be paged out) while 4 GB stays free. Below that, or when locking fails, further inputs wait in ordinary RAM and the copies are slower. With almost no RAM left they stay on the GPU. The log says so once.
 - On an RTX 5090 it cost no speed and gained where the freed memory let more blocks keep their activations. It is not measured on 16 GB cards.
 
 Compare step time and peak memory with a run without it. The log ends every run with its peak RAM.
