@@ -60,6 +60,7 @@ from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): lo
 from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import AVIF_EXTS, to_rgb
+from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
@@ -13082,7 +13083,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         arch = get_arch(cfg)
     except (ValueError, NotImplementedError):
         arch = None
-    missing = doubled = images = 0
+    missing = wordless = doubled = images = 0  # (wordless: the missing ones of a dataset without a trigger word)
     doubled_words = set()
     for sp in cfg.dataset_specs():
         if not sp.path or not Path(sp.path).is_dir():
@@ -13097,7 +13098,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
             images += 1
             cap = arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
             if not cap.is_file():
-                missing += not _captioned(img)
+                bare = not _captioned(img)
+                missing += bare
+                wordless += bare and not trigger
                 continue
             if pattern is not None:
                 try:
@@ -13109,7 +13112,8 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                     doubled_words.add(trigger)
     if missing:
         out.append(f"{missing} of {images} images have no caption: they train on "
-                   + ("the trigger word alone." if cfg.trigger_word else "an empty prompt."))
+                   + ("the trigger word alone." if not wordless else "an empty prompt." if wordless == missing else
+                      f"the trigger word alone, {wordless} of them (no trigger word is set) on an empty prompt."))
     if doubled:
         out.append(f"{doubled} of {images} captions already hold the trigger word ({', '.join(sorted(doubled_words))}). "
                    "RulZ AI Trainer puts it at the start of every caption, so those captions have it twice: take it "
@@ -13446,7 +13450,7 @@ def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list
     rows = [
         ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
         ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
-        ("Trigger word", cfg.trigger_word or "(none)"),
+        ("Trigger word", cfg.trigger_word or ", ".join(dataset_triggers(cfg)) or "(none)"),
         ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
          + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
         ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
@@ -14368,8 +14372,7 @@ class Wizard(Guide):
         for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
             cur = (self.w[key].value or "").strip()
             if cur and cur.startswith(template.split("{trigger}")[0]):
-                self.w[key].value = template.format(trigger=(self.w["trigger_word"].value or "").strip()
-                                                    or "the character")
+                self.w[key].value = template.format(trigger=form_trigger(self.w) or "the character")
 
     def mark_focus(self):
         for key, c in self.focus_cards.items():
@@ -14763,7 +14766,7 @@ class Wizard(Guide):
                     ui.label(f"Only {n} photos: a small set is easy to overtrain, so watch the samples.") \
                         .classes("rz-banner warning")
                 elif cap < n:
-                    ui.label(uncaptioned_text(n - cap, (self.w["trigger_word"].value or "").strip())) \
+                    ui.label(uncaptioned_text(n - cap, form_trigger(self.w))) \
                         .classes("rz-banner info")
                 if thumbs:
                     with ui.row().classes("w-full gap-2"):
@@ -15031,8 +15034,7 @@ class Wizard(Guide):
 
     def suggest(self):
         replaced = bool((self.w["sample_prompts"].value or "").strip())
-        self.w["sample_prompts"].value = "\n".join(suggested_prompts(self.goal, (self.w["trigger_word"].value or "")
-                                                                     .strip(), self.focus))
+        self.w["sample_prompts"].value = "\n".join(suggested_prompts(self.goal, form_trigger(self.w), self.focus))
         if replaced:
             ui.notify("Replaced the sample prompts with suggestions")
 
@@ -18334,7 +18336,7 @@ def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> di
     trigger = subject = ""
     try:
         cfg = (config_reader or loratest.read_config)(option["config"])
-        trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+        trigger, subject = run_trigger(cfg), str(cfg.get("probe_subject") or "")
     except Exception:  # noqa: BLE001  (a config that cannot be read: the presets keep their placeholders)
         pass
     prompts = []
@@ -18670,7 +18672,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                 cfg = loratest.read_config(p["config"])
             except loratest.SpecError:
                 continue
-            return (str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or ""))
+            return run_trigger(cfg), str(cfg.get("probe_subject") or "")
         return "", ""
 
     def get_fleet():
@@ -24512,9 +24514,10 @@ def build_page(local: bool = True):
                                              "dropped caption becomes is set by the switch below.")
                                 w["caption_dropout_keep_trigger"] = ui.switch("Dropped captions keep the trigger word",
                                                                               value=d.caption_dropout_keep_trigger) \
-                                    .tooltip("A dropped caption becomes the trigger word alone instead of the empty "
-                                             "prompt, so the trigger by itself summons the subject, the way the LoRA "
-                                             "is prompted. Off: the empty prompt (FIBO: its null caption).")
+                                    .tooltip("A dropped caption becomes the picture's trigger word alone (its "
+                                             "dataset's, else the run's) instead of the empty prompt, so the trigger "
+                                             "by itself summons the subject, the way the LoRA is prompted. Off: the "
+                                             "empty prompt (FIBO: its null caption).")
                                 w["cep_gamma"] = ui.number("Caption embedding noise, CEP gamma (0 = off)",
                                                            value=d.cep_gamma, min=0, max=15, step=0.5) \
                                     .classes("w-72") \
@@ -26674,7 +26677,7 @@ def build_page(local: bool = True):
                             preset_deletes[key].visible = str(e.value or "").startswith(MY_PRESET)
                             if not e.value:
                                 return
-                            trigger, subject = w["trigger_word"].value or "", w["probe_subject"].value or ""
+                            trigger, subject = form_trigger(w), w["probe_subject"].value or ""
                             if str(e.value).startswith(MY_PRESET):
                                 mine = next((p for p in load_probe_presets()
                                              if f"{MY_PRESET}{p['kind']}:{p['name']}" == e.value), None)
@@ -26696,7 +26699,7 @@ def build_page(local: bool = True):
                             if not prompt:
                                 ui.notify(f"Write a {key} probe prompt first, then save it", type="warning")
                                 return
-                            trigger, subject = w["trigger_word"].value or "", w["probe_subject"].value or ""
+                            trigger, subject = form_trigger(w), w["probe_subject"].value or ""
                             template = promptcheck.templatize(prompt, trigger, subject)
                             with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
                                 ui.label(f"Save the {key} probe prompt as a preset").classes("text-base font-medium")

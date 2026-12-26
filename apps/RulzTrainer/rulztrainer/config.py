@@ -15,6 +15,7 @@ from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 from .caption_text import decode_caption, encode_like, read_caption_text
+from .triggers import run_trigger
 
 
 def quick_yaml(text: str):
@@ -1314,7 +1315,7 @@ def apply_preset(data: dict, name: str) -> dict:
     out = dict(data)
     out.update(PRESETS[name])
     face_p, body_p = PRESET_PROBE_PROMPTS.get(name, ("", ""))
-    subject = out.get("trigger_word") or "the character"
+    subject = run_trigger(out) or "the character"
     if not out.get("probe_face_prompt"):
         out["probe_face_prompt"] = face_p.format(trigger=subject)
     if not out.get("probe_body_prompt"):

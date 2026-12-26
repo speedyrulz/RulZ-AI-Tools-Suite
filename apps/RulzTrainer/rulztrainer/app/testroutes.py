@@ -30,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from rulztrainer import hfzip, loratest, promptcheck, testmeasures
+from rulztrainer.triggers import run_trigger
 
 from .answers import JSONResponse
 from . import actions, blindpairs
@@ -1135,7 +1136,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         if cfg_path is not None:
             try:
                 cfg = cfg_path if isinstance(cfg_path, dict) else T.read_config(cfg_path)  # (a dict: settings in memory)
-                trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+                trigger, subject = run_trigger(cfg), str(cfg.get("probe_subject") or "")
                 found = True
             except Exception:  # noqa: BLE001
                 pass
