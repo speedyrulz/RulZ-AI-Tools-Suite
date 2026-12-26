@@ -30363,14 +30363,15 @@ def tailscale_serve(port: int) -> str:
     if exe is None:
         raise RuntimeError("tailscale is not installed or not on PATH (https://tailscale.com/download)")
     try:
-        state = json.loads(subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=15,
-                                          check=True).stdout)
+        # (UTF-8 by name: Windows' own code page does not define every byte the tailnet's names can hold)
+        state = json.loads(subprocess.run([exe, "status", "--json"], capture_output=True, encoding="utf-8",
+                                          errors="replace", timeout=15, check=True).stdout)
     except (subprocess.SubprocessError, json.JSONDecodeError) as e:
         raise RuntimeError(f"tailscale status failed ({e}); is Tailscale running and logged in?") from e
     if state.get("BackendState") != "Running":
         raise RuntimeError(f"Tailscale is {state.get('BackendState')}, not connected; run `tailscale up` first")
     res = subprocess.run([exe, "serve", "--bg", "--yes", f"--https={port}", f"http://127.0.0.1:{port}"],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     if res.returncode != 0:
         raise RuntimeError("tailscale serve failed (the tailnet needs HTTPS certificates: admin console > DNS > "
                            f"HTTPS Certificates):\n{(res.stderr or res.stdout).strip()}")
