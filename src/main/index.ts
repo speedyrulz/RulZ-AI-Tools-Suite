@@ -210,7 +210,9 @@ async function main(): Promise<void> {
     runner: join(__dirname, 'runner.js'),
     installed: (id) => store.getInstalled(id),
     isBusy: (id) => apps.isBusy(id),
-    isHeld: (id) => apps.holdsWorkflows(id)
+    isHeld: (id) => apps.holdsWorkflows(id),
+    // (as the login item: never from a dev or test copy)
+    rent: () => systemMode(jumpMode.mode) === 'real'
   })
   /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
   let workflows: Workflows | null = null
@@ -480,6 +482,7 @@ async function main(): Promise<void> {
     launch: async (id) => {
       await apps.launch(id)
     },
+    rent: () => sysMode === 'real',
     notify: showNotification,
     log
   })

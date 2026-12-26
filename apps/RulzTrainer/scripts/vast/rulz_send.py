@@ -33,7 +33,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -71,7 +71,11 @@ FLOW_AFTER = {"hold": "hold", "stop": "stop", "delete": "stop"}
 ENDINGS = ("stop", "delete", "delete-anyway")  # what end_rental() can do
 RULES = 1  # raised when a holder of send.lock has to know something new to run every send (see holder_state)
 PROOF_TIMEOUT = 25 * 60.0  # seconds the machine has to hash everything in output/
-PROOF_LIMIT = 40 * 60.0  # a proof (hashing, fetching what is missing, hashing again) not in by then counts as failed
+PROOF_LIMIT = 40 * 60.0  # a proof that made no progress for this long counts as failed (more than PROOF_TIMEOUT)
+CAP_PER_START = 120.0  # what the machine adds to its running time at every new start (rulz_boot.Cap)
+START_FRESH = 300.0  # seconds a start this app made counts as the click clear_stop() is called for
+PROOF_RESERVE = 10 * 60.0  # a proof this old ends when the machine's own hour limit is this near
+ALIVE_EVERY = 120.0  # seconds between two notes to the idle watchdog while a proof goes on (it waits 10 minutes or more)
 PROOF_HOLDS = 120.0  # seconds a proof is good for a delete
 END_WAIT = 600.0  # seconds a delete waits for a busy or silent machine before it becomes a stop
 END_AGAIN = 60.0  # seconds before an ending asks vast.ai for the same thing again
@@ -255,6 +259,18 @@ def entries_on(st: dict, iid) -> list[dict]:
     return out + [e for e in q["active"] if str(e.get("sent_to")) == iid or str(e.get("instance")) == iid]
 
 
+def _bytes_below(folder: Path) -> int:
+    """The size of what is in a folder now, files that are still being written included."""
+    total = 0
+    for base, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.stat(os.path.join(base, name)).st_size
+            except OSError:  # (moved to its place meanwhile)
+                pass
+    return total
+
+
 def tree_missing(listing: dict, dest: Path) -> list[str]:
     """The files of a `files --what tree` listing that are not here at their size (path and size, not time). A listing
     with a path that is not a plain relative one (remote.listing_problem) is refused (ValueError) before any file here
@@ -362,6 +378,13 @@ class SendManager:
         self._parsed: tuple | None = None  # (_stamp, sends.json as _read gives it): see _shared
         self._noted: dict[str, float] = {}
         self._gone_seen: dict[int, float] = {}
+        # of the proofs this process made or makes, by instance: how far one is (_proof_stuck), and the files of this PC
+        # a finished one read, with what identifies them (_unchanged). Not known (after a restart): proven again
+        self._proving: dict[int, dict] = {}
+        self._proven: dict[int, tuple[str, dict]] = {}
+        self._deletes: set[str] = set()  # the endings whose delete this program sent itself
+        self._ran_seen: dict[int, float] = {}  # when a workflow's machine was last seen running
+        self._settled: set[str] = set()  # sends whose end this process has written down everywhere (_settle_over)
         self._caching: set[str] = set()  # sends whose cache step has a worker now
         self._cache_halt: set[str] = set()  # sends whose cache step is over: their worker stops at its next look
         self._staged: set[str] = set()  # the folders below UPLOADS whose upload runs in this process
@@ -420,8 +443,8 @@ class SendManager:
                 if (s.get("dcheck") or {}).get("state") == "going":
                     s["dcheck"] = None
                 end = (s.get("flow") or {}).get("end") or {}
-                if (end.get("proof") or {}).get("state") == "going":
-                    end["proof"] = None
+                if (end.get("proof") or {}).get("state") == "going":  # (that one does not count as a try)
+                    end.update(proof=None, proofs=max(0, end["proofs"] - 1))
         self._running.clear()
         uploads = self.home / UPLOADS  # packs of uploads a closed program never finished: the next run saves again
         if uploads.is_dir():
@@ -478,8 +501,16 @@ class SendManager:
         self._check_started(sends, rows, done)
         for rental in self.market.rentals():
             sid, iid = rental.get("send"), rental["id"]
-            if not sid or rental.get("destroyed"):
+            if not sid:
                 continue
+            if rental.get("destroyed"):
+                if sid in sends or iid not in rows or not rental.get("limits"):
+                    continue  # (a workflow's send that is still there sees it itself: _flow_listed)
+                self.market.rental_back(iid)  # "gone" was wrong, and its send was dismissed since
+                if str(iid) in done:  # (what was said about it before it was gone is no news of this)
+                    done.discard(str(iid))
+                    with self._edit() as data:
+                        data["alerted"] = [x for x in data["alerted"] if x != str(iid)]
             send = sends.get(sid)
             if send is not None and not (send["state"] in ("cancelled", "failed") and not send.get("joined")):
                 continue
@@ -800,7 +831,7 @@ class SendManager:
                 continue
             iid = p["instance"]
             row = self._rows().get(iid)
-            if (row is None and self._confirmed_gone(iid)) or (row is not None and not row["billing"] and row["status"] != "running"):
+            if (row is None and self._confirmed_gone(iid)) or self._rests(row):
                 self._drop_pending(iid)
                 continue
             if any(x["instance"] == iid and x["state"] in LIVE for x in self._peek()):
@@ -950,6 +981,8 @@ class SendManager:
                 selectable, reason = True, f"stopped: starting it bills ${row['dph_total']:.3f}/hour"
             else:
                 selectable, reason = False, f"it is {status or 'not available'}"
+            if selectable and self._past_limit(iid):
+                selectable, reason = False, "its hour limit is used up: it only runs to save files"
             job = (snap.get("job") or {}).get("job") if snap.get("job_running") else None
             waiting = len((snap.get("queue") or {}).get("waiting") or []) + len(
                 [e for e in st["queue"]["waiting"] if str(e.get("instance")) == str(iid)])
@@ -992,7 +1025,7 @@ class SendManager:
             kept = strip_link_token(link)
             if kept != link:
                 rulz_plan.set_at(config, loc, kept)
-        row, gpus, per_hour = None, 1, None
+        row, gpus, per_hour, hours = None, 1, None, ""
         if instance:
             row = next((r for r in self._rows(fresh=True).values() if r["id"] == int(instance)), None)
             if row is None:
@@ -1008,6 +1041,7 @@ class SendManager:
                 raise SendError(f"The price rose from ${float(shown):.3f} to ${row['dph_total']:.3f} per hour, so "
                                 "nothing was started. Look at the new price and try again.")
             gpus, per_hour = row["num_gpus"], row["dph_total"]
+            hours = self._of_a_workflow(row)
         else:
             offer = rent.get("offer")
             gpus = int(getattr(offer, "num_gpus", None) or (offer or {}).get("num_gpus") or 1) if offer else 1
@@ -1067,6 +1101,8 @@ class SendManager:
                 "timer": self._rental_timer(instance) if instance else None}
         if flow:
             send["flow"] = {k: v for k, v in flow.items() if k != "on_asked"}
+        if hours:
+            send["warnings"]["hours"] = hours
         if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
             send["caches"] = caches
         used = bool(flow) and self.market.key_used(flow["key"])
@@ -1266,9 +1302,14 @@ class SendManager:
         row = self._rows(fresh=True).get(s["instance"])
         if row is None and self._rows_ok:
             raise SendError(f"Instance {s['instance']} is no longer on your vast.ai account.")
-        if row is not None and row["status"] != "running" and not row["billing"]:
+        if row is not None and not self._up(row) and not self._rests(row):
+            raise SendError(f"Instance {s['instance']} is not running yet (vast.ai says: {row['status']}). Wait until it "
+                            "runs, then press Retry.")
+        if self._rests(row):
             raise SendError(f"Instance {s['instance']} is stopped. Start it from the Rent GPUs tab (it bills "
                             f"${row['dph_total']:.3f}/hour while it runs), then press Retry.")
+        if self._past_limit(s["instance"]):
+            raise SendError(rulz_fleet.PAST_LIMIT.format(s["instance"]))
         rec = self._run_of(s)
         in_queue = any(e["id"] == sid for e in self.fleet.read()["queue"]["waiting"] + self.fleet.read()["queue"]["active"])
         if step in ("queue", "run") and rec is None:
@@ -1349,9 +1390,10 @@ class SendManager:
     def clear_stop(self, instance_id: int) -> None:
         """An instance is being started on purpose (a send's start, or the Start button): a stop that was asked for
         earlier, and one waiting for a look, no longer apply."""
-        row = self._rows().get(int(instance_id)) if any(
-            x["instance"] == int(instance_id) and x.get("flow") for x in self._peek()) else None
-        resting = row is not None and not row["billing"] and row["status"] != "running"
+        flows = [x for x in self._peek() if x["instance"] == int(instance_id) and x.get("flow")]
+        # the list may show it running by now, so the start on record counts too: there is none for one that ran already
+        free = bool(flows) and (self._rests(self._rows().get(int(instance_id))) or (
+            self.market.started_at(int(instance_id)) or 0) >= self.now() - START_FRESH)
         with self._edit() as data:
             data["stops"] = [x for x in data["stops"] if x["instance"] != int(instance_id)]
             data["pending_stops"] = [x for x in data["pending_stops"] if x["instance"] != int(instance_id)]
@@ -1359,8 +1401,9 @@ class SendManager:
                 if x["instance"] == int(instance_id):
                     end = (x.get("flow") or {}).get("end") or {}
                     stopping = end.get("state") == "going" and end["stopping"]
-                    if x.get("flow") and x["state"] in FINAL and (resting or stopping):
+                    if x.get("flow") and x["state"] in FINAL and (free or stopping):
                         x["flow"]["released"] = True  # started by hand after a stop: no longer the workflow's
+                        end.pop("gone", None)
                         if stopping:
                             end.update(state="failed" if end["error"] else "done")
                     x.pop("stop_asked", None)
@@ -1465,7 +1508,9 @@ class SendManager:
         sid, iid, now = s["id"], s["instance"], self.now()
         row = self._rows().get(iid)
         gone = row is None and self._confirmed_gone(iid)
-        if gone or (row is not None and not row["billing"] and row["status"] != "running"):
+        # one that waits to start again bills later: only a send that leaves it as it is may end now
+        waits = row is not None and not self._up(row) and rulz_market.at_rest(row) is False
+        if gone or self._rests(row) or (waits and s["after"] in ("leave", "hold")):
             text = "the instance is gone" if gone else "the instance stopped before the last download; the files " \
                                                        "are on its disk"
             self._mut(sid, lambda x: x.update(result=(x["result"] + " " + text.capitalize() + ".").strip()))
@@ -1476,7 +1521,8 @@ class SendManager:
             self._mut(sid, lambda x: x.update(countdown_at=None, action=None))
             if s.get("flow") and s["flow"]["then"] != "hold":
                 return True
-            self._advance(sid, "after", "the instance is gone" if gone else "already stopped")
+            self._advance(sid, "after", "the instance is gone" if gone else
+                          "it waits to start again" if waits else "already stopped")
             self._release_reserved(s)
             return True
         snap = self._look(iid)
@@ -1488,7 +1534,7 @@ class SendManager:
         if not s.get("unreach_since"):
             self._mut(sid, lambda x: x.update(unreach_since=since))
         if now - since >= 1800 and not s.get("unreach_alerted"):
-            text = f"Instance {iid} is running but has not answered for 30 minutes."
+            text = f"Instance {iid} is {'waiting to start' if waits else 'running'} but has not answered for 30 minutes."
             rec = self._run_of(s)
             stopping = s["after"] in ("stop", "destroy") and rec is not None and rec.get("state") in (
                 "done", "error", "ended") and not self._held(iid, but=sid)
@@ -1514,7 +1560,7 @@ class SendManager:
                 self._fail(s["id"], "The instance is no longer on your vast.ai account.", stop=False)
                 return True
             return False
-        running = row["status"] == "running" or row["billing"]
+        running = self._up(row)
         # (one already seen at rest before the wait was over was stopped by somebody: more time does not change that)
         itself = "" if running or s["state"] == "interrupted" else self._stopped_itself(s, row)
         if itself:
@@ -1523,6 +1569,12 @@ class SendManager:
         ends = (s.get("flow") or {}).get("ends_at")
         if not running and ends and self.now() >= ends - 60:
             self._fail(s["id"], "The machine reached its hour limit and stopped itself.", stop=False)
+            return True
+        if running and self._past_limit(iid):  # (it stops itself, and what is on it can be fetched until then)
+            self._fail(s["id"], "The machine has used up its hour limit, so the run cannot go on there. It stops itself; "
+                                f"after a new start it runs for {rulz_boot.CAP_WINDOW} minutes, to save its files.",
+                       stop=False)
+            self._unqueue(s["id"])
             return True
         if s["state"] == "interrupted":
             if not running:
@@ -1539,6 +1591,8 @@ class SendManager:
             self._fail(s["id"], "The instance was interrupted (a lost bid or a host reboot) and is back with no run "
                                 "going. Continue it from the saved state with Retry on the instance's own page.")
             return True
+        if rulz_market.at_rest(row) is None:
+            return False  # (vast.ai says nothing about it: looked at again, like one that a list left out)
         if not running and not self._stopping(iid):
             self._warn(s["id"], "interrupted", "The instance was interrupted (a lost bid or a host reboot): the app "
                                                "keeps watching and goes on when it is back.")
@@ -1709,9 +1763,8 @@ class SendManager:
                               "stopping": now if state["phase"] == "stopping" else
                               said if said and now - said < STOPPING_HOLDS else False})
                 text = "" if state["alive"] else rulz_boot.NO_TIMER_TEXT
-                ends = rulz_boot.cap_ends_at(state, now) if x.get("flow") and state["alive"] else None
-                if ends is not None:
-                    x["flow"]["ends_at"] = ends
+                if x.get("flow"):
+                    x["flow"].update(self._hours(state, now))
                 if state["stop_failed"]:
                     x["warnings"]["can_stop"] = CANNOT_STOP
                 elif x["watch"].get("can_stop") is not False:  # (that one is the watchdog's own answer)
@@ -1723,6 +1776,31 @@ class SendManager:
         s = self._mut(sid, change)
         if s is not None and state is not None:
             self.market.boot_timer_switched(s["instance"], state["off"])
+            hours = {} if s.get("flow") else self._hours(state, self.now())
+            for x in self._peek() if hours else ():  # (its hour limit is kept with the workflow's send)
+                if x["instance"] == s["instance"] and x.get("flow"):
+                    self._mut(x["id"], lambda y: y["flow"].update(hours))
+
+    @staticmethod
+    def _hours(state: dict | None, seen: float) -> dict:
+        """What a machine said at `seen` about its hour limit, as the fields of a workflow's send ({}: nothing).
+        `spent`: the limit is used up, and stays so."""
+        ends = rulz_boot.cap_ends_at(state, seen) if state and state["alive"] else None
+        return {} if ends is None else {"ends_at": ends, "ends_seen": seen, "left": None,
+                                        **({"spent": True} if rulz_boot.cap_reached(state) else {})}
+
+    def past_limit(self, iid) -> bool:
+        """A workflow rented this machine and its hour limit is used up: after a start it runs for half an hour, to save
+        its files, and then stops itself. For one at rest the time it had left when it stopped tells."""
+        flows = [x["flow"] for x in self._peek() if x["instance"] == iid and x.get("flow")]
+        return self._past_limit(iid) or any(f.get("left") is not None and f["left"] <= CAP_PER_START for f in flows)
+
+    def _past_limit(self, iid) -> bool:
+        """Whether this machine's own hour limit is used up, as far as this app knows: nothing new goes there. (The
+        machine itself refuses it too.)"""
+        return any(x["instance"] == iid and (x.get("flow") or {}).get("spent") for x in self._peek()) or \
+            rulz_fleet.past_limit(self.fleet.snapshots().get(str(iid))) or \
+            rulz_fleet.past_limit((self._looks.get(str(iid)) or (0, None))[1])
 
     def _stopped_itself(self, s: dict, row: dict) -> str:
         """The failure text when the machine's own timer stopped it before the watchdog ever guarded it, else "" (then an
@@ -2808,8 +2886,9 @@ class SendManager:
             return facts
         gids = [x["id"] for x in group]
         check = (self._raw(gids[0]) or {}).get("dcheck") or {}
-        if check.get("state") == "going" and \
-                self.now() - (check.get("started") or 0) > (PROOF_LIMIT if flow else DCHECK_LIMIT):
+        if check.get("state") == "going" and (
+                self._proof_stuck(iid, check.get("started") or 0) if flow else
+                self.now() - (check.get("started") or 0) > DCHECK_LIMIT):
             check = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "at": self.now()}
             for gid in gids:  # a check that never answered counts as failed: the destroy falls back to a stop
                 self._mut(gid, lambda x: x.update(dcheck=check))
@@ -2884,8 +2963,9 @@ class SendManager:
                          self._states_failed(r, settings)
                          for r in recs)
         reason = decision.get("downgrade") or ""
+        check = (live[0].get("dcheck") or {})
         if action == "destroy" and any(x.get("flow") for x in self._peek() if x["instance"] == iid) and \
-                not self._unchanged(iid, ((live[0].get("dcheck") or {}).get("mark") or "")):
+                not self._unchanged(iid, check.get("mark") or "", check.get("here") or ""):
             action, reason = "stop", "the files on it changed after they were checked"
         if action == "destroy":
             try:
@@ -2927,8 +3007,8 @@ class SendManager:
         self._not_an_older_holder()
         flow = {"key": limits["key"], "then": then, "limits": dict(limits), "asked": None, "price_ok": False,
                 "price_since": None, "cap_ok": False, "ends_at": None, "answered": False, "sent": False,
-                "listed": False, "released": False, "over": False, "tests": [], "files": None, "end": None,
-                "on_asked": on_asked}
+                "ends_seen": None, "ran_seen": None, "began": None, "left": None, "spent": False, "listed": False,
+                "released": False, "over": False, "tests": [], "files": None, "end": None, "on_asked": on_asked}
         return self.create(job, config, root, rent={"offer": offer}, choices=choices, after=FLOW_AFTER[then],
                            idle_minutes=idle_minutes, update=update, links=links, flow=flow)
 
@@ -2956,15 +3036,16 @@ class SendManager:
             raise SendError(ENDED_FIRST)
 
     def _not_rented(self, sid: str, flow: dict | None) -> None:
-        """A definite no: nothing was rented, so the send goes. One that was asked to end stays, to say so."""
-        s = self._raw(sid)
-        if flow and s is not None and s["flow"]["end"]:
-            def change(x):
-                x["renting_since"], x["flow"]["over"] = None, True
-                x["flow"]["end"].update(state="done", text=NOT_RENTED, error=None)
-            self._mut(sid, change)
-        else:
-            self._drop(sid)
+        """A definite no: nothing was rented, so the send goes. One that was asked to end stays, cancelled, to say so."""
+        with self._edit() as data:
+            x = next((x for x in data["sends"] if x["id"] == sid), None)
+            if x is None or not flow or not x["flow"]["end"]:
+                data["sends"] = [x for x in data["sends"] if x["id"] != sid]
+                return
+            if x["state"] not in FINAL:
+                self._ended_by_workflow(x)
+            x["renting_since"], x["flow"]["over"] = None, True
+            x["flow"]["end"].update(state="done", text=NOT_RENTED, error=None, gone=True)
 
     def _flow_send(self, key: str) -> dict | None:
         """The send of a start key, as a copy the caller may change."""
@@ -2978,6 +3059,8 @@ class SendManager:
         s = self._flow_send(key)
         if s is None:
             raise SendError(f"No rental {key!r}.")
+        if s["flow"].get("spent"):
+            raise SendError(rulz_fleet.PAST_LIMIT.format(s["instance"]))
         self._mut(s["id"], lambda x: x["flow"].update(tests=sorted({*x["flow"]["tests"], test_id})))
 
     def _held(self, iid, but: str | None = None) -> bool:
@@ -2985,6 +3068,65 @@ class SendManager:
         it or switches its guards off. A finished ending, or a start by hand, gives it back."""
         return iid is not None and any(x["instance"] == iid and x.get("flow") and x["id"] != but
                                        and not x["flow"]["over"] and not x["flow"]["released"] for x in self._peek())
+
+    def _of_a_workflow(self, row: dict) -> str:
+        """Before a send made by hand to a machine a workflow rented: refused while the workflow holds or ends it, and
+        when its hour limit is used up. Else what to know about that limit ("" for any other machine)."""
+        iid = row["id"]
+        s = next((x for x in self._peek() if x["instance"] == iid and x.get("flow")), None)
+        used_up = (f"Instance {iid} was rented by a workflow with an hour limit, and no time is left: after a start it "
+                   f"runs for {rulz_boot.CAP_WINDOW} minutes, to save its files, and takes no run. Choose another "
+                   "instance.")
+        if s is None:
+            if self._past_limit(iid):
+                raise SendError(used_up)
+            return ""
+        f, end = s["flow"], s["flow"]["end"] or {}
+        if not f["released"] or end.get("state") == "going" or end.get("gone"):
+            raise SendError(f"Instance {iid} belongs to a workflow (its run {s['job']}), which still holds it or is "
+                            "ending it. End it there first, or choose another instance.")
+        resting, now, told = self._rests(row), self.now(), None
+        if not resting:  # it says so itself; what is on record misses a stop nobody saw
+            state = rulz_boot.timer_state(self._look(iid, fresh=True).get("boot_timer"))
+            told = self._hours(state, now)
+            self._mut(s["id"], lambda x: x["flow"].update(told))
+            told = told.get("ends_at")
+        if self._past_limit(iid):
+            left = 0
+        elif told is not None:
+            left = told - now
+        elif f.get("left") is not None:
+            left = f["left"]
+        elif not f["ends_at"]:
+            left = 60 * f["limits"]["cap"]  # (no contact ever told how much of it is used)
+        elif resting:  # nobody saw it stop: at most the time from the last moment it is known to have run
+            left = f["ends_at"] - self._last_ran(iid, f)
+        else:
+            left = f["ends_at"] - now
+        if resting or (told is None and f.get("left") is not None):
+            left -= CAP_PER_START
+        if left <= 0:
+            raise SendError(used_up)
+        minutes = max(1, int(left // 60))
+        return (f"A workflow rented this machine with an hour limit: at most {minutes // 60} h {minutes % 60} min are "
+                "left, then it stops itself, also in the middle of a run."
+                + ("" if told is not None else " It may be less, or used up already: this app does not know of the time "
+                                               "the machine ran while the app was closed."))
+
+    def _last_ran(self, iid, flow: dict) -> float:
+        """When a workflow's machine was last seen running, by this program or the one before it (0: never)."""
+        return max(self._ran_seen.get(iid, 0), flow.get("ran_seen") or 0, flow.get("ends_seen") or 0)
+
+    @staticmethod
+    def _rests(row: dict | None) -> bool:
+        """Whether vast.ai's list shows an instance that is stopped (rulz_market.at_rest). Not _rests() is no more than
+        that: it can also wait for a GPU to start, or vast.ai does not say."""
+        return row is not None and rulz_market.at_rest(row) is True
+
+    @staticmethod
+    def _up(row: dict) -> bool:
+        """Whether it shows one that runs, or is on its way: it bills."""
+        return bool(row["billing"]) or row["status"] == "running"
 
     def _gone(self, s: dict) -> bool:
         """The machine of a workflow's send left vast.ai: not on two lists a while apart, and for one that no list ever
@@ -3026,15 +3168,16 @@ class SendManager:
                 return rulz_market.rental_record(intent, "asked" if intent["state"] == "sending" else "unclear")
             return None if not f["asked"] else dict(f["asked"], state="asked" if self._renting(s) else "none")
         row = self._rows().get(entry["id"])
-        resting = row is not None and not row["billing"] and row["status"] != "running"
+        resting = self._rests(row)
         gone = row is None and (bool(entry.get("destroyed")) or (iid is not None and self._flow_over(s)))
+        waits = row is not None and not self._up(row) and rulz_market.at_rest(row) is False
         state = ("deleted" if gone else "stopped" if resting else
-                 "running" if f["cap_ok"] and f["ends_at"] else "starting")
+                 "running" if f["cap_ok"] and f["ends_at"] and not waits else "starting")
         out = rulz_market.rental_record(entry, state)
         if f["ends_at"] and state in ("running", "stopped"):
             out["timerEndsAt"] = int(f["ends_at"] * 1000)
         out["held"] = (state == "running" and iid is not None and s["after"] == "hold" and s["state"] == "done"
-                       and not f["released"] and not f["end"])
+                       and not f["released"] and not f["end"] and not f.get("spent"))
         return out
 
     # ---- before anything is sent there
@@ -3088,10 +3231,16 @@ class SendManager:
 
     def _prove(self, iid: int, every: bool = False) -> dict:
         """Everything in output/ on the machine against the files here, by SHA-256: rulz_proof.verdict() plus "error",
-        "at", "mark" (rulz_proof.mark_of what was proven) and "kept" (files of this PC that differed and now lie beside
-        the machine's). What is missing here is fetched once, then everything is hashed again. Whatever goes wrong: not
-        proven. `every`: the runs of sends made by hand there count as known too."""
-        out = {"proven": False, "missing": [], "left_out": [], "foreign": [], "error": "", "mark": "", "kept": []}
+        "at", "mark" (rulz_proof.mark_of what was proven), "here" (the name under which _unchanged() finds the files of
+        this PC) and "kept" (files of this PC that differed and now lie beside the machine's). What is missing here is
+        fetched once, then everything is hashed again. Whatever goes wrong: not proven. `every`: the runs of sends made
+        by hand there count as known too."""
+        out = {"proven": False, "missing": [], "left_out": [], "foreign": [], "error": "", "mark": "", "here": "",
+               "kept": []}
+        seen: dict = {}
+        self._proven.pop(iid, None)
+        watch = self._proving[iid] = {"folders": [], "steps": 0, "seen": None, "at": self.now(), "told": self.now(),
+                                      "over": False}
         try:
             sends = [x for x in self._peek() if x["instance"] == iid and (every or x.get("flow"))]
             ids = {x["id"] for x in sends}
@@ -3109,20 +3258,21 @@ class SendManager:
                 return self.fleet.pull_folder(rec).parent if rec else self.fleet.pulls / str(iid)
 
             def place(path):
+                self._proof_step(iid)
                 return root(path) / path
 
             def ask():
-                try:
-                    target.agent("watchdog", "alive")  # (hashing uses no GPU: the watchdog is told somebody is here)
-                except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
-                    pass
+                self._proof_step(iid)
+                self._say_alive(target)
                 done = target.agent("proof", timeout=PROOF_TIMEOUT)
+                self._proof_step(iid)
                 if done.returncode != 0:
                     raise ValueError((done.stderr or b"").decode("utf-8", "replace").strip()
                                      or "the machine did not answer")
                 listing = json.loads(done.stdout)
                 out["mark"] = rulz_proof.mark_of(listing)
-                return listing, rulz_proof.verdict(rulz_proof.sort_out(listing, recs, tests), place)
+                seen.clear()
+                return listing, rulz_proof.verdict(rulz_proof.sort_out(listing, recs, tests), place, seen)
             listing, found = ask()
             known = {e["path"]: e for e in listing["files"]}
             wanted: dict[Path, list[dict]] = {}
@@ -3130,38 +3280,133 @@ class SendManager:
                 if m["size"] is not None:  # (else the machine could not read it)
                     wanted.setdefault(root(m["path"]), []).append(known[m["path"]])
             if wanted:
+                broken = []  # (every folder gets its turn, and each one's trouble is told)
                 for dest, entries in wanted.items():
-                    out["kept"] += self._fetch_missing(target, str(listing["base"]), entries, dest, iid)
+                    try:
+                        self._fetch_missing(target, str(listing["base"]), entries, dest, iid, out["kept"])
+                    except (Exception, SystemExit) as e:  # noqa: BLE001
+                        broken.append(e)
+                if broken:
+                    raise ValueError("; ".join(str(e) or type(e).__name__ for e in broken))
                 found = ask()[1]
             out.update(found)
+            if out["proven"]:
+                out["here"] = uuid.uuid4().hex
+                self._proven[iid] = (out["here"], seen)
         except (Exception, SystemExit) as e:  # noqa: BLE001
             out["proven"], out["error"] = False, clean(str(e) or type(e).__name__)
         out.update(missing_count=len(out["missing"]), missing=out["missing"][:KEPT_NAMES],
                    left_out=out["left_out"][:KEPT_NAMES], foreign=out["foreign"][:KEPT_NAMES],
                    kept=out["kept"][:KEPT_NAMES], at=self.now())
+        watch["over"] = True
         return out
 
-    def _fetch_missing(self, target, base: str, entries: list[dict], dest: Path, iid: int) -> list[str]:
-        """Fetch files into a folder of their own, and move those that are what the machine has to their places. A file
-        of this PC that differs is never written over: it stays beside (rulz_proof.put_in_place); returns their names."""
-        stage, kept = dest / f".proof-{iid}", []
-        shutil.rmtree(stage, ignore_errors=True)  # (left by a run of this app that was closed)
-        stage.mkdir(parents=True, exist_ok=True)
-        try:
-            self.fleet.fetch(target, base, [e["path"] for e in entries], stage)
-            for e in entries:
+    def _fetch_missing(self, target, base: str, entries: list[dict], dest: Path, iid: int,
+                       kept: list[str] | None = None) -> list[str]:
+        """Fetch files into a folder of their own, and move those that are what the machine has to their places, also
+        when the fetch broke off (which is raised after that). A file of this PC that differs is never written over: it
+        stays beside (rulz_proof.put_in_place), and its name there is added to `kept`, which is returned. One that
+        arrived whole and cannot be moved (its place is in use, or not writable) stays in that folder, which the error
+        names, and the next proof tries again."""
+        stage, errors, stay = dest / f".proof-{iid}", [], {}
+        kept = [] if kept is None else kept
+
+        def settle(todo):
+            """Move what is whole; what is not is still missing."""
+            left = []
+            for e in todo:
+                self._proof_step(iid)
                 if rulz_proof.why_not(stage / e["path"], e["size"], e["sha256"]):
-                    continue  # (it did not arrive whole: the next comparison names it)
-                beside = rulz_proof.put_in_place(stage / e["path"], dest / e["path"])
+                    left.append(e)  # (it did not arrive whole: the next comparison names it)
+                    continue
+                try:
+                    beside = rulz_proof.put_in_place(stage / e["path"], dest / e["path"])
+                except OSError as problem:
+                    stay[stage / e["path"]] = problem.strerror or type(problem).__name__
+                    continue
                 if beside:
                     kept.append(e["path"].rpartition("/")[0] + "/" + beside if "/" in e["path"] else beside)
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            return left
+
+        def tidy():
+            if not stay:
+                shutil.rmtree(stage, ignore_errors=True)
+            for base, _, names in os.walk(stage, topdown=False):
+                for path in {Path(base) / name for name in names} - stay.keys():
+                    with suppress(OSError):
+                        path.unlink()
+                with suppress(OSError):  # (not empty)
+                    os.rmdir(base)
+        if stage.is_dir():  # left by an earlier proof: what arrived whole then is not fetched again
+            entries = settle(entries)
+            tidy()
+        if entries:
+            stage.mkdir(parents=True, exist_ok=True)
+            self._proof_step(iid, stage)
+            try:
+                self.fleet.fetch(target, base, [e["path"] for e in entries], stage)
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                errors.insert(0, e)
+            settle(entries)
+            tidy()
+        if stay:
+            text = f"{len(stay)} fetched {'files' if len(stay) > 1 else 'file'} could not be put in place " \
+                   f"({next(iter(stay.values()))}) and {'are' if len(stay) > 1 else 'is'} in {stage}"
+            raise ValueError("; ".join([text, *(str(e) or type(e).__name__ for e in errors)]))
+        if errors:
+            raise errors[0]
         return kept
 
-    def _unchanged(self, iid: int, mark: str) -> bool | None:
-        """Whether output/ on the machine is still what a proof was made from, by names, sizes and times (None: it did
-        not answer). Asked right before the delete: a run can start and end while a proof is still good."""
+    def _proof_step(self, iid: int, folder: Path | None = None) -> None:
+        """The proof of a machine came one step further, and (with `folder`) is fetching into that folder now."""
+        watch = self._proving.get(iid)
+        if watch is not None:
+            watch["steps"] += 1
+            if folder is not None:
+                watch["folders"].append(folder)
+
+    @staticmethod
+    def _say_alive(target) -> None:
+        """Hashing and fetching use no GPU: the idle watchdog is told that somebody is there."""
+        try:
+            target.agent("watchdog", "alive", timeout=30)
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+            pass
+
+    def _proof_stuck(self, iid: int, started: float) -> str:
+        """One look at a proof that is going on: "" while it may go on, else why it is given up. It may take as long as
+        it needs while it moves (a step of it, or bytes that arrive), but not into the machine's own hour limit."""
+        now, watch = self.now(), self._proving.get(iid)
+        moved = started
+        if watch is not None:
+            seen = (watch["steps"], sum(map(_bytes_below, list(watch["folders"]))))
+            if seen != watch["seen"]:
+                watch.update(seen=seen, at=now)
+            moved = max(started, watch["at"])
+            if now - watch["told"] >= ALIVE_EVERY:
+                watch["told"] = now
+                try:
+                    self._say_alive(self.fleet.remote_for(self._fleet_inst(iid)))
+                except (Exception, SystemExit):  # noqa: BLE001  (the proof itself says what is wrong)
+                    pass
+        if now - moved > PROOF_LIMIT:
+            return f"checking its files took too long: nothing moved for {int(PROOF_LIMIT // 60)} minutes"
+        ends = next((x["flow"]["ends_at"] for x in self._peek() if x["instance"] == iid and x.get("flow")), None)
+        if ends and ends - now <= PROOF_RESERVE and now - started > PROOF_RESERVE:
+            return "its hour limit came near while its files were compared with this PC"
+        return ""
+
+    def _unchanged(self, iid: int, mark: str, here: str) -> bool | None:
+        """Whether a proof still holds, asked right before the delete: output/ on the machine is what it was made from,
+        by names, sizes and times (None: it did not answer), and the files of this PC it read (`here`: its name) are
+        the same ones. A run can start and end while a proof is still good, and files here can go."""
+        same = self._unchanged_there(iid, mark)
+        if not same:
+            return same
+        name, seen = self._proven.get(iid) or ("", {})
+        return bool(here) and name == here and rulz_proof.still_here(seen)
+
+    def _unchanged_there(self, iid: int, mark: str) -> bool | None:
         try:
             done = self.fleet.remote_for(self._fleet_inst(iid)).agent("proof", "--list", timeout=60)
         except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
@@ -3185,7 +3430,7 @@ class SendManager:
         """_dcheck for a destroy chosen by hand on a machine a workflow used: the proof decides."""
         files = self._prove(iid, every=True)
         result = {"state": "done", "no_foreign": not files["foreign"], "tests_empty": True, "tree_ok": files["proven"],
-                  "at": files["at"], "mark": files["mark"]}
+                  "at": files["at"], "mark": files["mark"], "here": files["here"]}
         for sid in ids:
             if files["kept"]:
                 self._warn(sid, "kept", "Files on this PC that differed from the machine's were kept beside them: "
@@ -3200,7 +3445,8 @@ class SendManager:
         when nobody asked: "failed" and "cancel" (the send ended early: a machine that nothing is on is deleted, any
         other is stopped) or "after" (the send's own `then`, when its run is over)."""
         return {"id": uuid.uuid4().hex[:8], "then": then, "auto": auto, "state": "going", "text": "", "error": None,
-                "asked": self.now(), "next": 0, "stopping": False, "told": None, "wait_since": None, "tries": 0, "proofs": 0, "proof": None}
+                "asked": self.now(), "next": 0, "stopping": False, "told": None, "ran": False, "wait_since": None,
+                "tries": 0, "proofs": 0, "proof": None, "blocked": None, "doubt": None, "gone": False}
 
     def end_rental(self, key: str, then: str, confirm: int | None = None) -> dict:
         """End the machine of a start key: "stop" it; "delete" it, but only when every file in output/ is proven to be
@@ -3243,7 +3489,8 @@ class SendManager:
 
     def _flow_watch(self) -> None:
         """What must be true of every workflow's send, whatever was cut short: one that ended early and has a machine
-        has an ending, one whose machine turned up late too, and "gone" is taken back when vast.ai lists the machine."""
+        has an ending, one whose machine turned up late too, "gone" is taken back when vast.ai lists the machine (an
+        ending that said so begins again), and what follows an ending is done."""
         for s in copy.deepcopy([x for x in self._peek() if x.get("flow")]):
             with self._apart(s["id"]):
                 self._flow_look(s)
@@ -3258,23 +3505,70 @@ class SendManager:
                 iid = s["instance"]
         if iid is None:
             return
-        f, seen = s["flow"], {}
-        if f["over"] and iid not in self._rows():
-            return
-        if iid in self._rows():
-            seen.update(listed=True, over=False)
-        if (self.fleet.snapshots().get(str(iid)) or {}).get("ok"):
-            seen["answered"] = True
-        if any(f[k] != v for k, v in seen.items()):
-            self._mut(sid, lambda x: x["flow"].update(seen))
-            f.update(seen)
-        if (f["over"] or f["released"]) and self._fleet_inst(iid).get("reserved") == sid:
+        row = self._rows().get(iid)
+        if row is not None:
+            s = self._flow_listed(s, row)
+        elif s["flow"]["over"]:
+            return self._settle_over(s)
+        f = s["flow"]
+        if not f["answered"] and (self.fleet.snapshots().get(str(iid)) or {}).get("ok"):
+            self._mut(sid, lambda x: x["flow"].update(answered=True))
+        if f["released"] and self._fleet_inst(iid).get("reserved") == sid:
             self._release_reserved(s)
         if s["state"] in FINAL and not f["over"] and self._gone(s):
             self._over(sid)
         elif s["state"] in ("failed", "cancelled") and not f["over"] and (
                 not f["end"] or f["end"]["error"] == "unclear"):
             self._mut(sid, lambda x: x["flow"].update(end=self._new_end("stop", "failed"), released=False))
+
+    def _flow_listed(self, s: dict, row: dict) -> dict:
+        """vast.ai lists the machine of this send: it is not gone, whatever was said before. An ending that called it
+        gone begins again, in the same write that takes that back, unless somebody used or started the machine since.
+        The user's yes to a delete with the files on it was for what was there then: a machine that runs is proven. Also
+        keeps when it was last seen running (once a minute), and how much of the hour limit is left while it rests."""
+        sid, iid, now, f = s["id"], s["instance"], self.now(), s["flow"]
+        self._settled.discard(sid)
+        self.market.rental_back(iid)  # (on every look: the two files cannot be written in one go)
+        end, resting, up, time_ = f["end"] or {}, self._rests(row), self._up(row), {}
+        again = bool(end.get("gone")) and end["state"] != "going"
+        # (vast.ai's start time is only compared with itself: its clock is not this PC's)
+        began, was = row.get("started"), f.get("began")
+        used = again and (any(x["instance"] == iid and x["id"] != sid and x["created"] > end["asked"]
+                              for x in self._peek()) or
+                          any((r.get("started") or 0) > end["asked"] for r in self.fleet.runs(instance=iid)) or
+                          bool(began and was and abs(began - was) > 60) or
+                          (self.market.started_at(iid) or 0) > end["asked"])
+        notes = {"began": began} if began and began != was else {}
+        if up:
+            self._ran_seen[iid] = now
+            if now - (f.get("ran_seen") or 0) >= 60:
+                notes["ran_seen"] = now
+        if f["ends_at"] and resting and f.get("left") is None:
+            time_["left"] = 0.0 if f.get("spent") else max(0.0, f["ends_at"] - self._last_ran(iid, f))
+        elif f["ends_at"] and up and f.get("left") is not None:  # (none left: the time to save files)
+            left = f["left"] - CAP_PER_START
+            time_.update(ends_at=now + (left if left > 0 else 60.0 * rulz_boot.CAP_WINDOW), ends_seen=now, left=None)
+        elif f["ends_at"] and up:  # the Fleet's looks go on when no send asks the machine any more
+            snap = self.fleet.snapshots().get(str(iid)) or {}
+            if snap.get("ok") and (snap.get("polled") or 0) > (f.get("ends_seen") or 0):
+                said = self._hours(rulz_boot.timer_state(snap.get("boot_timer")), snap["polled"])
+                if said and (abs(said["ends_at"] - f["ends_at"]) > 60 or said.get("spent", False) != bool(f.get("spent"))):
+                    time_ = said
+        if not (f["over"] or not f["listed"] or again or time_ or notes):
+            return s
+        if f["over"] and not f["released"]:
+            self._ensure_reserved(s)  # (a machine that is held goes on being held)
+
+        def change(x):
+            flow = x["flow"]
+            flow.update({**time_, **notes}, listed=True, over=False)
+            if again and flow["end"] and flow["end"]["id"] == end["id"]:
+                if used:
+                    flow["end"]["gone"] = False
+                else:
+                    then = "delete" if end["then"] == "delete-anyway" and not resting else end["then"]
+                    flow["end"] = self._new_end(then, end["auto"])
+        return self._mut(sid, change) or s
 
     @contextmanager
     def _apart(self, sid: str):
@@ -3296,9 +3590,15 @@ class SendManager:
     def _over(self, sid: str) -> None:
         """The machine is gone for good (_gone)."""
         s = self._mut(sid, lambda x: x["flow"].update(over=True))
-        if s is not None and s["instance"] is not None:
+        if s is not None:
+            self._settle_over(s)
+
+    def _settle_over(self, s: dict) -> None:
+        """What follows from `over`, once per process: a program that was closed in between left some of it."""
+        if s["instance"] is not None and s["id"] not in self._settled:
             self.market.rental_gone(s["instance"])
             self._release_reserved(s)
+            self._settled.add(s["id"])
 
     def _endings(self) -> None:
         self._flow_watch()
@@ -3322,13 +3622,21 @@ class SendManager:
 
     def _end_finish(self, s: dict, text: str, error: str | None = None, over: bool = False) -> None:
         """The ending is over. The machine, if it still exists, is no longer the workflow's: the queue and sends made by
-        hand may use it. (end_rental() can still be asked again.)"""
-        sid = s["id"]
-        if not self._end_set(s, state="failed" if error else "done", text=clean(text), error=error):
+        hand may use it. (end_rental() can still be asked again.) All of that is one write; what follows from it is done
+        again by _flow_look() and _after_runs() when this program ends in between."""
+        sid, went = s["id"], []
+
+        def change(x):
+            end = x["flow"]["end"] or {}
+            if end.get("state") == "going" and end["id"] == s["flow"]["end"]["id"]:
+                end.update(state="failed" if error else "done", text=clean(text), error=error, gone=over)
+                x["flow"].update(released=True, over=over)
+                went.append(True)
+        self._mut(sid, change)
+        if not went:
             return
-        self._mut(sid, lambda x: x["flow"].update(released=True, over=over))
         if over:
-            self._over(sid)
+            self._settle_over(s)
         self._release_reserved(s)
         self._finish_after(sid)
 
@@ -3340,7 +3648,8 @@ class SendManager:
             return
         if end["error"]:
             self._warn(sid, "ending", end["text"])
-        self._mut(sid, lambda x: x.update(result=(x["result"] + " " + end["text"]).strip()))
+        self._mut(sid, lambda x: None if end["text"] in x["result"] else x.update(
+            result=(x["result"] + " " + end["text"]).strip()))
         self._advance(sid, "after", end["text"])
 
     def _end_look(self, s: dict) -> None:
@@ -3359,7 +3668,11 @@ class SendManager:
                                         "The machine is no longer on your vast.ai account.", over=True)
             return self._end_set(s, next=now + LOOK_EVERY, **({} if end["told"] else {
                 "text": "vast.ai does not list the machine just now"}))
-        resting = not row["billing"] and row["status"] != "running"
+        resting = self._rests(row)
+        if end["told"] and self._up(row) and self._rows_ok and self._rows_at > end["told"]:  # (a list read since then)
+            if not end.get("ran") and not self._end_set(s, ran=True):
+                return None
+            end["ran"] = True
         if end["told"] and now - end["told"] < END_AGAIN:
             return self._end_set(s, next=now + LOOK_EVERY)
         if end["stopping"]:
@@ -3374,10 +3687,14 @@ class SendManager:
                                                     for r in self.fleet.runs(instance=iid))):
             return self._end_finish(s, "The machine is in use by a run that is not this workflow's, so it was left "
                                        "alone.", "not-deleted")
-        if end["then"] == "delete-anyway" or (end["told"] and resting):
+        if end["then"] == "delete-anyway" or (end["told"] and resting and self._still_proven(s)):
             return self._end_destroy(s)
         if end["then"] == "stop" and not end["auto"]:
             return self._end_stop(s, STOPPED, None)
+        if (end["proof"] or {}).get("state") == "going" and not resting:
+            return self._end_proof(s)  # (a machine that sends its files may answer nothing else for a while)
+        if end.get("blocked") and not resting and not (self._proving.get(iid) or {"over": True})["over"]:
+            return self._end_behind(s)  # (nor while it does so for an ending that this one replaced)
         unused = "no" if end["auto"] == "after" else self._never_used(s, resting)
         if unused == "yes":
             return self._end_destroy(s)
@@ -3407,23 +3724,57 @@ class SendManager:
                 since = None
             return self._end_set(s, wait_since=since, text="waiting: " + "; ".join(wait), next=now + LOOK_EVERY)
         if not delete:
+            state = rulz_boot.timer_state(self._look(iid).get("boot_timer"))
+            if end["auto"] == "failed" and rulz_boot.cap_window(state) and not state["stop_failed"]:
+                if state["proof"] == rulz_boot.PROOF_OK:
+                    return self._end_finish(s, "The machine used up its hour limit and was started again, to save its "
+                                               "files. It stops itself.")
+                doubt = end.get("doubt") or now  # (vast.ai refuses a good key now and then)
+                if state["proof"] != rulz_boot.PROOF_NEVER and now - doubt < END_WAIT:
+                    return self._end_set(s, doubt=doubt, next=now + LOOK_EVERY, text="waiting: the machine could not "
+                                         "reach vast.ai with its own key yet, so it could not stop itself")
             return self._end_stop(s, STOPPED, None)
         return self._end_proof(s)
+
+    def _still_proven(self, s: dict) -> bool:
+        """Whether a delete that vast.ai took and did not do may be asked again for a machine that rests now, where
+        nothing can be compared any more: right after the first one, when nobody saw it run since, and with the files of
+        this PC as the proof read them. After a restart nobody knows, also for a machine that was never used and so
+        had no proof."""
+        iid, end = s["instance"], s["flow"]["end"]
+        if end.get("ran") or self.now() - end["told"] > PROOF_HOLDS:
+            return False
+        if not end["proof"]:
+            return end["id"] in self._deletes
+        name, seen = self._proven.get(iid) or ("", {})
+        return bool(name) and name == (s["flow"]["files"] or {}).get("here") and rulz_proof.still_here(seen)
+
+    def _end_behind(self, s: dict) -> None:
+        """The proof of an ending that this one replaced still goes on, and there is one at a time: this one waits for
+        it, but no longer than for its own."""
+        iid, end, now = s["instance"], s["flow"]["end"], self.now()
+        blocked = end.get("blocked") or now
+        if not self._end_set(s, proof=None, proofs=end["proofs"], blocked=blocked, next=now + LOOK_EVERY,
+                             text="waiting for an earlier comparison of its files to end"):
+            return
+        stuck = self._proof_stuck(iid, blocked)
+        if stuck:
+            self._end_stop(s, f"The machine was stopped, not deleted: {stuck}.", "files-missing")
 
     def _end_proof(self, s: dict) -> None:
         """The last part of a delete, on a machine where nothing goes on: the proof, then the delete."""
         sid, iid, end, now = s["id"], s["instance"], s["flow"]["end"], self.now()
         proof = end["proof"] or {}
         if proof.get("state") == "going":
-            if now - proof["started"] > PROOF_LIMIT:
-                return self._end_stop(s, "The machine was stopped, not deleted: checking its files took too long.",
-                                      "files-missing")
+            stuck = self._proof_stuck(iid, proof["started"])
+            if stuck:
+                return self._end_stop(s, f"The machine was stopped, not deleted: {stuck}.", "files-missing")
             return self._end_set(s, next=now + LOOK_EVERY)
         if proof.get("state") == "done" and not proof["proven"]:
             return self._end_stop(s, "The machine was stopped, not deleted. " + self._unproven(s["flow"]["files"]),
                                   "files-missing")
         if proof.get("state") == "done" and now - proof["at"] <= PROOF_HOLDS:
-            same = self._unchanged(iid, s["flow"]["files"]["mark"])
+            same = self._unchanged(iid, s["flow"]["files"]["mark"], s["flow"]["files"].get("here") or "")
             if same:
                 return self._end_destroy(s)
             if same is None:
@@ -3444,21 +3795,23 @@ class SendManager:
                     x["flow"]["end"]["proof"] = {"state": "done", "proven": files["proven"], "at": files["at"]}
             self._mut(sid, change)
         if self.executor(iid, ("proof", iid), work) is False:
-            self._end_set(s, proof=None, proofs=end["proofs"], next=now + LOOK_EVERY)
+            self._end_behind(s)
+        elif end.get("blocked"):
+            self._end_set(s, blocked=None)
         return None
 
     def _end_send(self, sid: str) -> None:
         """A send that is still going ends when its machine does."""
         with self._guard:
             self._cancel.setdefault(sid, threading.Event()).set()
-
-        def change(x):
-            x["state"], x["error"], x["countdown_at"] = "cancelled", "Ended by its workflow.", None
-            row = x["steps"].get(x["step"])
-            if row is not None and row["state"] == "going":
-                row.update(state="failed", ended=self.now(), text="Ended by its workflow.")
-        self._mut(sid, change)
+        self._mut(sid, self._ended_by_workflow)
         self._unqueue(sid)
+
+    def _ended_by_workflow(self, x: dict) -> None:
+        x["state"], x["error"], x["countdown_at"] = "cancelled", "Ended by its workflow.", None
+        row = x["steps"].get(x["step"])
+        if row is not None and row["state"] == "going":
+            row.update(state="failed", ended=self.now(), text="Ended by its workflow.")
 
     def _end_unrented(self, s: dict) -> None:
         """An ending for a rent that was not sent yet (_asked refuses it then) or whose answer never came: a machine
@@ -3505,17 +3858,18 @@ class SendManager:
                 return self._end_stop(s, text, "not-deleted")
             return self._end_set(s, refused=text, next=now + LOOK_EVERY,
                                  text=clean(f"vast.ai did not delete it yet: {e.message}"))
-        self._end_set(s, told=now, text="vast.ai was told to delete the machine", next=now + LOOK_EVERY)
+        self._deletes.add(end["id"])
+        self._end_set(s, told=now, ran=False, text="vast.ai was told to delete the machine", next=now + LOOK_EVERY)
         return None
 
     # ---------------------------------------------------------------- stops
 
     def _request_stop(self, iid: int, send_ids: list[str], after_run: bool) -> str:
         """Stop an instance and follow the stop (non-blocking: tick() looks again every 2 minutes). "requested",
-        "already" (vast.ai says it is not billing) or "failed" (kept: tick() asks again every 2 minutes)."""
+        "already" (vast.ai says it is stopped and stays so) or "failed" (kept: tick() asks again every 2 minutes)."""
         iid = int(iid)
         row = self._rows(fresh=True).get(iid)
-        if row is not None and not row["billing"] and row["status"] != "running":
+        if self._rests(row):
             return "already"
         now = self.now()
 
@@ -3549,8 +3903,8 @@ class SendManager:
 
     def _follow_stops(self) -> None:
         """Every stop on record: a failed request is sent again every 2 minutes; an accepted one is looked at every 2
-        minutes until vast.ai no longer reports the instance running, sent again every 10 minutes while it does, and
-        alerted once."""
+        minutes until vast.ai reports the instance as stopped, sent again every 10 minutes while it says something else,
+        and alerted once. While vast.ai says nothing about its state it is only looked at."""
         now = self.now()
         for stop in [x for x in self._read_stops() if x["next"] <= now]:
             iid = stop["instance"]
@@ -3580,7 +3934,7 @@ class SendManager:
             if row is None and not self._confirmed_gone(iid):
                 update(next=now + STOP_EVERY)  # not listed: unclear, not proof
                 continue
-            if row is None or (row["status"] != "running" and not row["billing"]):
+            if row is None or self._rests(row):
                 with self._edit() as data:
                     data["stops"] = [x for x in data["stops"] if x["instance"] != iid]
                 for sid in stop["sends"]:
@@ -3588,7 +3942,8 @@ class SendManager:
                 if stop["after_run"]:
                     self._event("instance_stopped_after_run", instance=iid, sends=stop["sends"])
                 continue
-            resend = now - (stop.get("sent_at") or stop["requested"]) >= STOP_LIMIT
+            unclear = rulz_market.at_rest(row) is None and not self._up(row)
+            resend = not unclear and now - (stop.get("sent_at") or stop["requested"]) >= STOP_LIMIT
             alert = not stop["alerted"] and now - stop["requested"] >= STOP_LIMIT
             if resend:
                 try:
@@ -3597,8 +3952,10 @@ class SendManager:
                     pass
             update(next=now + STOP_EVERY, alerted=stop["alerted"] or alert, **({"sent_at": now} if resend else {}))
             if alert:
-                text = (f"Instance {iid} was told to stop but vast.ai still reports it running after "
-                        f"{int(STOP_LIMIT // 60)} minutes. It is still billing: stop it on vast.ai now.")
+                text = (f"Instance {iid} was told to stop but vast.ai still reports it "
+                        f"{'running' if self._up(row) else 'as ' + row['status']} after {int(STOP_LIMIT // 60)} minutes. "
+                        + ("It is still billing: stop it on vast.ai now." if self._up(row) else
+                           "It may bill again: look at it on vast.ai."))
                 for sid in stop["sends"]:
                     self._warn(sid, "stop", text)
                 self._event("send_alert", instance=iid, error=text)

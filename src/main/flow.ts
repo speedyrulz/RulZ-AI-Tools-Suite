@@ -2,15 +2,21 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { findApp } from '@shared/catalog'
-import { jobOk, obj, type Obj } from '@shared/flow/contract'
-import { appsOf, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
+import { approveRent, vastSteps, withoutCost } from '@shared/flow/approval'
+import { jobOk, obj, type JobFile, type Obj } from '@shared/flow/contract'
+import { exists, machineText, NO_ANSWER, openNote, perDayText } from '@shared/flow/rentals'
+import { appsOf, nextStep, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import { sendPathOk } from '@shared/sendTo'
+import type { MoneyView } from '@shared/flow/window'
 import type { CatalogApp, InstalledInfo } from '@shared/types'
-import { realDisk } from '../runner/files'
+import { approvalCopy, listed, realDisk } from '../runner/files'
+import { jobOpen, readSpend, straysOf } from '../runner/ledger'
 import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
 import { listAll, stillListed, type Proc } from '../runner/processes'
+import { moneyOf, rentedOf } from './flowMoney'
+import type { LeftRental } from './flowRentals'
 
 // The launcher's side of the workflow runner (docs/workflow-runner.md): it makes run folders, writes requests, starts the
 // runner, and says whether a workflow uses an app. The runner is a process of its own that outlives the launcher.
@@ -30,6 +36,8 @@ export interface FlowOptions {
   isBusy(appId: string): boolean
   /** The launcher is cleaning up or restoring the app's settings: no workflow may start meanwhile. */
   isHeld?(appId: string): boolean
+  /** This is the installed launcher on its normal profile: only then may a workflow use vast.ai. */
+  rent?(): boolean
   /** Tests only. */
   findApp?(id: string): CatalogApp | undefined
   ask?(): Promise<RunnerInfo | 'unknown' | null>
@@ -50,6 +58,14 @@ export const SETTLE_MS = 2000
 const HELD = 'Wait until the launcher has finished cleaning up, restoring settings or stopping the app, then try again.'
 
 const otherRuns = (r: RunnerInfo): string => `Another workflow is running in ${r.folder}. Stop or close it first.`
+
+const NO_RENT = 'Only the installed launcher may use vast.ai, so a step on a rented machine cannot be done here.'
+
+/** The runner is only asked to end something: allowed whatever else is unsettled. */
+const onlyEnds = (r: FlowRequest): boolean => r.request === 'stop' || r.request === 'close' || r.request === 'rental'
+
+/** What the user can do about a workflow that no runner can work on any more. */
+const wayOut = (folder: string): string => `End what is left of it on the Rentals page, then move the folder ${folder} somewhere else or delete it.`
 
 const same = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
 
@@ -109,14 +125,22 @@ export class Flow {
 
   // ---------- Run folders ----------
 
-  /** Makes the folder of a new workflow in `parent` and answers its path. Throws with a sentence when it cannot. */
-  create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
-    return this.inTurn(() => this.createNow(parent, workflow))
+  /**
+   * Makes the folder of a new workflow in `parent` and answers its path. Throws with a sentence when it cannot. `limit`: what
+   * the user approved for all its rentals together, needed when a step is on vast.ai.
+   */
+  create(parent: string, workflow: { name: string; steps: unknown[] }, limit?: number): Promise<string> {
+    return this.inTurn(() => this.createNow(parent, workflow, limit))
   }
 
-  private async createNow(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
-    const w = readWorkflow({ version: 1, name: workflow.name, steps: workflow.steps })
-    if (!w) throw new Error('This workflow has a step that does not fit the others.')
+  private async createNow(parent: string, workflow: { name: string; steps: unknown[] }, limit?: number): Promise<string> {
+    const read = readWorkflow({ version: 1, name: workflow.name, steps: workflow.steps })
+    if (!read) throw new Error('This workflow has a step that does not fit the others.')
+    // (the limit is in the approval only, so that no copy of the workflow carries it along)
+    const w = withoutCost(read)
+    const rent = approveRent(w, limit)
+    if (typeof rent === 'string') throw new Error(rent)
+    if (rent && !this.o.rent?.()) throw new Error(NO_RENT)
     const folder = join(parent, w.name)
     if (!sendPathOk('folder', folder)) throw new Error(`A workflow cannot be kept in ${folder}. Choose another folder.`)
     // Read before anything is made: a list that cannot be read now must not leave a folder that blocks the name.
@@ -128,10 +152,16 @@ export class Flow {
       throw new Error(e.code === 'EEXIST' ? `There is already a folder ${folder}. Choose another name.` : `The folder ${folder} cannot be made.`)
     })
     let listed = false
+    const copy = approvalCopy(this.o.userData, folder)
     try {
       await mkdir(join(folder, 'requests'))
       const apps = Object.fromEntries(appsOf(w).map((id) => [id, this.version(id)]))
-      realDisk.writeJson(join(folder, 'approval.json'), { version: 1, at: this.now(), apps })
+      const at = this.now()
+      realDisk.writeJson(join(folder, 'approval.json'), { version: 1, at, apps, ...(rent ? { rent } : {}) })
+      if (rent) {
+        realDisk.mkdir(dirname(copy))
+        realDisk.writeJson(copy, { version: 1, folder, at, rent })
+      }
       this.writeRuns([...runs, folder])
       listed = true
       // Last: a folder without it is not a workflow.
@@ -140,6 +170,7 @@ export class Flow {
       // Taken back, so the same name can be tried again. The folder is certainly this call's own: mkdir above, without
       // `recursive`, fails on one that was there.
       await rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+      if (rent) await rm(copy, { force: true }).catch(() => undefined)
       if (listed) {
         try {
           this.writeRuns(runs)
@@ -191,24 +222,60 @@ export class Flow {
     return { workflow, state: typeof state === 'string' ? null : state }
   }
 
-  /** Another workflow that has to be settled first, and why; null when there is none. */
-  private async unsettled(folder: string): Promise<string | null> {
+  /** Another workflow that has to be settled first, and why; null when there is none. `rents`: this one may rent a machine. */
+  private async unsettled(folder: string, rents: boolean): Promise<string | null> {
     for (const other of await this.runs()) {
       if (same(other, folder)) continue
       const run = await this.load(other)
-      if (!run?.state) continue
+      if (!run) {
+        const no = rents ? this.brokenRental(other) : null
+        if (no) return no
+        continue
+      }
       const { state, workflow } = run
+      const rented = rentedOf(other, workflow, state, this.now())
+      if (rents) {
+        const open = rented?.notes.find(openNote)
+        if (open) {
+          const r = open.rental
+          return exists(r)
+            ? `The workflow ${workflow.name} still has the rented ${machineText(r)}, ${perDayText(r, open.price)}. End it first.`
+            : `It is not known whether the workflow ${workflow.name} rented a machine with the label ${r.label}. Settle that first.`
+        }
+        // (one that was closed all the same: the user was told, and there is nothing left there to do)
+        if (rented?.unread.length && state?.status !== 'closed') {
+          return `It cannot be read whether the workflow ${workflow.name} still has a rented machine. ${state ? 'Close it first.' : wayOut(other)}`
+        }
+        if (rented?.lost && state?.status !== 'closed') return `It is not known which machines the workflow ${workflow.name} rented, because its files are lost or damaged. ${state ? 'Close it first.' : wayOut(other)}`
+        if (state?.end || state?.asked) return `The workflow ${workflow.name} is still ending a rented machine. Try again after that.`
+      }
+      if (!state) continue
       const then = 'Resume, stop or close it first.'
       if (shownStatus(state, false) === 'interrupted') return `The workflow ${workflow.name} was interrupted. ${then}`
       if (state.status === 'failed' || state.status === 'stopped') {
         const out = state.steps[state.step].out
         const file = out && join(other, out, 'job.json')
         const job = file ? await readJson(file) : undefined
-        const open = file && existsSync(file) && !(jobOk(job) && (job as Obj).state === 'ended')
+        const by = workflow.steps.find((x) => x.id === state.step)
+        const open = file && existsSync(file) && jobOpen(jobOk(job, by) ? (job as JobFile) : 'damaged', by, rented?.notes ?? [])
         if (state.command || open) return `The workflow ${workflow.name} may still have something running. ${then}`
       }
     }
     return null
+  }
+
+  /** Why nothing may be rented beside a workflow whose workflow.json cannot be read; null when nothing says that it rented. */
+  private brokenRental(folder: string): string | null {
+    const { notes, file } = readSpend(folder)
+    const name = basename(folder)
+    const open = notes.find(openNote)
+    if (open) {
+      const r = open.rental
+      const what = exists(r) ? `it still has the rented ${machineText(r)}, ${perDayText(r, open.price)}` : `it is not known whether it rented a machine with the label ${r.label}`
+      return `The files of the workflow ${name} are damaged, and ${what}. ${wayOut(folder)}`
+    }
+    if (file === 'whole' || (file === 'none' && listed(join(folder, 'ends'))?.length === 0)) return null
+    return `The files of the workflow ${name} are damaged, and it cannot be read whether it still has a rented machine. ${wayOut(folder)}`
   }
 
   // ---------- Requests ----------
@@ -228,6 +295,8 @@ export class Flow {
     const run = await this.load(folder)
     if (!run) return 'There is no workflow in this folder.'
     const apps = appsOf(run.workflow)
+    const rents = vastSteps(run.workflow).length > 0
+    if (rents && !this.o.rent?.() && request.request !== 'pause') return NO_RENT
     // First the mark, then the question, as an app's update does it the other way round: one of the two sees the other.
     const mark = { name: run.workflow.name, apps }
     this.starting.add(mark)
@@ -244,16 +313,17 @@ export class Flow {
       const ends = (request.request === 'stop' || request.request === 'close') && before !== null && same(before.folder, folder)
       if (!ends && apps.some((id) => this.o.isHeld?.(id))) return HELD
       if (before && !same(before.folder, folder)) return otherRuns(before)
-      if (!before) {
+      // (one that only ends machines is no permission to go on: it would do that, and rent, right after them)
+      if (!before || before.endsOnly) {
         // (an interrupted one can always be stopped or closed, also when there are two of them)
-        const other = request.request === 'stop' || request.request === 'close' ? null : await this.unsettled(folder)
+        const other = onlyEnds(request) ? null : await this.unsettled(folder, rents)
         if (other) return other
       }
       realDisk.mkdir(join(folder, 'requests'))
       file = join(folder, 'requests', requestName(this.now(), randomBytes(4).toString('hex')))
       realDisk.writeJson(file, request)
       // Asked after the request is there: a runner that ends now looks for requests once more when its pipe is free.
-      const problem = await this.handOver(folder, file, apps)
+      const problem = await this.handOver(folder, file, apps, rents ? ['--rent'] : [])
       if (problem) this.withdraw(file)
       else settle = SETTLE_MS
       return problem
@@ -276,7 +346,8 @@ export class Flow {
   }
 
   /** Sees to it that a runner works on this folder and finds the request. Null when one does, else why not. */
-  private async handOver(folder: string, file: string, apps: string[]): Promise<string | null> {
+  private async handOver(folder: string, file: string | null, apps: string[], more: string[]): Promise<string | null> {
+    const waits = (): boolean => file !== null && existsSync(file)
     let code: number | null | undefined
     let started = false
     for (const from = Date.now(); Date.now() - from < START_MS; ) {
@@ -286,16 +357,85 @@ export class Flow {
       if (code === 0) return null
       if (code === 3) return 'The files of this workflow are damaged, or from a newer version of the launcher.'
       // (it did not get the pipe: the one that had it may have been at work here, and have taken the request)
-      if (code === 4) return existsSync(file) ? 'Another workflow is still running.' : null
+      if (code === 4) return waits() ? 'Another workflow is still running.' : null
       if (code !== undefined) return 'The workflow could not be started. The file runner.log in its folder may say why.'
       if (!runner && !started) {
         started = true
         await this.writeApps(apps)
-        void this.start(['--data', this.o.userData, '--folder', folder]).exited.then((c) => (code = c))
+        void this.start(['--data', this.o.userData, '--folder', folder, ...more]).exited.then((c) => (code = c))
       }
       await new Promise((r) => setTimeout(r, 50))
     }
-    return existsSync(file) ? 'The workflow did not start in time. Try again.' : null
+    return waits() ? 'The workflow did not start in time. Try again.' : null
+  }
+
+  // ---------- Rented machines ----------
+
+  /** What a workflow with steps on vast.ai costs and has; null for any other. */
+  async money(folder: string, workflow: Workflow, state: RunState | null, alive: boolean): Promise<MoneyView | null> {
+    if (!vastSteps(workflow).length) return null
+    const [approval, copy] = await Promise.all([readJson(join(folder, 'approval.json')), readJson(approvalCopy(this.o.userData, folder))])
+    return moneyOf(folder, workflow, state, approval, copy, alive, this.now())
+  }
+
+  /** The workflows that have a rented machine to be ended while no runner works on them. */
+  async leftRentals(): Promise<LeftRental[]> {
+    const runner = await this.alive()
+    if (runner === 'unknown') return []
+    const left: LeftRental[] = []
+    for (const folder of await this.runs()) {
+      if (runner && same(runner.folder, folder)) continue
+      const run = await this.load(folder)
+      if (!run) {
+        // (its workflow.json is damaged, so no runner can work on it: the user can only be told)
+        if (this.brokenRental(folder)) left.push({ folder, name: basename(folder), notes: readSpend(folder).notes, state: 'broken', toEnd: false, offline: false, mark: '' })
+        continue
+      }
+      const rented = rentedOf(folder, run.workflow, run.state, this.now())
+      if (!rented) continue
+      const { state } = run
+      const begun = state !== null && !state.after && shownStatus(state, false) === 'interrupted'
+      const { notes, unread, lost } = rented
+      const what = { folder, name: run.workflow.name, notes, offline: state?.look?.why === NO_ANSWER, mark: state?.handled.at(-1) ?? '' }
+      if (notes.some(openNote) || state?.end || state?.asked) {
+        // (of an interrupted one the machine that its own step works on stays: only what nobody works on is ended)
+        const toEnd = !begun || !!state.end || straysOf(folder, state, notes, nextStep(run.workflow, state), false).length > 0
+        left.push({ ...what, state: begun ? 'interrupted' : 'left', toEnd })
+      } else if ((unread.length || lost) && state?.status !== 'closed') left.push({ ...what, state: begun ? 'interrupted' : 'broken', toEnd: false })
+    }
+    return left
+  }
+
+  /** Starts a runner that only ends the rented machines of a workflow and never rents. Null when it was started, else why not. */
+  tend(folder: string): Promise<string | null> {
+    return this.inTurn(async () => {
+      if (!this.o.rent?.()) return NO_RENT
+      const run = await this.load(folder)
+      if (!run) return 'There is no workflow in this folder.'
+      const apps = appsOf(run.workflow)
+      const mark = { name: run.workflow.name, apps }
+      this.starting.add(mark)
+      try {
+        if (this.held) return 'The launcher is being updated.'
+        if (apps.some((id) => this.o.isBusy(id) || this.o.isHeld?.(id))) return HELD
+        const before = await this.alive()
+        if (before) return before === 'unknown' ? 'A workflow is running that does not answer.' : otherRuns(before)
+        return await this.handOver(folder, null, apps, ['--rent', '--ends-only'])
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      } finally {
+        this.starting.delete(mark)
+      }
+    })
+  }
+
+  /** Waits until no runner works on the folder. */
+  async idle(folder: string, everyMs = 2000): Promise<void> {
+    for (;;) {
+      const runner = await this.alive()
+      if (!runner || (runner !== 'unknown' && !same(runner.folder, folder))) return
+      await new Promise((r) => setTimeout(r, everyMs).unref())
+    }
   }
 
   private start(args: string[]): Started {
@@ -328,7 +468,8 @@ export class Flow {
       dir: info.dir,
       program: join(info.dir, jobs.python),
       args: ['-m', jobs.module],
-      kinds: jobs.kinds.filter((k) => kinds.includes(k)),
+      // (no step has this kind: the runner itself starts it, and rents nothing with an app that has it not)
+      kinds: [...jobs.kinds, 'rental-end'].filter((k) => kinds.includes(k)),
       version: this.version(id)
     }
   }

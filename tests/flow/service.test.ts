@@ -9,17 +9,20 @@ import type { EngineDeps } from '../../src/runner/engine'
 import { realDisk } from '../../src/runner/files'
 import * as lock from '../../src/runner/lock'
 import { EXIT, logLastError, readArgs, serve } from '../../src/runner/service'
-import { only } from './world'
+import { only, rented } from './world'
 
 /** Called right before the pipe is given back. */
 let beforeRelease: (() => void) | null = null
 let noPipe = false
+/** What each runner says of itself to whoever asks the pipe. */
+let infos: lock.RunnerInfo[] = []
 vi.mock('../../src/runner/lock', async (original) => {
   const real = await original<typeof lock>()
   return {
     ...real,
     takeLock: async (...a: Parameters<typeof real.takeLock>) => {
       if (noPipe) throw new Error('no pipes today')
+      infos.push(a[1])
       const l = await real.takeLock(...a)
       return l && { release: () => (beforeRelease?.(), l.release()) }
     }
@@ -37,6 +40,7 @@ beforeEach(() => {
   writeFileSync(join(folder, 'workflow.json'), JSON.stringify(only('1-collect')))
   beforeRelease = null
   noPipe = false
+  infos = []
 })
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))))
@@ -101,6 +105,93 @@ describe('the runner from its start to its end', () => {
     expect(await run()).toBe(EXIT.unreadable)
   })
 
+  it('a runner that only ends machines leaves what the user asks to the turn after it', async () => {
+    // (what is asked while it works)
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(status()).toBe('failed')
+    expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    // with nothing asked and nothing to end it does nothing at all
+    const before = readFileSync(join(folder, 'state.json'), 'utf8')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(readFileSync(join(folder, 'state.json'), 'utf8')).toBe(before)
+  })
+
+  it('a request from before a runner that only ends machines is reported, and never carried out by it', async () => {
+    ask('start')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })).toBe(EXIT.ok)
+    expect(status()).toBeNull()
+    expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    expect(readFileSync(join(folder, 'events.jsonl'), 'utf8')).toMatch(/An older request \(start\) was still waiting\. It was not carried out/)
+    // one that the user makes meanwhile is, and only that one
+    ask('close')
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
+    await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })
+    expect(status()).toBe('closed')
+  })
+
+  it('says to whoever asks that it only ends machines', async () => {
+    // and no longer once it goes on with what was asked meanwhile
+    beforeRelease = () => {
+      beforeRelease = null
+      ask('start')
+    }
+    await serve({ userData: dir, folder, version: '1', lockMs: 0, deps, endsOnly: true, log: () => undefined })
+    expect(infos.map((i) => i.endsOnly)).toEqual([true, undefined])
+  })
+
+  it('ends the machines of a workflow whose state is damaged, and never writes over it', async () => {
+    const w = rented('delete') as { steps: object[] }
+    writeFileSync(join(folder, 'workflow.json'), JSON.stringify(w))
+    const out = join(folder, 'steps', '7-train')
+    mkdirSync(out, { recursive: true })
+    const rental = {
+      key: 'rulz-flow-9f3a51c27be04d18', label: 'rulz-trainer-1a2b3c4d', state: 'running', instance: 5, gpu: 'RTX 4090', pricePerHour: 0.7, diskPerDay: 0.5,
+      mostTraffic: 0.5, startedAt: 1_797_780_000_000, timerEndsAt: 1_797_796_200_000
+    }
+    writeFileSync(join(out, 'job.json'), JSON.stringify({ contract: 1, key: rental.key, state: 'started', programs: [], rentals: [rental] }))
+    const asked: string[][] = []
+    const vast = { approval: () => undefined, list: () => Promise.resolve({ ok: [] }), gone: () => Promise.resolve(null), seen: () => false }
+    const can: EngineDeps = {
+      ...deps, rent: vast,
+      app: () => ({ name: 'Trainer', dir, program: 'x', args: [], kinds: ['train', 'rental-end'], version: null }),
+      start: (spec) => {
+        asked.push(spec.args)
+        const end = spec.args[spec.args.indexOf('--out') + 1]
+        writeFileSync(join(end, 'job.json'), JSON.stringify({ contract: 1, key: 'rulz-flow-0000000000000001', state: 'ended', programs: [], rentals: [{ ...rental, state: 'deleted' }] }))
+        writeFileSync(join(end, 'result.json'), JSON.stringify({ contract: 1, kind: 'rental-end', version: '1', items: [], summary: { rentals: [{ key: rental.key, state: 'deleted', missing: [] }] } }))
+        return { pid: 1, startedAt: 1, startedBy: 1, ended: Promise.resolve({ code: 0, last: { event: 'done' }, endedAt: 1 }), letGo: () => undefined, kill: () => undefined }
+      }
+    }
+    for (const text of ['{"version":1', JSON.stringify({ version: 2, status: 'working' })]) {
+      writeFileSync(join(folder, 'state.json'), text)
+      expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps: can, endsOnly: true, log: () => undefined })).toBe(EXIT.unreadable)
+      expect(readFileSync(join(folder, 'state.json'), 'utf8')).toBe(text)
+    }
+    // once: after that the files say that it is gone
+    expect(asked.map((a) => a.slice(0, 3))).toEqual([['run', '--kind', 'rental-end']])
+    // without any state.json it is no new workflow: the machine is ended, whatever is asked, and nothing is written
+    for (const request of [null, 'stop', 'close', 'start']) {
+      rmSync(join(folder, 'state.json'), { force: true })
+      rmSync(join(folder, 'ends'), { recursive: true })
+      rmSync(join(folder, 'spend.jsonl'))
+      asked.length = 0
+      if (request) ask(request)
+      expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps: can, endsOnly: request === null, log: () => undefined }), String(request)).toBe(EXIT.unreadable)
+      expect(asked.map((a) => a.slice(0, 3)), String(request)).toEqual([['run', '--kind', 'rental-end']])
+      expect(status()).toBeNull()
+      expect(readdirSync(join(folder, 'requests'))).toEqual([])
+    }
+    expect(readFileSync(join(folder, 'events.jsonl'), 'utf8')).not.toMatch(/"Stopped\."|was closed|Nothing is running/)
+    expect(JSON.parse(readFileSync(join(folder, 'ends', '1.json'), 'utf8'))).toMatchObject({ settings: { then: 'delete', rentals: [{ key: rental.key, steps: [out] }] } })
+  })
+
   it('never ends without a word in its log', async () => {
     noPipe = true
     ask('start')
@@ -116,6 +207,7 @@ describe('the runner from its start to its end', () => {
 
   it('takes only whole paths', () => {
     expect(readArgs(['--data', dir, '--folder', folder])).toEqual({ userData: dir, folder })
+    expect(readArgs(['--data', dir, '--folder', folder, '--rent', '--ends-only'])).toEqual({ userData: dir, folder, rent: true, endsOnly: true })
     for (const argv of [[], ['--data', dir], ['--data', 'x', '--folder', folder], ['--folder', folder, '--data']]) expect(readArgs(argv)).toBeNull()
   })
 })

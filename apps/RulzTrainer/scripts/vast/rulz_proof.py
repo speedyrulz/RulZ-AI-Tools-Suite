@@ -169,8 +169,9 @@ def _identity(path):
     return (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev) if stat.S_ISREG(st.st_mode) else None
 
 
-def why_not(path, size: int, sha256: str) -> str:
-    """"" when the file here has this size and SHA-256, and is the same file after it was read as before."""
+def why_not(path, size: int, sha256: str, seen: dict | None = None) -> str:
+    """"" when the file here has this size and SHA-256, and is the same file after it was read as before. `seen` then
+    gets what identifies it, as it was before it was read: still_here() compares with that."""
     try:
         before = _identity(path)
         if before is None:
@@ -184,16 +185,28 @@ def why_not(path, size: int, sha256: str) -> str:
         return "not on this PC"
     except OSError as e:
         return f"cannot be read on this PC ({type(e).__name__})"
-    return "" if digest == sha256 else "different on this PC"
+    if digest != sha256:
+        return "different on this PC"
+    if seen is not None:
+        seen[str(path)] = before
+    return ""
 
 
-def not_here(entries, place) -> list[dict]:
+def still_here(seen: dict) -> bool:
+    """Whether every file why_not() found good is still the same one, by size, time and identity (nothing is read)."""
+    try:
+        return all(_identity(path) == was for path, was in seen.items())
+    except OSError:
+        return False
+
+
+def not_here(entries, place, seen: dict | None = None) -> list[dict]:
     """The entries that are not on this PC with their size and SHA-256: [{"path", "size", "why"}]. `place(path)` gives
     the file here (None: this PC has no place for it). Every file is read again each time, nothing comes from a cache."""
     out = []
     for e in entries:
         here = place(e["path"])
-        why = "no place for it on this PC" if here is None else why_not(here, e["size"], e["sha256"])
+        why = "no place for it on this PC" if here is None else why_not(here, e["size"], e["sha256"], seen)
         if why:
             out.append({"path": e["path"], "size": e["size"], "why": why})
     return out
@@ -210,23 +223,28 @@ def put_in_place(staged, here) -> str:
             n += 1
         beside = f"{here.name}.pc-copy-{n}"
         os.rename(here, here.with_name(beside))
-    os.rename(staged, here)
+    try:
+        os.rename(staged, here)
+    except OSError:
+        if beside:  # nothing came in its place: it gets its name back
+            os.rename(here.with_name(beside), here)
+        raise
     return beside
 
 
-def verdict(sorted_out: dict, place) -> dict:
+def verdict(sorted_out: dict, place, seen: dict | None = None) -> dict:
     """{"proven": bool, "missing": [{"path", "size", "why"}], "left_out": [{"what", "why", "files", "size"}],
     "foreign": [names]}. Proven: every needed file is here, everything could be checked and nothing is foreign. Older
     training states are left out, and named, only when the newest whole one of their folder is here; else they are
-    needed too."""
+    needed too. `seen`: see why_not()."""
     missing = [{"path": p["path"], "size": None, "why": p["why"]} for p in sorted_out["problems"]]
-    missing += not_here(sorted_out["need"], place)
+    missing += not_here(sorted_out["need"], place, seen)
     left_out = list(sorted_out["left_out"])
     lost = {m["path"] for m in missing}
     for (folder, step), entries in sorted(sorted_out["older"].items()):
         newest = f"{folder}/state_"
         if any(p.startswith(newest) and (_state_of(p) or ("", -1))[1] == sorted_out["newest"][folder] for p in lost):
-            missing += not_here(entries, place)
+            missing += not_here(entries, place, seen)
             continue
         what = "/".join(entries[0]["path"].split("/")[:len(folder.split("/")) + 1])
         left_out.append({"what": what, "why": "an older training state; a newer whole one is on this PC",

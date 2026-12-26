@@ -1845,7 +1845,12 @@ The settings of this section and their defaults:
 - **Cost:** a second latent cache per picture, so more caching time and disk.
 - **Full size regardless:** batches that use features needing the full-size grid (face or identity losses, id or
   body alignment, attention localization, `background_kept`, element boost, LoRA Isolation pairs or DOP, edit
-  references, clips, sound) train at full size.
+  references, clips, sound) train at full size. The region-weighted loss, region sweeps, held-out photos and Keel
+  without its face gain do not hold a batch back.
+- **In the log:** until the start each step line names the step the small latents start after; from then on it counts
+  the batches and says why the others stayed at full size. A setting that blocks the whole run is named at the start.
+- **Set Steps to what you will run:** the full-size share is a share of the planned steps, so a run planned at 50000
+  steps and stopped at 4000 never reaches it.
 - **Where:** the Train tab's Timesteps and noise group; the sigma and the full-size share show once the downscale
   is above 0.
 

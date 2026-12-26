@@ -1,20 +1,23 @@
 // A PC of its own for the engine's tests: a clock that jumps to the next thing that happens, a list of programs, and the
 // pretend job command running inside it. Nothing waits for real time, and an engine can be ended at any point.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { approveRent } from '@shared/flow/approval'
 import type { JobEvent } from '@shared/flow/contract'
 import { knownEvent, readLine } from '@shared/flow/contract'
 import { newState, readState, readWorkflow, requestName, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import type { JobApp } from '../../src/runner/apps'
 import type { KeepAwake } from '../../src/runner/awake'
 import type { CommandEnd, CommandSpec, Running } from '../../src/runner/command'
-import { Engine, type EngineDeps } from '../../src/runner/engine'
+import { Engine, type EngineDeps, type EngineOptions } from '../../src/runner/engine'
+import { stateFrom } from '../../src/runner/ledger'
 import type { Disk } from '../../src/runner/files'
 import type { Card } from '../../src/runner/gpu'
 import type { Proc } from '../../src/runner/processes'
 import { pretend, type PretendPlan } from './pretend.mjs'
+import { isVast, PretendVast, vastCommand, type VastPlan } from './vast'
 
 export const CARD = 'GPU-5f0c1a2b-0000-0000-0000-000000000000'
 const PC = { place: 'this-pc', gpu: CARD }
@@ -40,6 +43,22 @@ export const EIGHT = {
 export function only(...ids: string[]): object {
   const steps = EIGHT.steps.filter((s) => ids.includes(s.id)).map((s) => ({ ...s }))
   return { ...EIGHT, steps }
+}
+
+export const RENTAL = { gpus: ['RTX 4090'], pricePerHour: 0.8, hours: 4, diskGb: 50, mostTraffic: 0.5, lookHours: 0, mostCost: 0, then: 'hold' }
+
+/** Pictures, the training on a rented machine, and its test: on the same machine when the training holds it, else on this PC. */
+export function rented(then: 'hold' | 'delete' | 'stop' = 'hold', end: 'delete' | 'stop' = 'delete', more: object = {}): object {
+  const [collect, , , , , , train, test] = EIGHT.steps
+  const on = (rental: object): object => ({ place: 'vast', rental })
+  return {
+    ...EIGHT,
+    steps: [
+      collect,
+      { ...train, input: collect.id, where: on({ ...RENTAL, then, ...more }) },
+      ...(then === 'hold' ? [{ ...test, where: on({ use: 'step:7-train', then: end }) }] : [])
+    ]
+  }
 }
 
 interface Row extends Omit<Proc, 'marked'> {
@@ -72,7 +91,7 @@ export class World {
   readonly workflow: Workflow
   readonly rows: Row[] = []
   /** What each run of a kind does, such as `run caption`: the last entry goes for all that follow. */
-  plans: Record<string, PretendPlan[]> = {}
+  plans: Record<string, (PretendPlan | VastPlan)[]> = {}
   runs: Record<string, number> = {}
   /** Every finished item, as `<result folder> <id>`. */
   made: string[] = []
@@ -99,6 +118,18 @@ export class World {
   awake: KeepAwake | null = null
   /** No command can be started: Windows says this. */
   noStart: string | null = null
+  /** The pretend vast.ai of a workflow that rents. */
+  readonly vast = new PretendVast(() => this.now)
+  /** The runner may use vast.ai. */
+  mayRent = false
+  /** The launcher's own copy of the approval. */
+  copy: unknown = undefined
+  /** What vast.ai said last, as state.json has it now. */
+  look: RunState['look'] | null = null
+  /** The next engine takes the workflow for a new one, whatever its folder holds. */
+  asNew = false
+  /** How the next engines are started. */
+  options: EngineOptions = {}
 
   // state.json and events.jsonl are written hundreds of times and read by nobody but the tests, so they stay in memory:
   // on the disk they would slow down every other test file.
@@ -111,12 +142,19 @@ export class World {
   private pid = 1000
   private commands: { input: boolean; engine: object; root: Row | null }[] = []
 
-  constructor(workflow: object = EIGHT) {
+  /** `limit`: what the user approved for a workflow that rents, in dollars. */
+  constructor(workflow: object = EIGHT, limit?: number) {
     this.folder = join(mkdtempSync(join(tmpdir(), 'rulz-flow-')), 'run')
     for (const d of ['requests', 'jobs', 'logs', 'steps']) mkdirSync(join(this.folder, d), { recursive: true })
     const w = readWorkflow(JSON.parse(JSON.stringify(workflow)))
     if (!w) throw new Error('not a workflow')
     this.workflow = w
+    const rent = limit === undefined ? null : approveRent(w, limit)
+    if (typeof rent === 'string') throw new Error(rent)
+    if (!rent) return
+    this.mayRent = true
+    this.copy = { version: 1, folder: this.folder, at: 5, rent }
+    writeFileSync(this.path('approval.json'), JSON.stringify({ version: 1, at: 5, apps: {}, rent }))
   }
 
   remove(): void {
@@ -145,6 +183,13 @@ export class World {
     const s = this.state() ?? newState(this.workflow)
     act(s)
     this.saved = JSON.stringify(s)
+    this.look = s.look ?? null
+  }
+
+  /** state.json is not there any more. */
+  loseState(): void {
+    this.saved = null
+    this.look = null
   }
 
   events(): string[] {
@@ -245,8 +290,9 @@ export class World {
           if (!file.endsWith('state.json')) return writeFileSync(file, JSON.stringify(data))
           if (this.full) throw new Error('ENOSPC')
           this.saved = JSON.stringify(data)
+          this.look = (data as RunState).look ?? null
         }),
-      append: (_file, text) => point('append', () => void this.told.push(text)),
+      append: (file, text) => point('append', () => (file.endsWith('events.jsonl') ? void this.told.push(text) : appendFileSync(file, text))),
       touch: (file) => point('write', () => writeFileSync(file, '')),
       remove: (file) => point('remove', () => rmSync(file, { force: true })),
       mkdir: (dir) => point('mkdir', () => void mkdirSync(dir, { recursive: true }))
@@ -286,11 +332,23 @@ export class World {
       freeDisk: () => (dead ? never() : Promise.resolve(this.diskFree)),
       hash: (file) => later('hash', () => createHash('sha256').update(readFileSync(file)).digest('hex')),
       log: () => undefined,
-      ...(this.awake ? { awake: this.awake } : {})
+      ...(this.awake ? { awake: this.awake } : {}),
+      ...(this.mayRent
+        ? {
+            rent: {
+              approval: () => this.copy,
+              list: () => later('net', () => this.vast.list()),
+              gone: (id: number) => later('net', () => this.vast.gone(id)),
+              seen: (id: number) => this.vast.seen(id)
+            }
+          }
+        : {})
     }
     let how: Ended['how'] | null = null
     let error: unknown = null
-    new Engine(this.folder, this.workflow, this.state(), deps).run().then(
+    // (as service.ts finds the state)
+    const { state, lost } = this.options.lost ? { state: newState(this.workflow), lost: 'damaged' } : this.asNew ? { state: null, lost: undefined } : stateFrom(this.folder, this.workflow, this.saved === null ? undefined : JSON.parse(this.saved))
+    new Engine(this.folder, this.workflow, state, deps, new Set(), { ...this.options, lost: lost !== undefined }).run().then(
       () => (how = 'rest'),
       (e: unknown) => {
         if (!dead) error = e
@@ -308,6 +366,7 @@ export class World {
 
   private app(id: string): JobApp {
     const kinds = this.workflow.steps.flatMap((s) => (s.type === 'job' && s.app === id ? [s.kind] : []))
+    if (this.mayRent) kinds.push('rental-end')
     return { name: `App ${id}`, dir: `D:\\apps\\${id}`, program: `D:\\apps\\${id}\\.venv\\Scripts\\python.exe`, args: ['-m', 'jobs'], kinds, version: '1.0.0' }
   }
 
@@ -353,7 +412,7 @@ export class World {
         const key = `${verb} ${kind}`
         const n = (this.runs[key] = (this.runs[key] ?? 0) + 1)
         const list = this.plans[key] ?? [{}]
-        return list[Math.min(n, list.length) - 1]
+        return list[Math.min(n, list.length) - 1] as PretendPlan
       },
       made: (out: string, id: string) => void this.made.push(`${out.slice(out.lastIndexOf('\\') + 1)} ${id}`),
       child: () => void this.spawn(python.pid, 'D:\\tools\\helper.exe'),
@@ -385,7 +444,7 @@ export class World {
       }
     } as const
     void Promise.resolve()
-      .then(() => (python.alive ? pretend(argv, host) : never<number>()))
+      .then(() => (!python.alive ? never<number>() : this.mayRent && isVast(argv) ? vastCommand(argv, host, this.vast, () => this.now) : pretend(argv, host)))
       .then(
         (code) => {
           // (its end is seen by the engine as its own code, before the starter counts as ended)

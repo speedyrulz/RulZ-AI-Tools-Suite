@@ -4,6 +4,8 @@
 // Rule: **no call takes a path from the window.** A run is named by its RunId, a step by its id, a picture by its item id,
 // and main finds the files itself. A folder the user chooses is picked in a dialog of main's, which hands back a token.
 // Paths come to the window only to be shown (`label`).
+import type { Rental } from './contract'
+import type { LastLook } from './rentals'
 import type { FlowRequest, Progress, RunState, Status, StepState, Workflow } from './run'
 
 /** 16 lowercase hex characters made from a run folder. Main maps it back through `<userData>/flow/runs.json` only. */
@@ -95,6 +97,82 @@ export interface RunView {
   results: Record<string, StepResult | null>
   /** The GPU each job step was set to, by its UUID, with its name and number as this PC shows them; null when it is gone. */
   gpus: Record<string, GpuFact | null>
+  /** Only for a workflow with a step on vast.ai. */
+  money?: MoneyView
+}
+
+// ---------- rented machines ----------
+
+/** One machine the workflow rented, stopped and deleted ones too. In dollars, and ms since 1970. */
+export interface RentalView {
+  key: string
+  /** The step that rented it. */
+  step: string | null
+  label: string
+  /** `asked` and `unclear`: it is not known whether there is such a machine. */
+  state: Rental['state']
+  instance: number | null
+  gpu: string
+  /** The highest that was ever told, with the disk in it. */
+  pricePerHour: number
+  /** Null: not known. */
+  diskPerDay: number | null
+  /** What it costs per day as it is now: 0 when it is gone, null when that is not known. */
+  perDay: number | null
+  /** At most, up to now. Null: not known. */
+  spent: number | null
+  /** At most, until its own timer ends it. Null: not known. */
+  worst: number | null
+  startedAt: number | null
+  timerEndsAt: number | null
+  /** It is kept for the test that comes next. */
+  held: boolean
+  /** vast.ai does not list it any more, and this workflow did not delete it. */
+  vanished: boolean
+}
+
+/**
+ * What the window can offer for one machine. The answer is `send(id, { request: 'rental', how: ask, key, label, instance })`
+ * with the values of this very question. `end`: end it as approved, once more. `delete-anyway` and `dismiss` need a question
+ * that names the machine: the first loses what is only on it, the second says that the user looked at vast.ai and it is not there.
+ */
+export interface RentalQuestion {
+  ask: 'end' | 'delete-anyway' | 'dismiss'
+  key: string
+  label: string
+  /** Null for `dismiss`, and for the `end` of a machine that was not found yet. */
+  instance: number | null
+  gpu: string
+  perDay: number | null
+  /** Files that are not on this PC, at most 100 of them. Null: nobody could say which, never that there are none. */
+  missing: string[] | null
+  missingCount: number | null
+}
+
+export interface MoneyView {
+  /** What the user approved for the whole workflow. Null when that is not certain: `limitError` says why, and nothing is rented. */
+  limit: number | null
+  limitError: string | null
+  /** All its rentals together, at most. */
+  spent: number
+  committed: number
+  /** False: the cost of one of them is not known, so both sums are too low. */
+  known: boolean
+  rentals: RentalView[]
+  /** Result folders in which a machine may be named that cannot be read; `steps`, `ends` or `jobs` for all of that folder. */
+  unread: string[]
+  /**
+   * What vast.ai's own list said last. Null when it was not asked, or not since a machine was asked for: say that it is not
+   * known yet, never that none is left. "None left" may be shown only when `sure` is true and `left` is empty. A machine in
+   * `left` whose `billing` is null has a status that does not tell whether it costs its full price.
+   */
+  look: LastLook | null
+  /** The runner is ending a machine now. */
+  ending: boolean
+  /** Why the workflow is `failed` (or closed anyway) although its steps may be done: a machine that is not ended. */
+  error: string | null
+  /** Empty while a runner works on the workflow, or when it was interrupted. */
+  questions: RentalQuestion[]
 }
 
 // ---------- why a step stopped ----------
@@ -185,6 +263,11 @@ export type FolderPurpose = 'source' | 'references' | 'runs'
  */
 export interface Draft {
   workflow: Workflow
+  /**
+   * What all rentals of the workflow together may cost, in dollars: needed when a step is on vast.ai. The user types it for
+   * each workflow, so `draftFrom` never gives one. `mostCost` of a step is 0 in a draft: the runner works it out.
+   */
+  limit?: number
 }
 
 // ---------- settings ----------
