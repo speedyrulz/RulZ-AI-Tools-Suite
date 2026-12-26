@@ -793,11 +793,12 @@ def cdn_allowed(url: str) -> bool:
 
 
 def repo_signed_address(repo_type: str, repo_id: str, commit: str, path: str, token: str | None, *, opener=None,
-                        sha256: str | None = None) -> str:
+                        sha256: str | None = None, refused: bool = False) -> str:
     """The short-lived CDN address huggingface.co redirects a repository file's resolve URL to (HEAD with the token,
     the redirect NOT followed; only the address is returned and later given to the instance, never the token).
     Refused: a relative redirect (a file not on LFS/Xet, or anything else served by huggingface.co itself), a host that
-    is not a Hugging Face CDN, and an X-Linked-ETag that is not `sha256` when one is given."""
+    is not a Hugging Face CDN, and an X-Linked-ETag that is not `sha256` when one is given. A token refused with 401 is
+    left out of one more try (`refused`): an expired login is refused for a public repository too."""
     url = repo_url(repo_type, repo_id, commit, path)
     request = urllib.request.Request(url, method="HEAD",
                                      headers={"Authorization": f"Bearer {token}"} if token else {})
@@ -818,6 +819,12 @@ def repo_signed_address(repo_type: str, repo_id: str, commit: str, path: str, to
                 raise FilesError("The zip on Hugging Face is not the one that was checked: check the dataset again.",
                                  "hf") from None
             return where
+        if code == 401 and token:
+            return repo_signed_address(repo_type, repo_id, commit, path, None, opener=opener, sha256=sha256,
+                                       refused=True)
+        if code == 401 and refused:
+            raise FilesError("Hugging Face refused access to that repository: the saved login is expired, revoked or "
+                             "cannot read it. Sign in again with a token that can read it.", "hf") from None
         if code in (401, 403):
             raise FilesError("Hugging Face refused access to that repository: sign in with a token that can read "
                              "it.", "hf") from None

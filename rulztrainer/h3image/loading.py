@@ -38,7 +38,7 @@ import torch
 
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..h3 import convert as C
 from ..h3 import loading as HL
 from ..h3 import single_file as hsf
@@ -196,11 +196,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     if component_ready(local / "transformer") and (local / PDD_FILE).is_file() \
             and component_ready(local / "vae") and HL.text_encoder_ready(local / "text_encoder"):
         return local.resolve()  # (an interrupted download: resumed)
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s (about 66 GB of transformer, 54 GB of text encoder shards, 2.3 GB of VAE) to %s", path,
              local)
-    snapshot_download(path, local_dir=str(local), allow_patterns=ALLOW_PATTERNS)
+    hf_snapshot(path, local_dir=str(local), allow_patterns=ALLOW_PATTERNS)
     return local.resolve()
 
 

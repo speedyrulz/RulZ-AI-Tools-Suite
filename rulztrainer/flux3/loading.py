@@ -34,7 +34,7 @@ import torch
 
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import auto_quant, pad_rows, select_hidden_states
 from ..familycommon import gpu_gb as _gpu_gb  # (the other families and the tests reach it here)
 from ..fibo.loading import place_text_encoder
@@ -117,12 +117,11 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
     if component_ready(local / "transformer") and (patterns or all(component_ready(local / c)
                                                                 for c in ("text_encoder", "vae"))):
         return local.resolve()  # (an interrupted download, or a sampling model's transformer alone: fetched below)
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s to %s (%s)...", model_path, local, "the transformer, about 11 GB" if patterns else
              "transformer, text encoder and VAE, about 20 GB")
     try:
-        snapshot_download(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
+        hf_snapshot(model_path, local_dir=str(local), allow_patterns=patterns or HF_PATTERNS)
     except Exception as e:  # noqa: BLE001
         if is_gated_error(e):
             raise gated_error(model_path, e) from e

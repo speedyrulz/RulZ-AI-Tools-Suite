@@ -327,10 +327,12 @@ def _clean_name(name: str) -> str:
 
 def _hf_head(info: dict, token, opener, revision: str | None = None) -> dict:
     """HEAD the file at the revision on huggingface.co with the token, redirects not followed (hfzip.check_remote's
-    rules, with a model file's wording): {"size", "sha256", "commit", "address"}."""
+    rules, a refused login left out of a second try included, with a model file's wording): {"size", "sha256", "commit",
+    "address"}."""
     url = hfzip.resolve_url("model", info["repo_id"], revision or info["revision"], info["path"])
     name = info["path"].rsplit("/", 1)[-1]
-    for _hop in range(4):
+    refused = False
+    for _hop in range(5):
         request = urllib.request.Request(url, method="HEAD", headers=_auth(url, "hf", token))
         try:
             response = opener(request, timeout=30)
@@ -368,6 +370,13 @@ def _hf_head(info: dict, token, opener, revision: str | None = None) -> dict:
             if not str(size).isdigit() or not re.fullmatch(r"[0-9a-f]{40}", commit):
                 raise LinkError("Hugging Face's answer lacks the file's size or commit.")
             return {"size": int(size), "sha256": sha, "commit": commit, "address": where}
+        if code == 401 and token:
+            token, refused = None, True
+            continue
+        if code == 401 and refused:
+            raise LinkError("Hugging Face refused the saved login (expired or revoked), and without one the repository "
+                            "is private or does not exist. Sign in to Hugging Face again (or set HF_TOKEN) with a "
+                            "token that can read it.")
         if code == 401:
             raise LinkError("Hugging Face refused access: the repository is private or does not exist. Sign in to "
                             "Hugging Face (or set HF_TOKEN) with a token that can read it.")

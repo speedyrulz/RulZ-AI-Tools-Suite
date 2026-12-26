@@ -525,12 +525,12 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models", repo: str
         return cand.parent
     local = Path(models_dir) / "tokenizer__MiniMax-H3"
     if not all((local / f).is_file() for f in TOKENIZER_FILES):
-        from huggingface_hub import hf_hub_download
+        from ..downloads import hf_file
 
         log.info("Downloading the MiniMax H3 tokenizer (%s) to %s", repo, local)
         local.mkdir(parents=True, exist_ok=True)
         for f in TOKENIZER_FILES:
-            src = Path(hf_hub_download(repo, f"tokenizer/{f}"))
+            src = Path(hf_file(repo, f"tokenizer/{f}"))
             (local / f).write_bytes(src.read_bytes())
     return local
 
