@@ -3,6 +3,7 @@ jobs_end; docs/workflow-steps.md in the suite repository, "On a rented machine")
 its real Market, SendManager and Fleet over a pretend vast.ai (tests/trainer_jobs/vast_world.py). It is ended by force at
 every point that matters and started again. What must never happen: a second rent for one key, a machine that runs with
 nobody knowing, a result or a file that is lost. The scenarios run side by side when the module's tests start."""
+import base64
 import contextlib
 import json
 import sys
@@ -224,12 +225,12 @@ def stopped(h, got):
 
 @scenario
 def stop_then_go_on(h):
-    """Stop: the run saves and ends, its files come here, the machine is stopped. Resume is a new job with a new key
-    that goes on from the saved state, and the first machine's saves belong to the result."""
+    """Stop: the run saves and ends, its files come here, the machine is deleted as approved. Resume is a new job with a
+    new key that goes on from the saved state, and the first machine's saves belong to the result."""
     req = h.train_request(where=rent())
     got = train(h, req, {"stop_at": "train"})
     stopped(h, got)
-    assert h.job()["rentals"][-1]["state"] == "stopped" and h.w.deletes() == 0
+    assert h.job()["rentals"][-1]["state"] == "deleted" and h.w.deletes() == 1
     first = h.job()["key"]
     (h.out / "STOP").unlink()
     got = train(h, req)
@@ -255,11 +256,11 @@ def stop_and_vast_does_not_answer(h):
     """A Stop that vast.ai does not confirm is no exit 3: the machine may still run."""
     req = h.train_request(where=rent())
     assert train(h, req, {"kill_at": "train"})[0] == KILLED
-    h.w.no_stop = True
+    h.w.no_stop = h.w.no_delete = True
     (h.out / "STOP").touch()
     error(train(h, req), "rental-left")
     assert h.job()["state"] != "ended"
-    h.w.no_stop = False
+    h.w.no_stop = h.w.no_delete = False
     stopped(h, train(h, req))
 
 
@@ -516,14 +517,18 @@ def lora_start_unanswered(h):
     assert [t["starts"] for t in h.w.machines[555].there.values()] == [1]
 
 
+def lora_stopped(h, got, state):
+    assert got[0] == 3, got
+    job = job_of(h.root / "test")
+    assert job["state"] == "ended" and job["rentals"][0]["state"] == state and h.w.running() == [], job
+    assert (555 in h.w.vast.instances) == (state == "stopped")
+
+
 @scenario
 def lora_stop(h):
     req = lora_request(h, held(h))
-    got = lora(h, req, {"stop_at": "test"})
-    assert got[0] == 3, got
-    job = job_of(h.root / "test")
-    assert job["state"] == "ended" and job["rentals"][0]["state"] == "stopped" and h.w.running() == []
-    assert h.w.deletes() == 0
+    lora_stopped(h, lora(h, req, {"stop_at": "test"}), "deleted")
+    assert h.w.deletes() == 1 and not h.w.vast.of("PUT", "instances")
     assert list((h.root / "vast").rglob("*_seed1.png")), "the finished pictures came here"
     (h.root / "test" / "STOP").unlink()
     error(lora(h, req), "job-lost")
@@ -796,6 +801,865 @@ def end_someone_elses_machine_is_left_alone(h):
     settled_ok = end(h, [use], "delete")
     assert settled_ok[0] == 0 and h.w.running() == [900]
     del h.w.vast.instances[900]
+
+
+# ---- what the reviews found
+
+
+def answer(value) -> dict:
+    """An answer of the machine's agent."""
+    return {"code": 0, "out": base64.b64encode(json.dumps(value).encode()).decode(), "err": ""}
+
+
+@scenario
+def sends_cannot_be_read_after_the_rent(h):
+    """The rent was sent, then the app's record cannot be read for a while: the machine is followed, not called `none`."""
+    rented, ticks = h.w.rented, []
+
+    def damaged(body):
+        rented(body)
+        good = h.w.damage_sends()
+
+        def later(what, q):
+            ticks.append(what == "tick")
+            if sum(ticks) == 5:
+                (h.w.home / "sends.json").write_bytes(good)
+                h.w.before = None
+        h.w.before = later
+    h.w.vast.rent_effect = damaged
+    got = train(h, h.train_request(where=rent()))
+    assert "none" not in [e["state"] for e in got[1] if e["event"] == "rental"], got
+    done(h, got, "deleted")
+
+
+@scenario
+def sends_never_readable_after_the_rent(h):
+    """And when it stays so: the machine is stopped and named, and a Resume rents no second one."""
+    rented = h.w.rented
+
+    def damaged(body):
+        rented(body)
+        h.w.damage_sends()
+    h.w.vast.rent_effect = damaged
+    req = h.train_request(where=rent())
+    got = train(h, req)
+    error(got, "job-lost")
+    assert "none" not in [e["state"] for e in got[1] if e["event"] == "rental"], got
+    job = h.job()
+    assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][0]["state"] == "stopped", job
+    assert job["rentals"][0]["instance"] == 555 and h.w.deletes() == 0
+    error(train(h, req), "failed")
+    assert h.w.puts == 1
+
+
+@scenario
+def stop_and_one_list_without_the_machine(h):
+    """vast.ai's answer leaves the machine out for a moment: not `deleted`, which would be final."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    until = []
+
+    def shown_again(what, q):
+        if what == "web" and "/instances" in q["url"] and h.w.hidden:
+            until.append(h.w.clock.t)
+            h.w.hidden = h.w.clock.t < until[0] + 20
+    h.w.hidden, h.w.before = True, shown_again
+    with contextlib.closing(h.w.old_holder()):
+        (h.out / "STOP").touch()
+        got = train(h, req)
+    stopped(h, got)
+    assert "deleted" not in [e["state"] for e in got[1] if e["event"] == "rental"], got
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_and_the_machine_is_gone(h):
+    """Not on two whole lists a while apart: gone."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    h.w.vast.instances.clear()
+    with contextlib.closing(h.w.old_holder()):
+        (h.out / "STOP").touch()
+        stopped(h, train(h, req))
+    assert h.job()["rentals"][-1]["state"] == "deleted"
+
+
+def save_that_never_arrives(then, how):
+    def fn(h):
+        def before(what, q):
+            if what == "fetch" and any(n.endswith("mira_v1.safetensors") for n in q["files"]):
+                if how == "refused":
+                    return {"down": True}
+                q["files"] = [n for n in q["files"] if not n.endswith("mira_v1.safetensors")]
+        h.w.before = before
+        req = h.train_request(where=rent(then))
+        for _ in range(2):  # (a Resume says the same and rents nothing)
+            message = error(train(h, req), "files-missing", False)
+            assert "mira_v1.safetensors" in message and "stopped" in message and "per day" in message, message
+            job = h.job()
+            assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][-1]["state"] == "stopped", job
+        assert h.w.puts == 1 and h.w.deletes() == 0
+    fn.__name__ = f"last_save_{how}_{then}"
+    scenario(fn)
+
+
+for _then in ("stop", "hold", "delete"):
+    for _how in ("left_out", "refused"):
+        save_that_never_arrives(_then, _how)
+
+
+@scenario
+def stop_and_another_file_did_not_arrive(h):
+    """Every save is here: done, and what is only on the machine is named with what its disk costs."""
+    h.w.odd_file = "never"
+    got = train(h, h.train_request(where=rent("stop")))
+    done(h, got, "stopped")
+    said = [e["message"] for e in got[1] if e["event"] == "note" and e["level"] == "warning"]
+    assert any("extra.bin" in m and "per day" in m for m in said), said
+
+
+@scenario
+def hold_and_the_saves_cannot_be_written(h):
+    """The training is over and its machine would wait for a test nobody starts: it is stopped."""
+    h.out.mkdir(exist_ok=True)
+    (h.out / "mira_v1_000002.safetensors.part").mkdir()
+    req = h.train_request(where=rent("hold"))
+    got = train(h, req)
+    assert got[0] == 2, got
+    assert h.w.running() == [] and h.job()["state"] == "ended" and h.job()["rentals"][-1]["state"] == "stopped", h.job()
+    (h.out / "mira_v1_000002.safetensors.part").rmdir()
+    done(h, train(h, req), "stopped")
+
+
+def offer_look_fails(hours):
+    def fn(h):
+        """The second look at the offer fails: nothing was sent, so the key is closed and the search goes on."""
+        failed = []
+
+        def before(what, q):
+            if what == "web" and "/bundles/" in q["url"] and "ask_contract_id" in (q.get("data") or "") and len(failed) < 9:
+                failed.append(q["url"])
+                return {"code": 500, "text": ""}
+        h.w.before = before
+        req = h.train_request(where=rent(lookHours=hours))
+        got = train(h, req)
+        assert failed
+        if hours:
+            done(h, got, "deleted")
+        else:
+            error(got, "no-offer", True)
+            assert h.w.puts == 0 and h.job()["state"] == "ended" and h.job()["rentals"] == []
+            h.w.before = None
+            done(h, train(h, req), "deleted")
+    fn.__name__ = f"offer_look_fails_{hours}"
+    scenario(fn)
+
+
+offer_look_fails(0)
+offer_look_fails(1)
+
+
+@scenario
+def killed_while_the_rental_is_written(h):
+    """The app has the rent as being sent, job.json does not know it: it was not sent. Called off, then a new key."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "writing-asked"})[0] == KILLED
+    old = h.job()["key"]
+    assert h.job()["rentals"] == []
+    done(h, train(h, req), "deleted")
+    assert h.job()["key"] != old
+
+
+@scenario
+def calling_off_under_a_trainer_that_hangs(h):
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "writing-asked"})[0] == KILLED
+    with contextlib.closing(h.w.idle_holder()):
+        error(train(h, req), "busy", True)
+    assert h.w.puts == 0
+    done(h, train(h, req), "deleted")
+
+
+@scenario
+def unanswered_rent_under_a_trainer_that_hangs(h):
+    """Nobody else looks for the machine: this command says after a while that it is not known."""
+    h.w.lose_answer = "not"
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "after-rent"})[0] == KILLED
+    with contextlib.closing(h.w.idle_holder()):
+        error(train(h, req), "rental-unclear")
+        (h.out / "STOP").touch()
+        error(train(h, req), "rental-unclear")
+    assert h.w.puts == 1 and h.job()["state"] != "ended"
+
+
+@scenario
+def machine_at_rest_under_a_trainer_that_hangs(h):
+    """The machine's own timer stopped it and the program that runs the sends does nothing: busy, not for ever."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    h.w.pace = 600
+    with contextlib.closing(h.w.idle_holder()):
+        error(train(h, req), "busy", True)
+    assert h.w.running() == [] and h.job()["state"] != "ended" and h.job()["rentals"][-1]["state"] == "stopped"
+    done(h, train(h, req), "stopped")  # (the training had finished, and its files are here)
+
+
+@scenario
+def stop_lets_the_run_save_under_an_older_trainer(h):
+    """The run is stopped first, over ssh, and only then the machine."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    with contextlib.closing(h.w.old_holder()):
+        (h.out / "STOP").touch()
+        stopped(h, train(h, req))
+    out = h.w.machines[555].out
+    assert b"Stop requested" in out["mira_v1/train.log"] and "mira_v1/mira_v1.safetensors" in out
+
+
+@scenario
+def stop_does_not_wait_for_a_machine_at_rest(h):
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    h.w.vast.instances[555].update(actual_status="exited", intended_status="stopped")
+    h.w.look()
+    began = h.w.clock.t
+    with contextlib.closing(h.w.idle_holder()):
+        (h.out / "STOP").touch()
+        stopped(h, train(h, req))
+    assert h.w.clock.t - began < 400, h.w.clock.t - began
+
+
+@scenario
+def stop_reaches_this_machine_only(h):
+    """Another machine of the user trains a run of the same name: it is left alone, and this one saves."""
+    req = h.train_request(where=rent())
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    fleet = h.w.home / "fleet"
+    path = next((fleet / "runs").glob("*.json"))
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    other = {**rec, "key": "900-mira_v1-1", "instance": 900, "started": rec["started"] + 50, "first_seen": rec["first_seen"] + 50,
+             "entry": "other", "send": None}
+    (fleet / "runs" / "900-mira_v1-1.json").write_text(json.dumps(other), encoding="utf-8")
+    state = json.loads((fleet / "state.json").read_text(encoding="utf-8"))
+    state["instances"]["900"] = {**state["instances"]["555"], "id": 900}
+    (fleet / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    h.w.stranger(900)
+    asked = []
+
+    def before(what, q):
+        if what == "agent" and q["args"][0] == "stop":
+            asked.append((int(q["iid"]), q["args"][1:]))
+    h.w.before = before
+    (h.out / "STOP").touch()
+    got = train(h, req)
+    assert got[0] == 3 and h.w.running() == [900], (got, asked)
+    assert {a[0] for a in asked} == {555} and all(a[1] == ["--job", "mira_v1"] for a in asked), asked
+    assert b"Stop requested" in h.w.machines[555].out["mira_v1/train.log"]
+
+
+# ---- a Stop of a training whose machine was to be held
+
+
+def handed_over(h, got):
+    """The training was cut short and everything of it is here: the machine runs on, held, for the runner's rental-end."""
+    assert got[0] == 3, got
+    job = h.job()
+    assert job["state"] == "ended" and job["rentals"][-1]["state"] == "running" and job["rentals"][-1]["held"] is True, job
+    assert h.w.running() == [job["rentals"][-1]["instance"]] and not h.w.vast.of("PUT", "instances")
+    return job["key"]
+
+
+@scenario
+def stop_with_hold(h):
+    req = h.train_request(where=rent("hold"))
+    key = handed_over(h, train(h, req, {"stop_at": "train"}))
+    m = h.w.app()
+    view = next(v for v in m.sends() if v["flow"]["key"] == key)
+    assert view["state"] == "done" and m.rental(key)["held"] is True and m.ending(key) is None, view
+    handed_over(h, train(h, req))  # (STOP is there at the start: left as it is)
+    got = end(h, [key], "delete")
+    settled(h, got, "deleted")
+    (h.out / "STOP").unlink()
+    got = train(h, req)  # Resume: from the state that came here, on a new machine
+    assert got[0] == 0 and "goes on from step" in notes(got), got
+    assert h.w.puts == h.w.rents == 2 and h.job()["key"] != key and len(h.w.running()) == 1
+    assert [r["state"] for r in h.job()["rentals"]] == ["deleted", "running"]
+
+
+@scenario
+def stop_with_hold_killed_between_the_two_writes(h):
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"stop_at": "train", "kill_at": "held"})[0] == KILLED
+    assert h.job()["state"] == "started" and h.job()["rentals"][-1]["held"] is True
+    handed_over(h, train(h, req))
+
+
+@scenario
+def stop_with_hold_killed_and_then_resumed(h):
+    """The same, and the next command is a Resume: what was cut short is no result."""
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"stop_at": "train", "kill_at": "held"})[0] == KILLED
+    (h.out / "STOP").unlink()
+    got = train(h, req)
+    assert got[0] == 0 and "goes on from step" in notes(got), got
+    assert h.w.rents == 2 and h.w.running() == [556]
+    assert [r["state"] for r in h.job()["rentals"]] == ["stopped", "running"]
+
+
+@scenario
+def stop_with_hold_and_a_missing_file(h):
+    """rental-end cannot prove a file that is not here: the machine is stopped, with its name."""
+    h.w.odd_file = "never"
+    key = handed_over(h, train(h, h.train_request(where=rent("hold")), {"stop_at": "train"}))
+    settled(h, end(h, [key], "delete"), "stopped", missing=["extra.bin"])
+    assert h.w.deletes() == 0
+
+
+@scenario
+def stop_with_hold_then_resumed_at_once(h):
+    """Nobody ended the machine: a cut-short training is no result, and there are never two machines at a time."""
+    req = h.train_request(where=rent("hold"))
+    handed_over(h, train(h, req, {"stop_at": "train"}))
+    (h.out / "STOP").unlink()
+    rented, running = h.w.rented, []
+
+    def look_first(body):
+        running.append(h.w.running())
+        rented(body)
+    h.w.vast.rent_effect = look_first
+    got = train(h, req)
+    assert got[0] == 0 and "goes on from step" in notes(got), got
+    assert running == [[]] and h.w.running() == [556] and h.w.rents == 2
+    assert [r["state"] for r in h.job()["rentals"]] == ["stopped", "running"]
+
+
+@scenario
+def stop_with_hold_and_the_run_never_ends(h):
+    req = h.train_request(where=rent("hold"))
+    h.w.before = lambda what, q: answer({"job": "mira_v1", "state": "stopping"}) if what == "agent" and q["args"][0] == "stop" \
+        else None
+    h.w.slow_from = 4
+    stopped(h, train(h, req, {"stop_at": "train"}))
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_with_hold_and_the_files_do_not_come(h):
+    h.w.before = lambda what, q: {"down": True} if what == "fetch" and any(
+        n.endswith("mira_v1.safetensors") for n in q["files"]) else None
+    stopped(h, train(h, h.train_request(where=rent("hold")), {"stop_at": "train"}))
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_with_hold_while_the_machine_ends(h):
+    """Its training failed, so it is being stopped already: that goes on."""
+    h.w.break_run = "CUDA out of memory"
+    stopped(h, train(h, h.train_request(where=rent("hold")), {"stop_at": "rental-running"}))
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_with_hold_and_the_hours_are_over(h):
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    end_at = h.job()["rentals"][-1]["timerEndsAt"] / 1000 - 1800
+
+    def before(what, q):
+        if what == "agent" and q["args"][0] == "stop":
+            h.w.clock.t, h.w.before = max(h.w.clock.t, end_at + 5), None
+    h.w.before = before
+    (h.out / "STOP").touch()
+    stopped(h, train(h, req))
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_with_hold_and_the_runner_is_gone(h):
+    """STOP is there and nobody listens: no rental-end will follow, so the machine is stopped."""
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    (h.out / "STOP").touch()
+    p, n = h.start("run", "train", req, test={"vast": h.w.config})
+    p.stdin.close()
+    stopped(h, h.end(p, n, timeout=90))
+    assert h.job()["rentals"][-1]["state"] == "stopped"
+
+
+@scenario
+def stop_with_hold_then_ended_then_resumed(h):
+    """The runner's rental-end only stopped it: Resume writes that down first, and only then asks for a new key."""
+    req = h.train_request(where=rent("hold"))
+    key = handed_over(h, train(h, req, {"stop_at": "train"}))
+    settled(h, end(h, [key], "stop"), "stopped")
+    (h.out / "STOP").unlink()
+    got = train(h, req)
+    assert got[0] == 0 and "goes on from step" in notes(got), got
+    assert [(r["state"], r.get("held", False)) for r in h.job()["rentals"]] == [("stopped", False), ("running", True)]
+    assert h.w.rents == 2 and h.w.running() == [556]
+
+
+@scenario
+def stop_with_hold_then_resumed_while_it_is_deleted(h):
+    """rental-end was cut short in the middle of its delete: Resume lets that go on, and only then rents again."""
+    req = h.train_request(where=rent("hold"))
+    key = handed_over(h, train(h, req, {"stop_at": "train"}))
+    assert end(h, [key], "delete", 1, {"kill_at": "before-delete"})[0] == KILLED
+    (h.out / "STOP").unlink()
+    got = train(h, req)
+    assert got[0] == 0 and [r["state"] for r in h.job()["rentals"]] == ["deleted", "running"], (got, h.job())
+    assert h.w.deletes() == 1 and h.w.running() == [556] and not h.w.vast.of("PUT", "instances")
+
+
+# ---- a Stop of a step whose machine was to be deleted: it does that itself
+
+
+def slow_proof(h, seconds):
+    """Comparing the files takes so long. Answers what the world saw: when the Stop reached the machine."""
+    seen = {}
+
+    def before(what, q):
+        if what == "agent" and q["args"][0] in ("stop", "test-stop"):
+            seen.setdefault("stop", h.w.clock.t)
+        if what == "agent" and q["args"][0] == "proof" and "--list" not in q["args"]:
+            h.w.clock.t += seconds
+    h.w.before = before
+    return seen
+
+
+@scenario
+def stop_with_delete(h):
+    req = h.train_request(where=rent("delete"))
+    seen = slow_proof(h, 60)
+    got = train(h, req, {"stop_at": "train"})
+    stopped(h, got)
+    assert h.job()["rentals"][-1]["state"] == "deleted" and "held" not in h.job()["rentals"][-1]
+    assert h.w.deletes() == 1 and not h.w.vast.of("PUT", "instances") and seen["stop"]
+    assert not (h.out / "result.json").exists()
+    assert train(h, req)[0] == 3 and h.w.deletes() == 1  # (STOP is there at the start: nothing is left to do)
+
+
+@scenario
+def stop_with_delete_and_a_missing_file(h):
+    h.w.odd_file = "never"
+    got = train(h, h.train_request(where=rent("delete")), {"stop_at": "train"})
+    stopped(h, got)
+    assert h.job()["rentals"][-1]["state"] == "stopped" and h.w.deletes() == 0
+    assert "extra.bin" in notes(got) and "per day" in notes(got), notes(got)
+
+
+@scenario
+def stop_with_delete_and_a_slow_proof(h):
+    """No proof 19 minutes after the Stop: the machine is stopped, well within the runner's 30 minutes."""
+    seen = slow_proof(h, 1200)
+    got = train(h, h.train_request(where=rent("delete")), {"stop_at": "train"})
+    stopped(h, got)
+    assert h.job()["rentals"][-1]["state"] == "stopped" and h.w.deletes() == 0
+    assert h.w.clock.t - seen["stop"] < 1700, h.w.clock.t - seen["stop"]
+    assert "not deleted" in notes(got) and "per day" in notes(got), notes(got)
+
+
+@scenario
+def stop_with_delete_and_nobody_deletes(h):
+    """vast.ai takes the delete and does nothing: it is told to stop the machine in time."""
+    h.w.no_delete = True
+    seen = slow_proof(h, 1)
+    stopped(h, train(h, h.train_request(where=rent("delete")), {"stop_at": "train"}))
+    assert h.job()["rentals"][-1]["state"] == "stopped" and h.w.clock.t - seen["stop"] < 1700
+
+
+def stop_killed(point):
+    def fn(h):
+        """Killed during the delete and started again with STOP there: the same delete goes on."""
+        req = h.train_request(where=rent("delete"))
+        assert train(h, req, {"stop_at": "train", "kill_at": point})[0] == KILLED
+        assert h.job()["state"] != "ended"
+        stopped(h, train(h, req))
+        assert h.job()["rentals"][-1]["state"] == "deleted" and h.w.puts == 1
+        assert not h.w.vast.of("PUT", "instances")
+    fn.__name__ = f"stop_with_delete_killed_{point.replace('-', '_')}"
+    scenario(fn)
+
+
+for _point in ("before-delete", "after-delete", "writing-deleted", "rental-deleted"):
+    stop_killed(_point)
+
+
+@scenario
+def stop_with_delete_killed_for_long(h):
+    """The 19 minutes count from the first Stop, whoever was killed in between."""
+    req = h.train_request(where=rent("delete"))
+    assert train(h, req, {"stop_at": "train", "kill_at": "before-delete"})[0] == KILLED
+    h.w.tick(1200)
+    stopped(h, train(h, req))
+    assert h.job()["rentals"][-1]["state"] == "stopped" and h.w.deletes() == 0
+
+
+@scenario
+def stop_with_delete_after_a_resume(h):
+    """A Resume takes the Stop back: the next one has its own 19 minutes."""
+    req = h.train_request(where=rent("delete"))
+    assert train(h, req, {"stop_at": "train", "kill_at": "before-delete"})[0] == KILLED
+    (h.out / "STOP").unlink()
+    h.w.tick(1200)
+    assert train(h, req, {"kill_at": "before-delete"})[0] == KILLED
+    (h.out / "STOP").touch()
+    stopped(h, train(h, req))
+    assert h.job()["rentals"][-1]["state"] == "deleted" and h.w.puts == 1
+
+
+@scenario
+def stop_while_the_training_is_being_deleted(h):
+    """The training had finished and its own delete was under way: that goes on, and a Resume has the result."""
+    req = h.train_request(where=rent("delete"))
+    assert train(h, req, {"kill_at": "before-delete"})[0] == KILLED
+    (h.out / "STOP").touch()
+    stopped(h, train(h, req))
+    assert h.w.deletes() == 1 and h.job()["rentals"][-1]["state"] == "deleted"
+    (h.out / "STOP").unlink()
+    done(h, train(h, req), "deleted")
+
+
+@scenario
+def lora_stop_with_stop(h):
+    lora_stopped(h, lora(h, lora_request(h, held(h), "stop"), {"stop_at": "test"}), "stopped")
+    assert h.w.deletes() == 0
+
+
+@scenario
+def lora_stop_and_a_missing_file(h):
+    h.w.odd_file = "never"
+    got = lora(h, lora_request(h, held(h)), {"stop_at": "test"})
+    lora_stopped(h, got, "stopped")
+    assert h.w.deletes() == 0 and "extra.bin" in notes(got) and "per day" in notes(got), notes(got)
+
+
+@scenario
+def lora_stop_and_a_slow_proof(h):
+    use = held(h)
+    seen = slow_proof(h, 1200)
+    got = lora(h, lora_request(h, use), {"stop_at": "test"})
+    lora_stopped(h, got, "stopped")
+    assert h.w.deletes() == 0 and h.w.clock.t - seen["stop"] < 1700 and "not deleted" in notes(got)
+
+
+def lora_stop_killed(point, wait, state):
+    def fn(h):
+        req = lora_request(h, held(h))
+        assert lora(h, req, {"stop_at": "test", "kill_at": point})[0] == KILLED
+        h.w.tick(wait)
+        lora_stopped(h, lora(h, req), state)
+        assert len(h.w.machines[555].there) == 1 and h.w.puts == 1
+    fn.__name__ = f"lora_stop_killed_{point.replace('-', '_')}_{state}"
+    scenario(fn)
+
+
+lora_stop_killed("before-delete", 0, "deleted")
+lora_stop_killed("after-delete", 0, "deleted")
+lora_stop_killed("before-delete", 1200, "stopped")
+
+
+# ---- what the app may say differently later
+
+
+def came_here(h, name):
+    return [p for p in h.w.home.rglob(name) if p.is_file()]
+
+
+def fetched_and_deleted(h, use):
+    """The machine was stopped with a file that is only there, and the user started it again: rental-end gets the file,
+    proves it and deletes the machine."""
+    assert not came_here(h, "extra.bin")
+    h.w.odd_file = True  # (it can be fetched now)
+    h.w.press_start(555)
+    settled(h, end(h, [use], "delete", 2), "deleted", 2)
+    assert h.w.deletes() == 1 and came_here(h, "extra.bin")[0].read_bytes() == b"x" * 7
+
+
+@scenario
+def end_a_machine_the_user_started_again(h):
+    h.w.odd_file = "never"
+    use = held(h)
+    settled(h, end(h, [use], "delete"), "stopped", missing=["extra.bin"])
+    fetched_and_deleted(h, use)
+
+
+def in_its_window(h):
+    """A held machine reached its own hour limit and stopped itself; a new start gives it 30 minutes to save files."""
+    use = held(h)
+    h.w.tick(9 * 3600)
+    assert h.w.running() == []
+    return use
+
+
+if hasattr(vast_world.tc.boot, "CAP_WINDOW"):  # (scripts/vast without it stops such a machine at once)
+    @scenario
+    def end_a_machine_started_again_after_its_hours(h):
+        h.w.odd_file = "never"
+        use = in_its_window(h)
+        settled(h, end(h, [use], "delete"), "stopped")
+        fetched_and_deleted(h, use)
+
+    @scenario
+    def end_a_machine_started_again_and_a_file_stays_away(h):
+        h.w.odd_file = "never"
+        use = in_its_window(h)
+        settled(h, end(h, [use], "delete"), "stopped")
+        h.w.press_start(555)
+        settled(h, end(h, [use], "delete", 2), "stopped", 2, missing=["extra.bin"])
+        assert h.w.deletes() == 0
+
+    @scenario
+    def lora_on_a_machine_past_its_hours(h):
+        """It runs, but only for its files: no test begins there, and this command does not take it over."""
+        use = in_its_window(h)
+        h.w.press_start(555)
+        error(lora(h, lora_request(h, use)), "over-limit")
+        assert not h.w.machines[555].there and not (h.root / "test" / "job.json").exists()
+
+    @scenario
+    def train_again_with_a_machine_past_its_hours(h):
+        """The finished step is asked for its result again: such a machine is not called held."""
+        in_its_window(h)
+        h.w.press_start(555)
+        got = train(h, h.train_request(where=rent("hold"), source=h.root / "check"))
+        done(h, got, "stopped")
+        assert "cannot be used for the next step" in notes(got)
+
+
+@scenario
+def lora_on_a_machine_that_is_not_held(h):
+    """The app has begun to end it, or somebody else uses it: job-lost, and it is left alone."""
+    use = held(h)
+    path = h.w.home / "sends.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["sends"][0]["flow"]["released"] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+    error(lora(h, lora_request(h, use)), "job-lost")
+    assert h.w.running() == [555] and not h.w.machines[555].there
+    got = lora(h, lora_request(h, use), verb="check")
+    assert [p["code"] for p in got[1][-2]["problems"]] == ["job-lost"], got
+
+
+@scenario
+def end_two_and_the_first_comes_back(h):
+    """vast.ai's list left a machine out for so long that it counted as deleted, and shows it again while another one
+    is still being compared: it is ended after all."""
+    use = held(h)
+    h.w.vast.offers = [h.w.offer(101, machine_id=8)]
+    got = train(h, h.train_request(name="other", where=rent("hold"), source=h.root / "check"), out=h.root / "out2")
+    assert got[0] == 0 and h.w.running() == [555, 556], got
+    other = job_of(h.root / "out2")["key"]
+    rows, seen, out = h.w.vast.instances, [], h.root / "ends" / "1"
+    away = {}
+
+    def before(what, q):
+        if what == "web" and q["method"] == "DELETE":
+            if not seen:
+                away[555] = rows.pop(555)  # (out of the list, not deleted)
+                seen.append("away")
+            if away and job_of(out)["rentals"][0]["state"] != "deleted":
+                return {"code": 200, "text": json.dumps({"success": True})}  # (and the other one is not gone yet)
+            if away:  # (now the other one goes, and this one is there again)
+                rows[555] = away.pop(555)
+                seen.append("back")
+                h.w.look()
+        if seen[-1:] == ["back"] and what in ("agent", "run") and int(q["iid"]) == 555:
+            return {"down": True, "code": 255, "out": "", "err": ""}  # (it does not answer: its end takes a while)
+    h.w.before = before
+    got = end(h, [use, other], "delete", steps=[str(h.out), str(h.root / "out2")])
+    assert got[0] == 0 and seen == ["away", "back"], (got, seen)
+    assert h.w.running() == [] and list(rows) == [555], rows
+    assert [r["state"] for r in job_of(out)["rentals"]] == ["stopped", "deleted"]
+
+
+@scenario
+def the_start_key_cannot_be_saved(h):
+    """Then nothing is rented, and the next command rents under a new key."""
+    req = h.train_request(where=rent())
+    got = train(h, req, {"no_key_saved": True})
+    assert got[0] == 2 and got[1][-1]["code"] in ("failed", "no-offer"), got
+    assert h.w.puts == 0 and h.job()["state"] == "ended" and all(r["state"] == "none" for r in h.job()["rentals"])
+    first = h.job()["key"]
+    done(h, train(h, req), "deleted")
+    assert h.job()["key"] != first
+
+
+# ---- lora-test: every way out ends the machine
+
+
+def lora_senseless(name, n, value):
+    def fn(h):
+        """An answer that makes no sense is no answer; the machine is ended when it stays so."""
+        use = held(h)
+        h.w.before = lambda what, q: answer(value) if what == "agent" and q["args"][0] == name and (
+            name != "files" or "--tests" in q["args"]) else None
+        h.w.pace = 120
+        got = lora(h, lora_request(h, use, "stop"))
+        assert got[0] == 2 and got[1][-1]["code"] in ("failed", "job-lost"), got
+        assert "unexpectedly" not in got[1][-1]["message"], got
+        job = job_of(h.root / "test")
+        assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][0]["state"] == "stopped", job
+    fn.__name__ = f"lora_senseless_{name.replace('-', '_')}_{n}"
+    scenario(fn)
+
+
+for _n, (_name, _value) in enumerate((("test-status", {}), ("test-status", {"tests": [{"state": 1}, 5]}), ("test-status", []),
+                                      ("files", {}), ("files", {"base": "/out", "files": [{}]}))):
+    lora_senseless(_name, _n, _value)
+
+
+@scenario
+def lora_status_senseless_while_it_runs(h):
+    """The same in the middle of the test."""
+    use = held(h)
+    h.w.pace = 120
+    h.w.before = lambda what, q: answer({"tests": 3}) if what == "agent" and q["args"][0] == "test-status" and \
+        h.w.painted >= 2 else None
+    error(lora(h, lora_request(h, use, "stop")), "job-lost")
+    assert h.w.running() == [] and job_of(h.root / "test")["state"] == "ended"
+
+
+@scenario
+def lora_results_cannot_be_written(h):
+    use = held(h)
+    (h.root / "test" / "step-000002-s000-p0-1.png.part").mkdir(parents=True)
+    got = lora(h, lora_request(h, use, "delete"))
+    assert got[0] == 2, got
+    assert h.w.running() == [] and job_of(h.root / "test")["state"] == "ended"
+
+
+@scenario
+def lora_end_meets_a_second_error(h):
+    """The test failed, and then the app's record cannot be read: the machine is stopped all the same."""
+    use = held(h)
+    h.w.break_test = True
+
+    def before(what, q):
+        if what == "agent" and q["args"][0] == "files" and "--tests" in q["args"]:
+            h.w.damage_sends()
+            h.w.before = None
+    h.w.before = before
+    got = lora(h, lora_request(h, use))
+    assert got[0] == 2, got
+    job = job_of(h.root / "test")
+    assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][0]["state"] == "stopped", (got, job)
+
+
+@scenario
+def lora_stop_with_senseless_answers(h):
+    req = lora_request(h, held(h))
+    h.w.before = lambda what, q: answer({}) if what == "agent" and q["args"][0] == "files" and "--tests" in q["args"] else None
+    got = lora(h, req, {"stop_at": "test"})
+    assert got[0] == 3 and h.w.running() == [] and job_of(h.root / "test")["state"] == "ended", got
+
+
+@scenario
+def lora_goes_on_without_its_photo(h):
+    """Resume, and the reference photo is gone: the test cannot go on, and its machine is ended."""
+    req = lora_request(h, held(h), "stop")
+    assert lora(h, req, {"kill_at": "send"})[0] == KILLED
+    for p in (h.root / "refs").iterdir():
+        p.unlink()
+    got = lora(h, req)
+    assert got[0] == 2 and got[1][-1]["code"] in ("missing", "bad-request"), got
+    job = job_of(h.root / "test")
+    assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][0]["state"] == "stopped", job
+
+
+def at_the_end_of_the_hours(h, when):
+    """The approved hours are over at the first request that `when` says yes to."""
+    end_at = h.job()["rentals"][-1]["timerEndsAt"] / 1000 - 1800
+
+    def before(what, q):
+        if when(what, q):
+            h.w.clock.t, h.w.before = end_at + 5, None
+    h.w.before = before
+
+
+@scenario
+def lora_hours_over_before_it_starts(h):
+    use = held(h)
+    at_the_end_of_the_hours(h, lambda what, q: what == "send")
+    error(lora(h, lora_request(h, use, "stop")), "over-limit")
+    job = job_of(h.root / "test")
+    assert not h.w.machines[555].there, "no test is started any more"
+    assert h.w.running() == [] and job["state"] == "ended" and job["rentals"][0]["state"] == "stopped", job
+
+
+@scenario
+def lora_hours_over_while_it_fetches(h):
+    """The half hour after them is there for this."""
+    use = held(h)
+    at_the_end_of_the_hours(h, lambda what, q: what == "agent" and q["args"][0] == "files" and "--tests" in q["args"])
+    lora_done(h, lora(h, lora_request(h, use)), "deleted")
+
+
+@scenario
+def lora_hours_over_and_no_answer(h):
+    """The hours are over while the machine does not answer: it is ended all the same."""
+    use = held(h)
+    h.w.slow_test = True
+    end_at = h.job()["rentals"][-1]["timerEndsAt"] / 1000 - 1800
+
+    def before(what, q):
+        if what == "agent" and q["args"][0] == "test-status" and h.w.machines[555].there:
+            if h.w.clock.t < end_at - 200:
+                h.w.clock.t = end_at - 200
+            elif h.w.clock.t >= end_at - 150:
+                h.w.before, h.w.silent = None, True
+                h.w.look()
+    h.w.before = before
+    error(lora(h, lora_request(h, use, "stop")), "over-limit")
+    assert h.w.running() == [] and job_of(h.root / "test")["state"] == "ended"
+
+
+# ---- rental-end
+
+
+@scenario
+def end_a_machine_with_another_label(h):
+    """Its number says that it is this rental, whatever it is called now: stopped, not called deleted."""
+    use = held(h)
+    h.w.forget("sends", "rentals")
+    h.w.vast.instances[555]["label"] = "my name for it"
+    settled(h, end(h, [use], "delete"), "stopped")
+
+
+@scenario
+def end_when_the_sends_cannot_be_read(h):
+    """The app's record is damaged for good: the machine is stopped and never deleted."""
+    use = held(h)
+    h.w.damage_sends()
+    settled(h, end(h, [use], "delete"), "stopped")
+    assert h.w.deletes() == 0
+
+
+def test_the_pretend_world_sees_a_key_that_is_used_twice(tmp_path):
+    w = vast_world.World(tmp_path)
+
+    def put(label, key):
+        (w.home / "rentals.json").write_text(json.dumps({"rentals": [], "intents": [
+            {"label": label, "limits": {"key": key} if key else None}]}), encoding="utf-8")
+        w.refuse_rents = 1
+        w.do("web", {"method": "PUT", "url": "https://console.vast.ai/api/v0/asks/1/", "data": json.dumps({"label": label}),
+                     "headers": {"Authorization": f"Bearer {vast_world.tm.KEY}"}})
+    try:
+        put("rulz-trainer-1", "a")
+        put("rulz-trainer-2", "b")
+        w.checks()
+        put("rulz-trainer-3", "a")
+        with pytest.raises(AssertionError):
+            w.checks()
+        w.keys.pop()
+        w.vast.calls.pop()
+        w.checks()
+        put("rulz-trainer-4", None)
+        with pytest.raises(AssertionError):
+            w.checks()
+    finally:
+        w.close()
 
 
 # ---- the machine's side of a test: test-start --keep-done
