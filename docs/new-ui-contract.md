@@ -3649,7 +3649,8 @@ failed: Not started: ..." when refused).
   "pictures": [names]}], "resolutions": {"buckets", "sizes", "target_mp", "upscaled"} | null, "near_dups":
   [{"pictures": [names], "score"}]}`.
   - `findings` kinds: `no_face`, `ambiguous`, `too_small`, `cut_off`, `upscaled`, `unreadable` (each naming its
-    pictures), then each of the classic warning sentences as `warning` (no pictures).
+    pictures), then each of the classic warning sentences as `warning` (no pictures). The report's `shared_captions`
+    is the sentence about pictures that share one caption file (`a.jpg` and `a.png`; "" for none), which is one of them.
   - `buckets` is the number of aspect buckets, `sizes` `{"<w>x<h>": count}` at the largest resolution. A picture moved
     out since the check is left out of the lists and groups; `stale` says the pictures changed since.
 - `POST /api/v1/datasets/{id}/near-dups/move` `{"groups": [{"keep", "others": [names]}], "apply": false}` -> the plan

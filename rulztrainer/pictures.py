@@ -41,6 +41,7 @@ MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp", 
 UNREAD_EXTS = frozenset({".heic", ".heif", ".jxl", ".tif", ".tiff", ".gif", ".avif"}) - IMAGE_EXTS
 PREPARER_EXTS = frozenset({".heic", ".heif", ".tif", ".tiff", ".avif"})  # those RulZ Image Preparer converts
 LEFT_OUT_NAMED = 5  # file names left_out_note lists before "and N more"
+SHARED_NAMED = 3  # caption files shared_caption_note lists before "and N more"
 
 log = logging.getLogger("rulztrainer")
 
@@ -94,6 +95,32 @@ def left_out_note(files) -> str:
             f"{'its type' if one else 'their types'}: {counts} ({named}{more}). Save {'it' if one else 'them'} as JPG "
             f"or PNG to train on {'it' if one else 'them'}"
             + ("; RulZ Image Preparer can do that." if PREPARER_EXTS.issuperset(kinds) else "."))
+
+
+def shared_captions(files, caption_of) -> list[tuple[Path, list[Path]]]:
+    """[(caption file, the pictures that read it), ...] of the pictures in one folder with one name and different
+    endings: a.jpg and a.png both read a.txt (after Fizgig, where one of the two also took the other's cache; here the
+    caches are named after the whole file name). caption_of(picture): its caption file, there or not. The names alone
+    find such pictures, so only their caption file is looked for on the disk; one that is not there is not listed."""
+    same: dict[str, list[Path]] = {}
+    for p in dict.fromkeys(Path(f) for f in files):
+        if p.suffix.lower() in IMAGE_EXTS:  # (normcase: on Windows a.png and A.jpg read one a.txt as well)
+            same.setdefault(os.path.normcase(os.path.splitext(p)[0]), []).append(p)
+    found = [(Path(caption_of(pics[0])), pics) for pics in same.values() if len(pics) > 1]
+    return [(cap, pics) for cap, pics in found if cap.is_file()]
+
+
+def shared_caption_note(files, caption_of) -> str:
+    """The sentences about shared_captions(files, caption_of): how many, a few names, what to do. "" when there are
+    none."""
+    found = shared_captions(files, caption_of)
+    if not found:
+        return ""
+    named = ", ".join(f"{cap.name} ({', '.join(p.name for p in pics)})" for cap, pics in found[:SHARED_NAMED])
+    more = f" and {len(found) - SHARED_NAMED} more" if len(found) > SHARED_NAMED else ""
+    return (f"{len(found)} caption file{' is' if len(found) == 1 else 's are'} shared by pictures with the same name: "
+            f"{named}{more}. If they are different pictures, give each its own name and caption file. If they are the "
+            "same picture, keep one, or it trains twice.")
 
 
 def has_alpha(im: Image.Image) -> bool:

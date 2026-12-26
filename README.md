@@ -7692,7 +7692,8 @@ of your own) without first making a merged checkpoint.
 A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
 4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
 3.11 and later). `x.jpg` and `x.jfif` beside each other are two pictures that share the caption `x.txt`, as `x.jpg` and
-`x.png` are.
+`x.png` are. If they show different things, one of them trains with the wrong caption, so the log, the start warnings
+and *Check dataset* name such pictures (three caption files at most). Nothing is said when there is no `x.txt`.
 
 HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
 the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
@@ -7842,10 +7843,13 @@ itself.
   headshot probes tend to drift to chest-up.
 - **Resolution.** The photos that would be upscaled by more than 1.25x in area at the largest of the Train tab's
   *Training resolutions* (1 MP when none is picked), and how many aspect buckets the set makes.
+- **Shared captions.** Pictures with the same name and different endings (`a.jpg` and `a.png`), which train on one
+  caption file.
 - **Warnings** come first: for example "38 of 40 photos are frontal: add three-quarter and profile views", or "Only 1
   of 20 photos shows the full body". The thresholds are starting values (named constants in
   `rulztrainer/datacheck.py`). When the report is current, its first warning is also listed with the start warnings of
-  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check.
+  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check. Shared
+  captions are left out of that line, because the start warnings look for them themselves.
 - **Where it lives.** Inside the dataset, in `.rulz_cache/`: `sscd.npz` (descriptors), `datacheck_items.json` (faces
   and poses) and `check.json` (the last report). They are keyed by each picture's path, time and size, so the next
   Check only reads pictures that changed, and a report is shown as out of date once a picture is added, removed or
