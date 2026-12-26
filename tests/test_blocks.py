@@ -58,7 +58,8 @@ def test_backprop_blocks_counts_lora_before_the_blocks():
     assert any(n.startswith("text_embedder.") for n in inj) and L.backprop_blocks(moss, inj, [3, 4, 5]) is None
     assert L.backprop_blocks(moss, inj, None) is None
     krea_arch = archs.arch_by_name("krea2")
-    for groups, want in ((["q", "attn_gate"], [1, 2]), (["q", "text_fusion"], None), (["q", "embed"], None)):
+    for groups, want in ((["q", "attn_gate"], [1, 2]), (["q", "text_fusion"], None), (["q", "embed"], None),
+                         (["q", "text_in"], None)):
         krea = Krea2Transformer(in_channels=64, num_layers=3, attention_head_dim=16, num_attention_heads=4,
                                 num_key_value_heads=2, intermediate_size=96, timestep_embed_dim=32, text_hidden_dim=40,
                                 num_text_layers=3, text_num_attention_heads=4, text_num_key_value_heads=4,

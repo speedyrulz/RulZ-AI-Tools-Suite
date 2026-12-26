@@ -8106,8 +8106,8 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
 <details><summary>LoRA targets</summary>
 
 - **LoRA targets**: the usual groups map onto `attn.to_q/k/v`, `attn.to_out.0`, `ff.gate/up`, `ff.down`; Krea 2 adds
-  `attn_gate` (the sigmoid output gate of every attention), `text_fusion` and `embed`. Krea's own LoRAs adapt all of
-  them (rank 32).
+  `attn_gate` (the sigmoid output gate of every attention), `text_fusion`, `text_in` and `embed`. Krea's own LoRAs
+  adapt all of them (rank 32).
   - **By default Krea 2 trains the usual groups plus `attn_gate` and `text_fusion`** (`lora_targets: []` means the
     family's default; a config that lists its targets keeps them). The text-fusion stack (2 layerwise + 2 refiner
     blocks mixing the 12 text-encoder layers) is under-trained by the attention + feed-forward recipe: in
@@ -8117,6 +8117,14 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
     ones, and since their gradient flows back through every block, `lora_blocks` no longer skips the backward of the
     earlier blocks while they are trained.
   - ComfyUI loads these keys (`transformer.text_fusion.*` and `attn.to_gate` map to its `txtfusion.*` / `attn.gate`).
+  - `text_in` (off by default) is the text projection alone: the two layers that bring the fused text features into the
+    main blocks. Before, it trained only together with the image and timestep projections and the final layer, as part
+    of `embed`, which still includes it.
+    - After diffusion-pipe, whose Krea 2 LoRAs train the text fusion and this projection besides the blocks. Its author
+      says that helps on just about any dataset, without numbers; it has not been measured here. Race the default
+      layers against the default with `text_in` to find out.
+    - It is saved as `transformer.txt_in.linear_1` / `linear_2`, the same names as under `embed`; ComfyUI maps them to
+      its `txtmlp.1` / `txtmlp.3`.
 
 </details>
 
@@ -9229,6 +9237,13 @@ layers H3 reads; the video VAE (5.2 GB) and the audio VAE (0.6 GB).
 `pruned_fp8_scaled` reads too (dequantized), and so do the `w6a8` files when you set one yourself: ComfyUI's 6-bit
 weights are decoded on read to the int8 ConvRot weights they stand for, so they take int8's memory (the reader is
 [MiniMax-H3-Image's](#minimax-h3-image); not tried on a real w6a8 file).
+
+**FastH3 is refused.** FastVideo's few-step H3 models (FastH3 8-Step V2, Trim, Omni, the 4-step preview) are H3 with an
+extra layer in every block, `attn.to_gate_compress`, for video sparse attention, which this trainer does not run. A run
+that names such a file or folder as the model or the sampling model is refused at Start with that reason (before, it
+ended in a list of unexpected keys after the captions and pictures were cached and the whole file was read). A repo id
+is only recognized once it is downloaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file
+header FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured.
 
 A bf16 source is quantized layer by layer as it is read (`transformer_quant: auto`: int8 for about 30 GB of GPUs, else
 nvfp4), so the bf16 model never sits in RAM whole.

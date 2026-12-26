@@ -29888,7 +29888,9 @@ show; a file name containing "turbo" marks the distilled model. The sampling mod
 Krea 2 LoRAs train the attention gate and the **text fusion** blocks by default, on top of the usual attention and
 feed-forward layers: the usual recipe leaves text fusion under-trained (boosting it on finished LoRAs lifted
 likeness 2-7 points in Fizgig's tests). Untick *text_fusion* / *attn_gate* under LoRA, Target layers, for the old
-set; ComfyUI loads both.
+set; ComfyUI loads both. Tick *text_in* there to train the text projection too (the two layers that bring the text
+features into the main blocks; off by default, and until now only trained as part of *embed*): diffusion-pipe trains it
+on Krea 2 and reports better results, without numbers. Not measured here; race it against the default first.
 
 *Sample CFG* uses the same convention for every model (1 = off). Krea's own guidance scale g is CFG g + 1 here:
 Krea's 3.5 for Raw is 4.5.
@@ -30120,6 +30122,10 @@ for caching and then unloaded) and the video VAE (5.2 GB); the 0.6 GB audio VAE 
 placeholder. Nothing fits one 16 GB card whole. Estimates, not measured: two 16 GB cards in **model split** (about
 10.5 GB of weights each), or one card with **block swap** (about 25 of the 50 blocks in pinned system RAM; 64 GB of
 RAM advised). The text encoder spreads over the GPUs and system RAM (*Text encoder device* auto).
+
+FastVideo's few-step **FastH3** files are refused, as the model and as the sampling model: every block has an extra
+layer for video sparse attention, which this trainer does not run. Train on MiniMax H3 itself and load the LoRA on
+FastH3 in ComfyUI (FastH3 8-Step V2 has H3's layer names and sizes; how well a LoRA carries over is not measured).
 
 H3 is CFG-distilled, so the **training adapter** is on by default: ostris' v3 adapter for the base you train (FL2VA or
 Ref2VA; circlestone-labs' image adapter before 3.15.0), on while
