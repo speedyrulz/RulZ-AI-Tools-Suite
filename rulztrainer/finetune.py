@@ -17,6 +17,10 @@ for int8), so the delta is always against the exact base the model was loaded wi
 re-quantization error. RAM: about 2 bytes per trained weight for the deltas plus the original quantized copy (MOSS
 with every target: 10 + 5 GB; Krea 2: 24 + 12 GB).
 
+A run that continues from a delta file (finetune_resume) with fewer targets or blocks than the run that saved it keeps
+the other layers' deltas too: they are applied to the model once, never train (no window, no anchor), and go into every
+later save and extraction as they were (FineTuner.held; 2 bytes per weight of RAM).
+
 Saves are LoRA extractions of the deltas (finetune_extract_ranks; alpha = rank, the trainer's own file format) at
 cycle boundaries, so every saved file has each component trained equally; finetune_save_delta also writes the deltas
 themselves (<job>_finetune.safetensors, bf16: the fine-tune's state, to continue from with finetune_resume or to
@@ -228,26 +232,31 @@ class FineTuner:
     def __init__(self, model: nn.Module, names: list[str], device, log_=None):
         self.model, self.device = model, device
         self.log = log_ or log
-        self.slots: dict[str, Slot] = {}
-        for name in names:
-            inner = _inner(model, name)
-            if isinstance(inner, Q.QuantLinear):
-                qw = inner.qw
-                base = qw.to("cpu")  # (an nvfp4 stabilizer's factors with it: they are part of the weight)
-                flags = {k: getattr(inner, k) for k in ("int8_matmul", "int8_backward", "nvfp4_matmul",
-                                                        "nvfp4_backward")}
-                shape, fmt, cdt = tuple(qw.orig_shape), qw.fmt, inner.compute_dtype
-            elif isinstance(inner, nn.Linear):
-                base = inner.weight.detach().to("cpu").clone()  # its own dtype (bf16 in a real model): exact
-                flags, shape, fmt, cdt = {}, tuple(inner.weight.shape), "bf16", inner.weight.dtype
-            else:
-                raise ValueError(f"{name}: cannot fine-tune a {type(inner).__name__}")
-            comp, block = component_key(name)
-            self.slots[name] = Slot(name, comp, block, shape[0] * shape[1], shape, fmt, base, cdt, flags)
+        self.slots: dict[str, Slot] = {name: self._slot(name) for name in names}
+        # the layers of a continued delta file that this run does not train: applied to the model, never trained, and
+        # written into every save (load_delta). In no window and not in n_params
+        self.held: dict[str, Slot] = {}
+        self.unmatched: list[str] = []  # that file's layers the model does not have (or has in another size)
         self.windows: list[list[str]] = []
         self.active: int | None = None
         self.cycles = 0  # completed cycles
         self.anchored = False  # keep the original weights on the GPU for pull_to_base
+
+    def _slot(self, name: str) -> Slot:
+        """The slot of one of the model's Linears, its frozen base copied to the CPU."""
+        inner = _inner(self.model, name)
+        if isinstance(inner, Q.QuantLinear):
+            qw = inner.qw
+            base = qw.to("cpu")  # (an nvfp4 stabilizer's factors with it: they are part of the weight)
+            flags = {k: getattr(inner, k) for k in ("int8_matmul", "int8_backward", "nvfp4_matmul", "nvfp4_backward")}
+            shape, fmt, cdt = tuple(qw.orig_shape), qw.fmt, inner.compute_dtype
+        elif isinstance(inner, nn.Linear):
+            base = inner.weight.detach().to("cpu").clone()  # its own dtype (bf16 in a real model): exact
+            flags, shape, fmt, cdt = {}, tuple(inner.weight.shape), "bf16", inner.weight.dtype
+        else:
+            raise ValueError(f"{name}: cannot fine-tune a {type(inner).__name__}")
+        comp, block = component_key(name)
+        return Slot(name, comp, block, shape[0] * shape[1], shape, fmt, base, cdt, flags)
 
     # ------------------------------------------------------------ sizes and planning
     @property
@@ -364,9 +373,10 @@ class FineTuner:
 
     # ------------------------------------------------------------ files
     def save_delta(self, path, metadata: dict | None = None) -> Path:
-        """The fine-tune's state: every trained slot's bf16 delta, keyed by module name."""
+        """The fine-tune's state: every trained slot's bf16 delta, keyed by module name, and the deltas of the layers an
+        earlier run trained and this one does not (held)."""
         state = {}
-        for name, slot in self.slots.items():
+        for name, slot in {**self.slots, **self.held}.items():
             d = self.delta_of(slot) if slot.live is not None else slot.delta
             if d is None or not bool(d.any()):  # untouched layers are left out
                 continue
@@ -377,33 +387,55 @@ class FineTuner:
         return Path(path)
 
     def load_delta(self, path) -> int:
-        """Continue from a delta file: the deltas of the slots it has, and the trunk re-quantized with them."""
+        """Continue from a delta file: the deltas of the slots it has, and the trunk re-quantized with them. Returns how
+        many. A layer of the file this run does not train (fewer targets or blocks than the run that saved it) keeps
+        its change too, as `held`: left out, the model would go on without it and the next save would lose it for good.
+        What the model has no layer for is listed in `unmatched`."""
         state = load_file(str(path))
+        self.held, self.unmatched = {}, []
         n = 0
         with torch.no_grad():
             for key, d in state.items():
                 name = key[: -len(".delta")] if key.endswith(".delta") else key
-                slot = self.slots.get(name)
+                trained = name in self.slots
+                slot = self.slots[name] if trained else self._held_slot(name)
                 if slot is None or tuple(d.shape) != slot.shape:
+                    self.unmatched.append(name)
                     continue
-                slot.delta = d.to("cpu", torch.bfloat16)
+                # a copy: load_file's tensors are the open file itself, and Windows does not replace an open file (the
+                # next save of the same job name does; a held delta is kept for the whole run)
+                slot.delta = d.to("cpu", torch.bfloat16, copy=True)
                 inner = _inner(self.model, name)
                 merged = self.base_weight(slot) + slot.delta.to(self.device, torch.float32)
-                _set_module(self.model, name, self._frozen_module(slot, merged, getattr(inner, "bias", None)))
-                n += 1
-        if n == 0:  # (the run would fine-tune from the base model, saying only "0 layers' deltas")
+                layer = self._frozen_module(slot, merged, getattr(inner, "bias", None))
+                if trained:
+                    n += 1
+                else:
+                    slot.base = None  # (it never trains: from here on only its delta is read)
+                    layer = layer.to(inner.weight.device)  # (its block's GPU under model_split)
+                    self.held[name] = slot
+                _set_module(self.model, name, layer)
+        if n == 0 and not self.held:  # (the run would fine-tune from the base model, saying only "0 layers' deltas")
             raise ValueError(f"finetune_resume: {Path(str(path)).name} holds no delta of this run's {len(self.slots)} "
                              "layers (the deltas of another model, or a LoRA file?)")
         if str(self.device).startswith("cuda"):
             torch.cuda.empty_cache()
         return n
 
+    def _held_slot(self, name: str) -> Slot | None:
+        """A slot for a delta file's layer this run does not train; None when the model has no Linear of that name."""
+        try:
+            return self._slot(name)
+        except (AttributeError, ValueError):  # (get_submodule's for a name it does not have; not a Linear)
+            return None
+
     def extract(self, rank: int, min_norm: float = 1e-6, device=None, dtype=None):
         """A rank-r LoRA of the deltas: {name: stub} for lora.save_lora (lora_down [r, in], lora_up [out, r],
         alpha = rank, so up @ down reproduces the delta's best rank-r approximation as is). Untouched layers are
-        left out. dtype: what the file will be saved in, so that a save holds no fp32 factors beside it (None: fp32)."""
+        left out; the held ones (load_delta) are in it. dtype: what the file will be saved in, so that a save holds no
+        fp32 factors beside it (None: fp32)."""
         out = {}
-        for name, slot in self.slots.items():
+        for name, slot in {**self.slots, **self.held}.items():
             if slot.delta is None and slot.live is None:
                 continue
             d = self.delta_of(slot, device)

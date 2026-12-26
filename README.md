@@ -3145,6 +3145,10 @@ kohya `ss_*` training keys and the run's settings as `rulztrainer_config`.
 The private parts are left out: folders and file paths, prompts, captions, trigger and class words, and anything named
 like a token, key or URL.
 
+The best files (`_best`, `_best_face`, `_best_body`, `_holdout_best`, a person's best) and the files of race
+configurations that left the race (`_dropped`, `_final`) carry them too, each race configuration its own settings. Such
+files from older versions name the step, the score and the architecture, but no base model and no settings.
+
 <details><summary>The keys in full</summary>
 
 - Kohya keys: `ss_seed`, `ss_learning_rate`, `ss_lr_scheduler`, `ss_optimizer`, `ss_max_train_steps`,
@@ -7616,6 +7620,11 @@ card holds.
 - **The deltas.** `finetune_save_delta: true` also writes `<job>_finetune.safetensors` (bf16, 2 bytes per weight: 9.5
   GB for all of MOSS): the fine-tune's state. `finetune_resume: <that file>` continues from it, and
   `python -m rulztrainer.extract_finetune <that file> --rank 32 64 128` extracts at other ranks without the model.
+  - **Continuing with fewer layers** (other `lora_targets`, fewer `lora_blocks`, for example an attention-only finishing
+    pass): the file's other layers keep their changes. They stay in the model, do not train, are not pulled back by
+    `finetune_anchor`, and go into every later save and extracted LoRA. They cost 2 bytes per weight of RAM. The log
+    says how many and which. Older versions left them out without a word, and the next save lost them.
+  - A layer of the file that this model does not have, or has in another size, is left out and named in the log.
 - **Learning rate.** The weights themselves move, not an adapter: Fizgig measured 1e-5 on Krea 2 (1e-4 trains but
   overcooks) and 3e-5 for larger-weight models. The WebUI's switch sets 1e-5 with adafactor and warns above 5e-5. Runs
   are long: one cycle is one true epoch of the whole model.
