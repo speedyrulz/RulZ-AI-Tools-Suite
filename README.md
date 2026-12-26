@@ -2979,7 +2979,14 @@ is named in the log with how many (since 4.47.0).
   it had, and only a probe above the best files already in the job folder replaces them, even when those are newer than
   the state.
 - A state saved by an older version has no controller: its scale and patience start over, and the log says so.
-- The image order, the per-image loss watch and the identity-alignment head start fresh.
+- The per-image loss watch goes on with every image's record (throttle, verdict, history) and the expected loss per
+  noise level.
+  - An image whose caption changed starts as new, and so does one the state does not know (images are told apart by their
+    path).
+  - A state saved by an older version holds no records, so there the loss watch starts fresh, and the log says so.
+- The identity- and body-alignment projectors and their optimizer go on when the alignment layer, `face_model`,
+  `id_align` and `body_align` are the same as before. If one differs they start fresh, and the log says so.
+- The image order starts fresh.
 
 </details>
 
@@ -3510,7 +3517,9 @@ At each epoch boundary every image gets a verdict relative to the cohort median:
 - With batch size 1 and no gradient accumulation this is a true per-image learning rate (the optimizer lr is scaled for
   that step); otherwise it becomes a per-sample loss weight.
 - `loss_watch_exclude_after: N` benches an image that stays at the lowest throttle for N more epochs; exclusions are
-  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption.
+  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption. A later run leaves
+  them out from its first epoch on (before, from its second).
+- Training states keep the watch's records, so a resumed run goes on with them (see *What a resumed run keeps*).
 - Output: `per_image_loss.jsonl` (every observation), `per_image_loss.json` (the table), a Monitor table and verdict
   badges on the Dataset tab.
 - The per-image rate is not used with the self-tuning optimizers (`automagic3`, `automagic5`, `keel5`, `keel5_fb`,
