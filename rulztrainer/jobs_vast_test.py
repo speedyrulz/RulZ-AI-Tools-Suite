@@ -29,11 +29,10 @@ STOP_WAIT = 300.0  # seconds a test gets after a Stop to finish its picture
 END_WAIT = 540.0  # as jobs_vast's
 AFTER_WAIT = 5400.0  # as jobs_vast's
 REFUSALS = 10  # times in a row the machine may refuse to start the test (an earlier start may still hold its lock)
-WORK_WAIT = 1800.0  # seconds one thing (sending the photos, fetching the pictures) is tried on a machine that answers
-LATE = 1200.0  # seconds after the approved hours in which results may still be fetched: ten minutes are left for the end
 CLOSE_TRIES = 5  # an ending that meets an error of this PC is tried again so often, before vast.ai itself is told to stop
 GOING = ("queued", "loading", "rendering", "scoring", "done")  # nothing has to be started
 FINAL = ("done", "stopped", "failed", "refused")
+FETCHING = "Fetching the test pictures"
 GONE = "The machine of the training is not there for this test any more. Make the training again, or test on this PC."
 
 
@@ -157,7 +156,7 @@ class RentedTest(jl.Test):
     def in_time(self, rental: dict) -> None:
         """The approved hours count for all of it, sending and starting too; only the results may be fetched after them."""
         left = self.r.seconds_left(rental)
-        if left is not None and left <= (-LATE if self._late else 0):
+        if left is not None and left <= (-jr.LATE if self._late else 0):
             self._over = True
             raise rj.JobError("over-limit", "The approved hours of the rented machine were over before the LoRA test was done.")
 
@@ -171,7 +170,7 @@ class RentedTest(jl.Test):
             except Unanswered as e:
                 jr.log(e)
                 self.quiet()
-                if jr.clock() - began >= WORK_WAIT:
+                if jr.clock() - began >= jr.WORK_WAIT:
                     raise rj.JobError("failed", "The LoRA test on the rented machine could not go on; the log says why.",
                                       retry=True) from None
                 jr.pause(self.job, jr.BEAT)
@@ -211,11 +210,21 @@ class RentedTest(jl.Test):
                 got.add(name)
         return got
 
-    def upload(self, files: list[tuple[Path, str]], folder: str) -> None:
+    def copy(self, most: float, work, text: str, look=None) -> None:
+        """work(), files that go there or come here, for `most` seconds at the longest. Unanswered when it failed."""
+        def tried() -> None:
+            try:
+                work()
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                raise Unanswered(f"{type(e).__name__}: {e}") from None
         try:
-            self.r.fleet.send(self.target(), files, folder, hidden=False)
-        except (Exception, SystemExit) as e:  # noqa: BLE001
-            raise Unanswered(f"{type(e).__name__}: {e}") from None
+            self.r.within(most, tried, text, look)
+        except jr.Overdue as e:
+            raise Unanswered(e) from None
+
+    def upload(self, files: list[tuple[Path, str]], folder: str, text: str) -> None:
+        target = self.target()
+        self.copy(jr.WORK_WAIT, lambda: self.r.fleet.send(target, files, folder, hidden=False), text, self.step)
         self._heard = jr.clock()
 
     def remote_spec(self, test_id: str) -> dict:
@@ -242,7 +251,8 @@ class RentedTest(jl.Test):
         names = [f"ref_{n + 1:03d}{Path(p).suffix.lower()}" for n, p in enumerate(photos)]
         send += [(Path(p), name) for p, name in zip(photos, names)]
         if send:
-            self.again(lambda: self.upload(send, ours), "Sending the reference photos to the rented machine")
+            text = "Sending the reference photos to the rented machine"
+            self.again(lambda: self.upload(send, ours, text), text)
         refs = [f"{ours}/{name}" for name in names]
         spec["scoring"].update(face_refs=refs, body_refs=list(refs))
         return spec
@@ -340,8 +350,9 @@ class RentedTest(jl.Test):
             jr.pause(self.job, jr.BEAT)
         return False
 
-    def fetch(self, test_id: str, folder: Path) -> None:
-        """Every file of the test into its folder on this PC."""
+    def fetch(self, test_id: str, folder: Path, until: float | None = None) -> None:
+        """Every file of the test into its folder on this PC. `until` (jr.clock): after a Stop, the end of the time for it.
+        Else the copy has half an hour, and step() goes on beside it: the approved hours, a Stop."""
         remote = self.r.v.remote
         listing = self.ask("files", "--tests", test_id, right=lambda a: isinstance(a.get("base"), str) and isinstance(
             a.get("files"), list) and all(isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(
@@ -356,10 +367,9 @@ class RentedTest(jl.Test):
                     or (folder / f["path"]).stat().st_size != f["size"] or not f["path"].startswith("images/")]
         names = lacking()
         if names:
-            try:
-                self.r.fleet.fetch(self.target(), str(listing["base"]), names, folder)
-            except (Exception, SystemExit) as e:  # noqa: BLE001
-                raise Unanswered(f"{type(e).__name__}: {e}") from None
+            target = self.target()
+            most, look = (jr.WORK_WAIT, self.step) if until is None else (until - jr.clock(), None)
+            self.copy(most, lambda: self.r.fleet.fetch(target, str(listing["base"]), names, folder), FETCHING, look)
         if any(p.startswith("images/") or not (folder / p).is_file() and p == "results.json" for p in lacking()):
             raise Unanswered("not every picture and result arrived")
 
@@ -406,6 +416,8 @@ class RentedTest(jl.Test):
                 jr.pause(self.job, jr.BEAT)
         rental = self.r.known(self.use)
         if rental["state"] not in jr.SETTLED:
+            if self.r.in_use(self.use, ask=True):
+                self.r.taken(self.use)
             try:
                 self.r.market.stop(rental["instance"])
             except (Exception, SystemExit) as e:  # noqa: BLE001
@@ -472,7 +484,7 @@ class RentedTest(jl.Test):
         st = self.follow(test_id)
         self._late = True
         try:
-            self.again(lambda: self.fetch(test_id, folder), "Fetching the test pictures")
+            self.again(lambda: self.fetch(test_id, folder), FETCHING)
         except rj.JobError as e:
             if st.get("state") == "done" or e.code == "busy":  # (else the reason the test ended says more)
                 raise
@@ -494,20 +506,21 @@ class RentedTest(jl.Test):
             e = r.ending(self.use) or {}
         else:
             e = r.finish(self.use, self.then, AFTER_WAIT, "Ending the rented machine")
-        r.tell(e)
+        r.tell(e, self.use, price=not e.get("error"))
         self.job.long.ended()
         if good and e.get("error") == "files-missing":  # (the results are here: a Resume ends with done)
             r.files_missing(self.use, e)
         if e.get("error"):
             self.job.note(f"{e['text']} {r.price_text(self.use)}", "warning")
 
-    def save_test(self) -> bool:
-        """Ends the test and fetches what it has. Whether it is over (else it still makes files there)."""
+    def save_test(self, until: float) -> bool:
+        """Ends the test and fetches what it has, until `until` (jr.clock). Whether it is over (else it still makes files
+        there)."""
         test_id, folder = self.named()
-        over = self.halt(test_id, STOP_WAIT)
+        over = self.halt(test_id, until - jr.clock())
         if over and self.status(test_id) is None:
             return True  # (it was never started: there is nothing to fetch)
-        self.fetch(test_id, folder)
+        self.fetch(test_id, folder, until)
         return over
 
     def end(self) -> None:
@@ -519,13 +532,13 @@ class RentedTest(jl.Test):
         if rental is None or rental["state"] in jr.SETTLED:
             job.long.ended()
             return
-        fetched, began = False, jr.clock()
+        fetched, until = False, jr.clock() + STOP_WAIT
         if rental["state"] == "running" and r.ending(self.use) is None:
             for _ in range(2):
-                if jr.clock() - began >= STOP_WAIT:
+                if jr.clock() >= until:
                     break
                 try:
-                    fetched = self.save_test()
+                    fetched = self.save_test(until)
                     break
                 except (Exception, SystemExit) as e:  # noqa: BLE001 - (the machine is ended whatever became of it)
                     jr.log(f"{type(e).__name__}: {e}")

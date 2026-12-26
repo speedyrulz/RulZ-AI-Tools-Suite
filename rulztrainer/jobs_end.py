@@ -56,7 +56,7 @@ class End:
             if isinstance(e, rj.JobError):
                 errors.append(e)
                 continue
-            r.tell(e)
+            r.tell(e, key)
             if e.get("error") and not r.paths(e):
                 job.note(f"{e['text']} {r.price_text(key)}", "warning")
             out.append({"key": key, "state": r.known(key)["state"], "missing": r.paths(e)[:MISSING_MOST]})
