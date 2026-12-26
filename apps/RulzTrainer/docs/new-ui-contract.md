@@ -3285,7 +3285,7 @@ Review fixes added:
 
 - `write_caption` takes `newline` (the classic tab: None, as before; the new UI: "").
 - `dataset_edit_pairs` takes the picture list it would make (`images`).
-- `webui._ds_media` lists pictures and clips in one walk.
+- `webui._ds_media` lists pictures, clips, recordings and the pictures of a type that is not read in one walk.
 - `caption_text.encode_like` writes a text in a caption's own form.
 - `write_caption` takes `writer` (the new UI's atomic write of the typed text's UTF-8 bytes; the classic tab passes
   none).
@@ -3435,7 +3435,9 @@ The classic refusals (the dataset itself or a folder inside it, not a folder) co
 - `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
   `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"}, "refs":
   {"face", "body"}, "look": {...} | null, "ignored": 0..1 | null, "ignored_problem"?}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
-  "json_captions", "family", "control_note"?}`.
+  "json_captions", "family", "control_note"?, "left_out"?}`.
+  - `left_out`: a sentence with the count per type and a few names of the pictures of a type that is not read (.heic,
+    .tif ...), from `pictures.left_out_note`; absent when there are none. The dataset page shows it as a warning.
   - A caption that is a link out of the dataset (its resolved file is elsewhere) or cannot be read (locked, no right)
     is not read: that picture's `caption` has `"error"` (a sentence), `text` "" and `stamp` "none"; the rest of the
     page answers as usual.
@@ -4175,7 +4177,7 @@ runs, its `text` and `progress` follow what the classic function reports in webu
     `_regions/region_N.jpg`, `_face_refs/ref_N.jpg` there; a picture outside it has `has: false`, and the older files
     of the same names a shorter run leaves behind are removed when the job ends).
   - A scan picture is the dataset's own photo, sent as a 256 px thumbnail made on the way; a file that is not a
-    picture (png, jpg, jpeg, webp, bmp) or cannot be read is 404.
+    picture (`pictures.MEDIA_TYPES`) or cannot be read is 404.
 
 ### The buttons (all `POST`, body `{}`, answer `{"job"}`, this PC only)
 

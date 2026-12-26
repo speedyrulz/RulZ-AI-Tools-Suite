@@ -855,6 +855,17 @@ describe('review fixes: the server fields of the second round', () => {
     const s = new Server()
     await page(s)
     expect(document.querySelector('[data-testid="control-hint"]')).toBeNull()
+    expect(document.querySelector('[data-testid="left-out"]')).toBeNull()
+  })
+
+  it('pictures of a type that is not read are a warning on the dataset, also when it has no other picture', async () => {
+    const left = '2 pictures are left out, because the Trainer does not read their types: 2 .heic (IMG_1.heic, IMG_2.heic).'
+    const s = new Server()
+    s.handlers.unshift((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: { ...PICS, total: 0, pictures: [], left_out: left } } : undefined))
+    await mount(s, createElement(DatasetPage, { id: 'd1' }), () => text().includes('No pictures.'))
+    const note = document.querySelector('[data-testid="left-out"]')
+    expect(note?.textContent).toBe(left)
+    expect(note?.className).toContain('ds-note--warn')
   })
 
   it('a save refused as unreadable shows the server words in the error line', async () => {

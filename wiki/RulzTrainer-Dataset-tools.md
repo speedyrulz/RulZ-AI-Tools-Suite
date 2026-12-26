@@ -75,6 +75,11 @@ regularisation set; that is set on the Train tab, not here
   and one is drawn each time the picture trains (video clips and JSON captions keep one).
 - **Caption files** can be UTF-8, UTF-16 (PowerShell's `>`, Notepad's "Unicode") or Windows-1252.
 - **Pictures** with a colour profile other than sRGB are converted to sRGB (3.35.0).
+- **Picture types** that train: PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP, BMP and AVIF.
+  - HEIC, HEIF, TIFF, GIF and JPEG XL pictures are not read. They are left out, and the dataset page, the start warnings
+    and the log say how many of each type and name a few.
+  - Save them as JPG or PNG to train on them. RulZ Image Preparer converts HEIC, HEIF and TIFF.
+  - An original next to its converted copy (`IMG_1.heic` beside `IMG_1.jpg`) is not counted as left out.
 - **Hidden files and folders** inside a dataset never train (v2.46.0): any name starting with ".", such as a NAS's
   `.thumbnails` or `.@__thumb` folders, macOS's `._` copies or a tool's cache.
 
