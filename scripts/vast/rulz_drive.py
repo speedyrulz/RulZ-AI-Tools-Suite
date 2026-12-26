@@ -65,6 +65,7 @@ SSH_FAILED = (255, 124)  # rulz_remote's SSH_FAILED and TIMED_OUT
 MAX_DROPS = 10  # unanswered calls in a row before an upload gives the instance up
 MAX_SESSIONS = 4  # upload sessions for one file in one call
 MAX_STARTS = 12  # drive-put calls for one file in one call
+SLOWEST = 100_000  # bytes a second: an upload slower than this over its whole length is given up (after QUIET more)
 QUIET = 2400.0  # seconds without a byte more before this PC stops waiting (the instance itself stops after 1800)
 
 ID = re.compile(r"[A-Za-z0-9_-]{8,200}")
@@ -1059,7 +1060,7 @@ def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: C
                 raise
         if state is not None and (state["id"] != entry["id"] or state["state"] not in LIVE):
             state = None  # what became of that one is known: a new upload
-    sessions = 0
+    sessions, spent = 0, 0.0
     for _ in range(MAX_STARTS):
         if state is None:
             if upload is None:
@@ -1078,10 +1079,12 @@ def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: C
                 most, quiet = state["done"], 0.0
             elif quiet > QUIET:
                 raise DriveError("instance", "The upload on the instance stands still.")
+            if spent > QUIET + size / SLOWEST:  # (a machine may say "one byte more" for ever)
+                raise DriveError("instance", "The upload on the instance takes far too long.")
             if progress and state["id"] == entry["id"]:
                 progress(state["done"], size)
             sleep(pause)
-            quiet, pause = quiet + pause, min(poll, pause * 2)
+            quiet, spent, pause = quiet + pause, spent + pause, min(poll, pause * 2)
             state = look()
         ended, state = state, None
         if ended["id"] != entry["id"]:  # an upload of this file from before, which no record names: now it is over

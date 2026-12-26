@@ -2948,7 +2948,8 @@ class SendManager:
         if check.get("state") == "going":
             facts["check_pending"] = True
             return facts
-        if check.get("state") != "done" or (check.get("at") or 0) < need:
+        if check.get("state") != "done" or (check.get("at") or 0) < need or (
+                not flow and "keys" in check and not {r["key"] for r in ours} <= set(check["keys"])):  # (a newer run)
             if drive and not all(facts[key] for key, _ in CONDITIONS):
                 return facts  # (it waits anyway: a file still on its way to Google Drive is not fetched to this PC)
             for gid in gids:
@@ -2979,7 +2980,8 @@ class SendManager:
         """The checks before a destroy, in a worker: no job there that this app did not start, output/_tests empty,
         and every file of every run's tree here (downloaded now when it is not), or proven to be in Google Drive (see
         _drive_check). An answer that is unclear counts as no."""
-        result, drive = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False}, []
+        result = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "keys": list(keys)}
+        drive, answered = [], False
         try:
             recs = [r for r in (self.fleet.load_run(k) for k in keys) if r]
             settings = self.fleet.read()["settings"]
@@ -2999,7 +3001,9 @@ class SendManager:
                     except Refused:
                         pass
                 missing = self._missing(target, recs)
-            result["tree_ok"] = not missing and all([self._drive_check(target, r, settings, result) for r in drive])
+            safe = [self._drive_check(target, r, settings, result) for r in drive]
+            answered = bool(drive)
+            result["tree_ok"] = not missing and all(safe)
         except rulz_drive.DriveError as e:
             result.update(self._google_away(ids, e) if e.waits else {"drive_why": clean(e.message)})
         except Exception:  # noqa: BLE001  (whatever went wrong, the answer is "not proven": a stop, not a destroy)
@@ -3008,8 +3012,13 @@ class SendManager:
             if not drive:  # (left to DCHECK_LIMIT, as it always was; DRIVE_DCHECK_LIMIT would be two hours)
                 raise
         result["at"] = self.now()
+
+        def change(x):
+            x["dcheck"] = result
+            if answered:  # Google said what it has: the next time it is away has an hour of its own
+                x.pop("drive_since", None)
         for sid in ids:
-            self._mut(sid, lambda x: x.update(dcheck=result))
+            self._mut(sid, change)
 
     def _google_away(self, ids: list[str], error) -> dict:
         """Google cannot be asked whether it has the files: the destroy waits, one hour at most over all of its checks
@@ -3050,6 +3059,9 @@ class SendManager:
         fetched = not state or self._state_here(rec)
         if not fetched:
             result["drive_why"] = f"the training state of {rec['job']} is neither here nor proven to be in Google Drive"
+        if (rec.get("drive_missing") or rec.get("drive_error")) and not meant and not state and \
+                fleet.drive_meant(target, rec, settings) <= {f["path"] for f in rows}:
+            fleet.drive_proven(rec)  # (a file that is here says nothing of Google Drive)
         if meant or state:
             fleet.drive_fell_back(rec, meant + (["the newest training state"] if state else []),
                                   lacking[meant[0]] if meant else state, not left and fetched)

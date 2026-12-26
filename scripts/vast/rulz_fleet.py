@@ -155,6 +155,12 @@ def drive_kinds(rec: dict, settings: dict) -> list[str]:
     return [k for k in DRIVE_KINDS if k != "states" and to[k] != "pc" and modes.get(k, "off") != "off"]
 
 
+def pc_kinds(rec: dict, settings: dict) -> list[str]:
+    """The kinds of a run's files that come to this PC when it ends; the training state has its own flags."""
+    to, modes = destinations(rec, settings), {**settings["download"], **(rec.get("download") or {})}
+    return [k for k in DOWNLOAD_KINDS if k != "states" and modes.get(k, "off") != "off" and to.get(k) != "drive"]
+
+
 def want_final(rec: dict, settings: dict) -> None:
     """Ask for a run's files (once more): the part of this PC, and the part of Google Drive when it has one."""
     rec.update(final_pull=True, pull_fails=0)
@@ -2474,8 +2480,7 @@ class Fleet:
                         self.submit(iid, "io", ("pull_states", key),
                                     lambda inst=dict(inst), key=key: self.pull_states(inst, key))
                 if rec.get("final_pull"):
-                    kinds = [k for k in DOWNLOAD_KINDS if k != "states" and modes.get(k, "off") != "off"
-                             and to.get(k) != "drive"]
+                    kinds = pc_kinds(rec, settings)
                     if not kinds or rec.get("pull_fails", 0) >= PULL_RETRIES:
                         self.update_run(key, lambda r: r.update(final_pull=False))
                         continue
@@ -3073,6 +3078,7 @@ class Fleet:
         else:
             entry["error"] = failure
         self._download_write(entry)
+        settings = self.read()["settings"] if final else {}
 
         def change(r):
             r["pulled_at"] = self.now()
@@ -3082,7 +3088,7 @@ class Fleet:
                 r["downloaded_files"] = r.get("downloaded_files", 0) + result["fetched"]
                 r["downloaded_mb"] = round(r.get("downloaded_mb", 0.0) + result["mb"], 1)
                 r.pop("pull_error", None)
-                if final:
+                if final and set(pc_kinds(r, settings)) <= set(kinds):  # (else a kind was added meanwhile: once more)
                     r["final_pull"], r["pulled_final"] = False, self.now()
             else:
                 r["pull_error"] = failure
@@ -3174,14 +3180,24 @@ class Fleet:
         those that still go, or whose files are not all there yet; and a run that waits to be continued."""
         st = self.read()
 
+        def due(r) -> bool:
+            return bool(r.get("state") == "running" or r.get("drive_final") or (
+                self._still_there(st, r) and self.drive_open(r, st["settings"])))
+
         def named(rules) -> list[str]:
             return [k for k, v in destinations({"download_to": rules}, {}).items() if v != "pc"]
         out = [{"run": None, "job": None, "kinds": named(st["settings"].get("download_to"))}]
         out += [{"run": r["key"], "job": r.get("job"), "kinds": named(r.get("download_to"))} for r in self.runs()
-                if r.get("download_to") and (r.get("state") == "running" or r.get("drive_final"))]
+                if r.get("download_to") and due(r)]
         out += [{"run": e.get("continued_from") or e.get("entry") or e.get("id"), "job": job,
                  "kinds": named(e.get("download_to"))} for job, e in self._waiting_rules(st)]
         return [u for u in out if u["kinds"]]
+
+    @staticmethod
+    def _still_there(st: dict, rec: dict) -> bool:
+        """Whether an ended run's files can still be asked for: it was seen to its end, on an instance of the Fleet."""
+        inst = st["instances"].get(str(rec.get("instance")))
+        return rec.get("state") != "lost" and inst is not None and not inst.get("gone")
 
     @staticmethod
     def _waiting_rules(st: dict) -> list[tuple[str, dict]]:
@@ -3207,13 +3223,21 @@ class Fleet:
         self._drive_moved()
 
     def _drive_moved(self, keys: list[str] | None = None) -> None:
-        """The rules changed: a run whose last files are still to go to Google Drive is asked for again, each kind for
-        the place it has now, so that none is left out."""
-        settings = self.read()["settings"]
+        """The rules changed: a run whose last files are still to go to Google Drive, or were given up there, is asked
+        for again, each kind for the place it has now, so that none is left out."""
+        st = self.read()
+        settings = st["settings"]
+
+        def again(r):
+            want_final(r, settings)
+            for field in ("pulled_final", "drive_missing"):  # (true of the places before)
+                r.pop(field, None)
         recs = self.runs() if keys is None else [r for r in map(self.load_run, keys) if r]
         for rec in recs:
-            if rec.get("drive_final") or rec.get("final_pull"):
-                self.update_run(rec["key"], lambda r: want_final(r, settings))
+            if rec.get("drive_final") or rec.get("final_pull") or (
+                    rec.get("state") != "running" and "drive_final" in rec and not rec.get("drive_done")
+                    and self._still_there(st, rec)):
+                self.update_run(rec["key"], again)
 
     def _push_now(self, key: str, kinds: list[str]) -> dict:
         rec = self.load_run(key)
@@ -3298,7 +3322,7 @@ class Fleet:
                 except (Exception, SystemExit) as e:  # noqa: BLE001  (its text may be the instance's own words)
                     trouble = rulz_drive.DriveError("local", f"The upload to Google Drive failed ({type(e).__name__}).")
                 result["mb"] = round(result["mb"], 1)
-                self._drive_ended(key, states, final, manual, trouble, result)
+                self._drive_ended(key, kinds, final, manual, trouble)
                 write(state="failed" if trouble else "done", fetched=result["sent"], mb=result["mb"],
                       **({"error": trouble.message} if trouble else {}))
             if trouble:
@@ -3310,11 +3334,12 @@ class Fleet:
     def _drive_lock(self, key: str) -> Path:
         return self.home / "drive" / f"{self.run_path(key).stem}.lock"
 
-    def _drive_ended(self, key: str, states: bool, final: bool, manual: bool, trouble, result: dict) -> None:
+    def _drive_ended(self, key: str, kinds: list[str], final: bool, manual: bool, trouble) -> None:
         """What an upload came to, on the run's record. Google that could not take it now is waited for, longer each
         time, and never counts; a file that keeps changing counts after a few times; everything else counts at once.
-        One asked for by hand changes nothing of that."""
-        now, said = self.now(), []
+        One asked for by hand changes nothing of that; when it went well and the last files were given up before, they
+        are asked for once more, which looks at every file and says what is there."""
+        now, said, states, settings = self.now(), [], kinds == ["states"], self.read()["settings"]
         fails, changed, error = (("drive_state_fails", "drive_state_changed", "drive_state_error") if states else
                                  ("drive_fails", "drive_changed", "drive_error"))
 
@@ -3325,8 +3350,12 @@ class Fleet:
                     r.pop(name, None)
                 if final and states:
                     r.update(drive_states_final=True, drive_state_fails=0)
-                elif final:
+                elif final and set(drive_kinds(r, settings)) <= set(kinds):  # (else a kind was added meanwhile)
                     r.update(drive_final=False, drive_done=now)
+                elif manual and states:
+                    r.pop(fails, None)
+                elif manual and "drive_final" in r and not r.get("drive_done"):
+                    r.update(drive_final=True, drive_fails=0)
                 return
             r[error] = trouble.message
             if manual or trouble.kind == "cancelled":
@@ -3592,6 +3621,8 @@ class Fleet:
             return
         if any(s["step"] > step for s in kept):
             raise rulz_drive.DriveError("instance", "The instance listed an older training state.")
+        if any(s["step"] == step and set(s["files"]) - set(rows) for s in kept):  # (else the missing one is removed)
+            raise rulz_drive.DriveError("instance", "The instance listed a training state with fewer files than before.")
         self._drive_ready()
         self._drive_settle(key, rows, True, final)
         rec = self.load_run(key) or rec
@@ -3721,6 +3752,14 @@ class Fleet:
         to, modes = destinations(rec, settings), {**settings["download"], **(rec.get("download") or {})}
         return bool(rec.get("drive_done")) and not any(
             modes.get(k, "off") != "off" and to.get(k) != "drive" for k in DOWNLOAD_KINDS if k != "states")
+
+    def drive_proven(self, rec: dict) -> None:
+        """Every file meant for Google Drive was just proven to be there: what an earlier upload said is over."""
+        def change(r):
+            r["drive_done"] = self.now()
+            for field in ("drive_missing", "drive_error"):
+                r.pop(field, None)
+        self.update_run(rec["key"], change)
 
     def not_on_drive(self, rec: dict, settings: dict) -> str:
         """The files of a run that were to be in Google Drive and are not, in words; "" when all are, or none was."""

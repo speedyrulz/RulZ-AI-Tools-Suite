@@ -407,3 +407,33 @@ def test_a_workflow_s_run_stays_on_this_pc_whatever_the_rules_say(tmp_path, monk
 def test_a_run_of_a_send_made_by_hand_follows_the_rules(world):
     begin(world)
     assert "download_to" not in world.fleet.runs()[0] and os.environ["RULZ_VAST_HOME"]
+
+
+# ---------------------------------------------------------------- found by the reviews
+
+
+def test_google_that_answered_again_gets_a_new_hour(world):
+    sid = begin(world)
+    saved(world, sid)
+    world.mgr._mut(sid, lambda x: x.update(drive_since=world.clock.t - 2 * HOUR))  # it was away once, long ago
+    destroyed(world, sid)
+    assert "drive_since" not in world.mgr._raw(sid)  # the check just before the destroy asked Google
+
+
+def test_a_run_that_the_check_did_not_see_is_checked_too(world):
+    sid = begin(world)
+    saved(world, sid)
+    world.until(lambda: world.view(sid)["countdown"])
+    seen = world.mgr._raw(sid)["dcheck"]
+    assert seen["keys"] == [r["key"] for r in world.fleet.runs()]
+    world.mgr._mut(sid, lambda x: x.update(dcheck={**seen, "keys": [], "at": world.clock.t + 10 ** 6}))
+    destroyed(world, sid)
+    assert world.mgr._raw(sid)["dcheck"]["keys"] == seen["keys"]  # made again, for every run there is now
+
+
+def test_files_proven_after_an_upload_was_given_up_are_not_called_missing(world):
+    sid = begin(world)
+    key = saved(world, sid)["key"]
+    world.fleet.update_run(key, lambda r: (r.pop("drive_done"), r.update(
+        drive_missing={"count": 1, "names": [LORA]}, drive_error="Google had a bad day.")))
+    assert "Not in Google Drive" not in destroyed(world, sid) and not fetched(world)
