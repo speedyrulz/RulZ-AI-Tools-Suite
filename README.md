@@ -3054,6 +3054,11 @@ is named in the log with how many (since 4.47.0).
   - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before. What the
     failed try held is given back first, and its pictures count once in the loss watch and the region watch (before,
     they counted twice). The same goes for a step trained again because cuDNN failed. Checked on CPU only.
+  - Nothing of the failed try acts on the second one: Hull's region gains and the attention read for `attn_localize` are
+    cleared, and the log's averages leave the failed try out. Before, the step's first picture could train with the
+    region gains of the picture that failed.
+  - A `race_parallel` race trains the same pictures again too, with the same noise. Before, it went on with the next ones
+    and left the failed step's out until the next epoch.
   - When a run ends because GPU or system memory ran out anyway, the WebUI starts it again by itself, before the next
     queued run:
 

@@ -68,6 +68,7 @@ from .readings import reader_of
 from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .steptry import StepTry
 from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
@@ -3295,6 +3296,7 @@ class Trainer(RaceParallelMixin):
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
             step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
+            tried = StepTry(self)
             redo = False
             try:
                 entries = list(enumerate(per_rep))
@@ -3372,6 +3374,7 @@ class Trainer(RaceParallelMixin):
                 # after the except blocks: inside them the error's traceback still held the failed step's graph and
                 # activations, so emptying the cache gave little back and the retry started with less memory
                 retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
+                tried.undo()  # the failed batch's taps (they hold its graph), region gains and counts
                 if id_loss_snapshot is not None:
                     self.id_loss.rng.setstate(id_loss_snapshot[0])
                     self.id_loss.n_eligible = id_loss_snapshot[1]
