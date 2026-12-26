@@ -1515,6 +1515,10 @@ class TrainConfig:
     max_token_length: int = 1024  # SDXL: held at 77 (SDXL_TOKENS) by validate
     cache_dir: str = ""  # defaults to <dataset>/.rulz_cache per dataset (the run's own files: the first dataset's)
     recache: bool = False
+    # a picture cut off halfway (an interrupted copy or upload), found by decoding every picture that is not cached yet
+    # before the run loads anything. Off: the run stops and names all of them. On: it leaves them out with a warning, in
+    # the datasets, the regularisation set and among the likeness references (after OneTrainer's Skip Corrupt Images)
+    skip_unreadable_images: bool = False
     # --- regularisation dataset (after Fizgig's, Nov 2026): a second folder of ordinary captioned pictures of the same
     # kind of thing as the subject (other people for a person, other pictures in the genre for a style), trained beside
     # the datasets so the LoRA changes less besides its subject. Its pictures train whole and plain: no trigger word,

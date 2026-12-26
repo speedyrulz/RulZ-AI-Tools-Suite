@@ -819,6 +819,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
+| `skip_unreadable_images` | off | What to do with pictures that are cut off (an interrupted copy or upload). Off: the run stops before it loads the model and names all of them. On (*Skip unreadable pictures*): it trains without them, control pairs, regularisation pictures and likeness references included, and lists them in the log. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
 | `cache_dir` | `<dataset>/.rulz_cache` | Where the latents and text embeddings are cached. `recache` rebuilds them. |
 
@@ -974,8 +975,8 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   only this run's own checkpoints and states (and those it resumed from), so a job name used again neither deletes
   the new run's saves nor an earlier run's files.
 - **Training states** (`save_state`, on by default, keeps the newest 1) let you resume where a run stopped, with the
-  best score, patience and likeness scale it had. Point *Resume from training state folder* at a `state_XXXXXX` folder
-  in the job's output. Races and full fine-tunes keep no states.
+  best score, patience and likeness scale it had, and with the per-image loss watch's records. Point *Resume from
+  training state folder* at a `state_XXXXXX` folder in the job's output. Races and full fine-tunes keep no states.
 - **Changing the learning rate on resume.** A resumed run takes the learning rate you set now (with Hull, `hull_rho`),
   at the same point of its schedule, and the log says so (since 4.170.1; before, the saved rate stayed). Automagic,
   Keel and Prodigy + Schedule-Free keep the rate they found.
@@ -2295,6 +2296,9 @@ All of them are race keys.
 **Per-image loss watch** (`loss_watch`, off by default) tracks every picture's noise-normalised loss and gives a
 verdict each epoch. `per_image_lr` (off) acts on the verdicts: a stuck picture is throttled to x0.5 then x0.25, an
 exhausted one to x0.6 (not with Automagic or Keel).
+
+A run resumed from a training state goes on with every picture's record, so a throttled picture stays throttled. A
+picture whose caption changed starts as new, and a state from an older version has no records.
 
 | Threshold | Default | What it does |
 | --- | --- | --- |

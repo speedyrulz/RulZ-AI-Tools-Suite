@@ -119,6 +119,8 @@ with block swap) could end this way, with exit code -6 (134 in a shell).
 
 That step held broken numbers, so it was skipped and the LoRA is unchanged. An odd one is harmless.
 
+- The line names the pictures the step trained on (up to four). The same picture in every such line is the likely
+  cause: turn on **Force re-cache** once, and take the picture out if that does not help.
 - 25 in a row stop the run, because it is diverging: try a lower learning rate or another quantized backward.
 - An undecided race goes on, because its probes drop that configuration; a race's winner training on alone stops like
   any run.

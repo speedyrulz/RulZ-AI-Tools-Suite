@@ -58,9 +58,9 @@ from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
-                      dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
+                      drop_unreadable, dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask, ignore_cells, train_batch, trained_parts,
-                      scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
+                      readable_refs, scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
@@ -814,6 +814,20 @@ def bad_gradients(params, norm: float | None) -> bool:
     return norm is None and any(p.grad is not None for p in params)
 
 
+BAD_STEP_NAMED = 4  # pictures the line about a step left out names before "and N more"
+
+
+def bad_step_pictures(per_copy: list, lists: list) -> str:
+    """The pictures to name in the line about a step left out: those of the batches whose own loss was not finite, or,
+    when every loss was (the backward pass broke), all of the step's. per_copy: each model copy's jobs (job[1] is the
+    batch); lists: their work_list results."""
+    pairs = [(job[1], res[0]) for jobs, done in zip(per_copy, lists) for job, (res, _, _) in zip(jobs, done)]
+    broken = [batch for batch, loss in pairs if not math.isfinite(loss)] or [batch for batch, _ in pairs]
+    names = list(dict.fromkeys(Path(str(it.key)).name for batch in broken for it in batch))
+    more = len(names) - BAD_STEP_NAMED
+    return ", ".join(names[:BAD_STEP_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
 def format_grad_norm(norm: float | None, max_norm: float) -> str:
     """The log line's gradient norm: "0.412", "3.20 (clipped)" above max_grad_norm, "nan" when not finite."""
     if norm is None:
@@ -1457,6 +1471,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
+        self.resumed_loss_watch = None  # the per-image loss watch's (None: a state without one, or an older one)
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
         self._md_logged: set[int] = set()  # the same for module_dropout
@@ -1911,6 +1926,20 @@ class Trainer(RaceParallelMixin):
                     vcfg, flip_augment=True, crop_augment="face+bust"), folder)))
             self.race_region_dirs[name] = folders[key]
         return jobs
+
+    def _check_pictures(self, cfg, items: list, broken: dict) -> list:
+        """Every picture of the run that is not cached yet is decoded once, before anything is made from the items or
+        loaded: drop_unreadable stops the run naming all that are cut off, or leaves them out (skip_unreadable_images),
+        the regularisation pictures (self.reg_items) too. broken: scan_dataset's."""
+        every = items + self.reg_items
+        stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
+        stamp = stamp(cfg, self.model_dir) if stamp is not None else None
+        if stamp is not None:  # latents another encoder made go now: their pictures are encoded again, so read again
+            drop_other_latents(every, self.arch.latent_tag, stamp)
+        every = drop_unreadable(every, cfg, broken,
+                                progress=lambda i, n: self._stage_progress("checking the pictures", i / n))
+        self.reg_items = [it for it in every if it.reg]
+        return [it for it in every if not it.reg]
 
     def prepare_cache(self, items):
         cfg = self.cfg
@@ -2383,13 +2412,15 @@ class Trainer(RaceParallelMixin):
             self.race_base = cfg
             cfg = self.cfg = self._race_prep_config(cfg)
         self._h3_sound_resume(cfg)  # (MiniMax H3: a state saved before sound training resumes without sound)
-        items = scan_dataset(cfg)
+        broken: dict = {}  # (control pictures without a readable header: named below with the files that are cut off)
+        items = scan_dataset(cfg, broken)
         id4_note = ideogram4_caption_warning(items, cfg)
         if id4_note:
             log.warning(id4_note)
         # the regularisation dataset (reg_dir): read now, so a folder without captions stops the run before the
         # analysis and the caching. Kept out of `items`: nothing below that reads the subject sees its pictures
         self.reg_items = scan_reg(cfg)
+        items = self._check_pictures(cfg, items, broken)
         if self.reg_items:
             log.info("Regularisation dataset: %d pictures in %s at a loss weight of x%g; they train whole and plain "
                      "(their own captions, no trigger word, no caption dropout, crops, region weights, loss watch or "
@@ -2779,6 +2810,8 @@ class Trainer(RaceParallelMixin):
         if self.race_rows is None:
             self._enter_stage(self.res_stage, step, initial=True)
             self.loss_watch = self._make_loss_watch(items, optimizer)
+            if cfg.resume_state and self.loss_watch is not None:
+                self._resume_loss_watch(step)
             self.region_watch = self._make_region_watch(items, step)
             # (a fine-tune stepping in the backward pass has stepped before the multiplier is known: per_image_lr
             # then weights the loss, as it does at a batch size above 1)
@@ -3366,7 +3399,8 @@ class Trainer(RaceParallelMixin):
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
                 self.bad_steps += 1
-                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None)
+                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None,
+                                    pictures=bad_step_pictures(per_rep, lists))
                 if not math.isfinite(accum_loss):  # (the chart and the running average stay readable)
                     accum_loss = losses[-1] if losses else 0.0
                 phase = "stepped"
@@ -4061,6 +4095,8 @@ class Trainer(RaceParallelMixin):
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
+                "loss_watch": (self.loss_watch.state_dict()
+                               if getattr(self, "loss_watch", None) is not None else None),
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                 # the mode it was saved with; states without the key are single-check runs)
                 # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
@@ -4206,18 +4242,21 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += cur - entry[2]
                 entry[2] = cur
 
-    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None) -> None:
+    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None,
+                       pictures: str = "") -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row
         end the run (its LoRA still healthy, which run() saves), as they do a race's winner training on alone; while
         a race is undecided it goes on, since the configuration's probes then drop it. `partial`: (layers left out,
-        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped."""
+        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped.
+        `pictures`: what the step trained on (bad_step_pictures): one picture in every such line is the cause."""
         self.skipped_steps += 1
+        named = f"; trained on: {pictures}" if pictures else ""
         if partial is not None and partial[1]:
             log.warning("Step %d: %d layer(s) left out, their gradients are not finite; the other %d stepped in the "
-                        "backward pass (%d in a row)", step, partial[0], partial[1], streak)
+                        "backward pass (%d in a row)%s", step, partial[0], partial[1], streak, named)
         else:
-            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step,
-                        streak)
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)%s", step,
+                        streak, named)
         self.status.update(skipped_steps=self.skipped_steps)
         if streak >= BAD_STEP_LIMIT and not self._race_running():
             raise RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. "
@@ -4509,6 +4548,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_id_loss = st.get("id_loss")
         self.resumed_dp_counts = st.get("dp_counts")
         self.resumed_controller = st.get("controller")
+        self.resumed_loss_watch = st.get("loss_watch")
         self.resumed_people = st.get("people_likeness")  # None in a single-check run's state (and older ones)
         self.resumed_clock = st.get("clock")  # None in states saved before clocks existed
         self._check_experts_state(st.get("experts"), int(st["step"]))
@@ -6531,8 +6571,25 @@ class Trainer(RaceParallelMixin):
         log.info("Loss watch on: %d images, %d sigma buckets, %s; exclusion after %s", len(items),
                  cfg.loss_watch_buckets, mode, cfg.loss_watch_exclude_after or "never")
         if watch.active_count() < len(items):
+            self.loss_watch = watch  # (the weights are read from it: images excluded earlier sit out from the start)
             self._refresh_batcher_weights()
         return watch
+
+    def _resume_loss_watch(self, step: int) -> None:
+        """The loss watch goes on where the resumed training state left it, so a throttled image is not trained at the
+        full rate again for the epochs its verdict takes to come back."""
+        state, self.resumed_loss_watch = self.resumed_loss_watch, None
+        if not state:
+            log.info("Loss watch: the training state holds no record of it (saved without it, or by an earlier "
+                     "version), so every image starts as new")
+            return
+        kept = self.loss_watch.load_state_dict(state)
+        log.info("Loss watch: %d of %d images go on with their record from the training state (epoch %d)%s", kept,
+                 len(self.loss_watch.stats), self.loss_watch.epoch,
+                 "" if kept == len(self.loss_watch.stats) else "; the others start as new (new here, or their caption "
+                                                               "changed)")
+        self._refresh_batcher_weights()  # (images excluded since then sit out)
+        self.status.update(loss_watch=self.loss_watch.summary(step))
 
     def _split_holdout(self, cfg, items) -> list:
         """holdout_images: the photos kept out of training leave `items` (with everything made from them) and wait in
@@ -10915,7 +10972,7 @@ class Trainer(RaceParallelMixin):
             else:  # its own pack: the analysis cache and identity alignment keep buffalo_l's embeddings
                 scorer = facesim.FaceScorer(cfg.face_provider, cfg.face_det_size, model_name=cfg.face_model,
                                             progress=self._stage_progress)
-            scorer.set_references(cfg.face_refs)
+            scorer.set_references(readable_refs(cfg.face_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
             why, download = self._notice_why(e)
@@ -11066,9 +11123,9 @@ class Trainer(RaceParallelMixin):
                                             progress=self._stage_progress)
             if hasattr(scorer, "hold"):  # SMPL-X: keep NLF on the GPU for the whole reference batch
                 with scorer.hold():
-                    scorer.set_references(cfg.body_refs)
+                    scorer.set_references(readable_refs(cfg.body_refs, cfg))
             else:
-                scorer.set_references(cfg.body_refs)
+                scorer.set_references(readable_refs(cfg.body_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise body scoring (%s); disabled", e)
             why, download = self._notice_why(e)

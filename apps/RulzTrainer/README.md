@@ -1693,6 +1693,7 @@ The settings of this section and their defaults:
 |---|---|---|
 | `folder_repeats` | off | Repeats from folder names such as `10_portraits` |
 | `caption_lines` | off | One caption per line of the `.txt` file |
+| `skip_unreadable_images` | off | Trains without pictures that are cut off; off stops and names them |
 | `lr_scheduler`, `warmup_steps` | `constant`, 50 | How the learning rate changes over the run |
 | `adam_beta1`, `adam_beta2`, `adam_eps` | 0.9, 0.99, 1e-8 | AdamW's own numbers |
 | `timestep_sampling`, `timestep_shift` | `logit_normal`, 1 | Which noise levels are trained most |
@@ -1749,6 +1750,27 @@ The settings of this section and their defaults:
     Face and bust crops get every line too.
   - JSON captions, video clips and the regularisation set keep one caption; where one caption is needed (Isolation's
     pull-back caption, the loss watch, probes) the first line is used.
+
+</details>
+
+<details><summary>Pictures that cannot be read</summary>
+
+An interrupted copy or upload leaves a picture cut off halfway. Its header is whole, so the folder scan takes it.
+
+- Before a run loads the model, it decodes every picture whose latents are not cached yet, on the CPU. Control pictures
+  and the regularisation set are checked too. A picture that is already cached is not read again (with **Force
+  re-cache** all of them are).
+- By default the run then stops and names all of the pictures that cannot be read, not one per start.
+- With **Skip unreadable pictures** (`skip_unreadable_images`, off by default; after OneTrainer's Skip Corrupt Images)
+  it leaves them out and lists them in the log. This happens before the face analysis, the held-out photos, the buckets
+  and the loss watch are made, so all of those only count what trains.
+  - A pair goes when either of its two pictures cannot be read.
+  - Likeness references that cannot be read are left out as well. One of them would else turn the score off.
+  - A dataset (or regularisation folder) with no readable picture left still stops the run.
+- The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
+  JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
+- Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
+- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting.
 
 </details>
 
@@ -2961,7 +2983,14 @@ is named in the log with how many (since 4.47.0).
   it had, and only a probe above the best files already in the job folder replaces them, even when those are newer than
   the state.
 - A state saved by an older version has no controller: its scale and patience start over, and the log says so.
-- The image order, the per-image loss watch and the identity-alignment head start fresh.
+- The per-image loss watch goes on with every image's record (throttle, verdict, history) and the expected loss per
+  noise level.
+  - An image whose caption changed starts as new, and so does one the state does not know (images are told apart by their
+    path).
+  - A state saved by an older version holds no records, so there the loss watch starts fresh, and the log says so.
+- The identity- and body-alignment projectors and their optimizer go on when the alignment layer, `face_model`,
+  `id_align` and `body_align` are the same as before. If one differs they start fresh, and the log says so.
+- The image order starts fresh.
 
 </details>
 
@@ -2969,12 +2998,16 @@ is named in the log with how many (since 4.47.0).
 
 - **Broken gradients.** A step whose gradients hold a NaN or an infinity is left out, so nothing of it reaches the LoRA
   or the optimizer's moments; before, one such step ruined the LoRA for the rest of the run while training went on.
-  - It still counts as a step, and the log and the status say how many were skipped.
+  - It still counts as a step, and the log and the status say how many were skipped. The log line names the pictures
+    the step trained on (up to four): one picture that is in every such line is the likely cause.
   - 25 in a row end the run with an error (it is diverging; its LoRA is still healthy and gets saved).
   - While a race is undecided it goes on, because that configuration's probes drop it; a race's winner training on alone
     stops like any run.
   - The identity loss line of the loss chart leaves such a step out. Before, one of them made the log's identity loss
     average, and the rest of that line on the classic page, `nan`.
+- **Broken caches.** A latent or caption cache that holds a NaN or an infinity is not written. The run stops and names
+  the picture; before, the file stayed on disk and every step with that picture was left out, in later runs too. Caches
+  from earlier versions are not checked: **Force re-cache** makes them again.
 - **A run that fails.** After an error the weights are still in memory, so the run saves them first: a normal checkpoint
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.
@@ -3494,7 +3527,9 @@ At each epoch boundary every image gets a verdict relative to the cohort median:
 - With batch size 1 and no gradient accumulation this is a true per-image learning rate (the optimizer lr is scaled for
   that step); otherwise it becomes a per-sample loss weight.
 - `loss_watch_exclude_after: N` benches an image that stays at the lowest throttle for N more epochs; exclusions are
-  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption.
+  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption. A later run leaves
+  them out from its first epoch on (before, from its second).
+- Training states keep the watch's records, so a resumed run goes on with them (see *What a resumed run keeps*).
 - Output: `per_image_loss.jsonl` (every observation), `per_image_loss.json` (the table), a Monitor table and verdict
   badges on the Dataset tab.
 - The per-image rate is not used with the self-tuning optimizers (`automagic3`, `automagic5`, `keel5`, `keel5_fb`,

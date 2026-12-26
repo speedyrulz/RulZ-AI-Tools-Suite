@@ -2628,6 +2628,12 @@
    "noise-levels"
   ]
  },
+ "skip_unreadable_images": {
+  "long": "**Skip unreadable pictures** (`skip_unreadable_images`) says what happens to pictures that are cut off or damaged, for example after an interrupted copy or upload. Default off: the run stops before it loads the model and names all of them at once, so you can replace them.\n\nOn, the run leaves them out, lists them in the log as a warning and trains on the rest. This covers the datasets, the regularisation folder, control pictures (the whole pair is left out) and the likeness references. A dataset with no readable picture left still stops the run.\n\nEvery picture that is not in the cache yet is decoded once for this check, on the CPU. A picture whose data is damaged but still decodes is not found.",
+  "topics": [
+   "datasets"
+  ]
+ },
  "soup_files": {
   "long": "For the seed soup, a tool and not a training setting. List two or more LoRA or LoKr files, one per line. With **Pick the soup with the probes when I press Start** on, Start trains nothing. It probes each file alone, adds the others best-first and keeps each only if the soup's probe score does not drop. It saves `<job>_soup.safetensors` and `soup/soup.json`, using this page's model, references and probe settings. Not available for Wan 2.2 A14B.",
   "topics": [

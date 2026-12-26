@@ -73,6 +73,9 @@ regularisation set; that is set on the Train tab, not here
   dataset folder's own name never does.
 - **One caption per line** (`caption_lines`, 3.35.0, off by default): each line of a caption file is its own caption
   and one is drawn each time the picture trains (video clips and JSON captions keep one).
+- **Pictures that are cut off** (an interrupted copy or upload): before the model loads, a run decodes every picture
+  that is not cached yet and names all that cannot be read in one message. It then stops, or trains without them when
+  **Skip unreadable pictures** (`skip_unreadable_images`, off by default) is on.
 - **Caption files** can be UTF-8, UTF-16 (PowerShell's `>`, Notepad's "Unicode") or Windows-1252.
 - **Pictures** with a colour profile other than sRGB are converted to sRGB (3.35.0).
 - **Picture types** that train: PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP, BMP and AVIF.

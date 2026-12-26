@@ -40,6 +40,7 @@ settings:
 - audio_loss_weight
 - cache_dir
 - recache
+- skip_unreadable_images
 replaces:
 - Datasets
 dropped:
@@ -138,3 +139,7 @@ The areas follow the picture through crops, mirroring and every training size. R
 ## Caches
 
 Latents, text embeddings, face and body analysis and region maps are cached. By default the cache lives in `.rulz_cache` inside each dataset folder ([Cache folder](setting:cache_dir)). [Force re-cache](setting:recache) rebuilds every cache. Use it only when a cache looks wrong.
+
+## Pictures that cannot be read
+
+A copy or upload that was interrupted can leave a picture cut off halfway. Before a run loads the model, it decodes every picture that is not in the cache yet, control and regularisation pictures too. If some cannot be read, it stops and names all of them, so you can replace them in one go. [Skip unreadable pictures](setting:skip_unreadable_images) trains without them instead, with a warning in the log. A picture whose start is already unreadable is left out with a warning either way.
