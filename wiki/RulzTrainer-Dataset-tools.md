@@ -83,6 +83,9 @@ regularisation set; that is set on the Train tab, not here
     and the log say how many of each type and name a few.
   - Save them as JPG or PNG to train on them. RulZ Image Preparer converts HEIC, HEIF and TIFF.
   - An original next to its converted copy (`IMG_1.heic` beside `IMG_1.jpg`) is not counted as left out.
+- **Two pictures, one caption:** `a.jpg` and `a.png` in one folder both train with `a.txt`. If they are different
+  pictures, one of them has the wrong caption. The log, the start warnings and **Check dataset** name them.
+  - Give each its own name and caption file. If they are the same picture, keep one, or it trains twice.
 - **Hidden files and folders** inside a dataset never train (v2.46.0): any name starting with ".", such as a NAS's
   `.thumbnails` or `.@__thumb` folders, macOS's `._` copies or a tool's cache.
 
@@ -241,6 +244,8 @@ Open a dataset and expand **Check dataset**, then press **Check**. It looks for:
 - **Framing.** How many photos are headshots, waist-up or full body.
 - **Resolution.** Photos that would be upscaled more than 1.25x at the Train tab's training resolution, and how many
   size buckets the set makes.
+- **Shared captions.** Pictures with the same name and different endings (`a.jpg` and `a.png`), which train with one
+  caption file.
 
 **The report:**
 

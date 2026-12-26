@@ -1,6 +1,6 @@
 """Dataset check: problems in a training set that are known to hurt character LoRAs, found before training, on the CPU.
 
-What it looks at (all of it from the photos alone; nothing is trained and no GPU is used):
+What it looks at (all of it from the photos and their names; nothing is trained and no GPU is used):
   - near-identical photos (SSCD, the copy detector of copycheck.py): a LoRA tends to copy a photo it saw twice. Pairs
     above the copy limit are joined into groups (a photo that matches two others makes one group of three);
   - faces (InsightFace, as the likeness probes): photos with no face, with several faces of similar size (the LoRA may
@@ -9,7 +9,8 @@ What it looks at (all of it from the photos alone; nothing is trained and no GPU
     keypoints);
   - framing (promptcheck.frame_of, as the prompt check of a run): how many photos are headshots, waist-up or full body,
     so a set made of face close-ups does not get asked for full-body probes;
-  - resolution: photos that would be upscaled at the training resolution, and how many aspect buckets the set makes.
+  - resolution: photos that would be upscaled at the training resolution, and how many aspect buckets the set makes;
+  - captions: photos with the same name and different endings (a.jpg, a.png), which train on one caption file.
 
 Nothing here decides anything: it reports, in plain sentences (warnings), and the Dataset page offers to move extra
 copies out (lookfilter.move_out).
@@ -35,7 +36,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .pictures import IMAGE_EXTS, keep_last, skipped
+from .pictures import IMAGE_EXTS, keep_last, shared_caption_note, skipped
 
 log = logging.getLogger("rulztrainer")
 
@@ -81,6 +82,12 @@ def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
     excluded = [Path(d).resolve() for d in (exclude_dirs or [])]
     return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not skipped(p, root)
                   and not any(p.resolve().is_relative_to(d) for d in excluded))
+
+
+def caption_of(p: Path) -> Path:
+    """The picture's caption file as the Dataset page finds it: <name>.txt, else <name>.json."""
+    txt = p.with_suffix(".txt")
+    return txt if txt.is_file() else p.with_suffix(".json")
 
 
 def rel_in(root: Path, p) -> str | None:
@@ -320,6 +327,8 @@ def build_warnings(report: dict) -> list[str]:
         k = len(groups)
         out.append(f"{k} {_plural(k, 'group', 'groups')} of near-identical photos: a LoRA tends to copy such photos; "
                    "keep one of each")
+    if report.get("shared_captions"):
+        out.append(report["shared_captions"])
     fc = report.get("faces") or {}
     if fc.get("available", True):
         for key, text in (("no_face", "show no face the check can find: they add little to the likeness"),
@@ -593,6 +602,7 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
                   "yaw": pose_of},
         "framing": framing,
         "resolution": resolution_check(sizes, resolutions),
+        "shared_captions": shared_caption_note(files, caption_of),  # (its sentence, "" for none)
         "repetition": None,  # the outfit / background repetition check is built separately; see build_warnings
         "unavailable": unavailable,
         "unreadable": sorted(set(unreadable)),

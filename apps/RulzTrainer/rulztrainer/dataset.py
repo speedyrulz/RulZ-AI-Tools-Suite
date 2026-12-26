@@ -25,7 +25,7 @@ from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
 from .pictures import (IMAGE_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag, file_has_alpha, has_alpha,  # noqa: F401
-                       left_out_note, skipped, to_rgb)
+                       left_out_note, shared_caption_note, skipped, to_rgb)
 from .triggers import picture_trigger
 
 log = logging.getLogger("rulztrainer")
@@ -697,6 +697,9 @@ def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> lis
         left = left_out_note([*unread, *(it.image for it in items[first_item:])]) if unread else ""
         if left:
             log.warning("Dataset %s: %s", root, left)
+        shared = shared_caption_note((it.image for it in items[first_item:]), lambda p: arch.caption_file(p, cfg))
+        if shared:
+            log.warning("Dataset %s: %s", root, shared)
         if missing:
             of_control = left_out_note(unread_controls)
             raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
@@ -1053,6 +1056,9 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
         raise ValueError(f"No images found in the regularisation folder {root}" + (f": {left}" if left else ""))
     if left:
         log.warning("Regularisation folder %s: %s", root, left)
+    shared = shared_caption_note((it.image for it in items), lambda p: arch.caption_file(p, cfg))
+    if shared:
+        log.warning("Regularisation folder %s: %s", root, shared)
     if triggered:
         log.warning("Regularisation: %d caption(s) use a trigger word of this run (%s): those pictures teach the "
                     "trigger what they show. Take the word out of their captions", len(triggered), _named(triggered))

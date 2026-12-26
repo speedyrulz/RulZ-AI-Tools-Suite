@@ -32,7 +32,7 @@ from . import clarity as CL
 from . import combined as CB
 from .caption_text import read_caption_text
 from .history import probe_racer as _probe_racer
-from .pictures import IMAGE_EXTS
+from .pictures import IMAGE_EXTS, to_rgb
 from . import regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
@@ -719,15 +719,16 @@ class Page:
         return ax
 
     def picture(self, x, y, w, h, path, edge=None, lw=2.2, max_px=420):
-        """An image file fitted into the box (centred, its shape kept). Returns the box it drew in (x, y, w, h), None
-        when the file cannot be read."""
-        from PIL import Image
+        """An image file fitted into the box (centred, its shape kept), upright and in the colours training sees: the
+        dataset's own photos are drawn as well. Returns the box it drew in (x, y, w, h), None when the file cannot be
+        read."""
+        from PIL import Image, ImageOps
 
         try:
             key = (str(path), max_px)
             if key not in self._thumbs:
                 with Image.open(path) as im:
-                    im = im.convert("RGB")
+                    im = to_rgb(ImageOps.exif_transpose(im))
                     im.thumbnail((max_px, max_px))
                     self._thumbs[key] = im.copy()
             im = self._thumbs[key]

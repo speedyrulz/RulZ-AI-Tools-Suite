@@ -59,7 +59,7 @@ from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hol
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import IMAGE_EXTS, MEDIA_TYPES, UNREAD_EXTS, left_out_note, to_rgb
+from rulztrainer.pictures import IMAGE_EXTS, MEDIA_TYPES, UNREAD_EXTS, left_out_note, shared_caption_note, to_rgb
 from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
@@ -13098,8 +13098,9 @@ def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
 
 def start_warnings(cfg: TrainConfig) -> list[str]:
     """The usual mistakes, said before a run starts (never a block): images with no caption, pictures of a type that is
-    not read, captions that already hold the trigger word (RulZ AI Trainer puts it at the start of every caption, so it
-    would be there twice) and a learning rate well outside the model's usual range."""
+    not read, pictures that share one caption file, captions that already hold the trigger word (RulZ AI Trainer puts it
+    at the start of every caption, so it would be there twice) and a learning rate well outside the model's usual
+    range."""
     import re
 
     from rulztrainer.archs import get_arch
@@ -13126,6 +13127,11 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         arch = None
     missing = wordless = doubled = images = 0  # (wordless: the missing ones of a dataset without a trigger word)
     doubled_words = set()
+
+    def caption_of(img: Path) -> Path:
+        return arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
+
+    shared: dict[str, str] = {}  # folder -> what is said about its pictures that share a caption file, each folder once
     for sp in cfg.dataset_specs():
         if not sp.path or not Path(sp.path).is_dir():
             continue
@@ -13135,9 +13141,13 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                 out.append(f"{Path(sp.path).name}: its control folder is not set, so its {n} pictures train as ordinary pictures")
         trigger = (sp.trigger or cfg.trigger_word or "").strip()
         pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.IGNORECASE) if trigger else None
-        for img in list_dataset_images(sp.path, sp.control_dir):
+        found = list_dataset_images(sp.path, sp.control_dir)
+        if _real_key(sp.path) not in shared:
+            note = shared_caption_note(found, caption_of)
+            shared[_real_key(sp.path)] = f"{Path(sp.path).name}: {note}" if note else ""
+        for img in found:
             images += 1
-            cap = arch.caption_file(img, cfg) if arch is not None else img.with_suffix(cfg.caption_ext)
+            cap = caption_of(img)
             if not cap.is_file():
                 bare = not _captioned(img)
                 missing += bare
@@ -13152,6 +13162,10 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                     doubled += 1
                     doubled_words.add(trigger)
     out += left_out_warnings(cfg)
+    if cfg.reg_dir and _real_key(cfg.reg_dir) not in shared:
+        note = shared_caption_note(list_dataset_images(cfg.reg_dir), caption_of)
+        shared[_real_key(cfg.reg_dir)] = f"{Path(cfg.reg_dir).name}: {note}" if note else ""
+    out += [text for text in shared.values() if text]
     if missing:
         out.append(f"{missing} of {images} images have no caption: they train on "
                    + ("the trigger word alone." if not wordless else "an empty prompt." if wordless == missing else
@@ -13169,8 +13183,10 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         except Exception:  # noqa: BLE001  (a report that cannot be read is no reason to refuse a run)
             checked = None
         if checked and not checked.get("stale") and checked.get("warnings"):
+            first = next((w for w in checked["warnings"] if w != checked.get("shared_captions")), "")  # (said above)
             of = f" of {Path(sp.path).name}" if len(specs) > 1 else ""
-            out.append(f"Dataset check{of}: {checked['warnings'][0]} (see the Dataset page)")
+            if first:
+                out.append(f"Dataset check{of}: {first} (see the Dataset page)")
     for row_name, row_cfg, _ in rows:  # Element boost (a warning only: the boost still runs, as the person asked)
         low = element_boost_too_small_mp(row_cfg) if row_cfg.element_boost else None
         if low:

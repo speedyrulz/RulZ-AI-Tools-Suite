@@ -387,6 +387,27 @@ def test_scan_dataset_gives_the_summary_and_small_pictures(w):
     assert max(Image.open(__import__("io").BytesIO(r.content)).size) == 256  # (a thumbnail, not the 800 px photo)
 
 
+def test_a_scan_picture_is_shown_as_training_reads_it(w):
+    """The small pictures of Scan dataset are the dataset's own photos: a phone photo lay on its side, a cut-out PNG
+    stood on black and a 16-bit scan had no picture at all."""
+    import io
+
+    import numpy as np
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    side, cut, grey = w.tmp / "side.jpg", w.tmp / "cut.png", w.tmp / "grey.png"
+    Image.new("RGB", (1600, 1200), (200, 80, 40)).save(side, exif=exif)
+    Image.new("RGBA", (800, 800), (0, 0, 0, 0)).save(cut)
+    Image.fromarray(np.full((800, 1200), 0x8080, np.uint16)).save(grey)
+    w.fakes["scan_dataset"] = lambda cfg: ("3 images", [(str(p), "x") for p in (side, cut, grey)])
+    job = finished(w, "/train/checks/scan")
+    answers = [w.get(f"/train/checks/jobs/{job['id']}/picture/{n}") for n in range(3)]
+    got = [Image.open(io.BytesIO(r.content)).convert("RGB") if r.status_code == 200 else None for r in answers]
+    assert [im and im.size for im in got] == [(192, 256), (256, 256), (256, 171)]
+    assert np.asarray(got[1]).min() >= 250 and abs(int(np.asarray(got[2]).mean()) - 128) <= 2
+
+
 def test_a_scan_picture_that_is_not_a_picture_is_not_served(w):
     secret = w.tmp / "notes.txt"
     secret.write_text("private", encoding="utf-8")

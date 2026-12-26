@@ -10,6 +10,8 @@ refs / text_tags of rulztrainer/h3/keyframes.py), against diffusers 0.40's ref2v
     (diffusers' get_qwen3vl_prompt_embeds on a tiny random Qwen3VLForConditionalGeneration), with negative controls;
   - the settings, the trainer's jobs and cache, the WebUI and the check script."""
 import copy
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -543,6 +545,67 @@ def test_reference_pictures_are_sized_and_encoded_like_comfyui(tmp_path):
     assert torch.allclose(seen["images"][0, :, 5, 5], torch.tensor([200, 10, 10]) / 127.5 - 1.0, atol=1e-6)
 
 
+def _odd_pictures(folder):
+    """{what it is: file}: the pictures PIL's convert("RGB") reads as nobody sees them, and one lying on its side."""
+    import numpy as np
+    from PIL import Image
+
+    from test_pictures import _cutout, _profile_picture
+
+    out = {"cut out": folder / "cut.png", "16-bit grey": folder / "grey.png", "wide profile": folder / "wide.png",
+           "on its side": folder / "side.jpg"}
+    _cutout().save(out["cut out"])
+    ramp = np.tile(np.linspace(0, 65535, 48).astype(np.uint16), (32, 1))
+    Image.fromarray(ramp).save(out["16-bit grey"])
+    _profile_picture(out["wide profile"], "wide")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.fromarray(np.tile(np.linspace(0, 255, 48).astype(np.uint8), (32, 1))).convert("RGB").save(
+        out["on its side"], exif=exif)
+    return out
+
+
+def test_a_reference_picture_is_read_as_training_reads_it(tmp_path):
+    """A cut-out PNG conditioned the clip on the black its hidden pixels hold, a 16-bit scan was a white picture and a
+    phone's Display P3 colours were taken for sRGB: the training pictures were always read right (pictures.upright)."""
+    import numpy as np
+
+    from rulztrainer.pictures import upright
+
+    for what, path in _odd_pictures(tmp_path).items():
+        got, want = np.asarray(R.open_picture(path)), np.asarray(upright(path))
+        assert got.shape == want.shape and (got == want).all(), what
+    assert np.asarray(R.open_picture(tmp_path / "cut.png"))[0, 0].tolist() == [255, 255, 255]
+
+
+def test_only_a_picture_that_is_read_another_way_now_gets_a_new_cache_name(tmp_path):
+    """The features cached from the wrong pixels must not come back; an ordinary picture is not encoded again."""
+    from PIL import Image, ImageCms
+
+    from rulztrainer.config import TrainConfig
+
+    odd = _odd_pictures(tmp_path)
+    plain = {"plain": tmp_path / "plain.png", "grey": tmp_path / "grey8.png", "sRGB": tmp_path / "srgb.jpg",
+             "on its side": odd.pop("on its side")}  # (it was turned upright before as well)
+    Image.new("RGB", (64, 64), (9, 9, 9)).save(plain["plain"])
+    Image.new("L", (64, 64), 9).save(plain["grey"])
+    Image.new("RGB", (64, 64), (9, 9, 9)).save(
+        plain["sRGB"], icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", cache_dir=str(tmp_path / "cache"))
+
+    def names(path):  # (the cache file of this start, the one a start before the fix wrote)
+        key = R.snapshot([str(path)], 256, 256)[str(path)][0]
+        return (R.reference_cache_path(cfg, "p", [key], 256, 256),
+                R.reference_cache_path(cfg, "p", [R.file_key(path)], 256, 256))
+
+    for what, path in odd.items():
+        now, before = names(path)
+        assert now != before, what
+    for what, path in plain.items():
+        now, before = names(path)
+        assert now == before, what
+
+
 def test_vision_tokens_typed_into_a_prompt_are_taken_out(caplog):
     tok = StubTokenizer()
     with caplog.at_level("WARNING", logger="rulztrainer"):
@@ -750,6 +813,31 @@ def test_trainer_renders_from_the_start_up_pictures(tmp_path, monkeypatch, caplo
         tr._reference_render_kwargs(slot, tr._sample_jobs(12)[0])
     assert again["refs"] == ["z"] and len(calls) == 1
     assert sum("changed (or went)" in r.message for r in caplog.records) == 1
+
+
+def test_an_unchanged_cut_out_reference_is_not_said_to_have_changed(tmp_path, monkeypatch, caplog):
+    """Its cache name says how it is read as well, which is no change of the file."""
+    from safetensors.torch import save_file
+
+    from rulztrainer.config import TrainConfig
+
+    path = _odd_pictures(tmp_path)["cut out"]
+    cfg = TrainConfig(model_path="MiniMaxAI/MiniMax-H3#ref2va", sample_frames=39, sample_prompts=["one"],
+                      sample_reference_images=[str(path)], cache_dir=str(tmp_path / "cache"),
+                      sample_width=256, sample_height=256)
+    tr = _shell_trainer(cfg, tmp_path)
+    ((_, refs, cached),) = tr._setup_reference_images(cfg)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    save_file({"tags": torch.tensor([1]), "pixels_0": R.picture_tensor(refs[0][2])}, str(cached),
+              metadata={"file_keys": json.dumps([refs[0][1]])})
+    monkeypatch.setattr(tr.arch, "encode_reference", lambda vae, px: "z")
+    slot = type("Slot", (), {"vae": "vae"})()
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        tr._reference_render_kwargs(slot, tr._sample_jobs(10)[0])
+        assert not [r for r in caplog.records if "changed (or went)" in r.getMessage()]
+        os.utime(path, ns=(1, 1))
+        tr._reference_render_kwargs(slot, tr._sample_jobs(11)[0])
+    assert len([r for r in caplog.records if "changed (or went)" in r.getMessage()]) == 1
 
 
 def test_trainer_caches_the_prompts_while_the_text_encoder_is_loaded(tmp_path, monkeypatch):
