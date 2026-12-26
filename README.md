@@ -2970,6 +2970,8 @@ is named in the log with how many (since 4.47.0).
   - 25 in a row end the run with an error (it is diverging; its LoRA is still healthy and gets saved).
   - While a race is undecided it goes on, because that configuration's probes drop it; a race's winner training on alone
     stops like any run.
+  - The identity loss line of the loss chart leaves such a step out. Before, one of them made the log's identity loss
+    average, and the rest of that line on the classic page, `nan`.
 - **A run that fails.** After an error the weights are still in memory, so the run saves them first: a normal checkpoint
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.
