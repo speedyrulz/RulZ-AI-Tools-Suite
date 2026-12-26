@@ -2420,6 +2420,11 @@ class Trainer(RaceParallelMixin):
                 raise ValueError(why)
             n_small = high_noise.attach(items + self.reg_items, cfg, self.arch)
             log.info(high_noise.announce(cfg, n_small))
+            blocked = [] if cfg.race else high_noise.config_reasons(cfg)  # (a race's configurations each have their own)
+            if blocked:
+                log.warning("high_noise_downscale: batches train at full size as long as this is active: %s. Turn it off "
+                            "to train on the small latents, or set high_noise_downscale to 0",
+                            ", ".join(blocked))
             if cfg.race_parallel:
                 log.warning("high_noise_downscale: parallel race lanes train at full size (the setting acts in the "
                             "single-lane training loop)")
@@ -2888,7 +2893,8 @@ class Trainer(RaceParallelMixin):
             use_attn = bool(cfg.attn_localize and taps is not None and regions is not None)
             use_align = bool((cfg.id_align or cfg.body_align) and taps is not None and regions is not None
                              and rmodel is model and self.id_aligner is not None)
-            face_sink = getattr(optimizer, "face_energy", None) if rmodel is model else None  # Keel's face gain
+            face_sink = (optimizer.face_energy if rmodel is model and getattr(optimizer, "face_gain", 0.0) > 0
+                         else None)  # Keel's face gain (at 0 it ignores every report)
             use_body = bool(face_sink is not None and getattr(optimizer, "body_weight", 0.0) > 0)  # keel5_fb / keel3_fb
             use_face = bool(face_sink is not None and taps is not None and regions is not None
                             and any(rm.face_cells is not None or (use_body and rm.has_person) for rm in regions.meta))
@@ -3229,7 +3235,7 @@ class Trainer(RaceParallelMixin):
                         why = high_noise.native_reason(
                             cfg, regions, id_loss_on=self.id_loss is not None,
                             region_watch_on=self.region_watch is not None and not self.region_watch_off,
-                            face_gain_on=getattr(optimizer, "face_energy", None) is not None,
+                            face_gain_on=getattr(optimizer, "face_gain", 0.0) > 0,
                             thinning_on=thin_frac is not None, audio=getattr(loaded, "audio", None) is not None,
                             refs=refs is not None)
                         small = high_noise.trains_small(cfg, step, cfg.steps, sigma, loaded.small_latents, why)
@@ -3237,7 +3243,9 @@ class Trainer(RaceParallelMixin):
                             latents = loaded.small_latents
                             if regions is not None:  # region weights alone: the maps on the small grid
                                 regions = high_noise.resize_regions(regions, tuple(latents.shape[-2:]))
-                        self.hn_stats.add(small)
+                        if high_noise.past_start(cfg, step, cfg.steps):
+                            self.hn_stats.add(small, "" if small else high_noise.full_size_reason(
+                                cfg, loaded.small_latents, why))
                     noise = self.arch.draw_noise(latents, gen)
                     if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
                         self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
@@ -3500,7 +3508,7 @@ class Trainer(RaceParallelMixin):
                 if step_feature is not None:  # Ostris MGIT's decoded-picture loss, beside the cross-entropy
                     id_s += f" | feature {step_feature:.4f}"
                 if high_noise.enabled(cfg):
-                    id_s += f" | {self.hn_stats.text()}"
+                    id_s += f" | {self.hn_stats.text(high_noise.start_step(cfg, cfg.steps))}"
                 log.info("%sstep %d/%d loss %.4f avg %.4f lr %s grad %s %.1fs/it (last %d steps %.2fs each)%s", who,
                          step, cfg.steps, accum_loss, avg, lr_s, format_grad_norm(grad_norm, cfg.clip_norm),
                          elapsed / done_steps, len(last), sum(last) / len(last), id_s)
