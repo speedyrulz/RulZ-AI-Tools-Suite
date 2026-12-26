@@ -3548,13 +3548,22 @@ Never run on a real model here.
 `loss_watch: true` records every image's loss normalised by the expected loss at its noise level (40 sigma buckets,
 kernel-smoothed) and smooths the residual per image.
 
-At each epoch boundary every image gets a verdict relative to the cohort median:
+At each epoch boundary every image shown in the epoch gets a verdict relative to the cohort median:
 
 - *easy*.
 - *healthy*.
 - *suspect* (hard, but still improving or not an outlier).
 - *stuck* (an outlier that has stopped improving).
 - *exhausted* (learned, flat).
+
+An epoch is one pass through the images that train now. Each resolution and each repeat of an image counts (in a
+resolution step-up the present resolution alone), and a dataset with a `samples` cap counts as that many. An image that
+did not come up in the epoch keeps its verdict and its rate.
+
+Before, an epoch ended after as many samples as there are images. With several resolutions or repeats more than a
+quarter of the images had then not come up. They were judged on their old numbers a second time, so they were throttled,
+and excluded, too early. With one resolution and one repeat the verdicts are as before, until an image is excluded or
+sampling weights (the curriculum) leave some out of an epoch. Checked on CPU only.
 
 `per_image_lr: true` acts on the verdicts the way Fizgig's loss watch does: stuck images are throttled x0.5, then x0.25
 (recovering one rung per epoch they are no longer stuck), exhausted ones ease to x0.6, the healthy cohort gets
@@ -3698,7 +3707,9 @@ costs no extra model calls and changes nothing about training.
 
 The loss is read before any region weighting.
 
-Once an epoch the log, the Monitor and `region_watch.jsonl` get:
+Once an epoch the log, the Monitor and `region_watch.jsonl` get the list below. An epoch counts resolutions, repeats and
+caps as the [loss watch](#per-image-loss-watch-and-per-image-learning-rate)'s does. Before, repeats were not counted:
+with 3 repeats an epoch ended, and region steering moved its weights, three times per pass through the dataset.
 
 - **Learned per region.** The region's loss over a frozen baseline of the run's own start (the mean loss per noise level
   over the first epoch, or the first 64 samples of a smaller set), averaged over the epoch's pictures.

@@ -1486,7 +1486,8 @@ training pictures has been learned: **face, hair, body skin, clothes and backgro
 sweeps did, face first and background last.
 
 Its numbers jump from epoch to epoch, though, so use it as a free first look and read the
-[sweeps](#region-sweeps-and-held-out-photos) before acting on anything.
+[sweeps](#region-sweeps-and-held-out-photos) before acting on anything. An epoch counts every resolution and repeat of a
+picture.
 
 Every training step already knows how wrong the model was in each small square of the picture. The watch splits that
 by what is in the square (it finds the parts of each picture once, before training), so it adds no training time and
@@ -1879,6 +1880,7 @@ multiplier for you.
 **Per-image loss watch.** It flags images that stop teaching the model and can throttle or exclude them. Since 3.7.1 a
 picture is only called *stuck* when it is an outlier of the dataset (`loss_watch_fence`, 1.5; 0 is the old rule) and the
 throttle stops at x0.25: late in a run few pictures still improve, and the old rule ended up throttling every hard picture.
+A picture that did not come up in an epoch keeps its verdict.
 
 </details>
 
@@ -2299,6 +2301,10 @@ All of them are race keys.
 **Per-image loss watch** (`loss_watch`, off by default) tracks every picture's noise-normalised loss and gives a
 verdict each epoch. `per_image_lr` (off) acts on the verdicts: a stuck picture is throttled to x0.5 then x0.25, an
 exhausted one to x0.6 (not with Automagic or Keel).
+
+An epoch counts every resolution and repeat of a picture, up to a dataset's `samples` cap. A picture that did not come
+up in it keeps its verdict and its rate. Before, an epoch ended after as many samples as there are pictures, so with
+several resolutions or repeats some pictures were judged twice on the same numbers, and throttled or excluded too early.
 
 A run resumed from a training state goes on with every picture's record, so a throttled picture stays throttled. A
 picture whose caption changed starts as new, and a state from an older version has no records.
