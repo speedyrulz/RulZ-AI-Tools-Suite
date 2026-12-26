@@ -2345,6 +2345,10 @@ the bf16 one on both seeds (combined likeness 62.3 vs 51.1 averaged over the las
 
 Configs that set `int8_backward` keep it; set `bf16` for the exact backward.
 
+The error stays at about 1% however small the gradients are. It used to grow for a token whose largest gradient (with the
+weight scale folded in) was under 1e-12, and under 4e-15 the token's gradient was lost. Picture runs were about 1000 times
+above that, long clips with gradient accumulation closer to it. Checked on the CPU, not on a GPU.
+
 <details><summary>When int8 layers fall back to another path</summary>
 
 - CPU tensors and shapes the int8 kernel rejects (in/out features not multiples of 8) use the dequantize path silently.

@@ -367,6 +367,8 @@ What makes a run faster: torch.compile on longer runs, cached captions, and the 
   - A 9-run Krea 2 character race (two seeds per setting) scored the int8 backward at least as well as the exact one
     (combined likeness 62.3 vs 51.1, higher on both seeds) and the runs took 13% less time; the seed-to-seed spread
     (11 points) was larger than the gap that matters, so this shows no loss rather than a proven gain.
+  - Its error stays at about 1% for very small gradients too (long clips with gradient accumulation); before, it grew
+    once a token's gradients were under 1e-12. Checked on the CPU, not on a GPU.
   - Set `bf16` for the exact backward.
 - **FP4 backward** (`nvfp4_backward: fp4`, RTX 50): since 4.33.0 the transposed weight is re-quantized by one fused
   kernel instead of dequantize, transpose and quantize on every call, with bit-identical results: 204 -> 47 ms per
