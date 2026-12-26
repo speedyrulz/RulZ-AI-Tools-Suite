@@ -324,6 +324,42 @@ def test_edit_pictures_need_fibo(ds):
 # ---------------------------------------------------------------- waiting, speed
 
 
+def _h3_header_file(path, gate=False):
+    """A file with the keys an H3 diffusion model is told by (tiny tensors), and FastH3's extra layer with gate."""
+    import torch
+    from safetensors.torch import save_file
+
+    keys = ["video_patch_proj.weight", "audio_patch_proj.weight", "condition_proj.weight"]
+    if gate:
+        keys.append("blocks.0.attn.to_gate_compress.weight")
+    save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
+    return str(path)
+
+
+def test_a_fasth3_file_is_refused_before_the_start(ds, tmp_path):
+    """The trainer reads the diffusion model only after the captions and pictures are cached: a FastH3 file (H3 with a
+    sparse-attention layer in every block) is refused by its header at Start instead."""
+    fast = _h3_header_file(tmp_path / "fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors", gate=True)
+    plain = _h3_header_file(tmp_path / "minimax_h3_fl2va_pruned_int8_convrot.safetensors")
+    h3 = dict(model_arch="minimax_h3", model_path="MiniMaxAI/MiniMax-H3")
+    assert refusal(make(ds, transformer_file=plain, **h3)) is None
+    for arch in ("minimax_h3", "auto"):  # auto: the header says H3
+        text = refusal(make(ds, transformer_file=fast, **{**h3, "model_arch": arch}))
+        assert text and text.startswith("transformer_file: ") and "FastH3" in text, text
+    text = refusal(make(ds, transformer_file=plain, sample_model_path=fast, **h3))
+    assert text and text.startswith("sample_model_path: ") and "FastH3" in text, text
+    # with the Hugging Face source the file is not read; a local folder's transformer/ is
+    assert refusal(make(ds, transformer_file=fast, model_source="hf", **h3)) is None
+    folder = tmp_path / "FastVideo-FastH3-8-Step-V2"
+    (folder / "transformer").mkdir(parents=True)
+    index = folder / "transformer" / "diffusion_pytorch_model.safetensors.index.json"
+    index.write_text('{"weight_map": {"transformer_blocks.0.attn.to_gate_compress.weight": "x"}}', encoding="utf-8")
+    text = refusal(make(ds, model_arch="minimax_h3", model_path=str(folder), model_source="hf"))
+    assert text and text.startswith("model_path: ") and "FastH3" in text, text
+    # another family's run never reads the file for this
+    assert refusal(make(ds, **KREA)) is None
+
+
 def test_no_wait_gives_no_refusal_until_built(ds, monkeypatch):
     gate = threading.Event()
     real = latechecks._model

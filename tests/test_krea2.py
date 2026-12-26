@@ -198,6 +198,42 @@ def test_lora_names_match_krea_layout_and_export(tmp_path):
     assert torch.allclose(got, want, atol=1e-3, rtol=1e-3)
 
 
+def test_text_in_target_trains_the_text_projection_alone(tmp_path):
+    """The text_in target (after diffusion-pipe a825957, whose Krea 2 LoRA takes in ComfyUI's txtmlp): the text
+    projection without the image / timestep projections and the final layer that come with "embed". Saved under the
+    names "embed" saves it by, which ComfyUI maps to txtmlp.1 / txtmlp.3 (krea2_to_diffusers in its comfy/utils.py,
+    read 26 December 2026)."""
+    from safetensors.torch import load_file
+
+    from rulztrainer.app import rules
+    from rulztrainer.krea2.single_file import comfy_key_to_diffusers
+
+    ours, _ = pair(3)
+    txt = ["txt_in.linear_1", "txt_in.linear_2"]
+    assert KREA.lora_module_names(ours, ["text_in"], None) == txt == KREA.lora_module_names(ours, ["text_in"], [0])
+    assert [comfy_key_to_diffusers(f"txtmlp.{i}.weight") for i in (1, 3)] == [f"{n}.weight" for n in txt]
+    default = KREA.lora_module_names(ours, KREA.default_targets, None)
+    assert not set(txt) & set(default)  # the default is as it was
+    assert set(KREA.lora_module_names(ours, [*KREA.default_targets, "text_in"], None)) == {*default, *txt}
+    embed = KREA.lora_module_names(ours, ["embed"], None)  # still the text projection too: old configs train the same
+    assert set(txt) < set(embed) and {n.split(".")[0] for n in embed} == set(KREA.EMBED)
+    assert KREA.lora_module_names(ours, ["embed", "text_in"], None) == embed  # and no layer twice
+
+    def saved(targets, name):
+        model, _ = pair(3)
+        inj = L.inject_lora(model, 4, 4.0, targets, names=KREA.lora_module_names(model, targets, None))
+        L.save_lora(inj, tmp_path / name, dtype=torch.float32, fmt="peft")
+        return {k: tuple(v.shape) for k, v in load_file(str(tmp_path / name)).items()}
+
+    alone, with_embed = saved(["text_in"], "text_in.safetensors"), saved(["embed"], "embed.safetensors")
+    assert sorted(alone) == [f"transformer.{n}.lora_{x}.weight" for n in txt for x in "AB"]
+    assert alone == {k: v for k, v in with_embed.items() if ".txt_in." in k}
+    assert "krea2" in rules.EXTRA_TARGETS["text_in"][0]  # the tick box shows for Krea 2, unticked by default
+    cfg = TrainConfig(model_path="krea/Krea-2-Raw", lora_targets=[*KREA.default_targets, "text_in"])
+    cfg.validate()
+    assert cfg.resolved_lora_targets()[-1] == "text_in"
+
+
 def test_sampler_schedule_matches_scheduler():
     sched = diffusers.FlowMatchEulerDiscreteScheduler(base_image_seq_len=256, base_shift=0.5, max_image_seq_len=6400,
                                                       max_shift=1.15, shift=1.0, time_shift_type="exponential",

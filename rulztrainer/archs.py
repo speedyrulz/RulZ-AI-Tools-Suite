@@ -26,7 +26,7 @@ from typing import Iterable
 import torch
 from torch import nn
 
-from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig
+from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter
 
 log = logging.getLogger("rulztrainer")
 
@@ -673,6 +673,7 @@ class Krea2Arch(Arch):
     target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
                      "ffn_up_gate": "feed-forward gate/up", "ffn_down": "feed-forward down",
                      "attn_gate": "attention output gate", "text_fusion": "text fusion blocks",
+                     "text_in": "text projection (the fused text features into the model)",
                      "embed": "image/text/timestep projections and final layer"}
     default_targets = ARCH_DEFAULT_TARGETS["krea2"]  # + attention gate and text fusion (see config.py)
     text_prefixes = ("text_fusion.", "txt_in.")  # the text projection is text-side too
@@ -754,6 +755,8 @@ class Krea2Arch(Arch):
             elif name.startswith("text_fusion."):
                 if "text_fusion" in targets:
                     names.append(name)
+            elif "text_in" in targets and name.startswith("txt_in."):  # the text projection without the rest of "embed"
+                names.append(name)
             elif "embed" in targets and name.split(".")[0] in self.EMBED:
                 names.append(name)
         return names
@@ -1751,6 +1754,21 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
         return True  # the released model is the 6-step distilled one: no turbo LoRA on top
 
     reference_sigmas_exact = True
+
+    def reference_exact_note(self, cfg):
+        """The undistill adapter (config.MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER) turns the advice round: it was made so the
+        heads take the noise levels between the sampling steps too."""
+        if not is_undistill_adapter(cfg.training_adapter):
+            return super().reference_exact_note(cfg)
+        if cfg.timestep_sampling != "reference":
+            return [("info", f"{self.label} with the undistill adapter trains at any noise level, each through the "
+                             "output head whose interval holds it (diffusion-pipe's recipe: timestep_sampling: "
+                             "logit_normal, mean 0, std 1, timestep_shift 1, 1 MP or more)")]
+        return [("warning", "the undistill training adapter is made for training at every noise level, but "
+                            f"timestep_sampling: reference trains only the 6 levels {self.label} samples at; "
+                            "diffusion-pipe trains with timestep_sampling: logit_normal (mean 0, std 1) and "
+                            "timestep_shift 1"),
+                *super().reference_exact_note(cfg)]
 
     def reference_sigmas(self, n, gen, tokens, logit_shift: float = 0.0):
         # ai-toolkit's rule for the model (its scheduler's fixed_train_sigmas, commit 5b1670a), which its training

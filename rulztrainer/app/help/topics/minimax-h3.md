@@ -37,6 +37,8 @@ The single files come from Comfy-Org/MiniMax-H3. Pick:
 
 The 0.6 GB audio VAE is fetched by itself: for the silence placeholder, and to read the sound of clips and recordings.
 
+FastVideo's few-step **FastH3** files are refused, as the model and as the sampling model. Every block has an extra layer for video sparse attention, which this trainer does not run. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: FastH3 8-Step V2 has H3's layer names and sizes. How well a LoRA carries over is not measured.
+
 Nothing fits one 16 GB card whole. Estimates, not measured:
 
 - two 16 GB cards in **model split** (about 10.5 GB of weights each), or
