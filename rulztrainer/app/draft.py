@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from rulztrainer import capabilities
+from rulztrainer.triggers import form_trigger
 
 from . import guide as G
 from . import rules
@@ -225,7 +226,7 @@ class DraftGuide(G.Guide):
         for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
             cur = (self.w[key].value or "").strip()
             if cur and cur.startswith(template.split("{trigger}")[0]):
-                want = template.format(trigger=(self.w["trigger_word"].value or "").strip() or "the character")
+                want = template.format(trigger=form_trigger(self.w) or "the character")
                 if cur != want:
                     self.put(key, want)
 

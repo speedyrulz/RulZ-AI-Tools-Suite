@@ -6,10 +6,10 @@ settings without anything bound to one run, to start the next run from.
 - The owner's own: one YAML file each, <app-data>/recipes/<slug>.yaml, where app-data is storage.home_dir() (it follows
   RULZ_TRAINER_HOME; default ~/.rulz_trainer), read at every call. A file holds {"version": 1, "name", "created" (UTC,
   ISO 8601), "settings": {draft key: value}}: the draft's values that differ from a fresh draft's on this machine, less
-  the run-bound keys (run_bound: the job, its folders and files, the datasets, the trigger word, the references, the
-  held-out photos, resume and link, the race rows, any path to the owner's files) and the two one-off switches (the
-  soup and the noise check). Never a token: no draft key holds one, and a value that looks like a Civitai or Hugging
-  Face token is left out all the same (looks_like_token).
+  the run-bound keys (run_bound: the job, its folders and files, the datasets, the trigger word and what the subject is,
+  the references, the held-out photos, resume and link, the race rows, any path to the owner's files) and the two
+  one-off switches (the soup and the noise check). Never a token: no draft key holds one, and a value that looks like a
+  Civitai or Hugging Face token is left out all the same (looks_like_token).
 
 A slug is the name in lower case, every run of other characters than a-z and 0-9 one "-", at most 64 characters; a
 built-in id, a Windows device name (con, nul, com1 ...) or an empty slug is refused (as the config Save refuses a name
@@ -36,7 +36,8 @@ SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
 # keys bound to one run (plan A8), whatever their control: kept from the draft when a recipe is applied, never saved
 RUN_KEYS = frozenset({
-    "job_name", "output_dir", "datasets", "trigger_word", "face_refs", "body_refs", "holdout_images", "resume_from",
+    "job_name", "output_dir", "datasets", "trigger_word", "isolation_class", "isolation_kind", "probe_subject",
+    "face_refs", "body_refs", "holdout_images", "resume_from",
     "resume_state", "resume_force", "finetune_resume", "transformer_link", "race_configs", "merge_loras",
     "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path", "training_adapter",
     "turbo_lora", "turbo_lora_2", "sample_lora", "reg_dir", "cfg_path", "wizard_cfg_path", "sample_start_images",

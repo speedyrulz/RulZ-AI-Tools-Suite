@@ -26,6 +26,7 @@ from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
 from .pictures import (IMAGE_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag, file_has_alpha, has_alpha,  # noqa: F401
                        left_out_note, skipped, to_rgb)
+from .triggers import picture_trigger
 
 log = logging.getLogger("rulztrainer")
 
@@ -83,6 +84,9 @@ class Item:
     # the areas of this photo the user painted out (ignoremask.py): they add nothing to the loss, and follow the photo's
     # crop, bucket and mirroring. Not loss_mask, which is a pair's: high_noise and the pair rules tell the two apart
     ignore_mask: ignoremask.Mask | None = None
+    # its trigger word when that is not its dataset's nor the run's (triggers.picture_trigger): LoRA Isolation's
+    # joined word, a self-training picture's; None: theirs
+    trigger: str | None = None
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -1258,11 +1262,13 @@ def load_clip_fit(path: Path, frames: int, w: int, h: int, cfg: TrainConfig, fps
     return clip if raw else unit_pixels(clip)
 
 
-def crop_caption(template: str, caption: str, cfg: TrainConfig) -> str:
+def crop_caption(template: str, caption: str, cfg: TrainConfig, trigger: str | None = None) -> str:
+    """The caption of a face or bust crop from its template. trigger: the picture's word (None: the run's)."""
+    trigger = cfg.trigger_word if trigger is None else trigger
     raw = caption
-    if cfg.trigger_word and raw.startswith(cfg.trigger_word):
-        raw = raw[len(cfg.trigger_word):].lstrip(", ").strip()
-    return template.format(caption=caption, raw=raw, trigger=cfg.trigger_word).strip()
+    if trigger and raw.startswith(trigger):
+        raw = raw[len(trigger):].lstrip(", ").strip()
+    return template.format(caption=caption, raw=raw, trigger=trigger).strip()
 
 
 def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]) -> list[Item]:
@@ -1316,10 +1322,11 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                     continue
                 if share <= 0:  # (nothing is painted inside it: a crop like any other)
                     ignore = None
-            caption = crop_caption(template, it.caption, cfg)
+            word = picture_trigger(cfg, it)
+            caption = crop_caption(template, it.caption, cfg, word)
             alts = []  # caption_lines: the picture's other lines, each in the crop's template
             for c in getattr(it, "alt_captions", None) or []:
-                c = crop_caption(template, c, cfg)
+                c = crop_caption(template, c, cfg, word)
                 if c != caption and c not in alts:
                     alts.append(c)
             stem = _hash(f"{latent_key(it.image)}|crop{box[0]},{box[1]},{box[2]},{box[3]}") + f"_{bw}x{bh}"
@@ -1334,7 +1341,7 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                 region_path=cache / "regions" / f"{stem}_regions.safetensors",
                 side=it.side, repeats=it.repeats, dataset=it.dataset, repeat_mult=it.repeat_mult,
                 loss_scale=it.loss_scale, alt_captions=alts, alt_text_paths=[text_cache_path(cfg, c) for c in alts],
-                ignore_mask=ignore,
+                ignore_mask=ignore, trigger=it.trigger,
             ))
             added[category] += 1
     log.info("Crop augmentation: +%d face crops, +%d bust crops (%d items total)", added["face_crop"],
@@ -1349,17 +1356,34 @@ def empty_text_path(cfg: TrainConfig) -> Path:
     return text_cache_path(cfg, get_arch(cfg).empty_prompt)
 
 
-def dropout_prompt(cfg: TrainConfig) -> str:
+def dropout_prompt(cfg: TrainConfig, trigger: str | None = None) -> str:
     """What caption dropout trains on: the trigger word alone (caption_dropout_keep_trigger, so the trigger by itself
-    summons the subject, the way the LoRA is prompted), else the empty prompt."""
+    summons the subject, the way the LoRA is prompted), else the empty prompt. trigger: the picture's word (None: the
+    run's)."""
     arch = get_arch(cfg)
-    if cfg.caption_dropout_keep_trigger and cfg.trigger_word:
-        return arch.add_trigger(arch.empty_prompt, cfg.trigger_word)  # FIBO: into the null caption's short_description
+    trigger = cfg.trigger_word if trigger is None else trigger
+    if cfg.caption_dropout_keep_trigger and trigger:
+        return arch.add_trigger(arch.empty_prompt, trigger)  # FIBO: into the null caption's short_description
     return arch.empty_prompt
 
 
-def dropout_text_path(cfg: TrainConfig) -> Path:
-    return text_cache_path(cfg, dropout_prompt(cfg))
+def dropout_text_path(cfg: TrainConfig, trigger: str | None = None) -> Path:
+    return text_cache_path(cfg, dropout_prompt(cfg, trigger))
+
+
+def keeps_caption(it: Item, cfg: TrainConfig) -> bool:
+    """A picture whose caption is never dropped, because the trigger word alone would teach the word something else: a
+    regularisation picture, and LoRA Isolation's side-by-side picture (half of it is a stranger)."""
+    return it.reg or (it.category == "pair" and cfg.caption_dropout_keep_trigger and bool(picture_trigger(cfg, it)))
+
+
+def dropout_texts(items: list[Item], cfg: TrainConfig) -> dict[Path, str]:
+    """{cache path: text} of what these pictures' dropped captions train on, beside the run's own (dropout_prompt(cfg)):
+    each dataset's trigger, LoRA Isolation's joined words. Empty when every picture has the run's word."""
+    if not cfg.caption_dropout_keep_trigger:
+        return {}
+    words = {picture_trigger(cfg, it) for it in items if not keeps_caption(it, cfg)} - {cfg.trigger_word}
+    return {text_cache_path(cfg, text): text for text in (dropout_prompt(cfg, w) for w in sorted(words))}
 
 
 # ---------------------------------------------------------------- caching
@@ -1668,6 +1692,8 @@ def text_jobs(items: list[Item], cfg: TrainConfig, extra_prompts: list[str] | No
         if it.dop_text_path is not None and it.dop_caption is not None:  # LoRA Isolation's trigger-free captions
             jobs.setdefault(it.dop_text_path, (it.dop_caption, None))
     jobs.setdefault(dropout_text_path(cfg), (dropout_prompt(cfg), None))
+    for tp, text in dropout_texts(items, cfg).items():
+        jobs.setdefault(tp, (text, None))
     for p in extra_prompts or []:
         jobs.setdefault(text_cache_path(cfg, p), (p, None))
     return {k: v for k, v in jobs.items() if cfg.recache or not k.exists()}, len(jobs)
@@ -2173,10 +2199,6 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     want_small = small and float(getattr(cfg, "high_noise_downscale", 0.0) or 0.0) > 0
     i2v = wants_condition(arch)
     feats = wants_features(arch, cfg)
-    empty = dropout_text_path(cfg)
-    # datasets with a trigger of their own: another subject than the run's trigger word, which a dropped caption trains
-    others = {str(Path(s.path)) for s in cfg.dataset_specs() if s.trigger and s.trigger != cfg.trigger_word} \
-        if cfg.caption_dropout > 0 and cfg.caption_dropout_keep_trigger and cfg.trigger_word else set()
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
                     and getattr(arch, "region_maps", True))
@@ -2230,11 +2252,10 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
             if "audio" not in stored:
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
-        # a regularisation picture keeps its caption: a dropped one trains on the trigger word alone
-        # (caption_dropout_keep_trigger), which would teach the trigger that picture; so does one of another subject
+        # (the draw comes before keeps_caption, a pair's too: which pictures drop stays as it was)
         drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout \
-            and it.dataset not in others
-        tp = empty if drop else it.text_path
+            and not keeps_caption(it, cfg)
+        tp = dropout_text_path(cfg, picture_trigger(cfg, it)) if drop else it.text_path
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator
             tp = rng.choice([it.text_path, *alts])

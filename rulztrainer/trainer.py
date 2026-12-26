@@ -41,6 +41,7 @@ from . import lora as lora_mod
 from . import lora_merge
 from . import lrtaper
 from .lrtaper import automagic_floor
+from .isolation import saved_subjects
 from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
@@ -58,10 +59,10 @@ from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
-                      drop_unreadable, dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
-                      batch_loss_mask, ignore_cells, train_batch, trained_parts,
+                      drop_unreadable, dropout_text_path, dropout_texts, ideogram4_caption_warning, items_for_side,
+                      load_batch, batch_loss_mask, ignore_cells, train_batch, trained_parts,
                       readable_refs, scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
-from .archs import detect_arch, get_arch, refuse_without_velocity
+from .archs import contains_word, detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .readings import reader_of
@@ -69,6 +70,7 @@ from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .slowwatch import SlowWatch, counts_step, message as slow_message
+from .triggers import dataset_triggers, run_trigger
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
@@ -1549,17 +1551,13 @@ class Trainer(RaceParallelMixin):
         # each photo's face embedding, the alignment's projector and its optimizer, and their values since the log
         self.stage_tag = ""  # "_reward" while the reward stage saves its files
         if cfg.reward_steps > 0 and not cfg.reward_prompts:
-            from .reward import default_prompts
-
-            cfg.reward_prompts = default_prompts(cfg.trigger_word, cfg.face_weight, cfg.body_weight)
+            cfg.reward_prompts = self._default_prompts(cfg, "reward_prompts")
         try:
             racing_selftrain = cfg.race and any(c.selftrain for _, c, _ in race_mod.variant_configs(cfg))
         except ValueError:  # bad race rows: validate() says so
             racing_selftrain = False
         if (cfg.selftrain or racing_selftrain) and not cfg.selftrain_prompts:
-            from .reward import default_prompts
-
-            cfg.selftrain_prompts = default_prompts(cfg.trigger_word, cfg.face_weight, cfg.body_weight)
+            cfg.selftrain_prompts = self._default_prompts(cfg, "selftrain_prompts")
         self.selftrain_steps: list[int] = []  # the steps a self-training round runs at (selftrain.py)
         self.trigger_pos: dict[str, list[int]] = {}
         self.face_embs: dict[str, torch.Tensor] = {}
@@ -1622,6 +1620,18 @@ class Trainer(RaceParallelMixin):
             cfg.device = self.devices[0]
             self.device = torch.device(cfg.device)
         self.model_dir: Path | None = None
+
+    @staticmethod
+    def _default_prompts(cfg, key: str) -> list[str]:
+        """The reward stage's or self-training's prompts (key: their setting) when none are set: they name the run's
+        trigger word, else the first dataset's."""
+        from .reward import default_prompts
+
+        words = [] if str(cfg.trigger_word or "").strip() else dataset_triggers(cfg)
+        if len(words) > 1:
+            log.info("%s is empty: its prompts name '%s', the first dataset's trigger word. Write your own to name %s "
+                     "too", key, words[0], ", ".join(words[1:]))
+        return default_prompts(run_trigger(cfg), cfg.face_weight, cfg.body_weight)
 
     def render_frames(self, what: str = "still") -> int:
         return render_frames(self, what)
@@ -1976,7 +1986,8 @@ class Trainer(RaceParallelMixin):
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
-            not text_cache_path(cfg, p).exists() for p in prompts)
+            not text_cache_path(cfg, p).exists() for p in prompts) or any(
+            not p.exists() for p in dropout_texts(items, cfg))  # (a dataset's own trigger word alone)
         # a sampling model that reads text another way than the model that trains (Anima Turbo: its LLM adapter is not
         # Base's) renders from a cache of its own: the same prompts again, encoded by its text encoder
         sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
@@ -4112,6 +4123,8 @@ class Trainer(RaceParallelMixin):
                 "controller": controller.resume_state() if controller is not None else None,
                 "loss_watch": (self.loss_watch.state_dict()
                                if getattr(self, "loss_watch", None) is not None else None),
+                # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
+                "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                 # the mode it was saved with; states without the key are single-check runs)
                 # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
@@ -4419,6 +4432,14 @@ class Trainer(RaceParallelMixin):
             st = {k: v for k, v in st.items() if k not in ("optimizer", "ema", "id_aligner", "id_align_opt")}
         self._resume_state_cache = (state_cache_key(path), st)
         return st
+
+    def _saved_state(self, cfg) -> dict | None:
+        """The training state this run resumes, without its big entries; None for a fresh run."""
+        if not getattr(cfg, "resume_state", ""):
+            return None
+        cached = getattr(self, "_resume_state_cache", None)
+        st = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else self._read_resume_state(cfg.resume_state)
+        return st if isinstance(st, dict) else None
 
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
@@ -7303,16 +7324,13 @@ class Trainer(RaceParallelMixin):
 
     def _fill_sample_trigger(self, cfg, items) -> None:
         """{trigger} in the sample prompts (sampleprompts.fill_trigger): the run's trigger word, else the first
-        dataset's, else the first word of the first caption (Fizgig's fallback); none of them takes it out. A race's
-        configurations get the same prompts. The config saved in the run folder keeps the placeholder."""
+        dataset's (triggers.run_trigger), else the first word of the first caption (Fizgig's fallback); none of them
+        takes it out. A race's configurations get the same prompts. The config saved in the run folder keeps the
+        placeholder."""
         if not any(SP.SLOT in SP.prompt_text(p) for p in cfg.sample_prompts):
             return
-        word = " ".join(str(cfg.trigger_word or "").split())
-        source = "the trigger word"
-        if not word:
-            word = next((" ".join(str(sp.trigger or "").split()) for sp in cfg.dataset_specs()
-                         if str(sp.trigger or "").strip()), "")
-            source = "the dataset's trigger word"
+        word = run_trigger(cfg)
+        source = "the trigger word" if str(cfg.trigger_word or "").strip() else "the dataset's trigger word"
         if not word:
             word = SP.caption_trigger(it.caption for it in items if it.category == "image")
             source = "the first word of the first caption"
@@ -7340,9 +7358,17 @@ class Trainer(RaceParallelMixin):
                 log.info("LoRA Isolation: %s has no trigger word: it trains as it is, not as a subject", spec.path)
                 continue
             caps = [it.caption for it in items if it.dataset == root and it.category == "image"]
-            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
-            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
-            s = iso.resolve_subject(spec.path, trigger, caps, cls, kind)
+            was = iso.resumed_subject(self._saved_state(cfg), spec, trigger, caps)
+            try:
+                s = iso.settings_subject(cfg, spec, trigger, caps)
+            except ValueError:
+                if was is None:
+                    raise
+                s = was
+            if was is not None and s.fused != was.fused:
+                log.info("LoRA Isolation: the resumed run trained %s as '%s', so it carries on with that word (from its "
+                         "settings now it would be '%s', which a new run trains on)", s.trigger, was.fused, s.fused)
+                s = was
             subjects.append(s)
             by_ds[root] = (s, spec)
         if not subjects:
@@ -7351,6 +7377,8 @@ class Trainer(RaceParallelMixin):
         rules = [r for s in subjects for r in s.rules]
         dop_pairs = [s.dop_pair for s in subjects] + [(s.trigger, s.phrase) for s in subjects if s.rules]
         for it in items:
+            if it.dataset in by_ds:
+                it.trigger = by_ds[it.dataset][0].fused  # (what its dropped caption trains on)
             it.caption = iso.fuse(it.caption, rules)
             it.text_path = text_cache_path(cfg, it.caption)
             if it.alt_captions:  # caption_lines: every line is fused (its DOP caption comes from the first line)
@@ -7399,7 +7427,8 @@ class Trainer(RaceParallelMixin):
                                       text_path=text_cache_path(cfg, caption), category="pair", side=side,
                                       repeats=reps, dataset=d,
                                       loss_scale=cfg.isolation_pair_weight * float(spec.weight),  # x its dataset's
-                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask))
+                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask,
+                                      trigger=s.fused))
                     n_pairs += 1
         n_dop = 0
         for it in items:
@@ -7414,7 +7443,7 @@ class Trainer(RaceParallelMixin):
             from . import promptcheck
 
             cfg.probe_checks = [{**row, "prompt": iso.fuse(row["prompt"], rules)} for row in
-                                promptcheck.normalize_checks(cfg.probe_checks, cfg.trigger_word,
+                                promptcheck.normalize_checks(cfg.probe_checks, run_trigger(cfg),
                                                              promptcheck.subject_of(cfg))]
         cfg.reward_prompts = [iso.fuse(p, rules) for p in cfg.reward_prompts]
         cfg.selftrain_prompts = [iso.fuse(p, rules) for p in cfg.selftrain_prompts]
@@ -8069,7 +8098,7 @@ class Trainer(RaceParallelMixin):
         """{cached text path: the trigger's token positions in it} for every caption training reads (each dataset's
         trigger, LoRA Isolation's fused words, caption dropout's prompt)."""
         from . import alignment as A
-        from .dataset import dropout_prompt, text_cache_path
+        from .dataset import dropout_prompt, dropout_texts, text_cache_path
 
         cfg = self.cfg
         triggers = self._trigger_words(rows)
@@ -8078,6 +8107,7 @@ class Trainer(RaceParallelMixin):
             captions.update({str(p): c for c, p in zip(it.alt_captions, it.alt_text_paths)})
         for c in rows:
             captions[str(text_cache_path(c, dropout_prompt(c)))] = dropout_prompt(c)
+            captions.update({str(p): text for p, text in dropout_texts(items, c).items()})
         tok = self.arch.get_tokenizer(cfg, self.model_dir)
         out, mismatched = {}, 0
         for path, caption in captions.items():
@@ -8554,6 +8584,15 @@ class Trainer(RaceParallelMixin):
             c.copy, c.copy_of = self.copy_checker.score(path)
         return c
 
+    def _selftrain_trigger(self, prompt: str) -> str | None:
+        """The word a self-training picture's dropped caption trains on: the one its prompt names, of LoRA Isolation's
+        joined words, else of the run's and the datasets'. None (its prompt names none of them, or the word alone is
+        not cached): the run's."""
+        cfg = self.cfg
+        words = [s.fused for s in getattr(self, "isolation", None) or []] or [cfg.trigger_word, *dataset_triggers(cfg)]
+        word = next((w for w in words if contains_word(prompt, w)), None)
+        return word if word is not None and dropout_text_path(cfg, word).exists() else None
+
     def _selftrain_add(self, kept: list[tuple[str, str]], step: int) -> int:
         """Train on these (image, prompt) pairs in place of the last round's: one item per training resolution the
         picture is not upscaled to, at selftrain_weight; latents and region maps in <job>/selftrain/cache. Returns
@@ -8582,7 +8621,7 @@ class Trainer(RaceParallelMixin):
                                 text_path=text_cache_path(cfg, prompt),
                                 region_path=(cache / f"{stem}_regions.safetensors") if cfg.wants_regions() else None,
                                 category="selftrain", side=side, repeats=1, dataset="selftrain",
-                                loss_scale=cfg.selftrain_weight))
+                                loss_scale=cfg.selftrain_weight, trigger=self._selftrain_trigger(prompt)))
         if new:
             try:
                 stamp = getattr(self.arch, "latent_fingerprint", None)

@@ -16,6 +16,7 @@ from . import promptcheck as _promptcheck
 from . import samplesigmas as _samplesigmas
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 from .caption_text import decode_caption, encode_like, read_caption_text
+from .triggers import run_trigger
 
 
 def quick_yaml(text: str):
@@ -1329,7 +1330,7 @@ def apply_preset(data: dict, name: str) -> dict:
     out = dict(data)
     out.update(PRESETS[name])
     face_p, body_p = PRESET_PROBE_PROMPTS.get(name, ("", ""))
-    subject = out.get("trigger_word") or "the character"
+    subject = run_trigger(out) or "the character"
     if not out.get("probe_face_prompt"):
         out["probe_face_prompt"] = face_p.format(trigger=subject)
     if not out.get("probe_body_prompt"):
@@ -1554,8 +1555,10 @@ class TrainConfig:
     resume_from: str = ""  # path to a previously exported LoRA .safetensors (weights only)
     # --- LoRA Isolation (isolation.py): keep the subject(s) off everyone else in a picture ---
     isolation: bool = False  # DOP + fused triggers + side-by-side pairs with strangers + balanced subjects
-    isolation_class: str = ""  # what a single dataset_dir subject is (datasets: each entry's "class"); empty: captions
-    isolation_kind: str = "auto"  # likewise its kind (datasets: each entry's "kind"): auto | person | thing | style
+    # what the subject of a run of one dataset is, and its kind (auto | person | thing | style), where the dataset's own
+    # "class" and "kind" are not set (isolation.class_and_kind); several datasets: their own alone. Empty: the captions
+    isolation_class: str = ""
+    isolation_kind: str = "auto"
     dop_weight: float = 2.0  # DOP: weight of the trigger-free pass, held to the model without the LoRA
     dop_every: int = 2  # DOP: a trigger-free pass every N steps (Fizgig: every 2nd at weight 2)
     isolation_pairs: int = 16  # side-by-side pictures per person subject (a training photo next to a stranger)
@@ -3087,8 +3090,10 @@ class TrainConfig:
                 raise ValueError("isolation does not run in a race_parallel race: turn race_parallel off")
             if self.dop_every < 1 or self.dop_weight < 0 or self.isolation_pairs < 0:
                 raise ValueError("isolation: dop_every must be 1 or more, dop_weight and isolation_pairs 0 or more")
+            from .isolation import class_and_kind
+
             for spec in self.dataset_specs():
-                kind = spec.subject_kind if self.datasets else self.isolation_kind
+                kind = class_and_kind(self, spec)[1]
                 if (kind or "auto") not in ("auto", "person", "thing", "style"):
                     raise ValueError(f"{spec.path}: subject kind must be auto, person, thing or style")
         self.likeness_per_person = str(self.likeness_per_person or "auto").strip().lower()

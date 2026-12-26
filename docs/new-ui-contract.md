@@ -2008,7 +2008,7 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
     like a key)" for it, and an apply or delete with that id is 400 `bad_request` without the id in the answer (the
     file stays).
 - **What a recipe holds**: the draft's values that differ from a fresh draft's on this machine, without the run-bound
-  keys (job, output folder, datasets, trigger word, references, holdout, resume, the model link, the race and merge
+  keys (job, output folder, datasets, trigger word, Isolation's class and kind, the subject description, references, holdout, resume, the model link, the race and merge
   rows, every file and folder setting, the sample start/end/reference pictures, the soup / noise / EMA files, the
   experiment), the one-off switches (`soup_run`, `noise_run`), a model given by path (a Hugging Face repo id is kept)
   and any text that looks like a token.
