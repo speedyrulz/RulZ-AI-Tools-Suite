@@ -644,8 +644,28 @@ def _edit_family(run):
             f"{arch.label} (model_arch auto). Clear control_dir, or train FIBO 2.0")
 
 
+def _fasth3(run):
+    """A FastH3 file or folder (MiniMax H3 with FastVideo's sparse attention) as the model to train or to sample with:
+    its loader refuses it (h3.fasth3.problem), but only once the captions and pictures are cached. Told by the header or
+    the shard index; a repo id is not looked at."""
+    cfg = run.cfg
+    if run.family() not in ("minimax_h3", "p_h3_image"):
+        return None
+    from .h3 import fasth3
+
+    # (the single files' source never reads the model_path folder)
+    asked = [("transformer_file", cfg.transformer_file) if cfg.model_source == "files"
+             else ("model_path", cfg.model_path)]
+    if not cfg.finetune:  # (a fine-tune ignores the sampling model)
+        asked.append(("sample_model_path", cfg.sample_model_path))
+    for key, value in asked:
+        if problem := fasth3.problem(value):
+            return f"{key}: {problem}"
+    return None
+
+
 CHECKS = (_blocks_format, _probes_off, _isolation_trigger, _split_plan, _alignment, _downloads, _high_noise, _edit_family,
-          _nothing_selected, _layer_shapes)
+          _nothing_selected, _layer_shapes, _fasth3)
 
 
 def check(cfg, wait=None) -> None:
