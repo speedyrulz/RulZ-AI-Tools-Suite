@@ -265,6 +265,19 @@ describe('a workflow whose files are damaged or lost', () => {
     job(first, rental('running', { held: true }))
     expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: true, offline: true }])
   })
+
+  it('a machine that a stopped training handed over is to be ended', async () => {
+    const f = flow()
+    const folder = await f.create(dir, WORK, 5)
+    setState(folder, (s) => {
+      Object.assign(s, { status: 'working', wanted: 'stop', step: '7-train' })
+      Object.assign(s.steps['1-collect'], { state: 'done', attempt: 1, out: 'steps/1-collect' })
+      Object.assign(s.steps['7-train'], { state: 'running', attempt: 1, out: 'steps/7-train' })
+    })
+    job(folder, rental('running', { held: true }))
+    writeFileSync(join(folder, 'steps', '7-train', 'STOP'), '')
+    expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: true, notes: [{ rental: { state: 'running', held: true } }] }])
+  })
 })
 
 describe('machines that were left behind', () => {

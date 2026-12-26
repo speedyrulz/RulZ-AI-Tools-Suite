@@ -178,7 +178,7 @@ added up. Any problem: `failed` at that step, and nothing has run.
 ## Stop
 
 1. `wanted` is saved, then `STOP` is written into `--out`.
-2. Wait 60 seconds, 10 minutes with an open job, or 30 minutes when the step has a rented machine (its files are fetched first).
+2. Wait 60 seconds, 10 minutes with an open job, or 30 minutes when the step has a rented machine (its files are fetched and compared first).
 3. Still there: its process tree is ended, without the programs named in `job.json`.
 4. The command is started once more with `STOP` in place, as the contract says: it starts nothing, ends its long job if there is
    one, and ends with 3. It gets the same time again.
@@ -253,12 +253,20 @@ A step's job counts as over when all its rentals are settled, also when its own 
 
 | When | What |
 | --- | --- |
-| Before the workflow comes to rest in any way: done, failed, stopped, paused, closed | Every open machine, as approved: `then` of the step that uses it last. One that was stopped only because files were missing is asked to be deleted once more |
-| Before a step begins | Every open machine that does not belong to this step. So there is never a second one |
+| Before the workflow comes to rest in any way: done, failed, stopped, paused, closed | Every open machine, as approved: `then` of the step that uses it last. One that is stopped and was approved to be deleted is asked for once more; the app does not delete a stopped machine, since it cannot compare its files, so it stays until the user says `delete-anyway` |
+| Before a step begins | Every open machine that does not belong to this step, also one that this very step handed over after a Stop. So there is never a second one |
 | At the start of the launcher, 10 seconds in, then every half hour | See below |
 
 - A machine that is **held** goes only to the very next step, the test, which gets its start key in `use`. A pause waits until
-  that test is done. The first check of the test has `"later"` there.
+  that test is done. The first check of the test has `"later"` there. A Stop or Close between the training and the test ends the
+  machine while it still runs, so it can be deleted as approved.
+- It is held for the test only once the training is **done**. After a Stop a `train` with `hold` hands its machine over running (`held`, job
+  `ended`, exit 3), so that its files can be compared and it can be deleted. That one is held for nobody: the runner ends it with
+  one `rental-end` before the workflow rests. When the runner was cut off right after that 3, the next one ends it before a
+  Resume or anything else begins, or the launcher has it ended when it starts. The training itself keeps a held machine only
+  when a runner was cut off before it could save that the training is done: then its `result.json` is there, or no `STOP` is.
+- After a Stop a `train` or `lora-test` that was approved with `delete` proves its files and deletes the machine itself, before its 3.
+  Then no `rental-end` is started. When it could only stop the machine, one is started, which names the missing files.
 - One `rental-end` gets at most 20 machines; more of them are ended one group after the other.
 - What a `rental-end` cannot do is tried once more as a plain `stop`. `busy` with `retry` is tried every 30 seconds, for 30
   minutes. One that prints nothing for 30 minutes, or takes 3 hours, is stopped and then ended like any other command.
@@ -304,7 +312,7 @@ and cut off again is looked after again.
 | --- | --- |
 | At rest, or cut off while it ended its machines | They are ended |
 | Interrupted, the machine works for its step | Only told: Resume, Stop or Close decide |
-| Interrupted, the machine is held and the test has not begun | Ended, since it costs money for nobody |
+| Interrupted, the machine is held and the test has not begun, or a stopped training handed it over | Ended, since it costs money for nobody |
 | `state.json` damaged, newer, or gone although the workflow was begun | Ended by what the other files say, also by Stop, Close or any other request. The state is not written |
 | `state.json` gone, and nothing says what was rented | Only told: look at the Rentals page |
 | `workflow.json` damaged | Only told, from `spend.jsonl` |

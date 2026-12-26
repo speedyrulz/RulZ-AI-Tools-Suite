@@ -119,14 +119,29 @@ export function stateFrom(folder: string, w: Workflow, x: unknown): { state: Run
 }
 
 /**
+ * The training whose held machine is still for somebody when this step comes: the step it was held for, its test, gets it once
+ * the training is done. The training itself keeps it only when a runner was cut off before it could save that it is done: its
+ * result is there, or nobody had asked it to stop. A machine that a stopped training hands over is held for nobody, so it is
+ * ended before anything else begins.
+ */
+export function holderFor(folder: string, s: RunState, step: Step): string | null {
+  const from = usedStep(step)
+  if (from !== null) return s.steps[from].state === 'done' ? from : null
+  const { state, out } = s.steps[step.id]
+  if (out === null || !['running', 'checking', 'waiting-for-app'].includes(state)) return null
+  const has = (name: string): boolean => existsSync(join(folder, ...out.split('/'), name))
+  return has('result.json') || !has('STOP') ? step.id : null
+}
+
+/**
  * The machines that are still to be ended and do not belong to this step: neither its own nor, with `keep`, held for it. The
  * command of the step finds its own machine by a job that is open; without one it would rent a second machine beside this one.
  */
 export function straysOf(folder: string, s: RunState, notes: RentalNote[], step: Step | null, keep: boolean): RentalNote[] {
   const out = step && s.steps[step.id].out
   const own = out && jobOpen(readJob(join(folder, ...out.split('/')), step), step, notes) ? out : null
-  const heldBy = step && keep ? [step.id, usedStep(step)] : []
-  return notes.filter((n) => openNote(n) && !(own && n.outs.includes(own)) && !(n.rental.held && heldBy.includes(n.step)))
+  const holder = step && keep ? holderFor(folder, s, step) : null
+  return notes.filter((n) => openNote(n) && !(own && n.outs.includes(own)) && !(n.rental.held && holder !== null && n.step === holder))
 }
 
 /**

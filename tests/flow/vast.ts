@@ -97,7 +97,7 @@ export interface VastPlan {
   crash?: 'start' | 'asked' | 'sent' | 'running' | 'mid' | 'late'
   error?: string
   retry?: boolean
-  /** The training takes this long, and stopping it. */
+  /** The training, or the test, takes this long, and stopping it. */
   longMs?: number
   slowStop?: number
   /** The offer costs this much per hour. */
@@ -106,8 +106,8 @@ export interface VastPlan {
   answer?: 'none' | 'lost'
   /** These files are not on this PC. */
   missing?: string[]
-  /** With STOP: it says it cannot stop the machine. */
-  stop?: 'error'
+  /** With STOP: it says it cannot stop the machine. `stops`: a training that holds its machine cannot hand it over, so it stops it. */
+  stop?: 'error' | 'stops'
   /** job.json is written over with half a file. */
   badJob?: boolean
   /** rental-end cannot end it. */
@@ -179,7 +179,8 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
   /** Ends a machine as asked, and says what is missing. */
   const finish = (r: Rental, m: Machine | undefined, then: string, missing: string[]): Rental => {
     if (!m) return dead(r, r.instance === null ? 'none' : 'deleted')
-    if (then === 'delete-anyway' || (then === 'delete' && !missing.length)) {
+    // (one that is stopped cannot prove that its files are on this PC)
+    if (then === 'delete-anyway' || (then === 'delete' && !missing.length && m.status === 'running')) {
       vast.destroy(m)
       return dead(r, 'deleted', m)
     }
@@ -245,9 +246,22 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
     const sent = job?.rentals.find((r) => r.key === job!.key)
     const now2 = sent && vast.sends.get(sent.key)
     if (job && job.state !== 'ended' && now2 && ['none', 'deleted', 'stopped'].includes(now2.state)) put(now2, 'ended')
+    // The same of a machine that it handed over, once the runner has ended it.
+    const over = job?.state === 'ended' && job.rentals.find((r) => r.held)
+    const now3 = over && vast.sends.get(over.key)
+    if (now3 && ['deleted', 'stopped'].includes(now3.state)) put(now3)
     const open = (): boolean => job !== null && job.state !== 'ended'
     const mine = (): Rental => job!.rentals.find((r) => r.key === (rental.use ?? job!.key))!
     const machine = (): Machine | undefined => vast.find(mine().label)
+    /**
+     * After a Stop. Only the files of a machine that runs can be compared: a training that holds it hands it over running, one
+     * that was to delete it, or its test, deletes it itself when every file is here. Else it is stopped.
+     */
+    const letGo = (m: Machine | undefined): number => {
+      const hands = rental.then === 'hold' && plan.stop !== 'stops' && !host.inputClosed() && m?.status === 'running'
+      put(hands ? { ...runs(mine(), m), held: true } : finish(mine(), m, rental.then === 'delete' ? 'delete' : 'stop', plan.missing ?? []), 'ended')
+      return 3
+    }
 
     if (stopped()) {
       if (!open()) return 3
@@ -257,8 +271,7 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
         put({ ...mine(), state: 'unclear' })
         return error('rental-unclear', 'It is not known whether the machine was rented.')
       }
-      put(finish(mine(), m, 'stop', []), 'ended')
-      return 3
+      return letGo(m)
     }
 
     const lines = join(out, 'items.jsonl')
@@ -318,6 +331,7 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
       }
       if (plan.crash === 'running') return 1
       if (kind === 'train') m.workEnds ??= now() + (plan.longMs ?? 60_000)
+      const through = kind === 'train' ? m.workEnds! : now() + (plan.longMs ?? 0)
       for (;;) {
         m = machine()
         if (!m) {
@@ -327,16 +341,15 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
         if (stopped()) {
           if (plan.stop === 'error') return error('rental-left', 'vast.ai did not stop the machine.')
           await host.sleep(plan.slowStop ?? 0)
-          put(finish(mine(), m, 'stop', []), 'ended')
-          return 3
+          return letGo(machine())
         }
         if (host.inputClosed()) return 3
         if (m.status !== 'running') {
           put(finish(mine(), m, 'stop', []), 'ended')
           return error('failed', 'The time of the machine is over.')
         }
-        if (kind !== 'train' || m.workEnds! <= now()) break
-        say('progress', { text: 'Training' })
+        if (through <= now()) break
+        say('progress', { text: kind === 'train' ? 'Training' : 'Testing' })
         await host.sleep(2000)
       }
       for (const id of ids.slice(items.length)) {
