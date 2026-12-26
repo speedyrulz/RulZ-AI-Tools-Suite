@@ -149,3 +149,14 @@ Result, 2026-12-26, a real account: all six passed (4 at the first look; 6 after
 - `Fleet.drive_reset()`: sets all of those to `pc`.
 - `downloads()` entries carry `to` (`"pc"` when missing) and, for Drive, `of`: the run's key.
 - Events: `drive_waiting`, `drive_failed`, `drive_fell_back`, each with instance, job, run and a safe text.
+
+## 10. After the reviews (2026-12-26)
+
+- A last upload or download ends only when it covered every kind that the rules name by then; else it goes once more.
+- When a rule changes, a run whose upload was given up is asked for again, each kind at its place of now.
+- An upload by hand of a given-up run is followed by a normal last upload, which looks at every file.
+- One upload may take `QUIET + size / SLOWEST` seconds at most, whatever the instance says.
+- The newest training state listed with fewer files than on record is refused; nothing is removed.
+- The hour that a destroy waits for Google starts anew once Google has answered a check.
+- Known limit: a run that a program older than 5.27.0 saw to its end and downloaded is not sent to Drive afterwards. Its
+  files are on this PC.

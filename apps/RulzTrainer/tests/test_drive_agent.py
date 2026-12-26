@@ -620,6 +620,21 @@ def test_an_instance_that_never_gets_there_is_given_up(google, drive, state):
     assert e.value.kind == "instance" and not leaks(str(e.value)) and len(remote.calls) < 1000
 
 
+def test_an_upload_that_gets_on_by_a_byte_at_a_time_is_given_up(google, drive):
+    said = [0]
+
+    def answer(args, config, n):
+        answer.fid = config.get("id") or answer.fid
+        said[0] += 1
+        return {"path": row()["path"], "id": answer.fid, "state": "running", "done": said[0], "size": 1}
+    file = {**row(), "size": 10 ** 9}
+    waited = []
+    with pytest.raises(rd.DriveError, match="far too long") as e:
+        rd.send_file(drive, Scripted(answer), "job1", file, "inst/" + file["path"], pending=lambda e: None,
+                     sleep=waited.append)
+    assert e.value.kind == "instance" and rd.QUIET < sum(waited) < rd.QUIET + 10 ** 9 / rd.SLOWEST + 60
+
+
 # ---------------------------------------------------------------- end to end
 
 

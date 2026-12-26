@@ -368,7 +368,7 @@ class Relay:
         self._fetch: dict[tuple, dict] = {}  # (key, rel) -> {"state", "error", "at"}
         self._stops: set[str] = set()  # runs whose stop is on its way (the duplicate guard)
         self._stop_state: dict[str, dict] = {}  # key -> the last Stop run's outcome (status answer: remote.stop)
-        self._downloads: dict[str, dict] = {}
+        self._downloads: dict[tuple[str, str], dict] = {}  # (run, "pc" or "drive"): this page's last press for it
         self._read: tuple = (-1e18, None, None)  # (when, state, snapshots)
         self._view: tuple = (None, -1e18, None)
         self._swept = False
@@ -1071,16 +1071,21 @@ class Relay:
                 going = not rows or any((e.get("to") == "drive") == (to == "drive") for e in rows)
         except Exception:  # noqa: BLE001
             going = False
+        slots = [(key, place) for place in ("pc", "drive") if to in (place, "both")]
+
+        def keep(**fields) -> None:  # (under self._lock)
+            row = {"error": None, "at": self.now(), "kinds": kinds, "to": to, "result": None, **fields}
+            for slot in slots:  # (put at the end: the newest press is the last)
+                self._downloads.pop(slot, None)
+                self._downloads[slot] = row
         with self._lock:
-            mine = self._downloads.get(key)
-            if going or (mine is not None and mine["state"] in ("starting", "running")):
+            if going or any((self._downloads.get(slot) or {}).get("state") in ("starting", "running") for slot in slots):
                 raise ApiError(409, "busy", "A download of this run is already going; it finishes on its own.")
-            self._downloads[key] = {"state": "starting", "error": None, "at": self.now(), "kinds": kinds, "to": to,
-                                    "result": None}
+            keep(state="starting")
 
         def work():
             with self._lock:
-                self._downloads[key]["state"] = "running"
+                keep(state="running")
             try:
                 result = fl.pull_now(key, kinds) if to == "pc" else fl.pull_now(key, kinds, to=to)
                 err, moved = pull_outcome(result, to)
@@ -1088,14 +1093,14 @@ class Relay:
             except (Exception, SystemExit) as ex:  # noqa: BLE001
                 result, moved, err, state = None, None, str(ex) or type(ex).__name__, "refused"
             with self._lock:
-                self._downloads[key] = {"state": state, "error": redact(err), "at": self.now(), "kinds": kinds,
-                                        "to": to, "result": moved if isinstance(result, dict) else None}
+                keep(state=state, error=redact(err), result=moved if isinstance(result, dict) else None)
 
         try:
             self.spawn(work)
         except Exception as e:  # noqa: BLE001
             with self._lock:
-                self._downloads.pop(key, None)
+                for slot in slots:
+                    self._downloads.pop(slot, None)
             raise ApiError(503, "unavailable", "The download could not be started.") from e
         return {"ok": True, "started": True, "kinds": kinds, "to": to}
 
@@ -1114,7 +1119,8 @@ class Relay:
         except Exception:  # noqa: BLE001
             entry = None
         with self._lock:
-            mine = dict(self._downloads.get(key) or {}) or None
+            rows = [r for (run, _), r in reversed(self._downloads.items()) if run == key]
+            mine = dict(max(rows, key=lambda r: (r["state"] in ("starting", "running"), r["at"]))) if rows else None
         fresher = mine is None or (mine["state"] not in ("starting", "running")
                                    and (_num(entry.get("updated")) or 0) >= mine["at"]) if isinstance(entry, dict) \
             else False

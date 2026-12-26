@@ -538,3 +538,19 @@ def test_the_routes_work_on_the_real_fleet(tmp_path, monkeypatch, google):
     done = send(env, "DELETE", "/fleet/drive", {"reset": True})
     assert done.status_code == 200 and done.json()["state"] == "off", done.text
     assert set(get(env, "/fleet/downloads").json()["to"].values()) == {"pc"}
+
+
+def test_an_upload_pressed_on_this_page_holds_no_copy_to_this_pc_up(env):
+    waiting = []
+    env.ui.relay.spawn = waiting.append  # the workers do not begin yet
+    assert relay_download(env, {"kinds": ["loras"], "to": "drive"})["started"] is True
+    assert relay_download(env, {"kinds": ["logs"]})["started"] is True
+    for body in ({"kinds": ["best"]}, {"kinds": ["best"], "to": "drive"}, {"kinds": ["best"], "to": "both"}):
+        with pytest.raises(security.ApiError) as refused:
+            relay_download(env, body)
+        assert refused.value.code == "busy"
+    waiting[1]()  # the copy ends first and leaves the upload's own state alone
+    assert env.ui.relay.download_view(KEY)["to"] == "drive" and env.ui.relay.download_view(KEY)["state"] == "starting"
+    waiting[0]()
+    assert env.ui.relay.download_view(KEY)["state"] == "done"
+    assert relay_download(env, {"kinds": ["best"], "to": "both"})["started"] is True

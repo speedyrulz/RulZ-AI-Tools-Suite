@@ -788,8 +788,124 @@ def test_a_destroy_by_hand_is_warned_until_the_files_are_in_drive(world):
     assert destroy_codes(w) == set()  # nothing of it was to come to this PC
     w.fleet.set_download({"logs": "end"})
     assert destroy_codes(w) == {"not_downloaded"}
-    w.fleet.update_run(key, lambda r: (r.pop("drive_done"), r.update(pulled_final=True)))
+    w.fleet.update_run(key, lambda r: (r.pop("drive_done"), r.update(pulled_final=2.0)))
     w.fleet.set_download({}, to={"loras": "pc"}, run=key)
-    assert destroy_codes(w) == set()  # Drive is no longer a place of this run
+    assert destroy_codes(w) == {"not_downloaded"}  # it never got to Drive, and is still to come here
     w.fleet.drive_open = lambda *a: 1 / 0
     assert "drive_unchecked" in destroy_codes(w)
+
+
+# ---------------------------------------------------------------- found by the reviews
+
+
+def given_up(w, name="a.safetensors"):
+    """A run whose upload was given up: its LoRA is in neither place. Drive takes files again afterwards."""
+    to(w, loras="drive")
+    w.fleet.set_download({"loras": "end", "states": "off"})
+    key = w.start()
+    w.m.put(f"job1/{name}", b"a")
+    real = w.google.put
+    w.google.put = lambda h, parts, query: w.google.error(h, 404, "notFound")
+    w.m.lie["drive-put"] = lambda sent, answer: {**answer, "state": "failed"}
+    w.finish(12)
+    w.google.put = real
+    w.m.lie.clear()
+    rec = w.rec(key)
+    assert rec["drive_fails"] == rf.PULL_RETRIES and rec["pulled_final"] and "not_on_drive" in destroy_codes(w)
+    return key
+
+
+@pytest.mark.parametrize("how", ["general", "own", "reset"])
+def test_a_given_up_file_comes_here_when_the_rule_goes_back_to_this_pc(world, how):
+    key = given_up(world)
+    if how == "reset":
+        world.fleet.drive_reset()
+    else:
+        world.fleet.set_download({}, to={"loras": "pc"}, run=key if how == "own" else None)
+    assert destroy_codes(world) == {"not_downloaded"}
+    world.look()
+    rec = world.rec(key)
+    assert (world.fleet.pull_folder(rec) / "a.safetensors").read_bytes() == b"a"
+    assert destroy_codes(world) == set() and world.fleet.not_on_drive(rec, world.fleet.read()["settings"]) == ""
+
+
+def test_an_upload_by_hand_after_it_was_given_up_ends_the_warning(world):
+    key = given_up(world)
+    assert world.fleet.pull_now(key, ["loras"], to="drive")["sent"] == 1
+    world.look()
+    rec = world.rec(key)
+    assert rec["drive_done"] and "drive_missing" not in rec and destroy_codes(world) == set()
+    assert world.there() == {"1/job1/a.safetensors": [b"a"]}
+
+
+@pytest.mark.parametrize("raised", ["rule", "record"])
+def test_a_kind_added_while_the_last_upload_goes_is_sent_too(world, raised):
+    to(world, loras="drive", samples="drive")
+    world.fleet.set_download({**dict.fromkeys(rf.DOWNLOAD_KINDS, "off"), "loras": "end"})
+    key = world.start()
+    world.m.put("job1/a.safetensors", b"a")
+    world.m.put("job1/samples/one.png", b"p")
+
+    def add(sent, answer):
+        world.m.lie.clear()
+        if raised == "rule":
+            world.fleet.set_download({"samples": "end"}, to={"samples": "drive"})
+        else:  # (as a send does that needs every file)
+            world.fleet.update_run(key, lambda r: r.update(download={"samples": "end"}))
+        return answer
+    world.m.lie["drive-put"] = add
+    world.finish(5)
+    assert set(world.there()) == {"1/job1/a.safetensors", "1/job1/samples/one.png"} and world.rec(key)["drive_done"]
+
+
+def test_a_kind_that_moves_here_while_the_last_download_goes_comes_too(world):
+    to(world, loras="drive")
+    world.fleet.set_download({**dict.fromkeys(rf.DOWNLOAD_KINDS, "off"), "loras": "end", "samples": "end"})
+    key = world.start()
+    world.m.put("job1/a.safetensors", b"a")
+    world.m.put("job1/samples/one.png", b"p")
+    world.google.token_error = (400, "invalid_grant")
+    fetch, once = world.fleet.fetch, []
+
+    def moving(*args):
+        if not once:
+            once.append(1)
+            world.fleet.drive_reset()
+        return fetch(*args)
+    world.fleet.fetch = moving
+    world.finish(5)
+    rec, folder = world.rec(key), world.fleet.pull_folder(world.rec(key))
+    assert once and (folder / "a.safetensors").exists() and (folder / "samples" / "one.png").exists()
+    assert rec["pulled_final"] and rec["final_pull"] is False
+
+
+def test_a_state_still_to_go_to_drive_is_among_the_uses(world):
+    world.fleet.set_download({"states": "end", "loras": "off"})
+    key = world.start()
+    world.fleet.set_download({}, to={"states": "drive"}, run=key)
+    state(world, 10)
+    world.google.token_error = (400, "invalid_grant")
+    world.finish()
+    assert world.fleet.drive_uses() == [{"run": key, "job": "job1", "kinds": ["states"]}]
+    world.fleet.drive_reset()
+    world.look()
+    assert world.rec(key)["states_final"] and world.fleet.drive_uses() == []
+    with world.fleet.edit() as st:
+        st["instances"]["1"]["gone"] = True
+    world.fleet.update_run(key, lambda r: r.update(download_to={"states": "both"}))
+    assert world.fleet.drive_uses() == []  # nothing can be asked of it any more
+
+
+def test_a_state_listed_again_with_a_file_less_removes_nothing(world):
+    to(world, states="drive")
+    world.fleet.set_download({"states": "during", "loras": "off"})
+    key = world.start()
+    state(world, 10)
+    world.m.put("job1/state_000010/adapter_native.safetensors", b"native")
+    world.look(2000)
+    kept = world.there()
+    assert len(kept) == 3
+    (world.box / "output" / "job1" / "state_000010" / "adapter_native.safetensors").unlink()
+    world.finish(10)
+    rec = world.rec(key)
+    assert world.there() == kept and len(rec["drive_states"][0]["files"]) == 3 and not rec.get("drive_states_final")
