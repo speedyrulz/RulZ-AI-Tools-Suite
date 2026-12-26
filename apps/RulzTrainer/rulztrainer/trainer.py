@@ -3994,22 +3994,26 @@ class Trainer(RaceParallelMixin):
         self.status.write()
         return files[0]
 
-    def _save_meta(self, step) -> dict:
-        """The metadata of a step checkpoint, the final save and the files saved at a timestep switch: the base model,
-        the adapter's size, the step, the architecture, the training keys and the run's public settings."""
-        cfg = self.cfg
+    def _save_meta(self, step, variant=None) -> dict:
+        """The metadata of every LoRA file of a run (a step checkpoint, the final save, the files saved at a timestep
+        switch, the best files, a dropped race configuration's): the base model, the adapter's size, the step, the
+        architecture, the training keys and the run's public settings. rulztrainer_ema says the weights are the
+        average: whoever saves with an average running saves inside _averaged (or from a snapshot taken in it).
+        variant: the race configuration the file is of, when that is not the one training: its settings, average and
+        name."""
+        cfg = self.cfg if variant is None else variant.cfg
         meta = {"ss_base_model": base_model_name(cfg),
                 **network_metadata(cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size,
                                    cfg.oft_constraint),
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
-        if self.ema is not None:
+        if (self.ema if variant is None else variant.state.get("ema")) is not None:
             meta["rulztrainer_ema"] = f"{cfg.lora_ema:g}"
         if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
             meta["rulztrainer_background_kept"] = str(cfg.background_kept)
         if self.race is not None:
-            v = self.race.active
+            v = variant or self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
         return meta
 
@@ -5911,9 +5915,7 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {**network_metadata(v.kind, v.rank, v.alpha, v.factor, v.block, v.constraint),
-                **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
-                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
+        meta = {**self._save_meta(v.state.get("step", 0), v), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
                 lora_mod.save_lora(self.arch.lora_file_view(v.state["injected"]), path, metadata=meta,
@@ -6930,8 +6932,8 @@ class Trainer(RaceParallelMixin):
         else:
             path = self.job_dir / f"{cfg.job_name}_holdout_best.safetensors"
             with self._averaged() if averaged else contextlib.nullcontext():
-                path = self._save_adapter(injected, path, {"ss_steps": str(step), "holdout_best": f"{score:.4f}",
-                                                           **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+                path = self._save_adapter(injected, path, {**self._save_meta(step), "holdout_best": f"{score:.4f}"},
+                                          cfg.lora_save_dtype)
         log.info("New best held-out subject score %.1f%% at step %d -> %s", 100 * score, step,
                  self._shown_files(path))
         self._note_saved(path)
@@ -9613,8 +9615,8 @@ class Trainer(RaceParallelMixin):
             path = self._finetune_save(step, True, label="_best")
         elif actions.get("save_best"):
             path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best.safetensors"
-            path = self._save_adapter(injected, path, {"ss_steps": str(step), "likeness_best": f"{rec.best:.2f}",
-                                                       **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+            path = self._save_adapter(injected, path, {**self._save_meta(step), "likeness_best": f"{rec.best:.2f}"},
+                                      cfg.lora_save_dtype)
         if actions.get("save_best"):
             log.info("New best likeness %.1f%% at step %d -> %s", rec.best, step, self._shown_files(path))
             self._note_saved(path)
@@ -9625,9 +9627,9 @@ class Trainer(RaceParallelMixin):
                     path = self._finetune_save(step, True, label=f"_best_{kind}")
                 else:
                     path = self.job_dir / f"{cfg.job_name}{self._best_tag()}_best_{kind}.safetensors"
-                    path = self._save_adapter(injected, path, {"ss_steps": str(step),
-                                                               f"likeness_best_{kind}": f"{score:.2f}",
-                                                               **arch_metadata(self.arch)}, cfg.lora_save_dtype)
+                    path = self._save_adapter(injected, path, {**self._save_meta(step),
+                                                               f"likeness_best_{kind}": f"{score:.2f}"},
+                                              cfg.lora_save_dtype)
                 log.info("New best %s likeness %.1f%% at step %d -> %s", kind, score, step, self._shown_files(path))
                 self._note_saved(path)
         if actions.get("id_loss_veto") and self.id_loss is not None:
@@ -9657,8 +9659,8 @@ class Trainer(RaceParallelMixin):
     def _save_likeness_best(self, injected, step: int, name: str, meta: dict) -> str:
         """A best checkpoint of the per-person likeness (the run's, or a person's) into the job folder, through
         _save_adapter (an expert pair writes one file per trained expert). Returns the files written, for the log."""
-        files = self._save_adapter(injected, self.job_dir / name,
-                                   {"ss_steps": str(step), **meta, **arch_metadata(self.arch)}, self.cfg.lora_save_dtype)
+        files = self._save_adapter(injected, self.job_dir / name, {**self._save_meta(step), **meta},
+                                   self.cfg.lora_save_dtype)
         self._note_saved(files)
         return self._shown_files(files)
 
