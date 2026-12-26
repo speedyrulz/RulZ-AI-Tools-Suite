@@ -77,6 +77,8 @@ class LazyEvent:
         if isinstance(self.stream, LazyStream) and any(op == self.mark for op in self.stream.queue):
             self.stream.run_until(next(op for op in self.stream.queue if op == self.mark))
 
+    synchronize = wait_for
+
 
 class MainStream:
     """The compute stream: runs at once, and a wait on it is a wait now."""
@@ -93,7 +95,7 @@ def card(monkeypatch):
 
     pins, here = Pins(), threading.local()
     pins.ram = 512 * GIB
-    copy_, to = torch.Tensor.copy_, torch.Tensor.to
+    copy_, to, full_like = torch.Tensor.copy_, torch.Tensor.to, torch.full_like
 
     @contextmanager
     def stream(s):
@@ -115,12 +117,13 @@ def card(monkeypatch):
         side = getattr(here, "side", None)
         if side is None:
             return to(self, *args, **kw)
-        out = torch.full_like(self, float("nan"))  # what the GPU memory holds until the copy has run
+        out = full_like(self, float("nan"))  # what the GPU memory holds until the copy has run
         pins.used_by.append(side)
         side.queue.append(lambda: copy_(out, self))
         return out
 
     monkeypatch.setattr(torch, "empty", pins.empty)
+    monkeypatch.setattr(torch, "empty_like", lambda t, device=None: full_like(t, float("nan")))  # (as in lazy_to)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: type("Mem", (), {"available": pins.ram})())
     monkeypatch.setattr(torch.cuda, "Stream", LazyStream)
     monkeypatch.setattr(torch.cuda, "Event", LazyEvent)
@@ -556,3 +559,30 @@ def test_lighter_turns_the_offload_off_only_after_a_failed_pin():
     assert R.pin_failure("AcceleratorError: CUDA error: out of memory")
     assert not R.pin_failure("OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.")
     assert not R.pin_failure(None)
+
+
+# ------------------------------------------------------------------ on a real GPU
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="PyTorch's own streams and allocator")
+def test_the_same_gradients_with_the_gpu_far_behind():
+    """The order of the work (test_simgpu_actoffload.py checks it on the CPU) on the real thing: long kernels before
+    each pass hold the GPU back, so the CPU is as far ahead of it as it is let."""
+    model = Stack(12, dim=256).cuda()
+    x = torch.randn(4096, 256, device="cuda").requires_grad_()
+    rope, slow = torch.randn(4096, 256, device="cuda"), torch.randn(6000, 6000, device="cuda")
+
+    def step():
+        model.zero_grad(set_to_none=True)
+        for _ in range(4):
+            slow @ slow
+        loss = model(x, rope).square().mean()
+        for _ in range(4):
+            slow @ slow
+        loss.backward()
+        return [p.grad.clone() for p in model.parameters()]
+
+    plain = step()
+    off = offloaded(model)
+    for _ in range(3):
+        for want, got in zip(plain, step(), strict=True):
+            torch.testing.assert_close(got, want)
+    assert off.take_bytes() == 3 * 12 * 4096 * 256 * 4
