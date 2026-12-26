@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.24.5 | Smaller latents on high-noise steps work with Keel and region sweeps, and the log says why a batch stayed at full size. |
 | 5.24.4 | The SaladCloud trial script's exit and disk tests run in a real shell. |
 | 5.24.3 | The SaladCloud trial script no longer ends over the form of a host key's fingerprint. |
 | 5.24.2 | The SaladCloud trial script works with SaladCloud's rules for names and start commands. |
@@ -116,6 +117,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.24.5: Smaller latents on high-noise steps are no longer held back for nothing.** With `high_noise_downscale` on, Keel with its face gain at 0 (on runs with region maps), region sweeps and held-out photos kept every batch at full size, though none of them needs it. They no longer do. The log now names the step the small latents start after, says why other batches stayed at full size, and warns at the start of a run when a setting such as *Reduce the background sent through the model* blocks them all. Not yet tried in a real training run here.
 - **5.24.4: The SaladCloud trial script's last tests work.** SaladCloud's own ssh does not start a shell, so the tests of a container's exit and of the disk got no answer. The script (`scripts/salad_trial.py`, for developers) now runs them over its own ssh server in the container, which passed every check, and it takes another machine when one cannot install that server. The plan has the answers so far. Nothing changes in the app.
 - **5.24.3: The SaladCloud trial script goes on after a host key difference.** SaladCloud does not document how it writes the fingerprint of a machine's ssh key. The script (`scripts/salad_trial.py`, for developers) now knows the usual forms and compares every key the machine offers. If none matches, the report shows both sides and the trial goes on: it sends nothing secret. Nothing changes in the app.
 - **5.24.2: The SaladCloud trial script is fixed.** Its first real run was refused before anything started. The script (`scripts/salad_trial.py`, for developers) now sends a start command that SaladCloud accepts, checks the project name and the ssh key before it creates anything, says why a request was refused, and is stricter about when it calls the machine stopped. Nothing changes in the app.
