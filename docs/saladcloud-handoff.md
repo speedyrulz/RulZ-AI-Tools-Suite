@@ -3,6 +3,12 @@
 Written 2026-12-26 (UTC) at the end of a cloud session, for a Claude session on the owner's Windows PC.
 Read [`saladcloud-plan.md`](saladcloud-plan.md) next: it has the design, the phases, the risks and the sources.
 
+**Update, 2026-12-26: the "Next step" below is done.** Run 5 (reworked script, released as 5.26.1) answered the deciding
+question: SaladCloud starts the container again after an exit, so an exit does not end the billing. It showed 177 s
+running (about $0.01) and was confirmed stopped. The answers are in the plan; next is the owner's decision 5 there.
+The script was reviewed by Codex; the fixes after that review were tested (59 tests on Windows) but not reviewed again.
+Still not seen: the Portal's numbers.
+
 ## Where it stands
 - The goal: send RulZ AI Trainer runs to SaladCloud as well as to vast.ai. Nothing of that is built in the app yet.
 - We are in **phase 0**, the paid trial that decides go or no-go. The tool is `apps/RulzTrainer/scripts/salad_trial.py`
