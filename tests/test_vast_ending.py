@@ -98,11 +98,11 @@ def test_a_machine_that_was_taken_for_gone_and_is_listed_is_still_ended(real):
     sid = held(real)
     real.vast.no_list = 6
     real.until(lambda: real.mgr.rental(KEY)["state"] == "deleted", limit=8)
-    assert real.end("stop", limit=3)["state"] == "done"  # (and saved as such)
+    assert real.end("delete-anyway", confirm=555, limit=3)["state"] == "done"  # (and saved as such)
     real.until(lambda: real.mgr.rental(KEY)["state"] != "deleted", limit=12)
     with pytest.raises(rs.SendError, match="has not been deleted yet"):
         real.mgr.dismiss(sid)
-    assert real.end("delete-anyway", confirm=555)["state"] == "done"
+    assert settled(real)["state"] == "done"  # (nobody has to ask again)
     assert asked(real) == (1, 0) and 555 not in real.vast.instances
 
 

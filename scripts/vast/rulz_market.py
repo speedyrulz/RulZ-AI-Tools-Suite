@@ -1264,6 +1264,14 @@ def parse_instance(raw) -> dict | None:
     }
 
 
+def at_rest(inst: dict) -> bool | None:
+    """Whether vast.ai reports an instance (parse_instance) as stopped: a known resting status, and it is not meant to run.
+    One that is meant to run waits for its GPU and bills once it has it. None: no actual status, so nobody can tell."""
+    if not inst["actual_status"]:
+        return None
+    return inst["actual_status"] in STOPPED_STATUSES and inst["intended_status"] != "running"
+
+
 def account(api: Api, now=time.time) -> dict:
     """{"credit", "instances": [parsed], "burn": {"per_hour", "running", "stopped", "gpus", "disks",
     "running_per_hour", "stopped_per_hour"}, "hours_left", "empty_at"}.
@@ -1778,9 +1786,17 @@ class Market:
                 if self.key_used(limits["key"]):
                     raise MarketError("This start key was used before: a rent is never sent a second time.", "used",
                                       True)
-                self._keep_key(limits["key"], True)
             data["intents"].append(intent)
             self._save(data)  # fsynced before the PUT
+            if limits is not None and limits.get("key"):
+                # after the intent and before the PUT. So an intent whose key is not in that file was never sent, and
+                # dropping it leaves the key free; every other one leaves its key behind (see _drop_intent)
+                try:
+                    self._keep_key(limits["key"], True)
+                except Exception as e:  # noqa: BLE001
+                    self._drop_intent(label)
+                    raise MarketError(f"Nothing was rented: the start key could not be saved ({type(e).__name__}).",
+                                      "state", True) from e
         self._sending.add(label)
         if on_asked is not None:
             try:
@@ -1823,6 +1839,8 @@ class Market:
         _save_json(self.keys_path, keys + [key] if used else keys)
 
     def _drop_intent(self, label: str, unsent: bool = False) -> None:
+        """Take an intent away. unsent=True (nothing was sent, or vast.ai said a definite no) frees its start key, and
+        does so first: whatever is cut short there, the key of an intent that was sent stays used."""
         with self.lock:
             data = self._load()
             for i in data["intents"]:
@@ -1999,10 +2017,22 @@ class Market:
         """Record that a machine rented within an approval is gone (its send saw it missing for long enough)."""
         with self.lock:
             data = self._load()
-            for r in data["rentals"]:
-                if r.get("id") == instance_id and r.get("limits") and not r.get("destroyed"):
-                    r["destroyed"] = self.now()
-            self._save(data)
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits")
+                    and not r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = self.now()
+            if rows:
+                self._save(data)
+
+    def rental_back(self, instance_id: int) -> None:
+        """Take rental_gone() back: vast.ai lists the machine again."""
+        with self.lock:
+            data = self._load()
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits") and r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = None
+            if rows:
+                self._save(data)
 
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
@@ -2032,18 +2062,18 @@ class Market:
 
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
-        known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
-        instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        known resting status (exited, stopped, offline, inactive) and the intended status is not running (at_rest), or
+        the instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
         try:
             inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
             return {"stopped": True, "status": "gone", "known": True}
-        actual, intended = inst["actual_status"], inst["intended_status"]
-        if not actual:
-            return {"stopped": False, "status": intended or "unknown", "known": False}
-        return {"stopped": actual in STOPPED_STATUSES and intended != "running", "status": actual, "known": True}
+        rests = at_rest(inst)
+        if rests is None:
+            return {"stopped": False, "status": inst["intended_status"] or "unknown", "known": False}
+        return {"stopped": rests, "status": inst["actual_status"], "known": True}
 
     def watch_stop(self, instance_id: int, every: float = STOP_EVERY, limit: float = STOP_LIMIT) -> dict:
         """Follow a stop until vast.ai no longer reports the instance running (a look every `every` seconds, for
@@ -2113,6 +2143,23 @@ class Market:
                               path=f"/api/v0/instances/bid_price/{inst['id']}/")
         self._record_instance_action(inst["id"], "bid")
         return {"id": inst["id"], "price": p}
+
+    def started_at(self, instance_id: int) -> float | None:
+        """When start() last started this instance, when that was the last thing this app asked of it (None: never, or
+        it was stopped since). A start() of one that ran already is not on record."""
+        last = None
+        try:
+            with (self.home / "instance_actions.jsonl").open(encoding="utf-8") as lines:
+                for line in lines:
+                    try:
+                        row = json.loads(line)
+                        if row["id"] == instance_id and row["action"] in ("start", "stop", "destroy"):
+                            last = float(row["at"]) if row["action"] == "start" else None
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            return None
+        return last
 
     def _record_instance_action(self, iid: int, action: str) -> None:
         self.home.mkdir(parents=True, exist_ok=True)

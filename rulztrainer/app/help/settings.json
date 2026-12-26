@@ -2926,13 +2926,13 @@
   ]
  },
  "high_noise_downscale": {
-  "long": "Experimental (arXiv 2608.04448). Above `high_noise_sigma` the fine detail is buried in the noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture whose edges are this share of its bucket's (0.5 to 0.95; 0 = off, the default), after the first `high_noise_from` share of the steps. The sigma draw, the loss and the optimizer are unchanged. The paper: 1024 to 896 (0.875) at sigma above 0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima LoRAs only. Costs a second latent cache per picture (more caching time and disk). Batches that use face or identity losses, id or body alignment, attention localization, background_kept, element boost, LoRA Isolation pairs or DOP, edit references, clips or sound train at full size. Untested here on a GPU.",
+  "long": "Experimental (arXiv 2608.04448). Above `high_noise_sigma` the fine detail is buried in the noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture whose edges are this share of its bucket's (0.5 to 0.95; 0 = off, the default), after the first `high_noise_from` share of the steps. The sigma draw, the loss and the optimizer are unchanged. The paper: 1024 to 896 (0.875) at sigma above 0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima LoRAs only. Costs a second latent cache per picture (more caching time and disk). Batches that use face or identity losses, id or body alignment, attention localization, background_kept, element boost, LoRA Isolation pairs or DOP, edit references, clips or sound train at full size; the log says why. Untested here on a GPU.",
   "topics": [
    "noise-levels"
   ]
  },
  "high_noise_from": {
-  "long": "Needs `high_noise_downscale`. The share of the run's steps (0 to 0.9, default 0.25) trained at full size first; the smaller latents start after it. The paper's late schedule, 0.25, kept the LoRA closest to a full-size run. Experimental.",
+  "long": "Needs `high_noise_downscale`. The share of the run's steps (0 to 0.9, default 0.25) trained at full size first; the smaller latents start after it. It is a share of the planned steps, so a run stopped early may never reach it. The paper's late schedule, 0.25, kept the LoRA closest to a full-size run. Experimental.",
   "topics": [
    "noise-levels"
   ]

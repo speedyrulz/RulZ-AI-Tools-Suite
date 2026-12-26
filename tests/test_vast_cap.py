@@ -69,6 +69,7 @@ class CapBox(bt.Box):
         module.time = types.SimpleNamespace(time=lambda: self.t, monotonic=self.monotonic)
         module.urlopen = self.vast
         self.module = module
+        self.patch(module)
         self.env.write_text(f'CONTAINER_ID="77"\nCONTAINER_API_KEY="{bt.KEY}"\n' if self.key else "A=1\n")
         self.timer = module.Cap(str(self.folder), str(self.minutes), str(self.cap), str(self.root), str(self.proc),
                                 str(self.env))
@@ -78,6 +79,7 @@ class CapBox(bt.Box):
         self.timer.tick()
 
     host_up = T0 / 2
+    patch = staticmethod(lambda module: None)  # (a test changes the program's world before it runs)
 
     def monotonic(self):
         return self.t - self.set_by - self.host_up
@@ -121,7 +123,7 @@ def test_a_machine_without_a_limit_gets_the_command_it_always_got():
 
 def test_the_command_with_a_limit_fits_and_differs_only_in_the_program_and_its_argument():
     whole = boot.start_command(1440, rulz_market.BUILTIN_ONSTART, cap=boot.cap_minutes(168))
-    assert len(whole.encode()) <= 3600 < boot.ONSTART_LIMIT and whole.endswith("\n" + rulz_market.BUILTIN_ONSTART)
+    assert len(whole.encode()) <= 3850 < boot.ONSTART_LIMIT and whole.endswith("\n" + rulz_market.BUILTIN_ONSTART)
     packed = boot.packed_source(True)
     assert "'" not in packed and packed in whole and "boot.py 1440 10110;" in whole
     source = gzip.decompress(base64.b64decode(packed)).decode()
@@ -239,12 +241,15 @@ def test_the_time_the_program_was_down_in_a_running_machine_counts(box):
     assert box.state["ran"] == HOUR + 600
 
 
-def test_a_machine_started_again_after_its_limit_stops_at_once(box):
+def test_a_machine_started_again_after_its_limit_runs_half_an_hour(box):
     box.arm()
     ends(box)
     before = len(box.vast.stops)
     box.restart(off_for=HOUR)
-    assert len(box.vast.stops) == before + 1
+    box.run(60 * boot.CAP_WINDOW - LOOK)
+    assert len(box.vast.stops) == before
+    box.run(2 * LOOK, every=LOOK)
+    assert len(box.vast.stops) == before + 1  # (more about this: test_vast_window.py)
 
 
 def test_a_refused_stop_is_asked_again_every_minute_and_an_accepted_one_after_ten(box):
@@ -281,7 +286,8 @@ def test_a_count_that_cannot_be_read_never_gives_new_hours(box, text):
     (box.folder / "ran").write_text(text)
     (box.folder / "state.json").write_text("")
     box.start_program()
-    assert len(box.vast.stops) == 1 and box.state["phase"] == "stopping"
+    assert boot.cap_reached(boot.timer_state(dict(box.state, alive=True))) and box.vast.stops == []
+    assert ends(box, 60 * boot.CAP_WINDOW) <= 60 * boot.CAP_WINDOW + LOOK  # (half an hour, and nothing more)
 
 
 def test_a_damaged_time_beside_a_good_count_does_not_end_the_program(box):
@@ -304,6 +310,47 @@ def test_a_full_disk_keeps_the_count_in_the_old_place_and_the_limit_holds(box):
     box.module.open = lambda path, mode="r", **kw: (_ for _ in ()).throw(OSError(28, "full")) if mode != "r" \
         else open(path, mode, **kw)
     assert abs(ends(box) - (CAP * 60 - 2 * HOUR)) <= LOOK  # nothing can be written: the program still knows
+
+
+def nothing(path, mode="r", **kw):
+    if mode != "r":
+        raise OSError(28, "No space left on device")
+    return open(path, mode, **kw)
+
+
+def in_place(path, mode="r", **kw):
+    return nothing(path, mode, **kw) if mode == "w" else open(path, mode, **kw)
+
+
+def test_on_a_full_disk_this_pc_still_reads_how_much_is_left(box):
+    box.arm()
+    box.run(HOUR)
+    box.module.open = in_place
+    box.run(CAP * 60 - HOUR - LOOK)
+    assert box.state["ran"] >= CAP * 60 - 2 * LOOK and boot.cap_ends_at(dict(box.state), box.t) <= box.t + 2 * LOOK
+    ends(box)
+    said = json.loads((box.folder / "state.json").read_text())
+    assert said["phase"] == "stopping" and boot.cap_reached(boot.timer_state(dict(said, alive=True)))
+    for last in ("Stop failed: " + "x" * 60, ""):  # (a shorter answer leaves no rest of the one before)
+        box.timer.save("stopping", last=last)
+        assert json.loads((box.folder / "state.json").read_text())["last"] == last
+
+
+def test_a_count_that_can_not_be_saved_ends_it_after_half_an_hour(box):
+    """After a restart the machine would not know of that time."""
+    box.arm()
+    box.run(HOUR)
+    box.module.open = nothing
+    assert 60 * 30 - LOOK <= ends(box) <= 60 * 30 + 2 * LOOK
+
+
+def test_a_count_that_can_not_be_saved_for_a_moment_ends_nothing(box):
+    box.arm()
+    box.run(HOUR)
+    box.module.open = nothing
+    box.run(10 * 60)
+    box.module.open = open
+    assert abs(ends(box) - (CAP * 60 - HOUR - 600)) <= LOOK
 
 
 # ---------------------------------------------------------------- the proof, and the first contact

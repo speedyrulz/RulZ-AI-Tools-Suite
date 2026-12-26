@@ -631,6 +631,7 @@ def cmd_test_start(args):
         raise Refused(f"Invalid spec JSON: {e}")
     if not isinstance(spec, dict):
         raise Refused("Spec must be a JSON object")
+    refuse_past_limit()
     if spec.get("test_id") is not None:
         test_dir(spec["test_id"], must_exist=False)
     lock = hold_lock(OUTPUT / "_test-start.lock")
@@ -791,6 +792,7 @@ def has_ignored_areas(folder) -> bool:
 def cmd_start(args) -> int:
     """Queue a run. The checks of the WebUI's queue_run, the trainer's own validate, and refusing to overwrite an
     earlier run's folder."""
+    refuse_past_limit()
     active_tests = running_tests()
     if active_tests:
         raise Refused(f"Test {active_tests[0][0].name} is already running")
@@ -948,6 +950,8 @@ def cmd_stop(args) -> int:
 def cmd_queue(args) -> int:
     q = queue()
     if args.action in ("pause", "resume"):
+        if args.action == "resume":
+            refuse_past_limit()
         q.set_paused(args.action == "pause")
     elif args.action == "remove" and (not args.id or not q.remove(args.id)):
         raise Refused(f"No waiting run with id {args.id!r}.")
@@ -4090,6 +4094,16 @@ def boot_timer_contact() -> dict | None:
                     off=(BOOT_DIR / "off").exists())
     except Exception:  # noqa: BLE001
         return None
+
+
+def refuse_past_limit() -> None:
+    """A machine that used up its hour limit (contract section 15) runs for a short time after a start, to save files:
+    nothing new is started on it, whoever asks. (rulz_boot.cap_reached() is the same rule on the PC.)"""
+    state = read_json(BOOT_DIR / "state.json")
+    cap, ran = (state.get("cap"), state.get("ran")) if isinstance(state, dict) else (None, None)
+    if isinstance(cap, int) and isinstance(ran, (int, float)) and ran >= 60 * cap:
+        raise Refused("This machine has used up its hour limit: it only runs for a short time after a start, so that "
+                      "files can be saved, and takes no new run or test.")
 
 
 def boot_timer_off(off: bool) -> None:
