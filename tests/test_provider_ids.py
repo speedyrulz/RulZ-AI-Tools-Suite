@@ -23,7 +23,7 @@ from rulz_send import SendError, SendManager  # noqa: E402
 from test_vast_fleet import listing  # noqa: E402
 from test_vast_send import FakeMarket, FakeRemote, World, events, mrow, offer  # noqa: E402
 
-from rulztrainer import renderhelper  # noqa: E402
+from rulztrainer import renderhelper, vastui  # noqa: E402
 
 A, B, WRONG = "salad:rulz-abc", "salad:rulz-b", "salad:x"
 
@@ -311,6 +311,44 @@ def test_stops_are_followed_whatever_goes_wrong_before_the_tick(tmp_path, monkey
         assert w.mgr.errors == ([f"{broken}: {problem!r}"] if isinstance(problem, RuntimeError) else ["boom"])
     finally:
         w.mgr.release()
+
+
+@pytest.mark.parametrize("failed, minutes", [(True, 3), (False, 12)], ids=["the request failed", "still running"])
+def test_a_running_machine_is_stopped_again_when_its_list_cannot_be_read(tmp_path, monkeypatch, failed, minutes):
+    """The list is what step() and tick() share: a fault in it must not end the pass, nor make a machine look gone."""
+    w = World(tmp_path)
+    w.mgr.follow_stop(1)
+    w.mgr._rows()  # the last list that could be read: it runs
+    with w.mgr._edit() as data:
+        data["stops"][0]["failed"] = failed
+    stops = []
+    monkeypatch.setattr(w.market, "stop", lambda iid, *a, **kw: stops.append(iid) or {})
+
+    def fail():
+        raise KeyError("id")
+    monkeypatch.setattr(w.market, "instances", fail)
+    try:
+        for _ in range(minutes):
+            w.clock.t += 60
+            assert w.mgr.step() is True
+        assert stops == [1]
+        assert [s["instance"] for s in w.mgr._read_stops()] == [1]
+        assert "instances: KeyError('id')" in w.mgr.errors
+    finally:
+        w.mgr.release()
+
+
+def test_the_webui_prints_what_the_manager_caught_once(capsys):
+    class Manager:
+        errors: list = []
+
+        def step(self):
+            self.errors.append("settle: RuntimeError('boom')")
+    manager = Manager()
+    services = type("S", (), {"get_manager": lambda self: manager})()
+    vastui.sends_loop(services, sleep=lambda s: None, rounds=4)
+    assert capsys.readouterr().out.count("settle: RuntimeError('boom')") == 1
+    assert manager.errors == []
 
 
 # ---------------------------------------------------------------- the render helper

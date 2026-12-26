@@ -915,6 +915,9 @@ class SendManager:
                         self._gone_seen.pop(seen)
                 except MarketError:
                     self._rows_ok = False
+                except Exception as e:  # noqa: BLE001  (a list nobody can read is no list: the stops are still followed)
+                    self._rows_ok = False
+                    self.errors.append(f"instances: {e!r}")
                 self._rows_at = self.now()
             return dict(self._rows_map)
 

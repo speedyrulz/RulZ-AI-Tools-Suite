@@ -3533,11 +3533,14 @@ class SendDialog:
 
 def sends_loop(services: Services = SERVICES, every: float = 3.0, sleep=time.sleep, rounds: int | None = None) -> None:
     """The SendManager's beat (settle open rents, move the sends on): every 3 s beside the fleet's loop. `step()` does
-    nothing unless this process holds the sends (another WebUI or a daemon may). A missing module only slows the beat."""
+    nothing unless this process holds the sends (another WebUI or a daemon may). A missing module only slows the beat.
+    What the manager caught itself (`errors`) is printed too, but not again on every beat while it lasts."""
     n = 0
+    said: set[str] = set()
     while rounds is None or n < rounds:
         n += 1
         wait = every
+        manager = None
         try:
             manager = services.get_manager()
             if manager is None:
@@ -3549,6 +3552,12 @@ def sends_loop(services: Services = SERVICES, every: float = 3.0, sleep=time.sle
                 manager.step()
         except Exception as e:  # noqa: BLE001  (the loop must outlive one bad beat)
             print(f"[vast sends] {type(e).__name__}: {e}", flush=True)
+        errors, now = getattr(manager, "errors", None) or [], set()
+        while errors:
+            now.add(str(errors.pop(0)))
+        for text in sorted(now - said):
+            print(f"[vast sends] {text}", flush=True)
+        said = now
         sleep(wait)
 
 
