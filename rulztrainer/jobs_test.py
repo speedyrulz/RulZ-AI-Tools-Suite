@@ -16,11 +16,15 @@ from pathlib import Path
 
 from . import jobs_common as jc
 from . import rulz_job as rj
+from . import sampleprompts
+from .triggers import run_trigger
 
 KINDS = ("face", "body", "both")
 STOP_WAIT = 45.0  # seconds the test gets after STOP to finish its picture and write what it has
 REF_TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 MAX_CELLS = 2000  # loratest.MAX_CELLS
+RUN_SEEDS = [1, 2]  # offered with a run's sample prompts when none of them has a seed of its own
+OWN_SEEDS = 4  # and at most this many of theirs: a test renders every prompt on every seed
 
 
 def prompts_of(value) -> tuple[list[dict], list[int]]:
@@ -42,6 +46,13 @@ def prompts_of(value) -> tuple[list[dict], list[int]]:
     return prompts, seeds
 
 
+def prompt_of(text: str, trigger: str) -> str:
+    """A prompt as the test renders it: the trigger word filled in, and without the flags of a sample prompt line
+    (--seed 77), which only the trainer reads: a step approved before `options` left them out still holds them."""
+    line = sampleprompts.fill_trigger(text, trigger)
+    return sampleprompts.prompt_text(line) or line
+
+
 def pictures(folders: list[str]) -> list[str]:
     out = []
     for f in folders:
@@ -59,7 +70,7 @@ def problems(request: dict, source) -> list[tuple[str, str]]:
     names = [f"{float(x):.2f}" for x in s["strengths"]]
     if len(set(names)) != len(names) or "0.00" in names:  # (0: "without", which is always tested)
         out.append(("bad-request", "Two strengths of the test are the same at two decimals, or one is 0."))
-    if any(rj._units(p["text"].replace("{trigger}", s["trigger"])) > 2000 for p in prompts):
+    if any(rj._units(prompt_of(p["text"], s["trigger"])) > 2000 for p in prompts):
         out.append(("bad-request", "A test prompt is longer than 2000 characters."))
     for f in s["references"]:
         try:
@@ -86,7 +97,8 @@ def check(request: dict, source) -> rj.Check:
 
 
 def options() -> dict:
-    """Prompts of earlier tests and the sample prompts of earlier runs, the old trigger word as {trigger}."""
+    """Prompts of earlier tests and the sample prompts of earlier runs (without their flags, on the seeds those set), the
+    old trigger word as {trigger}."""
     from .jobs_train import TRIGGER, _swap
 
     out, seen = [], set()
@@ -102,7 +114,7 @@ def options() -> dict:
 
     def trigger_of(config) -> str:
         cfg = jc.read_yaml(config) if config else None
-        return str((cfg or {}).get("trigger_word") or "").strip()
+        return run_trigger(cfg or {})
 
     try:
         tests = sorted((d for d in jc.tests_root().iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True)
@@ -129,8 +141,10 @@ def options() -> dict:
         cfg = jc.read_yaml(d / "config.yaml") or {}
         texts = cfg.get("sample_prompts")
         if isinstance(texts, list):
-            add(f"{d.name} sample prompts", [{"text": t, "kind": "both"} for t in texts if isinstance(t, str)], [1, 2],
-                str(cfg.get("trigger_word") or "").strip())
+            lines = [sampleprompts.split_line(t) for t in texts if isinstance(t, str)]
+            own = [seed for _, seed in lines if seed is not None and seed < 2 ** 31]  # (what prompts_of takes)
+            add(f"{d.name} sample prompts", [{"text": t, "kind": "both"} for t in dict.fromkeys(t for t, _ in lines)],
+                list(dict.fromkeys(own))[:OWN_SEEDS] or RUN_SEEDS, run_trigger(cfg))
     return {"prompts": out}
 
 
@@ -164,7 +178,7 @@ class Test:
             "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "contestants": [{"id": f"c{n + 1}", "label": item.id, "lora": str(src.path(item)), "config": str(config),
                              "run_id": None} for n, item in enumerate(src.items)],
-            "soups": [], "prompts": [p["text"].replace("{trigger}", s["trigger"]) for p in prompts],
+            "soups": [], "prompts": [prompt_of(p["text"], s["trigger"]) for p in prompts],
             "prompt_kinds": [p["kind"] for p in prompts], "seeds": seeds, "strengths": [0.0] + [float(x) for x in s["strengths"]],
             "render": {"width": None, "height": None, "steps": None, "cfg": None, "negative": None},
             "scoring": {"face_refs": refs, "body_refs": refs, "from_contestant": "c1"},
