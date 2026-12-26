@@ -130,11 +130,12 @@ class Home:
         (folder / "result.json").write_text(json.dumps(r), encoding="utf-8")
 
     # -- requests
-    def request(self, kind: str, source, settings: dict, leave=(), captions=None, name=None) -> Path:
+    def request(self, kind: str, source, settings: dict, leave=(), captions=None, name=None, where=None) -> Path:
         r = {"contract": 1, "kind": kind, "workflow": "2026-12-20-mira_v1",
              "input": source if source in (None, "later") else {"folder": str(source), "leaveOut": list(leave),
                                                                "captions": captions or {}},
-             "where": {"place": "this-pc", "gpu": None if kind == "dataset-check" else CARD}, "settings": settings}
+             "where": where or {"place": "this-pc", "gpu": None if kind in ("dataset-check", "rental-end") else CARD},
+             "settings": settings}
         path = self.root / (name or f"request-{kind}.json")
         path.write_text(json.dumps(r), encoding="utf-8")
         return path
@@ -154,7 +155,9 @@ class Home:
             args += ["--out", str(out or self.out), "--watch-stdin"]
         cfg = {"root": str(self.app), **(test or {})}
         e = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HERE), str(APP)]), "RTJ_TEST": json.dumps(cfg),
-             "RTJ_FAKE_LOG": str(self.log), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
+             "RTJ_FAKE_LOG": str(self.log), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
+             "RULZ_VAST_HOME": str(self.root / "vast"), "RULZ_VAST_MACHINES_FILE": str(self.root / "vast-machines.json"),
+             **(env or {})}
         e.pop("CUDA_VISIBLE_DEVICES", None)
         p = subprocess.Popen([sys.executable, "-m", "rulztrainer.jobs", *args], cwd=str(APP), env=e,
                              stdin=subprocess.PIPE, stdout=open(self.root / f"stdout{n}.txt", "wb"),

@@ -1,7 +1,8 @@
 # The apps' job commands
 
 How stage 2 of `workflow-pilot-plan.md` is built: the commands with which the Image Crawler, the Image Preparer, the Training
-Captioner and the AI Trainer do their step of a workflow without a window, on this PC only. `job-contract.md` has the
+Captioner and the AI Trainer do their step of a workflow without a window. The commands run on this PC; the Trainer's
+`train` and `lora-test` can work on a rented vast.ai machine ("On a rented machine" below). `job-contract.md` has the
 rules; this has the design. For whoever changes one of these commands or adds one.
 
 | App | Module | Kinds | Python (in the app's folder) |
@@ -9,7 +10,7 @@ rules; this has the design. For whoever changes one of these commands or adds on
 | RulZ Image Crawler | `crawler_app.jobs` | `crawl` | `.venv` |
 | RulZ Image Preparer | `rulz.jobs` | `prepare` | `.venv` |
 | Rulz Training Captioner | `captioner.jobs` | `caption` | `.venv` |
-| RulZ AI Trainer | `rulztrainer.jobs` | `dataset-check`, `train`, `lora-test` | `venv` |
+| RulZ AI Trainer | `rulztrainer.jobs` | `dataset-check`, `train`, `lora-test`, `rental-end` | `venv` |
 
 Each app has `rulz-jobs.json` in its folder, and the launcher's catalog names file, module, Python and kinds.
 
@@ -219,6 +220,70 @@ Writes a spec for `rulztrainer.loratest` and runs it as a part of the command, s
 - **Resume**: `loratest` begins again from nothing today. It gets a way to keep the pictures that are in `results.json` and still exist.
 - `best` is the test's own winner. Without reference photos, or when no LoRA is better than none, it is `null`, and a `note` says which.
 
+## On a rented machine
+
+`where.place` is `vast`. The command stays on this PC. The renting, the sending, the hour limit, the proof before a delete and
+the delete itself are the Trainer's own (`scripts/vast`: `Market`, `SendManager`, `Fleet`), the same code as its Rent GPUs and
+Fleet tabs. The command adds only what a workflow needs.
+
+| Module | What it has |
+| --- | --- |
+| `jobs_rent` | What the three commands share: run the sends, copy what is known of a rental into `job.json`, follow an ending |
+| `jobs_vast` | `train` |
+| `jobs_vast_test` | `lora-test` on the machine the training holds |
+| `jobs_end` | `rental-end` |
+
+**Who does the work.** The sends and the Fleet are moved on by one program of this PC at a time (`send.lock`). The command does
+it while no other program does, and only watches while an open Trainer or Fleet window does. A window of an older version, which does
+not know a workflow's rentals, is `busy` with `retry`. When the other program does nothing for an ending (5 minutes for a stop, 50 for
+a delete, whose proof takes long), the command stops its own machine through vast.ai itself. It never deletes that way.
+
+**One key, one rent.** `ask()` writes the key, and `SendManager.rent_and_send` calls back with the rental before the rent is sent, so
+`job.json` has it as `asked` first. A key that was used is refused by the app as well. After a kill:
+
+| `job.json` | What the next command does |
+| --- | --- |
+| Open, no rental | It was not sent. Called off, then a new key |
+| Open, with a rental | Follows the send of that key. An unanswered rent is looked for for 10 minutes, then `rental-unclear` |
+| Ended, held or its run finished | The saves again, `done` |
+| Ended, stopped or failed before the run finished | A new key, from the newest training state that arrived on this PC, with a `note` |
+
+### `train`
+
+- **`check`** counts the upload (dataset, model files of this PC) and works out the rest from the settings, rounded up: what the machine downloads, what comes back,
+  the disk it needs. It says in notes what leaves this PC. What cannot be sent, or does not fit `diskGb`, is a problem. A model link is only checked in `run`.
+- **The offer**: searched every minute for `lookHours`, at least once. A definite no of vast.ai ends that key (`none`) and the search goes on with a new
+  one. `mostCost`, the price and the traffic are checked against the offer right before the rent, with these sizes.
+- **The approved hours** end the training 30 minutes before the machine's own timer: it saves and ends, and its saves are the result, with a `note`.
+- **The end**: `delete` and `stop` as the approval says. `hold` leaves the machine running only when the run was good and every file arrived; otherwise it is stopped.
+- `summary.config` has this PC's paths, as after a training here. The test on the machine uses the run's own `config.yaml` there.
+- **Stop**: the run saves and ends (up to 8 minutes), its files are fetched (up to 7), then the machine is stopped. Exit 3 only when vast.ai says it is
+  stopped, else `rental-left`.
+- **This PC was off** until the machine stopped itself: `files-missing`. What it saved after the last look is only there: the command does not start a stopped
+  machine again to fetch files. Resume goes on from the newest state on this PC, on a new machine.
+- Reference photos are not used in a training, here or there.
+
+### `lora-test`
+
+- Only on a machine that a training holds (`use`); none is rented for a test. `later` in `check` says what leaves this PC: the prompts and the reference photos.
+- Before it touches the machine: is it there, and does the test fit the hours left (3 minutes and 5 seconds a picture)? Else `job-lost` or `over-limit`.
+  From the moment the rental is in this command's `job.json`, this command ends the machine, also when the test fails.
+- Saves on the machine are compared by SHA-256 and not sent again. Photos go to `datasets/_workflow_<test>/` as `ref_001.<type>`, so no file name of this PC is sent.
+- The test's id is written down and named to the app before the start, so a delete needs its files here. `test-start --keep-done` starts the same test again after a
+  lost answer and keeps the pictures it finished. While photos are sent, the machine's idle watchdog is told that somebody works there.
+
+### `rental-end`
+
+The runner starts it when a workflow comes to rest with a rental that is not settled. `settings` is `{ "rentals": [{ "key", "steps": [folders] }], "then" }`,
+the answer `summary.rentals: [{ "key", "state", "missing" }]`.
+
+- Every rental is written into its own `job.json` before a machine is touched. What the app does not know any more is read from the steps' folders.
+- `delete` with files that are only on the machine: `done`, state `stopped`, their names in `missing`. `delete-anyway` deletes the machine whose number is in the
+  rental. `dismiss` looks once more and closes a rent nobody knows the answer of; a machine that is there after all is `rental-left`.
+- A machine the app has no record of is found by its label, stopped, and never deleted.
+- Several machines are ended side by side, within 2.5 hours: the runner gives the command three.
+- **Stop**: a running machine is stopped, also when it was to be deleted, before exit 3.
+
 ## Changes to the contract
 
 Nothing a runner of launcher 1.51.0 would refuse, so `contract` stays 1.
@@ -238,3 +303,8 @@ few small pictures: to the end, stopped in the middle and resumed, its input clo
 left). The Preparer and the Captioner compare the files with those of the window. The Trainer's `train` is tested with a pretend trainer that
 writes `status.json` as the real one does, also ended at each of the six steps above. At the end the four commands run one after
 the other through the real runner. No test uses a GPU or the network.
+
+The rented machine is tested with the real `Market`, `SendManager` and `Fleet` over a pretend vast.ai (`tests/trainer_jobs/vast_world.py`): it
+lives in the test's own process, so it goes on when a command is ended by force before and after the rent, during the run, the download, the test
+and the ending. After each: one rent for a key, no machine that nobody knows of, no result lost. In every test of the Trainer's commands,
+connections to anything but this PC are refused, and so are `ssh`, `scp` and `vastai`.
