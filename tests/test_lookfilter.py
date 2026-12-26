@@ -96,6 +96,58 @@ def test_move_out_and_back_with_captions(tmp_path):
     assert (root / "sub" / "f.png").is_file() and (root / "sub" / "f.txt").is_file()
 
 
+def test_moving_pictures_out_does_not_ask_the_disk_about_every_other_file(tmp_path, monkeypatch):
+    """Whether another picture shares the caption is read off the folder's names: a look at each file of a folder of
+    20,000 pictures took 0.3 s for every picture moved."""
+    root = tmp_path / "set"
+    root.mkdir()
+    for i in range(120):
+        (root / f"other_{i}.png").write_bytes(b"x")
+        (root / f"other_{i}.txt").write_text("other")
+    for n in ("a.png", "a.jpg", "b.png"):
+        (root / n).write_bytes(b"x")
+    for n in ("a.txt", "b.txt"):
+        (root / n).write_text(n)
+    asked, real = [], Path.is_file
+
+    def is_file(self, *a, **k):
+        asked.append(self.name)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    moved, errors = LF.move_out(root, [root / "a.png", root / "b.png"])
+    assert errors == [] and len(moved) == 2
+    assert not [n for n in asked if n.startswith("other_")] and len(asked) < 40, len(asked)
+    monkeypatch.undo()
+    ex = root / LF.EXCLUDED_DIR
+    assert (ex / "a.txt").read_text() == "a.txt" and (root / "a.txt").exists()  # (a.jpg still needs it)
+    assert (ex / "b.txt").read_text() == "b.txt" and not (root / "b.txt").exists()
+
+
+def test_a_shared_caption_is_found_exactly_as_before(tmp_path):
+    """_stem_shared against the plain rule, on names that are easy to get wrong."""
+    import os
+
+    names = ["a.png", "A.PNG", "a.jpg", "a.txt", "a.b.png", "a.b.JPG", "ab.png", ".a.png", "c.png", "c.mp4", "c",
+             "d.png", "d.jpg.png", "e.png", "e_2.png", "\u00e4.png", "\u00e4.webp", "[x].png", "[x].jpg"]
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "d.jpg").mkdir()  # a folder is no picture
+
+    def plain(p, media):
+        key = os.path.normcase(p.stem)
+        return any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in media
+                   for q in p.parent.iterdir())
+
+    seen = set()
+    for n in [*names, "gone.png", "A.jpeg", "d.webp"]:
+        for media in (D.IMAGE_EXTS, {*D.IMAGE_EXTS, ".mp4"}):
+            want = plain(tmp_path / n, media)
+            assert LF._stem_shared(tmp_path / n, media) is want, (n, media)
+            seen.add(want)
+    assert seen == {True, False} and LF._stem_shared(tmp_path / "none" / "a.png") is False
+
+
 def test_warmup_weights(tmp_path):
     assert LF.warmup_factor(0, 0.4, 4) == pytest.approx(0.4)
     assert LF.warmup_factor(2, 0.4, 4) == pytest.approx(0.7)
