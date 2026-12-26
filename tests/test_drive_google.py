@@ -1,7 +1,7 @@
 """scripts/vast/rulz_drive.py and drive_probe.py against a Google that runs here: the sign-in, the file it is kept in,
 folders, upload sessions, what Google says it holds, errors, and that no secret gets into a text, a log or a file it does
 not belong in. No connection leaves this PC (any other than to 127.0.0.1 fails the test) and no browser is opened.
-FakeGoogle is used by test_drive_agent.py too."""
+FakeGoogle is used by test_drive_agent.py, test_drive_lend.py and others too."""
 import base64
 import hashlib
 import json
@@ -10,6 +10,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -53,8 +54,10 @@ def only_this_pc(monkeypatch):
 
 
 class FakeGoogle:
-    """Google's token, Drive and upload addresses, as far as rulz_drive uses them. files: what "Drive" holds.
-    requests: [(method, path without the query, query, headers, body)] of everything asked."""
+    """Google's token, Drive and upload addresses, and the public download address, as far as rulz_drive uses them.
+    files: what "Drive" holds. requests: [(method, path without the query, query, headers, body)] of everything asked.
+
+    A test's rental gets rulz_drive's real address; here(address) is the same one at this server."""
 
     def __init__(self):
         self.files, self.sessions, self.requests = {}, {}, []
@@ -71,6 +74,10 @@ class FakeGoogle:
         self.putlogin = False  # PUTs want a login
         self.accept_longer = False
         self.next = 0
+        self.lost = []  # [method, end of the path, how often]: it is done, but the answer does not arrive
+        self.withhold = 0  # looks at the public address that a shared file is not handed out for
+        self.media_faults = []  # for the next downloads with the sign-in, in order: None, or the bytes before a drop
+        self.spoil_copies = False  # a copy gets other bytes than its file
         self.lock = threading.RLock()
         fake = self
 
@@ -91,7 +98,8 @@ class FakeGoogle:
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.google = rd.Google(sign_in=f"{self.base}/auth", token=f"{self.base}/token", revoke=f"{self.base}/revoke",
-                                api=f"{self.base}/drive/v3", upload=f"{self.base}/upload/drive/v3/files")
+                                api=f"{self.base}/drive/v3", upload=f"{self.base}/upload/drive/v3/files",
+                                lent=f"{self.base}/download")
 
     def close(self):
         self.server.shutdown()
@@ -99,8 +107,14 @@ class FakeGoogle:
 
     # ---------------------------------------- answers
 
+    def drop(self, h):
+        h.close_connection = True
+        h.connection.close()
+
     def answer(self, h, status, data=None, headers=None):
-        body = b"" if data is None else json.dumps(data).encode()
+        body = data if isinstance(data, bytes) else b"" if data is None else json.dumps(data).encode()
+        if getattr(h, "lose", False):
+            return self.drop(h)
         h.send_response(status)
         for k, v in (headers or {}).items():
             h.send_header(k, v)
@@ -131,8 +145,14 @@ class FakeGoogle:
             if parts.path == "/revoke":
                 self.refresh = None
                 return self.answer(h, 200, {})
+            if parts.path == "/download":
+                return self.public(h, query)
             if h.headers.get("Authorization", "")[7:] not in self.access:
                 return self.error(h, 401, "authError")
+            for f in self.lost:
+                if f[0] == h.command and parts.path.endswith(f[1]) and f[2] > 0:
+                    f[2] -= 1
+                    h.lose = True
             self.api(h, parts.path, query, json.loads(body) if body else {})
 
     def fault(self, method, path, count, status, reason=""):
@@ -163,7 +183,8 @@ class FakeGoogle:
         row = self.files.get(fid)
         return bool(row) and (row["trashed"] or self.trashed(row["parent"]))
 
-    def view(self, fid, look=False):
+    def view(self, fid, look=False, fields=""):
+        """Google's row of a file. Of the marks and the time it is told only when fields names them, as at Google."""
         row = self.files[fid]
         out = {"id": fid, "name": row["name"], "parents": [row["parent"]], "trashed": self.trashed(fid),
                "mimeType": row["type"]}
@@ -172,11 +193,15 @@ class FakeGoogle:
             if row["looks"] >= self.checksum_after:
                 out["sha256Checksum"] = sha(row["data"])
             row["looks"] += look
+        if "appProperties" in fields and row["props"]:
+            out["appProperties"] = dict(row["props"])
+        if "createdTime" in fields:
+            out["createdTime"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(row["created"]))
         return out
 
     def add(self, fid, name, parent, kind, data=b"", props=None):
         self.files[fid] = {"name": name, "parent": parent, "type": kind, "data": data, "trashed": False, "looks": 0,
-                           "props": props or {}}
+                           "props": props or {}, "shared": False, "created": time.time()}
 
     def api(self, h, path, query, body):
         if path == "/drive/v3/files/generateIds":
@@ -196,11 +221,17 @@ class FakeGoogle:
             return self.answer(h, 200, {"id": body["id"]})
         if path == "/drive/v3/files":
             return self.answer(h, 200, self.listing(query))
-        fid = path.rsplit("/", 1)[1]
+        action = re.fullmatch(r"/drive/v3/files/([^/]+)/(copy|permissions)", path)
+        fid = action.group(1) if action else path.rsplit("/", 1)[1]
         if fid not in self.files:
             return self.error(h, 404, "notFound")
+        if action:
+            assert h.command == "POST"
+            return self.copy(h, fid, body) if action.group(2) == "copy" else self.share(h, fid, body)
+        if h.command == "GET" and query.get("alt") == "media":
+            return self.media(h, fid)
         if h.command == "GET":
-            return self.answer(h, 200, self.view(fid, look=True))
+            return self.answer(h, 200, self.view(fid, look=True, fields=query.get("fields", "")))
         if h.command == "PATCH":
             assert set(body) == {"trashed"}, "an existing file is never changed"
             self.files[fid]["trashed"] = body["trashed"]
@@ -208,13 +239,75 @@ class FakeGoogle:
         self.delete(fid)
         self.answer(h, 204)
 
+    def copy(self, h, fid, body):
+        """files.copy: a new private file, with the marks of its source below its own."""
+        assert set(body) <= {"id", "name", "parents", "appProperties"}
+        if body["id"] in self.files:
+            return self.error(h, 409, "fileIdInUse")
+        if body["parents"][0] not in self.files:
+            return self.error(h, 404, "notFound")
+        source = self.files[fid]
+        self.add(body["id"], body["name"], body["parents"][0], source["type"],
+                 source["data"][::-1] + b"!" if self.spoil_copies else source["data"],
+                 {**source["props"], **(body.get("appProperties") or {})})
+        self.answer(h, 200, {"id": body["id"]})
+
+    def share(self, h, fid, body):
+        assert body == {"type": "anyone", "role": "reader", "allowFileDiscovery": False}
+        self.files[fid]["shared"] = True
+        self.answer(h, 200, {"id": "anyoneWithLink"})
+
+    def shared(self) -> list[str]:
+        """The ids of the files anyone could download now."""
+        return [fid for fid, row in self.files.items() if row["shared"]]
+
+    def here(self, address: str) -> str:
+        """A lent file's address (rulz_drive.lent_address) at this server."""
+        assert rd.lent_address_ok(address), address
+        return self.google.lent + address[address.index("?"):]
+
+    def public(self, h, query):
+        """The public address. A file that is not there or not shared: 200 and a page of HTML, not a 404."""
+        assert "Authorization" not in h.headers and "Cookie" not in h.headers
+        row = self.files.get(query.get("id"))
+        if row is None or not row["shared"] or self.withhold > 0:
+            self.withhold -= bool(row and row["shared"])
+            return self.answer(h, 200, b"<html>Sign in</html>", {"Content-Type": "text/html; charset=utf-8"})
+        self.bytes(h, row["data"])
+
+    def media(self, h, fid):
+        self.bytes(h, self.files[fid]["data"], self.media_faults.pop(0) if self.media_faults else None)
+
+    def bytes(self, h, data, keep=None):
+        """data, or the part a Range asks for. keep: the connection drops after so many bytes of the answer."""
+        asked = re.fullmatch(r"bytes=(\d+)-(\d*)", h.headers.get("Range") or "")
+        first, last = (int(asked.group(1)), int(asked.group(2) or len(data) - 1)) if asked else (0, len(data) - 1)
+        last = min(last, len(data) - 1)
+        part = data[first:last + 1]
+        head = {"Content-Type": "application/octet-stream"}
+        if asked:
+            head["Content-Range"] = f"bytes {first}-{last}/{len(data)}"
+        if keep is None:
+            return self.answer(h, 206 if asked else 200, part, head)
+        h.send_response(206 if asked else 200)
+        for k, v in {**head, "Content-Length": str(len(part))}.items():
+            h.send_header(k, v)
+        h.end_headers()
+        h.wfile.write(part[:keep])
+        h.wfile.flush()
+        self.drop(h)
+
     def delete(self, fid):
         for child in [c for c, row in self.files.items() if row["parent"] == fid]:
             self.delete(child)
         self.files.pop(fid, None)
 
     def listing(self, query):
-        q, rows = query["q"], [self.view(f, look=True) for f in list(self.files)]
+        q, fields = query["q"], query.get("fields", "")
+        marks = re.findall(r"key='(\w+)' and value='([\w-]+)'", q)
+        some = any if " or " in q else all
+        found = [f for f, row in self.files.items() if not marks or some(row["props"].get(k) == v for k, v in marks)]
+        rows = [self.view(f, look=True, fields=fields) for f in found]
         parent = re.search(r"'([^']+)' in parents", q)
         if parent:
             rows = [r for r in rows if r["parents"] == [parent.group(1)]]
@@ -225,8 +318,6 @@ class FakeGoogle:
         name = re.search(r"name = '((?:[^'\\]|\\.)*)'", q)
         if name:
             rows = [r for r in rows if r["name"] == re.sub(r"\\(.)", r"\1", name.group(1))]
-        for key, value in re.findall(r"key='(\w+)' and value='([\w-]+)'", q):
-            rows = [r for r in rows if self.files[r["id"]]["props"].get(key) == value]
         at = int(query.get("pageToken") or 0)
         size = min(int(query.get("pageSize") or 100), getattr(self, "page", 1000))
         out = {"files": rows[at:at + size]}
@@ -244,6 +335,7 @@ class FakeGoogle:
             return self.error(h, 404, "notFound")
         key = f"SESSIONVALUE{len(self.sessions) + 1}"
         self.sessions[key] = {"id": body["id"], "name": body["name"], "parent": body["parents"][0], "data": b"",
+                              "props": body.get("appProperties"),
                               "size": int(h.headers["X-Upload-Content-Length"]), "state": "open"}
         self.answer(h, 200, None, {"Location": self.location or
                                    f"{self.google.upload}?uploadType=resumable&upload_id={key}"})
@@ -283,7 +375,7 @@ class FakeGoogle:
             if s["state"] == "open" and whole:
                 if s["id"] in self.files:  # another session finished it: an existing file is never changed
                     return self.error(h, 409, "fileIdInUse")
-                self.add(s["id"], s["name"], s["parent"], "application/octet-stream", s["data"])
+                self.add(s["id"], s["name"], s["parent"], "application/octet-stream", s["data"], s["props"])
                 s["state"] = "done"
             if s["state"] == "done":
                 return self.answer(h, 200, {"id": s["id"], "name": s["name"]})

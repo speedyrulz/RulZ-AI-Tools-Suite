@@ -50,7 +50,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePath, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
@@ -64,7 +64,7 @@ import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 
-from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
+from rulztrainer import drivelib, ignoremask, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
 
 
@@ -126,6 +126,8 @@ DRIVE_CHANGED_FREE = 3  # final uploads in a row that ended with "the file chang
 DRIVE_HASH_FILES, DRIVE_HASH_BYTES = 50, 2 * 10 ** 9  # files, and their bytes, hashed in one call
 DRIVE_NAMES_KEPT = 5  # names of files that are not in Google Drive kept on a run's record (the count is whole)
 DRIVE_FILE = ("id", "parent", "name", "size", "mtime", "sha256", "began")  # what a record keeps of a file in Drive
+# seconds between two sweeps of lent Drive copies: while this program has a lend, and else (contract, section 2)
+LENT_SWEEP_LIVE, LENT_SWEEP_IDLE = 60.0, 600.0
 DISPATCH_STALE = 900.0  # a dispatch that has not reported for this long is taken for dead
 SERIES_KEPT = 400
 # a rebooting instance may be out of reach, or not "running" on vast.ai, this long before that counts as usual
@@ -883,7 +885,7 @@ class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
                  vast=None, now=time.time, skip_discovery=None, files=None, drive=None,
-                 ids=None):
+                 ids=None, library=None):
         self.home = Path(home) if home else remote.STATE / "fleet"
         self.ids = VAST if ids is None else ids  # what an instance id is for this fleet's provider (rulz_ids.py)
         self._pulls_arg = Path(pulls) if pulls else None
@@ -919,6 +921,8 @@ class Fleet:
         self.guard = threading.Lock()
         self._drive = drive  # the rulz_drive.Drive (see drive), made at the first use
         self.drive_sleep = time.sleep  # (tests)
+        self._library = library  # the drivelib.Library (see library), made at the first use
+        self._lent_swept = float("-inf")  # when lent copies were last swept (see sweep_lent_when_due)
 
     # ---------------------------------------------------------------- where downloads go
 
@@ -1394,8 +1398,27 @@ class Fleet:
             raise Refused(f"No run {name!r} on record (see runs).")
         return rec
 
+    @contextmanager
+    def _leaving(self, rec: dict):
+        """Around the removal of a run's record. Before the block: its LoRAs in Google Drive are in the library, so they
+        stay in the list. Until the block ends: no upload of this run, by any program, changes what the record names.
+        Refused, before the block, while an upload goes and when the library cannot be written."""
+        lock = try_lock(self._drive_lock(rec["key"]))
+        if lock is None:
+            raise Refused(f"{rec.get('job')}: a file of that run is being saved to Google Drive; "
+                          "wait for it to finish.")
+        try:
+            try:
+                self.library.keep_run(self.load_run(rec["key"]) or rec)  # (read again: an upload may have just ended)
+            except drivelib.LibraryError as e:
+                raise Refused(f"{rec.get('job')}: {e} The run stays listed, so that its LoRAs in Google Drive are not "
+                              "lost from the list.") from e
+            yield
+        finally:
+            lock.close()
+
     def forget_run(self, key: str) -> None:
-        """Drop a run from the history. Its downloaded files stay."""
+        """Drop a run from the history. Its downloaded files stay, and its LoRAs in Google Drive stay listed."""
         rec = self.find_run(key)
         if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
             rec = self.find_run(rec["key"])  # (its instance left the fleet: nothing looks at it any more)
@@ -1403,7 +1426,8 @@ class Fleet:
             raise Refused("That run is still going.")
         if self.downloading(rec["key"], "drive"):  # (the record is what knows its files there)
             raise Refused("A file of that run is being saved to Google Drive; wait for it to finish.")
-        self.run_path(rec["key"]).unlink(missing_ok=True)
+        with self._leaving(rec):
+            self.run_path(rec["key"]).unlink(missing_ok=True)
 
     def run_folder(self, rec: dict, roots: list[Path] | None = None) -> Path | None:
         """The run's downloaded folder when it lies strictly inside one of the downloads roots (the current one,
@@ -1442,9 +1466,11 @@ class Fleet:
             for e in self.downloads())
 
     def delete_run(self, key: str, expect_folder=...) -> dict:
-        """Drop a run from the history and move its downloaded folder to the Recycle Bin (not on the instance).
+        """Drop a run from the history and move its downloaded folder to the Recycle Bin (not on the instance). Its
+        LoRAs in Google Drive stay there and stay listed.
 
-        Refused while the run goes or a download of it goes, and when the bin move fails (the record stays then).
+        Refused while the run goes or a download of it goes, when the Drive library cannot be written (nothing is moved
+        then), and when the bin move fails (the record stays then).
         Only a folder strictly inside the downloads root is touched: a record that points elsewhere is dropped and
         that folder is left alone ("folder" is None in the answer). A missing folder just drops the record. Where
         there is no Recycle Bin the folder is deleted outright ("binned" False); on a network share Windows deletes
@@ -1465,21 +1491,23 @@ class Fleet:
             if again is None or now != expect_folder or (folder is not None) != (now is not None):
                 raise Refused(f"{rec.get('job')}: its folder changed since you looked; nothing was removed.")
         result: dict = {"job": rec.get("job"), "mb": 0.0, "folder": None, "binned": False}
-        if folder is not None and folder.exists():
-            result["folder"] = str(folder)
-            result["mb"] = folder_mb(folder)
-            try:
-                result["binned"] = bool(move_to_recycle_bin(folder))
-            except OSError as e:
-                raise Refused(f"{rec.get('job')}: its files could not be removed ({e}). The run stays listed.") from e
-            parent, root = folder.parent, self.root_of(folder)
-            try:
-                if root is not None and parent != root.resolve() and parent.is_relative_to(root.resolve()) \
-                        and not any(parent.iterdir()):
-                    parent.rmdir()
-            except OSError:
-                pass
-        self.run_path(rec["key"]).unlink(missing_ok=True)
+        with self._leaving(rec):
+            if folder is not None and folder.exists():
+                result["folder"] = str(folder)
+                result["mb"] = folder_mb(folder)
+                try:
+                    result["binned"] = bool(move_to_recycle_bin(folder))
+                except OSError as e:
+                    raise Refused(f"{rec.get('job')}: its files could not be removed ({e}). "
+                                  "The run stays listed.") from e
+                parent, root = folder.parent, self.root_of(folder)
+                try:
+                    if root is not None and parent != root.resolve() and parent.is_relative_to(root.resolve()) \
+                            and not any(parent.iterdir()):
+                        parent.rmdir()
+                except OSError:
+                    pass
+            self.run_path(rec["key"]).unlink(missing_ok=True)
         return result
 
     # ---------------------------------------------------------------- instances
@@ -3173,11 +3201,53 @@ class Fleet:
 
     @property
     def drive(self) -> rulz_drive.Drive:
-        """The user's Google Drive, made at the first use: a Fleet whose rules never name it does not read its file."""
+        """The user's Google Drive, made at the first use. A PC that never set Drive up reads nothing of it unless a
+        rule or a call names it (sweep_lent_when_due)."""
         with self.guard:
             if self._drive is None:
                 self._drive = rulz_drive.Drive()
             return self._drive
+
+    @property
+    def library(self) -> drivelib.Library:
+        """The list of what Google Drive keeps that is no run's own (rulztrainer/drivelib.py), made at the first use.
+        A Fleet with a home of its own keeps it there, as it does its downloads."""
+        with self.guard:
+            if self._library is None:
+                own = self._home_given and not os.environ.get(drivelib.ENV)
+                self._library = drivelib.Library(self.home / "drive_library.json" if own else None)
+            return self._library
+
+    def sweep_lent_when_due(self) -> None:
+        """Hand the sweep of lent copies (docs/drive-to-rentals-contract.md, section 2) to a lane of its own when it is
+        due: every minute while this program has a lend (Drive.lending, which asks nothing of Google), else every 10
+        minutes. Returns at once and never raises: the loop's look comes after it.
+
+        By itself a Fleet opens a PC's sign-in only when it is the user's own (~/.rulz_vast/fleet) and Drive was set
+        up: one with another home, or sent elsewhere by RULZ_VAST_HOME (the tests, the demo), sweeps only a Drive that
+        was given to it or that it already uses."""
+        try:
+            if self._drive is None and (self.home != Path.home() / ".rulz_vast" / "fleet"
+                                        or not rulz_drive.CONFIG.is_file()):
+                return
+            every = LENT_SWEEP_IDLE
+            with suppress(Exception):  # (not known: the slower of the two)
+                every = LENT_SWEEP_LIVE if self.drive.lending() else every
+            now = self.now()
+            if now - self._lent_swept >= every:
+                self._lent_swept = now
+                self.submit("", "lent", ("sweep_lent",), self._sweep_lent)
+        except Exception as e:  # noqa: BLE001  (a sweep that cannot be handed over holds up no look)
+            LOG.warning("lent copies in Google Drive could not be swept (%s)", type(e).__name__)
+
+    def _sweep_lent(self) -> None:
+        """One sweep, on its lane (it asks Google), while Drive is connected. A failure is logged by its type alone and
+        tried again when the next sweep is due."""
+        try:
+            if self.drive.status()["state"] == "ready":
+                self.drive.sweep_lent()
+        except Exception as e:  # noqa: BLE001  (its text is not for the log: it may name a file)
+            LOG.warning("lent copies in Google Drive could not be swept (%s)", type(e).__name__)
 
     def _need_drive(self) -> None:
         """Refused unless Google Drive is connected."""
@@ -4294,7 +4364,8 @@ class Fleet:
 
     def step(self, every: float | None = None) -> bool:
         """For a loop: look when this object is the looker, there is something to look at, and a look is due.
-        True when it looked."""
+        True when it looked. Every loop, looker or not, also sweeps lent Drive copies when that is due."""
+        self.sweep_lent_when_due()
         if not self.hold():
             return False
         with self.lock:

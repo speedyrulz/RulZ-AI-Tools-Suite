@@ -1,31 +1,38 @@
 #!/usr/bin/env python3
-"""Google Drive for the Fleet's downloads (docs/fleet-drive-contract.md, sections 2 and 3): the sign-in, the folders, an
-upload session for each file, and what Google says it holds. A run's files go straight from the rented machine to Drive;
-this module is the part on this PC.
+"""Google Drive for the Fleet's downloads (docs/fleet-drive-contract.md, sections 2 and 3) and for files that go to a
+rental (docs/drive-to-rentals-contract.md, sections 2 and 4): the sign-in, the folders, an upload session for each file,
+what Google says it holds, and the temporary copy a rental downloads. A run's files go straight from the rented machine
+to Drive, and a kept file straight from Drive to the machine; this module is the part on this PC.
 
 What the callers use:
 
 - Drive(path): one connection to the user's Drive; every program on this PC shares its file (~/.rulztrainer/
   google_drive.json). set_client, sign_in, disconnect and status are the settings; begin, confirm, remove and room the
-  files.
+  files; put and get move a file between this PC and Drive, marked lists the kept ones.
+- Drive.lend(entry): the only way a file is shared. lent_address builds the address, lent_address_ok knows its form;
+  sweep_lent deletes copies that were left behind, lent names those that are there.
 - hash_files and send_file: `drive-hash`, `drive-put` and `drive-state` of rulz_agent.py on an instance (a
   rulz_remote.Remote), driven from here.
 - problem(entry, seen): whether what Google holds is the file of a record.
 - DriveError: everything that goes wrong, with a kind and a text that is safe to show.
 
-A rented machine belongs to a stranger. It gets one thing: the address of an upload session, which can write one new
-file and nothing else. Its answers are data: checked for shape, never repeated in a text, never proof. That a file is on
-Drive is only ever said by Google, asked by this PC with its own token.
+A rented machine belongs to a stranger. It gets one of two things: the address of an upload session, which can write one
+new file and nothing else, or the address of a copy of one file, which is deleted when the download ends. Its answers
+are data: checked for shape, never repeated in a text, never proof. That a file is on Drive is only ever said by Google,
+asked by this PC with its own token.
 
 The refresh token and the client secret are in the file and go only to Google's token and revoke addresses; access
-tokens and session addresses are in memory only. None of them is logged, returned by status(), or part of a text or a
-repr. Errors are raised `from None`, because urllib's hold the address and the headers. No redirect is ever followed:
-urllib would send the Authorization header along.
+tokens, session addresses and the ids of lent copies are in memory only. None of them is logged, returned by status(),
+or part of a text or a repr. Errors are raised `from None`, because urllib's hold the address and the headers. No
+redirect is ever followed: urllib would send the Authorization header along.
 
 Standard library only at the top level: the daemon, the WebUI and the probe (drive_probe.py) import it."""
 from __future__ import annotations
 
+import atexit
 import base64
+import calendar
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -33,6 +40,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -42,7 +50,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 CONFIG = Path.home() / ".rulztrainer" / "google_drive.json"  # tests point this elsewhere
 SCOPE = "https://www.googleapis.com/auth/drive.file"  # only files this app made
@@ -67,9 +75,23 @@ MAX_SESSIONS = 4  # upload sessions for one file in one call
 MAX_STARTS = 12  # drive-put calls for one file in one call
 SLOWEST = 100_000  # bytes a second: an upload slower than this over its whole length is given up (after QUIET more)
 QUIET = 2400.0  # seconds without a byte more before this PC stops waiting (the instance itself stops after 1800)
+LENT_NAME = "Lent"  # the folder, below the app's, of the copies that rentals download
+LENT = "lent"  # the mark (appProperties "rulz") of such a copy: only a file that has it is ever swept
+LENT_AT = "https://drive.usercontent.google.com/download"
+LEND_LEAST, LEND_MOST = 15 * 60, 12 * 3600  # seconds a copy may be there: for a small file, and for any
+LEND_SPEED = 2_000_000  # bytes a second a rental is given time for
+OPEN_WAIT = 30.0  # seconds Google may take to open a copy to its link
+LOOK_TIMEOUT = 15  # seconds for one look at that link
+KEPT = ("dataset", "lora", "cache")  # the marks of kept files
+PIECE = 8 * 1024 * 1024  # bytes in one PUT of this PC (Google wants a multiple of 256 KiB)
+PIECE_TIMEOUT = 600  # seconds for one of them: a slow line
+BLOCK = 256 * 1024
+MOVE_FAILS = 10  # errors in a row, with nothing more moved between them, before put or get gives up
+EXIT_TIMEOUT = 10  # seconds for one answer of Google while the program is ending
 
 ID = re.compile(r"[A-Za-z0-9_-]{8,200}")
 SHA = re.compile(r"[0-9a-f]{64}")
+FIELDS = "id,name,parents,size,sha256Checksum,trashed,mimeType"  # what _seen reads
 WAIT_KINDS = ("signed_out", "quota", "rate", "offline")
 
 QUOTA_WORDS = {"storageQuotaExceeded", "activeItemCreationLimitExceeded"}
@@ -94,11 +116,13 @@ class DriveError(Exception):
     kind, from a transfer: changed (the file is no longer the one that was hashed: hash it again), instance (the upload
     failed there, or its answers cannot be used), ssh (it could not be reached), cancelled.
     kind "local": this PC's own settings (a client that is not one, a file that cannot be written).
+    kind "lent": the sign-in was not ended, because copies that rentals may download could not be deleted first; names
+    has their names (none when Google could not even say which there are). kind "expired": a lend's time is over.
     conflict: Google already has a file with that id (HTTP 409)."""
 
-    def __init__(self, kind: str, message: str, conflict: bool = False):
+    def __init__(self, kind: str, message: str, conflict: bool = False, names=()):
         super().__init__(message)
-        self.kind, self.message, self.conflict = kind, message, conflict
+        self.kind, self.message, self.conflict, self.names = kind, message, conflict, list(names)
 
     @property
     def waits(self) -> bool:
@@ -112,6 +136,7 @@ class Google(NamedTuple):
     revoke: str = "https://oauth2.googleapis.com/revoke"
     api: str = "https://www.googleapis.com/drive/v3"
     upload: str = "https://www.googleapis.com/upload/drive/v3/files"
+    lent: str = LENT_AT  # (only for this PC's own look: a rental always gets lent_address)
 
 
 # ---------------------------------------------------------------- the file with the sign-in
@@ -200,6 +225,75 @@ class _Lock:
         self.file = None
 
 
+# ---------------------------------------------------------------- the programs of this PC
+
+def _windows_process(pid: int) -> tuple[bool, str]:
+    """_process on Windows, where os.kill(pid, 0) would press Ctrl+C."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() != 87, ""  # ERROR_INVALID_PARAMETER: no such process; else one of another user
+    try:
+        code, times = wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
+        if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:  # STILL_ACTIVE
+            return False, ""
+        if not kernel.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            return True, ""
+        return True, str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _process(pid: int) -> tuple[bool, str]:
+    """Whether a process with this pid runs, and when it started: a word that is only ever compared, "" when it cannot
+    be told. The system's own number and not psutil's time, so that a program without psutil says the same as one with
+    it, and a clock that is set does not change it. In doubt it runs."""
+    if not 0 < pid < 1 << 31:
+        return False, ""
+    if os.name == "nt":
+        try:
+            return _windows_process(pid)
+        except (OSError, AttributeError, ValueError):
+            return True, ""
+    if os.path.isdir("/proc/self"):
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            return fields[0] not in ("Z", "X"), fields[19]
+        except (FileNotFoundError, ProcessLookupError):
+            return False, ""
+        except (OSError, IndexError):
+            return True, ""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False, ""
+    except OSError:
+        pass
+    try:
+        import psutil
+
+        return True, str(int(psutil.Process(pid).create_time()))
+    except Exception:  # noqa: BLE001 - not there, or it cannot tell
+        return True, ""
+
+
+def _runs(pid: str, began: str) -> bool:
+    """Whether the program of a lend's marks still runs: its pid, and its start where both are known (pids are used
+    again). Marks that name no pid: true, their `until` ends it."""
+    if not re.fullmatch(r"[0-9]{1,10}", pid):
+        return True
+    alive, start = _process(int(pid))
+    return alive and (not start or not began or start == began)
+
+
 # ---------------------------------------------------------------- names, records, answers
 
 def path_parts(path) -> tuple[str, ...]:
@@ -260,6 +354,53 @@ def problem(entry: dict, seen: dict | None) -> str:
     return "" if seen["sha256"] == entry["sha256"] else "differs"
 
 
+def _marks(row) -> dict[str, str]:
+    """The appProperties of a file of an answer of Google (only this app sees and sets them)."""
+    found = row.get("appProperties") if isinstance(row, dict) else None
+    return {k: v for k, v in found.items() if isinstance(v, str)} if isinstance(found, dict) else {}
+
+
+def _entry(entry) -> dict:
+    """The record of a file, only its five keys; DriveError when one cannot be used."""
+    row = {k: entry.get(k) for k in ("id", "name", "parent", "size", "sha256")} if isinstance(entry, dict) else {}
+    if (not row or not all(isinstance(row[k], str) for k in ("id", "name", "parent", "sha256"))
+            or not _whole(row["size"]) or not ID.fullmatch(row["id"]) or not SHA.fullmatch(row["sha256"])):
+        raise DriveError("refused", "The record of a file in Google Drive cannot be used.")
+    return row
+
+
+def _when(text) -> int | None:
+    """Seconds since the epoch of Google's "2026-12-26T10:11:12.345Z", or None."""
+    try:
+        return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
+
+
+def lent_address(fid: str) -> str:
+    """The address a rental downloads a lent copy from: the one place where it is built. As good as the file while the
+    copy is shared, so it goes to the rental and nowhere else."""
+    if not isinstance(fid, str) or not ID.fullmatch(fid):
+        raise DriveError("refused", "That is not a Google Drive file id.")
+    return f"{LENT_AT}?id={fid}&export=download&confirm=t"  # (confirm: without it a large file is a warning page)
+
+
+def lent_address_ok(url) -> bool:
+    """Whether url is such an address: exactly the form of lent_address, port 443 allowed; nothing else at Google."""
+    return isinstance(url, str) and bool(re.fullmatch(
+        r"https://drive\.usercontent\.google\.com(:443)?/download"
+        r"\?id=[A-Za-z0-9_-]{8,200}&export=download&confirm=t", url))
+
+
+def lend_seconds(size: int) -> int:
+    """How long a file of that size is lent at most: 15 minutes and its bytes at 2 MB/s, 12 hours for any."""
+    return min(LEND_MOST, LEND_LEAST + -(-size // LEND_SPEED))
+
+
+def _gigabytes(size: int) -> str:
+    return f"{size / 1e9:.1f} GB" if size >= 1e8 else f"{size / 1e6:.1f} MB"
+
+
 class Upload:
     """A begun upload: a file Google does not have yet. id, name, parent (a folder id), size and sha256 are for the
     record; address is the upload session, for the instance only, and never shown."""
@@ -313,6 +454,7 @@ class Drive:
         self._access: tuple[str, str, float] | None = None  # (the refresh token it came from, access token, its end)
         self._fresh: dict[str, tuple[str, float]] = {}  # folder path -> (id, when it was seen)
         self._signing: SignIn | None = None
+        self._swept = False  # copies left by an ended program were looked for (at the first use, and after a sign-in)
 
     def __repr__(self) -> str:
         return "<Drive>"
@@ -355,9 +497,9 @@ class Drive:
 
     # ------------------------------------------------ settings
 
-    def set_client(self, client_id: str, client_secret: str) -> None:
+    def set_client(self, client_id: str, client_secret: str, leave: bool = False) -> None:
         """Keep the user's own OAuth client (type "Desktop app"). Another client than before ends the sign-in made with
-        the earlier one."""
+        the earlier one, and that one's lent copies first, as disconnect does (leave: see there)."""
         client_id, client_secret = str(client_id).strip(), str(client_secret).strip()
         if not re.fullmatch(r"[A-Za-z0-9._-]{6,200}\.apps\.googleusercontent\.com", client_id):
             raise DriveError("local", "That is not a client ID: one ends in .apps.googleusercontent.com.")
@@ -370,7 +512,9 @@ class Drive:
                     data.pop(key, None)
             data.update(client_id=client_id, client_secret=client_secret)
 
-        self._change(change)
+        now = self._read()
+        with self._ending(leave) if self._signed(now) and now["client_id"] != client_id else contextlib.nullcontext():
+            self._change(change)
 
     def status(self) -> dict:
         """{"state": "off" | "waiting" (a sign-in of this object goes on) | "ready" | "again" (Google ended the
@@ -395,9 +539,13 @@ class Drive:
         self._signing = SignIn(self, str(data["client_id"]), str(data["client_secret"]))
         return self._signing
 
-    def disconnect(self) -> bool:
+    def disconnect(self, leave: bool = False) -> bool:
         """End the sign-in: the refresh token is withdrawn at Google and forgotten here, whether Google could be asked
-        or not (the answer: whether it was). The client is kept; no file in Drive is touched."""
+        or not (the answer: whether it was). The client is kept; no kept file in Drive is touched.
+
+        Every lent copy is deleted first, because nobody could do it afterwards. When that cannot be done nothing is
+        changed: DriveError "lent". leave: the user's second, explicit choice, to go on with those copies still
+        shared."""
         if self._signing is not None:
             self._signing.close()
         signed, told = self._signed(self._read()), False
@@ -406,8 +554,9 @@ class Drive:
             for key in ("refresh_token", "folders", "again"):
                 data.pop(key, None)
 
-        self._change(change)
-        self._access, self._fresh = None, {}
+        with self._ending(leave) if signed else contextlib.nullcontext():
+            self._change(change)
+        self._access, self._fresh, self._swept = None, {}, False
         if signed:
             try:
                 told = self._form(self.google.revoke, {"token": signed[2]})[0] == 200
@@ -417,12 +566,16 @@ class Drive:
 
     # ------------------------------------------------ talking to Google
 
-    def _http(self, method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, dict, bytes]:
-        """One request: (status, headers in small letters, body). DriveError "offline" when there was no answer."""
+    def _http(self, method: str, url: str, headers: dict, body,
+              timeout: float | None = None) -> tuple[int, dict, bytes]:
+        """One request: (status, headers in small letters, body). DriveError "offline" when there was no answer. body:
+        bytes, None, or the blocks of a piece whose length is in the headers."""
+        if timeout is None:
+            timeout = EXIT_TIMEOUT if _EXIT.is_set() else TIMEOUT
         try:
             request = urllib.request.Request(url, data=body, headers=headers, method=method)
             try:
-                answer = self._opener.open(request, timeout=TIMEOUT)
+                answer = self._opener.open(request, timeout=timeout)
             except urllib.error.HTTPError as e:
                 answer = e
             with answer:
@@ -437,21 +590,43 @@ class Drive:
     def _again(self, once: Callable[[], tuple[int, dict, bytes]]) -> tuple[int, dict, bytes]:
         """once() until it gets a plain answer: a dropped connection, a 5xx and "too many requests" are asked again."""
         for attempt in range(TRIES):
-            last = attempt == TRIES - 1
+            last = attempt == TRIES - 1 or _EXIT.is_set()
             try:
                 status, head, raw = once()
             except DriveError as e:
                 if e.kind != "offline" or last:
                     raise
             else:
-                slow = status == 429 or (status == 403 and _word(raw) in RATE_WORDS)
-                if not slow and status < 500 and status != 408:
+                passing = self._passing(status, raw)
+                if passing is None:
                     return status, head, raw
                 if last:
-                    raise DriveError("rate", "Google asks for fewer requests: try again later.") if slow else \
-                        DriveError("offline", f"Google has a problem now (HTTP {status}).")
+                    raise passing
             self.sleep(2 ** attempt + secrets.randbelow(1000) / 1000)
         raise AssertionError("unreachable")
+
+    @staticmethod
+    def _passing(status: int, raw: bytes) -> DriveError | None:
+        """The error of an answer that may be another one in a moment, else None."""
+        if status == 429 or (status == 403 and _word(raw) in RATE_WORDS):
+            return DriveError("rate", "Google asks for fewer requests: try again later.")
+        if status >= 500 or status == 408:
+            return DriveError("offline", f"Google has a problem now (HTTP {status}).")
+        return None
+
+    @staticmethod
+    def _refused(status: int, raw: bytes) -> DriveError:
+        """The error of any other answer that is not a good one."""
+        word = _word(raw)
+        if status == 401:
+            return DriveError("signed_out", AGAIN)
+        if status in (404, 410):
+            return DriveError("gone", "Google Drive has no such file or folder.")
+        if word in QUOTA_WORDS:
+            return DriveError("quota", "Google Drive is full.")
+        if word == "accessNotConfigured":
+            return DriveError("refused", "The Google Drive API is not turned on in your Google project.")
+        return DriveError("refused", f"Google refused it (HTTP {status}{', ' + word if word else ''}).", status == 409)
 
     def _form(self, url: str, fields: dict) -> tuple[int, dict]:
         """POST to the token or revoke address: (status, the answer's object)."""
@@ -538,17 +713,9 @@ class Drive:
             answer = _json(raw)
             if answer is None:
                 raise DriveError("offline", "Google's answer could not be used.")
+            self._sweep_once()
             return answer, head
-        word = _word(raw)
-        if status == 401:
-            raise DriveError("signed_out", AGAIN)
-        if status in (404, 410):
-            raise DriveError("gone", "Google Drive has no such file or folder.")
-        if word in QUOTA_WORDS:
-            raise DriveError("quota", "Google Drive is full.")
-        if word == "accessNotConfigured":
-            raise DriveError("refused", "The Google Drive API is not turned on in your Google project.")
-        raise DriveError("refused", f"Google refused it (HTTP {status}{', ' + word if word else ''}).", status == 409)
+        raise self._refused(status, raw)
 
     # ------------------------------------------------ folders
 
@@ -642,37 +809,50 @@ class Drive:
                 and (parts.path == ours.path or parts.path.startswith(ours.path + "/"))
                 and not any(bad in parts.path for bad in ("\\", "%", "//", "..")))
 
-    def open_session(self, fid: str, name: str, parent: str, size: int) -> str:
+    def open_session(self, fid: str, name: str, parent: str, size: int, marks: dict | None = None) -> str:
         """The address of a new upload session for a file with that id (asked for first with new_id)."""
-        _, head = self.call("POST", self.google.upload, {"uploadType": "resumable"},
-                            {"id": fid, "name": name, "parents": [parent]}, {"X-Upload-Content-Length": str(size)})
+        row = {"id": fid, "name": name, "parents": [parent], **({"appProperties": marks} if marks else {})}
+        _, head = self.call("POST", self.google.upload, {"uploadType": "resumable"}, row,
+                            {"X-Upload-Content-Length": str(size)})
         address = head.get("location")
         if not self.address_ok(address):
             raise DriveError("offline", "Google's answer could not be used.")
         return address
 
-    def begin(self, path: str, size: int, sha256: str) -> Upload:
+    @staticmethod
+    def _kept_marks(marks) -> dict[str, str]:
+        """The marks of a kept file, checked. Never LENT: the sweep deletes what has that."""
+        if (not isinstance(marks, dict) or set(marks) != {"rulz", "uid"} or marks["rulz"] not in KEPT
+                or not isinstance(marks["uid"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", marks["uid"])):
+            raise DriveError("refused", "The marks of a file for Google Drive cannot be used.")
+        return dict(marks)
+
+    def begin(self, path: str, size: int, sha256: str, marks: dict | None = None) -> Upload:
         """An upload session for one new file at path below the app's folder (<instance>/<job>/<path below the job>):
         always a new file with an id asked for first, also when one of that name is there. Nothing is in Drive until all
-        of its bytes are. Keep .entry() before .address leaves this PC."""
+        of its bytes are. Keep .entry() before .address leaves this PC. marks: {"rulz": one of KEPT, "uid"} for a file
+        that the library keeps; marked() finds it by them."""
         parts = path_parts(path)
+        marks = self._kept_marks(marks) if marks is not None else None
         if type(size) is not int or not 0 <= size <= SIZE_MAX or not SHA.fullmatch(str(sha256)):
             raise DriveError("refused", "A file's size or checksum cannot be used.")
         for attempt in range(2):
             parent = self.folder("/".join(parts[:-1]))
             fid = self.new_id()
             try:
-                return Upload(fid, parts[-1], parent, size, sha256, self.open_session(fid, parts[-1], parent, size))
+                address = self.open_session(fid, parts[-1], parent, size, marks)
+                return Upload(fid, parts[-1], parent, size, sha256, address)
             except DriveError as e:
                 if e.kind != "gone" or attempt:
                     raise
                 self._fresh = {}  # the folder was deleted since it was looked at
         raise AssertionError("unreachable")
 
-    def _get(self, fid: str) -> dict | None:
+    def _row(self, fid: str, more: str = "") -> dict | None:
+        """Google's answer about one id, asked now, or None when it has no such file. more: ",<field>"."""
         try:
             answer, _ = self.call("GET", f"{self.google.api}/files/{urllib.parse.quote(fid, safe='')}", {
-                "fields": "id,name,parents,size,sha256Checksum,trashed,mimeType"})
+                "fields": FIELDS + more})
         except DriveError as e:
             if e.kind == "gone":
                 return None
@@ -680,24 +860,28 @@ class Drive:
         seen = _seen(answer)
         if seen is None or seen["id"] != fid:
             raise DriveError("offline", "Google's answer could not be used.")
-        return seen
+        return answer
 
-    def _list(self, folder: str) -> dict[str, dict]:
-        """The files directly in a folder, those in the trash too: {id: file}."""
-        out, page = {}, ""
+    def _get(self, fid: str) -> dict | None:
+        row = self._row(fid)
+        return None if row is None else _seen(row)
+
+    def _rows(self, query: str, more: str = "") -> Iterator[dict]:
+        """The rows of a listing that are files, page by page."""
+        page = ""
         for _ in range(PAGES):
             answer, _ = self.call("GET", f"{self.google.api}/files", {
-                "q": f"'{folder}' in parents", "pageSize": PAGE, **({"pageToken": page} if page else {}),
-                "fields": "nextPageToken,files(id,name,parents,size,sha256Checksum,trashed,mimeType)"})
+                "q": query, "pageSize": PAGE, **({"pageToken": page} if page else {}),
+                "fields": f"nextPageToken,files({FIELDS}{more})"})
             rows = answer.get("files")
-            for row in rows if isinstance(rows, list) else []:
-                seen = _seen(row)
-                if seen:
-                    out[seen["id"]] = seen
+            yield from (row for row in (rows if isinstance(rows, list) else []) if _seen(row))
             page = answer.get("nextPageToken")
             if not isinstance(page, str) or not page:
                 break
-        return out
+
+    def _list(self, folder: str) -> dict[str, dict]:
+        """The files directly in a folder, those in the trash too: {id: file}."""
+        return {row["id"]: _seen(row) for row in self._rows(f"'{folder}' in parents")}
 
     def confirm(self, ids, folder: str | None = None) -> dict[str, dict | None]:
         """What Google holds under each of these ids, asked now: {id: None (no such file) or {"id", "name", "parent",
@@ -743,6 +927,691 @@ class Drive:
             return None if quota.get("limit") is None else max(0, int(quota["limit"]) - int(quota.get("usage") or 0))
         except (AttributeError, TypeError, ValueError):
             raise DriveError("offline", "Google's answer could not be used.") from None
+
+    def _need_room(self, size: int, what: str) -> None:
+        left = self.room()
+        if left is not None and left < size:
+            raise DriveError("quota", f"Google Drive has too little room for {what}: it needs {_gigabytes(size)}, "
+                                      f"{_gigabytes(left)} are free.")
+
+    # ------------------------------------------------ kept files, and this PC's own transfers
+
+    def marked(self, kind: str | None = None) -> list[dict]:
+        """The files in Drive that begin or put gave marks (kind: one of KEPT, None for all), asked now: their records
+        with "marks". Not those in the trash, nor one whose size and checksum Google does not say yet."""
+        if kind is not None and kind not in KEPT:
+            raise DriveError("refused", "There are no kept files of that kind.")
+        kinds = KEPT if kind is None else (kind,)
+        where = " or ".join(f"appProperties has {{ key='rulz' and value='{k}' }}" for k in kinds)
+        out = {}
+        for row in self._rows(f"trashed = false and ({where})", ",appProperties"):
+            seen, marks = _seen(row), _marks(row)
+            if (marks.get("rulz") in kinds and not seen["trashed"] and not seen["folder"]
+                    and seen["size"] is not None and seen["sha256"]):
+                out[seen["id"]] = {**_entry(seen), "marks": marks}
+        return list(out.values())
+
+    def _pause(self, seconds: float, cancel) -> None:
+        """Sleep, but notice a cancel within a second."""
+        while seconds > 0:
+            _stopped(cancel)
+            self.sleep(min(1.0, seconds))
+            seconds -= 1.0
+        _stopped(cancel)
+
+    def put(self, path, to: str, *, size: int, sha256: str, marks: dict, pending: Callable[[dict], None],
+            began: dict | None = None, progress: Callable[[int, int], None] | None = None, cancel=None) -> dict:
+        """Upload one file of this PC to `to` below the app's folder, and return its record with "at" once Google has
+        confirmed its size and checksum.
+
+        size and sha256: of the file, from its owner; a file that is another one by the time it is read is DriveError
+        "changed", and nothing of it is in Drive. marks: see begin. pending(record): called with {"id", "name",
+        "parent", "size", "sha256", "began"} before the first byte; it must write the record down, and an error of its
+        own ends the call with nothing sent. began: the last such record, after a restart: a file that Google has whole
+        is taken, else the upload starts again (the session's address is in memory only). progress(done, total) never
+        goes back. cancel: a threading.Event; it is noticed between two blocks. After any error the record of pending
+        stays true: hand it in as began."""
+        _stopped(cancel)
+        marks = self._kept_marks(marks)
+        if began and all(began.get(k) == v for k, v in (("size", size), ("sha256", sha256))):
+            entry = _entry(began)
+            try:
+                if _settle(self, entry, self.sleep, patient=False):
+                    return {**entry, "at": round(time.time())}
+            except DriveError as e:
+                if e.kind not in ("gone", "changed"):
+                    raise
+        with _Source(path, size, sha256) as source:
+            self._need_room(size, "this file")
+            tell = _forward(progress, size)
+            for _ in range(MAX_SESSIONS):
+                _stopped(cancel)
+                upload = self.begin(to, size, sha256, marks)
+                entry = upload.entry()
+                pending({**entry, "began": round(time.time())})
+                whole = self._send(upload.address, source, tell, cancel)
+                if _settle(self, entry, self.sleep, patient=whole):  # (asked after a session that ended, too)
+                    tell(size)
+                    return {**entry, "at": round(time.time())}
+                if whole:
+                    raise DriveError("offline", "Google took the file, but does not show it yet: try again.")
+        raise DriveError("offline", "Google kept ending the upload early: try again.")
+
+    def _send(self, address: str, source: "_Source", tell: Callable[[int], None], cancel) -> bool:
+        """The bytes of source into an upload session: true when Google has them all, false when the session ended.
+        After every error Google is asked where it got to."""
+        size, at, most, fails, ask = source.size, 0, 0, 0, False
+        while True:
+            _stopped(cancel)
+            trouble = DriveError("offline", "Google did not take the upload: try again.")
+            try:
+                if ask and size:
+                    status, head, raw = self._http("PUT", address, {"Content-Range": f"bytes */{size}",
+                                                                    "Content-Length": "0"}, b"")
+                else:
+                    data = source.read(at, min(PIECE, size - at))
+                    most = max(most, at + len(data))
+                    head = {"Content-Length": str(len(data)), "Content-Type": "application/octet-stream",
+                            **({"Content-Range": f"bytes {at}-{at + len(data) - 1}/{size}"} if size else {})}
+                    body = _Blocks(data, at, tell, cancel) if data else b""
+                    status, head, raw = self._http("PUT", address, head, body, PIECE_TIMEOUT)
+            except DriveError as e:
+                if e.kind != "offline":
+                    raise
+                trouble, ask = e, True
+            else:
+                if status in (200, 201):
+                    return True
+                if status in (404, 410):
+                    return False
+                if status == 308:
+                    got = re.fullmatch(r"bytes=0-([0-9]{1,15})", head.get("range") or "")
+                    got = int(got.group(1)) + 1 if got else 0
+                    if got > most:
+                        raise DriveError("offline", "Google's answer could not be used.")
+                    ahead, was_asked, at, ask = got > at, ask, got, got >= size
+                    if ahead:
+                        fails = 0
+                    if ahead or was_asked and not ask:
+                        continue
+                else:
+                    trouble, ask = self._passing(status, raw), True
+                    if trouble is None:
+                        if _word(raw) in QUOTA_WORDS:
+                            raise DriveError("quota", "Google Drive is full.")
+                        raise DriveError("refused", f"Google refused the upload (HTTP {status}).")
+            fails += 1
+            if fails > MOVE_FAILS:
+                raise trouble
+            self._pause(min(60, 2 ** fails), cancel)
+
+    def get(self, entry: dict, path, *, progress: Callable[[int, int], None] | None = None, cancel=None) -> None:
+        """Download a kept file to `path` on this PC, with this PC's own sign-in; nothing is shared for it. The bytes go
+        to a file of this call's own beside it, <name>.<pid>-<random>.part, which takes the place of `path` once its
+        size and checksum are the record's, and is deleted on every other way out. progress and cancel: as for put."""
+        entry, path = _entry(entry), Path(path)
+        _stopped(cancel)
+        found = problem(entry, self._get(entry["id"]))
+        if found in ("missing", "trashed"):
+            raise DriveError("gone", "The file is no longer in Google Drive.")
+        if found == "differs":
+            raise DriveError("changed", OTHER_FILE)
+        part = path.with_name(f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.part")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _clear_parts(path)
+            if shutil.disk_usage(path.parent).free < entry["size"]:
+                raise DriveError("local", f"There is too little free space on this PC: the file has "
+                                          f"{_gigabytes(entry['size'])}.")
+            with open(part, "xb") as f:
+                self._fetch(entry, f, _forward(progress, entry["size"]), cancel)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(part, path)
+        except OSError as e:
+            raise DriveError("local", f"The file could not be written on this PC ({type(e).__name__}).") from None
+        finally:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+    def _fetch(self, entry: dict, f, tell: Callable[[int], None], cancel) -> None:
+        """The bytes of a file in Drive into f, checked. A dropped connection goes on where it was."""
+        size, at, fails, digest, bad = entry["size"], 0, 0, hashlib.sha256(), ""
+        while at < size:
+            _stopped(cancel)
+            used, was = self.token(not_this=bad), at
+            status, trouble = 0, DriveError("offline", "Google sent only a part of the file: try again.")
+            try:
+                with self._media(entry["id"], used, at) as answer:
+                    status = answer.status
+                    if status not in (200, 206):
+                        raw = answer.read(65536)
+                        trouble = self._passing(status, raw)
+                        if trouble is None and (status != 401 or bad):
+                            raise self._refused(status, raw)
+                    else:
+                        if status == 200 and at:  # from the start again
+                            at, digest = 0, hashlib.sha256()
+                            f.seek(0)
+                            f.truncate()
+                        start = (answer.headers.get("Content-Range") or "").split("-")[0]
+                        if status == 206 and start != f"bytes {at}":
+                            raise DriveError("offline", "Google's answer could not be used.")
+                        while data := answer.read(BLOCK):
+                            _stopped(cancel)
+                            if at + len(data) > size:
+                                raise DriveError("changed", OTHER_FILE)
+                            _write(f, data)
+                            digest.update(data)
+                            at += len(data)
+                            tell(at)
+            except (OSError, http.client.HTTPException) as e:
+                trouble = DriveError("offline", f"Google could not be reached ({type(e).__name__}).")
+            if status == 401:
+                bad = used  # ended early: at once with a new one
+                continue
+            bad = ""
+            if at >= size:
+                break
+            fails = 1 if at > was else fails + 1
+            if fails > MOVE_FAILS:
+                raise trouble
+            self._pause(min(60, 2 ** fails), cancel)
+        if digest.hexdigest() != entry["sha256"]:
+            raise DriveError("changed", OTHER_FILE)
+
+    def _media(self, fid: str, token: str, at: int):
+        """The open answer to a download of a file from byte `at`, whatever its status."""
+        request = urllib.request.Request(f"{self.google.api}/files/{fid}?alt=media", headers={
+            "Authorization": f"Bearer {token}", **({"Range": f"bytes={at}-"} if at else {})})
+        try:
+            return self._opener.open(request, timeout=TIMEOUT)
+        except urllib.error.HTTPError as e:
+            return e
+
+    # ------------------------------------------------ lending a file to a rental
+
+    @contextlib.contextmanager
+    def lend(self, entry: dict, seconds: int | None = None) -> Iterator[Callable[[], str]]:
+        """Share one kept file for one download, the only way a file is ever shared: with drive.lend(entry) as address.
+
+        address() makes a copy of the file, shares that by link, sees that it opens and returns its address, for the
+        rental only. Called again it returns the same address while the copy is there, else that of a new copy. Its
+        DriveErrors: "rate" and "offline" may be asked again; "expired": the time is over (lend_seconds, or seconds,
+        12 hours at most, counted from here); "quota", "gone", "changed" and the others end the download.
+
+        Leaving the block deletes the copy, on every way out. When Google cannot be asked at that moment, the sweep
+        does it, or the end of this program."""
+        entry = _entry(entry)
+        if not entry["size"]:
+            raise DriveError("refused", "An empty file cannot be sent from Google Drive.")
+        seconds = lend_seconds(entry["size"]) if seconds is None else int(seconds)
+        loan = _Loan(self, entry, min(LEND_MOST, max(1, seconds)))
+        try:
+            yield loan.address
+        finally:
+            loan.close()
+
+    def lending(self) -> bool:
+        """Whether this program has a lend open, or a copy it could not delete yet: the sweep then belongs in every
+        minute. Asks nothing of Google."""
+        with _LOANS_LOCK:
+            return any(loan.drive.path == self.path for loan in _LOANS)
+
+    def lent(self) -> list[dict]:
+        """The copies that are in Drive now, oldest first: [{"name", "since" (None when Google does not say it),
+        "until", "here" (lent by a program on this PC)}], times in seconds since the epoch."""
+        pc = self._this_pc(make=False)
+        rows = [{"name": _seen(row)["name"], "since": _when(row.get("createdTime")), "until": _until(marks),
+                 "here": bool(pc) and marks.get("pc") == pc} for row, marks in self._lent_rows()]
+        return sorted(rows, key=lambda r: (r["since"] or 0, r["until"], r["name"]))
+
+    def sweep_lent(self) -> int:
+        """Delete the copies whose time is over or whose program on this PC has ended, and say how many. Google is the
+        only record of them. Another PC's are left alone until their time is over. Every copy is tried before the first
+        error is raised."""
+        self._swept = True
+        pc, count, trouble = self._this_pc(make=False), 0, None
+        for row, marks in self._lent_rows():
+            if not _lend_over(row["id"], marks, pc):
+                continue
+            try:
+                count += self._delete_lent(row["id"], lambda fid, now: _lend_over(fid, now, pc))
+            except DriveError as e:
+                trouble = trouble or e
+        if trouble:
+            raise trouble
+        return count
+
+    def _sweep_once(self) -> None:
+        """The sweep of this object's first use of Drive, after the first good answer. Its own trouble is no one's: the
+        Fleet's loop asks again."""
+        if not self._swept:
+            self._swept = True
+            try:
+                self.sweep_lent()
+            except DriveError:
+                pass
+
+    def _lent_rows(self) -> Iterator[tuple[dict, dict]]:
+        """(Google's row, its marks) of every file whose mark is LENT, those in the trash too."""
+        for row in self._rows(f"appProperties has {{ key='rulz' and value='{LENT}' }}", ",appProperties,createdTime"):
+            marks = _marks(row)
+            if marks.get("rulz") == LENT and not _seen(row)["folder"]:
+                yield row, marks
+
+    def _delete_lent(self, fid: str, when: Callable[[str, dict], bool] = lambda fid, marks: True) -> bool:
+        """Delete one copy for good: only when Google, asked again about this id, says that its mark is LENT, and
+        when(fid, its marks). False: it was not there, or is not to be deleted."""
+        row = self._row(fid, ",appProperties")
+        if row is not None:
+            marks = _marks(row)
+            if marks.get("rulz") != LENT or _seen(row)["folder"] or not when(fid, marks):
+                return False
+            try:
+                self.call("DELETE", f"{self.google.api}/files/{fid}")
+            except DriveError as e:
+                if e.kind != "gone":
+                    raise
+        with _LOANS_LOCK:
+            for loan in list(_LOANS):
+                loan.forget(fid)
+        return row is not None
+
+    def _this_pc(self, make: bool = True) -> str:
+        """The random id of this PC in the file with the sign-in; made at the first lend ("" before that)."""
+        found = self._read().get("pc")
+        if isinstance(found, str) and re.fullmatch(r"[0-9a-f]{16}", found):
+            return found
+        if not make:
+            return ""
+
+        def change(data):
+            nonlocal found
+            found = data.get("pc")
+            if isinstance(found, str) and re.fullmatch(r"[0-9a-f]{16}", found):  # another program was first
+                return False
+            found = data["pc"] = secrets.token_hex(8)
+
+        self._change(change)
+        return found
+
+    def _lend_lock(self) -> _Lock:
+        """Held while a copy is made, and while the copies are deleted because the sign-in ends: by one program on this
+        PC at a time, so that no copy comes into being that nobody could delete any more."""
+        return _Lock(self.path.with_name("google_drive.lent.lock"), LOCK_WAIT)
+
+    @contextlib.contextmanager
+    def _ending(self, leave: bool) -> Iterator[None]:
+        """Around the end of a sign-in: every lent copy is deleted first, else DriveError "lent"; leave: as many as can
+        be, and on in any case."""
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(self._lend_lock())
+                self._delete_all_lent()
+            except DriveError as e:
+                if not leave:
+                    if e.kind in ("lent", "local"):
+                        raise
+                    raise DriveError("lent", "It could not be seen whether a file is still shared with a rental: "
+                                             f"{e.message}") from None
+            yield
+
+    def _delete_all_lent(self) -> None:
+        """Delete every copy, a running download's and another PC's too. DriveError "lent" with the names of those that
+        are left. A PC that never lent a file does not depend on Google's list here: none of its own can be there."""
+        self._swept = True
+        with _LOANS_LOCK:  # (known by id: a listing may not show a copy that was made a moment ago)
+            names = {fid: loan.entry["name"] for loan in _LOANS if loan.drive.path == self.path for fid in loan.copies}
+        left, trouble = [], None
+        try:
+            names.update({row["id"]: _seen(row)["name"] for row, _ in self._lent_rows()})
+        except DriveError as e:
+            if names or self._this_pc(make=False):
+                trouble = e
+        for fid, name in names.items():
+            try:
+                self._delete_lent(fid)
+            except DriveError as e:
+                left.append(name)
+                trouble = trouble or e
+        if left:
+            shown = ", ".join(left[:5]) + (f" and {len(left) - 5} more" if len(left) > 5 else "")
+            raise DriveError("lent", f"Still shared with a rental by link, and not deleted: {shown}. {trouble.message}",
+                             names=left)
+        if trouble:
+            raise trouble
+
+
+# ---------------------------------------------------------------- one lend
+
+_LOANS: set["_Loan"] = set()  # the lends of this program that are open, or have a copy that could not be deleted
+_LOANS_LOCK = threading.RLock()
+_EXIT = threading.Event()  # the program is ending: no new copy, and Google is asked once
+
+
+def _until(marks: dict) -> int:
+    """The end of a lend by its marks; 0 (long over) when they do not say one."""
+    text = marks.get("until", "")
+    return int(text) if re.fullmatch(r"[0-9]{1,12}", text) else 0
+
+
+def _lend_over(fid: str, marks: dict, pc: str) -> bool:
+    """Whether a copy with these marks is to be swept: past its end (an end later than any lend's was written by a clock
+    that was wrong), or lent by a program on this PC (pc: its id) that has ended, or by this one, which no longer knows
+    it."""
+    now = time.time()
+    if not now < _until(marks) <= now + LEND_MOST + 3600:
+        return True
+    if not pc or marks.get("pc") != pc:
+        return False
+    pid, began = marks.get("pid", ""), marks.get("began", "")
+    if (pid, began) == (str(os.getpid()), _process(os.getpid())[1]):
+        with _LOANS_LOCK:
+            return not any(fid in loan.copies for loan in _LOANS if not loan.left.is_set())
+    return not _runs(pid, began)
+
+
+class _Loan:
+    """One lend: the copy of one file, from the first address() to close(). Safe to use from several threads."""
+
+    def __init__(self, drive: Drive, entry: dict, seconds: int):
+        self.drive, self.entry = drive, entry
+        self.until, self.deadline = int(time.time()) + seconds, time.monotonic() + seconds
+        self.lock = threading.RLock()  # held while a copy is made, opened or deleted
+        self.left = threading.Event()  # the block was left
+        self.copies: set[str] = set()  # every id that may be a copy in Drive, from before it is asked for
+        self.copy, self.shared, self.watched = "", False, False
+        with _LOANS_LOCK:
+            _LOANS.add(self)
+
+    def __repr__(self) -> str:
+        return "<_Loan>"
+
+    def over(self) -> bool:
+        return time.time() >= self.until or time.monotonic() >= self.deadline  # (a clock that is set back ends it too)
+
+    def check(self) -> None:
+        if self.left.is_set() or _EXIT.is_set():
+            raise DriveError("cancelled", "The download from Google Drive is over.")
+        if self.over():
+            raise DriveError("expired", "The time for this download from Google Drive is over: send it again.")
+
+    def address(self) -> str:
+        """See Drive.lend."""
+        with self.lock:
+            self.check()
+            if self.copy:
+                row = self.drive._row(self.copy)
+                if row is None or _seen(row)["trashed"]:
+                    self.copy = ""
+            if not self.copy:
+                self.copy, self.shared = self.make(), False
+            self.open()
+            self.check()
+            return lent_address(self.copy)
+
+    def make(self) -> str:
+        """A new copy's id: private, marked, and its size and checksum the file's."""
+        drive, entry = self.drive, self.entry
+        self.clear()  # (what an earlier try left; when that cannot be deleted no other is made)
+        if not self.watched:
+            threading.Thread(target=self.watch, name="google-drive-lend", daemon=True).start()
+            self.watched = True
+        drive.token()  # (not connected: said before anything is written on this PC)
+        marks = {"rulz": LENT, "until": str(self.until), "pc": drive._this_pc(), "pid": str(os.getpid()),
+                 "began": _process(os.getpid())[1]}
+        try:
+            with drive._lend_lock():
+                self.check()
+                drive._need_room(entry["size"], "the temporary copy a rental downloads")
+                for attempt in range(2):
+                    parent = drive.folder(LENT_NAME)
+                    try:
+                        fid = self.ask_copy(parent, marks)
+                        break
+                    except DriveError as e:
+                        if e.kind != "gone":
+                            raise
+                        if attempt:
+                            raise DriveError("gone", "The file is no longer in Google Drive.") from None
+                        drive._fresh = {}  # perhaps the folder was deleted, not the file
+                self.settle(fid, parent, marks)
+            return fid
+        except BaseException:
+            self.clear(quiet=True)
+            raise
+
+    def ask_copy(self, parent: str, marks: dict) -> str:
+        """files.copy with an id asked for first: a call that is asked twice makes one copy, and one whose answer is
+        lost can be deleted."""
+        drive, entry = self.drive, self.entry
+        fid = drive.new_id()
+        self.expect(fid)
+        try:
+            answer, _ = drive.call("POST", f"{drive.google.api}/files/{entry['id']}/copy", {"fields": "id"}, {
+                "id": fid, "name": entry["name"], "parents": [parent], "appProperties": marks})
+        except DriveError as e:
+            if e.kind == "gone":
+                self.forget(fid)
+            if not e.conflict:
+                raise
+            return fid  # (the first try had made it)
+        made = answer.get("id")
+        if not isinstance(made, str) or not ID.fullmatch(made) or made == entry["id"]:
+            raise DriveError("offline", "Google's answer could not be used.")
+        self.expect(made)
+        return made
+
+    def settle(self, fid: str, parent: str, marks: dict) -> None:
+        """Wait until Google shows the copy with its checksum, and see that it is the file and has its marks."""
+        want, waited, pause = {**self.entry, "id": fid, "parent": parent}, 0.0, 0.5
+        while True:
+            row = self.drive._row(fid, ",appProperties")
+            found = problem(want, _seen(row) if row else None)
+            if row and any(_marks(row).get(k) != v for k, v in marks.items()):
+                # without its marks no sweep would find it: deleted by its name and folder, which no kept file has
+                self.drive.remove(fid, want["name"], parent)
+                raise DriveError("offline", "Google did not mark the temporary copy: it was deleted again.")
+            if not found:
+                return
+            if found == "differs":
+                raise DriveError("changed", OTHER_FILE)
+            if found in ("trashed", "moved"):
+                raise DriveError("offline", "The temporary copy in Google Drive was moved: try again.")
+            if waited >= CHECKSUM_WAIT:
+                raise DriveError("offline", "Google has not finished the temporary copy yet: try again.")
+            self.check()
+            self.drive.sleep(pause)
+            waited, pause = waited + pause, min(10.0, pause * 2)
+
+    def open(self) -> None:
+        """Share the copy by link, and see from this PC that it opens."""
+        if self.shared and self.look():
+            return
+        self.drive.call("POST", f"{self.drive.google.api}/files/{self.copy}/permissions", {"fields": "id"}, {
+            "type": "anyone", "role": "reader", "allowFileDiscovery": False})
+        self.shared = True
+        waited, pause = 0.0, 0.5
+        while not self.look():
+            if waited >= OPEN_WAIT:
+                raise DriveError("rate", "Google does not hand out the file by its link yet: try again later.")
+            self.check()
+            self.drive.sleep(pause)
+            waited, pause = waited + pause, min(5.0, pause * 2)
+
+    def look(self) -> bool:
+        """Whether the link gives one byte of a file of the right size, without a sign-in."""
+        address = self.drive.google.lent + lent_address(self.copy)[len(LENT_AT):]
+        try:
+            with self.drive._opener.open(urllib.request.Request(address, headers={"Range": "bytes=0-0"}),
+                                         timeout=LOOK_TIMEOUT) as answer:
+                return (answer.status == 206
+                        and answer.headers.get("Content-Range") == f"bytes 0-0/{self.entry['size']}"
+                        and not (answer.headers.get("Content-Type") or "").lower().startswith("text/html"))
+        except urllib.error.HTTPError as e:
+            e.close()
+            return False
+        except (OSError, http.client.HTTPException, ValueError):
+            return False
+
+    def clear(self, quiet: bool = False) -> bool:
+        """Delete what this lend has in Drive: true when nothing is left. quiet: without a DriveError."""
+        with _LOANS_LOCK:
+            copies, trouble = list(self.copies), None
+        for fid in copies:
+            try:
+                self.drive._delete_lent(fid)
+                self.forget(fid)
+            except DriveError as e:
+                trouble = e
+        if trouble and not quiet:
+            raise trouble
+        return trouble is None
+
+    def expect(self, fid: str) -> None:
+        with _LOANS_LOCK:
+            self.copies.add(fid)
+
+    def forget(self, fid: str) -> None:
+        """That id is no copy any more. A closed lend without any is off this program's list."""
+        with _LOANS_LOCK:
+            self.copies.discard(fid)
+            if self.left.is_set() and not self.copies:
+                _LOANS.discard(self)
+
+    def watch(self) -> None:
+        """The hard end: delete the copy when the time is over, also when nobody asks for the address any more. Looked
+        at every minute, because a PC that slept does not count the time."""
+        while not self.left.wait(min(60.0, max(0.05, self.deadline - time.monotonic()))):
+            if self.over():
+                with self.lock:
+                    if self.clear(quiet=True) and not self.left.is_set():
+                        return  # (address() makes no other: the time is over)
+                self.left.wait(60)
+
+    def close(self, wait: float = -1) -> None:
+        """The block was left: delete the copy. Quiet, because the download's own end is what counts; what cannot be
+        deleted stays on this program's list, for the sweep and for the end of the program. wait: seconds to wait for
+        another thread's address() (-1: to its end, which now comes soon)."""
+        self.left.set()
+        held = self.lock.acquire(timeout=wait)
+        try:
+            self.clear(quiet=True)
+        finally:
+            if held:
+                self.lock.release()
+            with _LOANS_LOCK:
+                if not self.copies:
+                    _LOANS.discard(self)
+
+
+@atexit.register
+def _end_loans() -> None:
+    """The program ends normally: threads that are not waited for would leave their copies behind."""
+    _EXIT.set()
+    with _LOANS_LOCK:
+        loans = list(_LOANS)
+    for loan in loans:
+        loan.close(wait=5.0)
+
+
+# ---------------------------------------------------------------- this PC's own transfers
+
+OTHER_FILE = "The file in Google Drive is not the one on record."
+
+
+def _stopped(cancel) -> None:
+    """DriveError "cancelled" once the threading.Event is set."""
+    _cancelled(cancel.is_set if cancel is not None else None)
+
+
+def _forward(progress: Callable[[int, int], None] | None, size: int) -> Callable[[int], None]:
+    """tell(done) for progress(done, total): only ever forward, a piece that is sent again is not told again."""
+    most = -1
+
+    def tell(done: int) -> None:
+        nonlocal most
+        if done > most:
+            most = done
+            if progress is not None:
+                progress(done, size)
+
+    return tell
+
+
+def _write(f, data: bytes) -> None:
+    """Write to a file on this PC; its trouble is "local", not taken for the connection's."""
+    try:
+        f.write(data)
+    except OSError as e:
+        raise DriveError("local", f"The file could not be written on this PC ({type(e).__name__}).") from None
+
+
+def _clear_parts(path: Path) -> None:
+    """Delete the .part files for path that programs left which no longer run."""
+    form = re.compile(re.escape(path.name) + r"\.([0-9]{1,10})-[0-9a-f]{8}\.part")
+    for found in path.parent.iterdir():
+        name = form.fullmatch(found.name)
+        if name and not _runs(name.group(1), ""):
+            try:
+                found.unlink()
+            except OSError:
+                pass
+
+
+class _Source:
+    """The file of an upload, open once. Its bytes are hashed as they are read the first time, and the last of them are
+    only given out when the whole is the file that was hashed before: nothing is in Drive until it has every byte."""
+
+    def __init__(self, path, size: int, sha256: str):
+        self.size, self.sha256, self.hashed, self.digest = size, sha256, 0, hashlib.sha256()
+        try:
+            self.file = open(path, "rb")  # noqa: SIM115
+        except OSError as e:
+            raise self.unreadable(e) from None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+    @staticmethod
+    def unreadable(e: OSError) -> DriveError:
+        return DriveError("local", f"The file could not be read on this PC ({type(e).__name__}).")
+
+    def read(self, at: int, length: int) -> bytes:
+        try:
+            self.file.seek(at)
+            data = self.file.read(length)
+            whole = os.fstat(self.file.fileno()).st_size == self.size
+        except OSError as e:
+            raise self.unreadable(e) from None
+        if at <= self.hashed < at + len(data):
+            self.digest.update(data[self.hashed - at:])
+            self.hashed = at + len(data)
+        if not whole or len(data) != length or (at + length == self.size and self.digest.hexdigest() != self.sha256):
+            raise DriveError("changed", "The file changed while it was read.")
+        return data
+
+
+class _Blocks:
+    """The body of one PUT, block by block: progress and a cancel do not wait for a whole piece on a slow line."""
+
+    def __init__(self, data: bytes, at: int, tell: Callable[[int], None], cancel):
+        self.data, self.at, self.tell, self.cancel = data, at, tell, cancel
+
+    def __iter__(self) -> Iterator[memoryview]:
+        view, end = memoryview(self.data), time.monotonic() + PIECE_TIMEOUT
+        for start in range(0, len(view), BLOCK):
+            _stopped(self.cancel)
+            if time.monotonic() > end:
+                raise TimeoutError
+            self.tell(self.at + start)
+            yield view[start:start + BLOCK]
 
 
 # ---------------------------------------------------------------- the sign-in
@@ -861,6 +1730,7 @@ class SignIn:
             self._exchange(query.get("code", [""])[0])
             self._end("done")
             self._page(request, 200, "RulZ AI Trainer is connected to Google Drive. You can close this tab.")
+            self._drive._sweep_once()  # copies of a program that ended while nobody was signed in
         except DriveError as e:
             self._end("failed", e.message)
             self._page(request, 200, f"{e.message} You can close this tab.")
@@ -897,7 +1767,7 @@ class SignIn:
         if self._drive._read().get("refresh_token") != refresh:
             raise DriveError("refused", "The sign-in was cancelled.")
         with self._drive._token_lock:
-            self._drive._fresh = {}
+            self._drive._fresh, self._drive._swept = {}, False
             self._drive._keep_access(refresh, answer)
 
     def _page(self, request: BaseHTTPRequestHandler, status: int, text: str) -> None:
