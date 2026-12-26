@@ -79,9 +79,12 @@ export function parseTorchVersion(metadata: string): TorchInfo | null {
   return { version, build: 'other', cuda: null }
 }
 
-/** The CUDA version in the header of a plain `nvidia-smi` ("CUDA Version: 12.9"); null when it isn't there. */
+/**
+ * The CUDA version in the header of a plain `nvidia-smi` ("CUDA Version: 12.9", on newer drivers "CUDA UMD Version: 13.2");
+ * null when it isn't there.
+ */
 export function parseDriverCuda(out: string | null): CudaVersion | null {
-  const m = out ? /CUDA Version:\s*(\d+)\.(\d+)/i.exec(out) : null
+  const m = out ? /CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)/i.exec(out) : null
   return m ? { major: Number(m[1]), minor: Number(m[2]) } : null
 }
 
