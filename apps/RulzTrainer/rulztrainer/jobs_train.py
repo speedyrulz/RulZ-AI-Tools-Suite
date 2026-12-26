@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import jobs_common as jc
 from . import rulz_job as rj
+from .triggers import run_trigger
 
 KEY_FILE = "rulz-flow.key"  # the start key in the run's folder (webui.recover_after_oom reads this name)
 STOPPED = "stopped.json"  # in .work: the workflow wrote STOP for this key (before STOP was written)
@@ -39,6 +40,9 @@ RUN_KEYS = frozenset({
     "resume_state", "resume_from", "resume_force", "finetune_resume", "reg_dir", "device", "experiment",
     "experiment_arm", "sample_reference_images", "sample_start_images", "sample_end_images", "soup_files",
     "noise_files", "ema_files", "race_configs", "soup_run", "noise_run"})
+# what describes the subject of one run. Not in RUN_KEYS, whose keys are refused: a workflow approved before these were
+# left out of its list may name them, and is trained without them
+SUBJECT_KEYS = frozenset({"isolation_class", "isolation_kind", "probe_subject"})
 # what reads the likeness probes or the reference photos, with its "off" (TrainConfig.validate refuses them without)
 NEEDS_REFS = {"probe_every": 0, "probe_checks": [], "block_audit_every": 0, "resolution_step_up": False,
               "reward_steps": 0, "reward_probe_every": 0, "selftrain": False, "likeness_best_min_kept": 0.0}
@@ -116,11 +120,11 @@ def offered(path: Path) -> tuple[str, dict] | None:
         d, fresh = cfg.to_dict(), TrainConfig().to_dict()
         named = cards_named(d)
         d = one_card(d)
-        trigger = str(cfg.trigger_word or "").strip()
+        trigger = run_trigger(cfg)
         if trigger:
             for k in _prompt_keys(d):
                 d[k] = _swap(d[k], trigger, TRIGGER)
-        value = {k: v for k, v in d.items() if k not in RUN_KEYS and k in fresh
+        value = {k: v for k, v in d.items() if k not in RUN_KEYS | SUBJECT_KEYS and k in fresh
                  and json.dumps(v, sort_keys=True, default=str) != json.dumps(fresh[k], sort_keys=True, default=str)}
         json.dumps(value, allow_nan=False)
     except Exception:  # noqa: BLE001 - a config this version cannot read is not offered
@@ -139,7 +143,8 @@ def build(settings: dict, dataset: str, name: str, resume: str = ""):
     bound = sorted(set(value) & RUN_KEYS)
     if bound:
         raise rj.JobError("bad-request", f"The training settings name what belongs to one run: {', '.join(bound)}.")
-    d = dict(value)
+    old = sorted(set(value) & SUBJECT_KEYS)
+    d = {k: v for k, v in value.items() if k not in SUBJECT_KEYS}
     for k in _prompt_keys(d):
         d[k] = _swap(d[k], TRIGGER, settings["trigger"])
     out = str(jc.output())
@@ -153,7 +158,7 @@ def build(settings: dict, dataset: str, name: str, resume: str = ""):
         print(f"train: the settings are not a config of this Trainer: {type(e).__name__}: {e}", file=sys.stderr)
         raise rj.JobError("bad-request", "The training settings are not a config of this Trainer; the log says which "
                           "setting.") from None
-    notes = []
+    notes = [f"Left out, as they describe the subject of an earlier run: {', '.join(old)}."] if old else []
     off = [k for k, v in NEEDS_REFS.items() if getattr(cfg, k) != v]
     if off and not cfg.face_refs and not cfg.body_refs:
         for k in off:
