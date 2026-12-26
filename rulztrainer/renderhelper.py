@@ -1131,13 +1131,16 @@ def main(argv=None) -> int:
     if not args.instance:
         print("--instance is required", file=sys.stderr)
         return 2
+    if not args.instance.isdecimal():  # never "any instance": the connector would take the last or only one
+        print(f"--instance must be a whole number, not {args.instance!r}", file=sys.stderr)
+        return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S",
                         stream=sys.stdout)
     status_file = Path(args.status_file) if args.status_file else STATE_DIR / f"{args.instance}.json"
     opts = Options(instance=args.instance, device=args.device, sample_model=args.sample_model,
                    sample_quant=args.sample_model_quant, models_dir=args.models_dir, status_file=status_file,
                    key=args.key, workers=args.workers)
-    helper = Helper(opts, SshConnector(int(args.instance) if str(args.instance).isdigit() else None, args.key))
+    helper = Helper(opts, SshConnector(int(args.instance), args.key))
 
     def stop(*_):
         helper.stop.set()

@@ -1,8 +1,8 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
 Status: plan, not built. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
-own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner's go is open (Owner
-decisions, 5). (See "Phase 0 answers so far" and
+own billing**, but that **SaladCloud's own schedule can end it with the PC off**. The owner said go on 2026-12-26
+(Owner decisions, 5); phase 1 is built. (See "Phase 0 answers so far" and
 [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
@@ -27,20 +27,30 @@ Salad's job queues and Kelpie, more than one replica per group, RulZ Music Train
 | ssh key | Added through the API | One key per user, saved in the Portal; no endpoint in the API spec; Ed25519 or RSA only | The app can only show the key and explain |
 | Stop from inside | `CONTAINER_API_KEY`, for that instance | Nothing equivalent found | The boot timer and watchdog need another way to end billing |
 | Credit | In the API | Not in the API spec | Show own cost estimate and a Portal link |
-| Ids | Whole numbers | Group name and UUIDs | `rulz_fleet.py` does `int(iid)` in about 25 places |
+| Ids | Whole numbers | Group name and UUIDs | See Design 1 |
 
 ## Design
 
 ### 1. Provider seam
-Keep `rulz_market.py` as the vast.ai provider and add `scripts/vast/rulz_salad.py` (standard library only, fake opener
-in tests). Do not force both into one market class: searching and renting really differ. What Fleet and SendManager
-share is small:
+**Each provider gets its own home folder with its own Fleet and SendManager** (phase 3), next to today's, which stays
+vast.ai's. A provider's list error, stop records and queue are then its own: a SaladCloud list that cannot be read must
+never make a vast.ai machine look gone, and an unpinned vast.ai run must never go to a SaladCloud node.
 
-    list_instances()  connection(id)  stop(id)  stop_state(id)  destroy(id)  rental(id)  capabilities(id)
+- **vast.ai ids stay whole numbers** in memory and on disk. SaladCloud's are text, `salad:<group name>`. (The first plan
+  turned all ids into text. About 60 bare comparisons in the stop and destroy code would then fail without an error:
+  `12345 == "12345"` is false, and a machine that is not found counts as stopped.)
+- Fleet and SendManager ask their `ids` object (`rulz_ids.py`, phase 1) to parse, sort and name folders. vast.ai's does
+  exactly what `int()` and `str()` did. A manager refuses the other provider's ids.
+- Older app versions never meet a SaladCloud id: it is in no file that they read.
+- `scripts/vast/rulz_salad.py` (standard library only, fake opener in tests) takes the place of the market object that
+  Fleet and SendManager get in their constructors. They use about 17 of its methods, not the seven of the first plan.
+- What differs is asked as a property (`disk_survives_stop`, `can_move`, `has_offers`, `has_portal`), never by provider
+  name. This comes in phase 3, with the first provider that answers differently, together with rule 6.
 
-`capabilities` says `disk_survives_stop`, `can_move`, `has_offers`, `has_portal`, so callers ask for a property and
-never test for a provider name. Instance ids become strings; Salad's are `salad:<group name>`. Old state files with
-whole numbers must still load, and vast.ai ids stay as they are on disk.
+Left for phases 2 and 3: names built with `str(id)` in `rulz_remote.py` (`known_hosts_<id>`) and `jobs_vast_test.py` (a colon
+cannot be in a Windows file name); plain `sorted()` over ids in `rulz_send.py`; `--instance` options that take only numbers.
+To settle in phase 3: the page has to merge two Fleets and run two loops; the shared downloads folder and its move; ids in
+`job.json` (a whole number today), the ledger and the render helper's files.
 
 ### 2. One group = one Fleet instance, with allocations
 A group always has one replica. The Fleet's instance is the group; the node under it is an *allocation* (Salad's
@@ -104,7 +114,7 @@ with percent, running) and number of moves.
 | Phase | Work | Done when |
 | --- | --- | --- |
 | **0. Trial** | Small script and a cheap GPU, on the owner's account, after an explicit yes | Every question below has an answer; go or no-go |
-| **1. Seam** | String ids, provider interface, `capabilities`; vast.ai behaviour unchanged | All existing tests pass; old state files load; no visible change |
+| **1. Seam** | An `ids` object per manager; vast.ai behaviour unchanged | All existing tests pass unedited; written files are the same byte for byte; no visible change |
 | **2. Image and connection** | `Dockerfile.salad`, CI build, ssh route, agent on Salad | Snapshot, upload, start, log and pull work on a group started by hand |
 | **3. Groups and sends** | `rulz_salad.py`, routes, UI, new money rules, spending limit, boot timer | A short run goes from click to files on the PC to stopped |
 | **4. Recovery** | Allocation tracking, resend, continue | A forced `reallocate` mid-run ends in a finished run, from the last state |
@@ -180,7 +190,7 @@ review on the PC.
 3. Default priority: High (recommended: not displaced by other customers, though the node can still go offline), or a
    cheaper one?
 4. Is it acceptable that version 1 needs the PC on for recovery (recommended), or should phase 5 come first?
-5. Go or no-go, now that an exit does not end the billing. If the PC goes off during a run, something else has to stop it:
+5. **Decided 2026-12-26: go, with the schedule.** An exit does not end the billing. If the PC goes off during a run, something else has to stop it:
    - **Go, with Salad's scheduled scaling (recommended: the trial proved it once).** The group gets a schedule on Salad's
      side that sets it to 0 replicas, and the PC moves the time forward while it is on. The spending limit stays in the
      schedule as a second entry. **It ends the billing, not the risk to the run:** when the PC stays off past the planned
