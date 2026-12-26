@@ -673,6 +673,7 @@ class Krea2Arch(Arch):
     target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
                      "ffn_up_gate": "feed-forward gate/up", "ffn_down": "feed-forward down",
                      "attn_gate": "attention output gate", "text_fusion": "text fusion blocks",
+                     "text_in": "text projection (the fused text features into the model)",
                      "embed": "image/text/timestep projections and final layer"}
     default_targets = ARCH_DEFAULT_TARGETS["krea2"]  # + attention gate and text fusion (see config.py)
     text_prefixes = ("text_fusion.", "txt_in.")  # the text projection is text-side too
@@ -754,6 +755,8 @@ class Krea2Arch(Arch):
             elif name.startswith("text_fusion."):
                 if "text_fusion" in targets:
                     names.append(name)
+            elif "text_in" in targets and name.startswith("txt_in."):  # the text projection without the rest of "embed"
+                names.append(name)
             elif "embed" in targets and name.split(".")[0] in self.EMBED:
                 names.append(name)
         return names

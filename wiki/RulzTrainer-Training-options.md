@@ -31,6 +31,11 @@ model names its layers and numbers its blocks its own way:
 A message names what was reset when you had changed it. Variants of one model (Krea-2-Raw and Krea-2-Turbo) keep your
 ticks, and loading a config or a previous run brings its own.
 
+On Krea 2 the **Target layers** also offer `text_in`, the text projection: the two layers that bring the text features
+into the main blocks. It is off by default. Before, it trained only as part of `embed`, together with the image and
+timestep layers and the final layer. diffusion-pipe trains it on Krea 2 and reports better results, without numbers. It
+has not been measured here: race the default layers against the default with `text_in` first.
+
 A config file that sets a refused value still stops at the start with the same reason, and so does a race row (race
 rows are free text and are not greyed out).
 
