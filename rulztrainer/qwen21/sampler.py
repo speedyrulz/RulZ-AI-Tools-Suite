@@ -57,14 +57,16 @@ def uses_distilled_schedule(model) -> bool:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=25, cfg=1.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
     """Returns normalized latents [1, 64, H/16, W/16] (fp32), the trainer's layout. `shift` and `skip_layer` are
     accepted for the shared sampler signature and ignored (the shift comes from the image size). Width and height are
-    rounded down to whole 32 px, the pipeline's grid (each image slot of the model covers 2x2 latent cells)."""
+    rounded down to whole 32 px, the pipeline's grid (each image slot of the model covers 2x2 latent cells).
+    sigmas: a whole schedule (ending in 0) instead of qwen21_sigmas(steps)."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(2, height // 32 * 2), max(2, width // 32 * 2)
     latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
-    sigmas = qwen21_sigmas(steps, h * w, uses_distilled_schedule(model)).to(device)
+    sigmas = (qwen21_sigmas(steps, h * w, uses_distilled_schedule(model)) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float32)).to(device)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)
