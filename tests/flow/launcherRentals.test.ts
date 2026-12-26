@@ -484,6 +484,78 @@ describe('what the Workflows window is given', () => {
     expect(await money()).toMatchObject({ limit: null, limitError: expect.stringMatching(/nothing is rented/) as string })
   })
 
+  it('the list says which run still has something about a machine, and what', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    await f.create(dir, LOCAL)
+    const machine = async (): Promise<unknown> => (await s.overview()).runs.find((r) => r.name === 'mira')!.machine
+    expect(await machine()).toBeUndefined()
+    for (const status of ['failed', 'stopped', 'done', 'closed'] as const) {
+      setState(folder, (x) => (x.status = status))
+      job(folder, rental('stopped'))
+      // (one that is over is not read again: its machine is in the state)
+      if (status === 'done' || status === 'closed') setState(folder, (x) => Object.assign(x, { status, rentals: [{ rental: rental('stopped'), at: NOW, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt: NOW }] }))
+      expect(await machine(), status).toBe('left')
+    }
+    setState(folder, (x) => (x.status = 'failed'))
+    job(folder, rental('unclear'), 'asked')
+    expect(await machine()).toBe('unclear')
+    writeFileSync(join(folder, 'steps', '7-train', 'job.json'), '{')
+    expect(await machine()).toBe('unread')
+    job(folder, rental('deleted'))
+    expect(await machine()).toBeUndefined()
+    // vast.ai still lists one: also when every step is done
+    const look = { at: NOW, sure: true, left: [{ key: KEY, instance: 5, label: 'a', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 1 }], why: null }
+    setState(folder, (x) => Object.assign(x, { status: 'done', look }))
+    expect(await machine()).toBe('left')
+    rmSync(join(folder, 'steps'), { recursive: true })
+    setState(folder, (x) => {
+      Object.assign(x, { status: 'failed', step: '7-train' })
+      Object.assign(x.steps['7-train'], { state: 'failed', error: { code: 'no-offer', message: 'None.' } })
+    })
+    expect(await machine()).toBe('none-found')
+    // while a runner works on it only that it is ending its machine
+    runner = { pid: 1, version: '1', folder, apps: [] }
+    expect(await machine()).toBeUndefined()
+    setState(folder, (x) => Object.assign(x, { status: 'working', after: 'stopped' }))
+    expect(await machine()).toBe('ending')
+  })
+
+  it('when a machine was known to be stopped, and nothing before that', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    const first = async (): Promise<unknown> => {
+      const r = await s.run(runIdOf(folder))
+      return 'ok' in r ? r.ok.money?.rentals[0] : r.error
+    }
+    setState(folder, (x) => (x.status = 'failed'))
+    job(folder, rental('running'), 'started')
+    expect(await first()).toMatchObject({ endedAt: null })
+    job(folder, rental('stopped'))
+    expect(await first()).toMatchObject({ endedAt: NOW, perDay: 0.5 })
+  })
+
+  it('that what a workflow was doing is lost', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    const view = async (): Promise<unknown> => {
+      const r = await s.run(runIdOf(folder))
+      return 'ok' in r ? r.ok : r.error
+    }
+    expect(await view()).not.toHaveProperty('lost')
+    job(folder, rental('stopped'))
+    writeFileSync(join(folder, 'state.json'), '{')
+    expect(await view()).toMatchObject({ lost: true, shown: 'failed', money: { questions: [], error: expect.stringMatching(/cannot be read any more/) as string } })
+  })
+
+  it('whether this launcher may rent, in a sentence', async () => {
+    expect(await service(flow()).facts()).toMatchObject({ noRent: null })
+    expect(await service(flow({ rent: () => false })).facts()).toMatchObject({ noRent: expect.stringMatching(/^Only the installed launcher/) as string })
+  })
+
   it('a workflow made from its draft, with the limit; a later draft of it has none', async () => {
     const f = flow()
     const s = service(f)

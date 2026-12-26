@@ -48,7 +48,7 @@ button { font: inherit; color: inherit; }
   .rz-rail__mid { align-items: stretch; margin: var(--space-2) 0 0; scrollbar-width: none; }
   .rz-runcard { flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; border-color: transparent; background: transparent; }
   .rz-runcard:hover { background: var(--panel); }
-  .rz-ring { width: 56px; height: 56px; }
+  .rz-runcard .rz-ring { width: 56px; height: 56px; }
   .rz-runcard__text { align-items: center; flex: none; max-width: 100%; }
   .rz-runcard__name, .rz-runcard__line { display: none; }
   /* with a ring the state is told by the ring; without one the word stays */
@@ -109,7 +109,6 @@ button { font: inherit; color: inherit; }
   .fl-band .rz-stats { flex: 1 1 100%; }
   .fl-win > .fl-win__img { width: 100%; height: auto; aspect-ratio: 1; }
   .fl-win .rz-stats { grid-template-columns: 1fr 1fr; }
-  .fl-runrow.rz-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .fl-facts { grid-template-columns: 1fr; gap: var(--space-1); }
   .rz-cap { flex-direction: column; }
   .rz-panelcard { padding: var(--space-4); }
@@ -178,6 +177,7 @@ button { font: inherit; color: inherit; }
 .fl-log time { flex: none; width: 52px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rz-row__name { overflow-wrap: anywhere; }
 .fl-runrow.rz-row { grid-template-columns: minmax(0, 1fr) 190px 300px; text-decoration: none; }
+@media (max-width: 699.98px) { .fl-runrow.rz-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); } }
 .fl-group { display: flex; flex-direction: column; gap: var(--space-2); }
 
 /* the bar at the bottom of a review, as wide as the page */
@@ -209,11 +209,34 @@ button { font: inherit; color: inherit; }
 /* the guide's running dot pulses for as long as a run goes: drawn at the full screen rate the whole time, so it stands still */
 .rz-dot--pulse { animation: none; }
 
+/* rented machines */
+a.rz-btn { text-decoration: none; }
+.fl-rent { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border-radius: var(--radius-xl); background: var(--panel-2); }
+.rz-panelcard .fl-rent h3.fl-lab { margin: 0; }
+.fl-grid--3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.fl-most { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-4); border-radius: var(--radius-xl); background: var(--panel-2); }
+.fl-most b { font: var(--text-comfortable-section-title); }
+.rz-status > .rz-btn { flex: none; }
+.rz-status:has(> .rz-btn) { flex-wrap: wrap; align-items: center; }
+.rz-status:has(> .rz-btn) > .fl-grow { flex: 1 1 240px; }
+.rz-status:has(> .rz-btn) > .rz-icon { margin-top: 0; }
+.fl-machine__top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-4); }
+.fl-machine__top > .fl-grow { flex: 1 1 220px; }
+.fl-files { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font: var(--text-code); color: var(--text); }
+.fl-files li { padding: var(--space-2\.5) 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.fl-files li:first-child { border-top: 0; }
+.fl-win__four, .fl-win__stats { flex: 2 1 420px; min-width: 0; }
+.fl-win .fl-win__four .rz-stats { grid-template-columns: 1fr 1fr; }
+.fl-win .fl-win__stats .rz-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+
 /* boxes: dialogs, panels, search, toasts */
 .fl-scrim { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 14vh var(--space-6) var(--space-6); background: var(--scrim); }
 .fl-scrim--top { padding-top: 12vh; }
 .fl-scrim--side { justify-content: flex-end; align-items: stretch; padding: 0; }
-.fl-scrim .rz-dialog { max-height: calc(100vh - var(--space-8)); overflow: auto; }
+.fl-scrim .rz-dialog { max-height: 100%; overflow: hidden; }
+.fl-scrim .rz-dialog__head, .fl-scrim .rz-dialog__foot { flex: none; }
+.fl-scrim .rz-dialog__foot { align-items: center; flex-wrap: wrap; }
+.fl-scrim .rz-dialog__body { overflow: auto; min-height: 0; }
 .fl-dialog-body { display: flex; flex-direction: column; gap: var(--space-4); }
 .fl-p { margin: 0; color: var(--text); }
 .fl-p--muted { color: var(--muted); }

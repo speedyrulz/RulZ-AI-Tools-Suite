@@ -1,13 +1,17 @@
-// Screen 4 (and 8): one run while it works. The buttons are the ones `offersOf` gives, never worked out here.
+// Screens 4, 8 and 11 to 14: one run while it works, and what is left of it. The buttons are the ones `offersOf` gives, never worked out here.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { settled } from '@shared/flow/rentals'
 import { offersOf, unsureStep } from '@shared/flow/view'
 import type { FlowRequest, JobStep } from '@shared/flow/run'
 import type { Result, RunId, RunView, StepReport } from '@shared/flow/window'
-import { useData, useRun } from '../data'
+import { useData, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
-import { answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, reportText, runBadge, stepBadge, stepLook, stepMeta, stepName, stepValue } from '../model'
+import {
+  answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, rentedBand, rentedTiles, reportText, restsRented, runBadge, stepBadgeIn, stepLook, stepMeta, stepName, stepValue, waitedMs
+} from '../model'
+import { askedOf, leftLine, leftMachines, machineLine, rentedNow, rowMachine, unreadText } from '../rent'
 import { stepIcon } from '../icons'
-import { appName } from '../workflow'
+import { appName, hoursText } from '../workflow'
 import { badgeIcon } from '../badges'
 import { Badge, PanelCard, PageHead, StatusLine, Stats, TintTile } from '../ui/parts'
 import { StepPath } from '../ui/StepPath'
@@ -15,12 +19,15 @@ import { RunBand } from '../ui/RunBand'
 import { Dialog } from '../ui/modal'
 import * as I from '../ui/icons'
 import { Loading } from './Loading'
+import { Machines } from './Machines'
 
 const num = (n: number): string => n.toLocaleString('en-US')
 
 function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }): React.JSX.Element {
   const { flow, fail } = useData()
   const rows = closeRows(view)
+  const machines = leftMachines(view.money)
+  const unread = view.money ? unreadText(view.money) : null
   const gpus = rows.length > 0 ? Object.values(view.gpus).find((g) => g) ?? null : null
   const [busy, setBusy] = useState(false)
   const close = async (): Promise<void> => {
@@ -43,8 +50,17 @@ function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }):
         </>
       }
     >
-      <p className="fl-p">These may still be running:</p>
+      <p className="fl-p">{machines.length && !rows.length ? 'This is left on vast.ai:' : 'These may still be running:'}</p>
       <ul className="fl-closelist">
+        {machines.map((r) => (
+          <li key={r.key} className="fl-closerow">
+            <TintTile><I.Server className="rz-icon" aria-hidden /></TintTile>
+            <span className="fl-closerow__t">
+              <span className="rz-row__name">{r.title}</span>
+              <span className="rz-row__meta">{r.detail}</span>
+            </span>
+          </li>
+        ))}
         {rows.map((r) => (
           <li key={r.key} className="fl-closerow">
             <TintTile><I.Cpu className="rz-icon" aria-hidden /></TintTile>
@@ -55,10 +71,14 @@ function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }):
           </li>
         ))}
       </ul>
-      <StatusLine tone="warn">
-        Closing anyway ends nothing more. These keep running{gpus ? ` and keep using GPU ${gpus.index}` : ''} until they finish, or until you end them in Task Manager by their process numbers.
-      </StatusLine>
-      <p className="fl-p fl-p--muted">The run is marked closed, so another workflow can start. Its files stay in its folder.</p>
+      {machines.length > 0 && <StatusLine tone="warn">The app tries once more to end what still runs. Whatever is left after that costs money until you delete it, on the Rentals page or on vast.ai.</StatusLine>}
+      {unread && <StatusLine tone="warn">{unread}</StatusLine>}
+      {(rows.length > 0 || (!machines.length && !unread)) && (
+        <StatusLine tone="warn">
+          Closing anyway ends nothing more. {rows.length > 0 ? `${machines.length > 0 ? 'The programs' : 'These'} keep running${gpus ? ` and keep using GPU ${gpus.index}` : ''} until they finish, or until you end them in Task Manager by their process numbers.` : 'What happened below says what is left.'}
+        </StatusLine>
+      )}
+      <p className="fl-p fl-p--muted">The run is marked closed{view.money?.rentals.some((r) => !settled(r)) ? '. As long as its machine is not ended, no other workflow can rent one' : ', so another workflow can start'}. Its files stay in its folder.</p>
     </Dialog>
   )
 }
@@ -144,30 +164,33 @@ function WhyStopped({ view, step, error }: { view: RunView; step: JobStep; error
   )
 }
 
-export function RunPage({ id }: { id: RunId }): React.JSX.Element {
+export function RunPage({ id, onDraft }: { id: RunId; onDraft: SetDraft }): React.JSX.Element {
   const { load } = useRun(id)
   if (load.state !== 'ready') return <Loading load={load} what="this run" back />
-  return <Run view={load.data} />
+  return <Run view={load.data} onDraft={onDraft} />
 }
 
-function Run({ view }: { view: RunView }): React.JSX.Element {
-  const { flow, fail, overview } = useData()
+function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): React.JSX.Element {
+  const { flow, fail, overview, answered } = useData()
   const [boxOpen, setBoxOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const w = view.workflow
-  const offers = offersOf(w, view.state, view.alive)
+  const offers = offersOf(w, view.state, view.alive, view.lost)
+  const rented = rentedNow(view)
+  const noneFound = rented.phase === 'none-found'
+  const asked = askedOf(view.money)
   const here = currentStep(view)
   const hereState = view.state.steps[here.id]
   const unsure = unsureStep(w, view.state)
-  const badge = runBadge(view.shown, offers.start, offers.closeAnyway)
   const now = Date.now()
+  const badge = rented.phase === 'ending' && view.state.after === 'stopped' ? { tone: 'neutral' as const, label: 'Stopping', icon: 'stop' as const } : runBadge(view.shown, offers.start, offers.closeAnyway && !!unsure, view.lost ? undefined : rowMachine(rented))
   const done = w.steps.filter((s) => view.state.steps[s.id].state === 'done').length
   const finished = view.shown === 'done'
   const row = overview.state === 'ready' ? overview.data.runs.find((r) => r.id === view.id) : undefined
   const frac = fracOf(hereState.progress)
   const stepsFrac = w.steps.length ? done / (w.steps.length + 1) : 0
   const ringKind = view.shown === 'failed' || view.shown === 'interrupted' || offers.closeAnyway ? 'failed' : finished ? 'finished' : view.shown === 'working' || view.shown === 'checking' ? 'running' : 'neutral'
-  const ringBar = frac ?? (offers.closeAnyway || ringKind === 'failed' ? stepsFrac : finished ? 1 : 'busy')
+  const ringBar = rented.phase === 'ending' ? 'busy' : frac ?? (offers.closeAnyway || ringKind === 'failed' ? stepsFrac : finished ? 1 : 'busy')
 
   const send = async (r: FlowRequest): Promise<void> => {
     setBusy(true)
@@ -177,7 +200,9 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
   }
   const answerAt = offers.answer ? here : null
 
-  const why = view.shown === 'failed' && here.type === 'job' && hereState.attempt > 0 && (!offers.closeAnyway || !!hereState.error) ? here : null
+  const why = view.shown === 'failed' && here.type === 'job' && hereState.attempt > 0 && (!offers.closeAnyway || !!hereState.error) &&
+    // (the panel of the machine, or what can be done, already says why)
+    !['no-offer', 'rental-unclear', 'rental-left', 'files-missing'].includes(hereState.error?.code ?? '') ? here : null
 
   // the words of the band
   const name = stepName(w, here, true)
@@ -185,13 +210,25 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
   let heading: string
   let text: string
   let bandSaysError = false
-  if (offers.closeAnyway && unsure?.unsure) {
+  const band = unsure ? null : rentedBand(view, rented, now)
+  if (view.lost) {
+    heading = 'This workflow cannot go on'
+    text = view.money?.error ?? hereState.error?.message ?? 'Its files are damaged. Stop or Close ends what is still known of it.'
+    bandSaysError = true
+  } else if (band) {
+    heading = band.heading
+    text = band.text
+    bandSaysError = band.error === true
+  } else if (offers.closeAnyway && unsure?.unsure) {
     heading = 'Closing did not end everything'
     text = `You closed this run at ${clock(unsure.unsure.at)}. Step ${n}, ${name.toLowerCase()}, may still have programs running.`
+  } else if (offers.closeAnyway) {
+    heading = 'Closing did not end everything'
+    text = view.money?.error ?? 'Something of this run may still be going on.'
   } else if (view.shown === 'working' || view.shown === 'checking') {
     heading = hereState.progress?.text ?? name
     const left = hereState.progress?.secondsLeft
-    text = `Step ${n} of ${w.steps.length}${left ? `. About ${duration(left * 1000)} left in this step.` : '.'}`
+    text = `Step ${n} of ${w.steps.length}${here.type === 'job' && here.where.place === 'vast' ? ', on vast.ai' : ''}${left ? `. About ${duration(left * 1000)} left in this step.` : '.'}`
   } else if (offers.answer) {
     heading = 'Waiting for you'
     text = `Step ${n}, ${name.toLowerCase()}, needs your answer before it goes on.`
@@ -226,9 +263,13 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
     return { kept, found }
   })()
   const time = elapsedMs(view, now)
+  const waited = waitedMs(view, now)
+  const onVast = rentedTiles(view, rented)
   const tiles = [
+    onVast?.first ? { icon: onVast.first.what === 'price' ? <I.Server className="rz-icon" aria-hidden /> : <I.Dumbbell className="rz-icon" aria-hidden />, tint: onVast.first.what === 'price' ? 'neutral' as const : 'orange' as const, label: onVast.first.label, value: onVast.first.value, sub: onVast.first.sub } :
     { icon: <I.Images className="rz-icon" aria-hidden />, tint: 'blue' as const, label: 'Pictures kept', value: pictures.kept !== undefined ? num(pictures.kept) : '–', sub: pictures.found !== undefined ? `of ${num(pictures.found)} found` : undefined },
-    { icon: <I.Timer className="rz-icon" aria-hidden />, tint: 'violet' as const, label: 'Time so far', value: time !== null ? duration(time) : '–' },
+    { icon: <I.Timer className="rz-icon" aria-hidden />, tint: 'violet' as const, label: 'Time so far', value: time !== null ? duration(time) : '–', sub: view.money && waited > 0 ? `${duration(waited)} waiting for you` : undefined },
+    onVast ? { icon: <I.DollarSign className="rz-icon" aria-hidden />, tint: 'teal' as const, ...onVast.money } :
     { icon: <I.ListChecks className="rz-icon" aria-hidden />, tint: 'teal' as const, label: 'Steps done', value: `${done} of ${w.steps.length}` }
   ]
 
@@ -243,8 +284,20 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
         current: s.id === here.id && !finished, onClick: () => document.getElementById(`step-${s.id}`)?.scrollIntoView({ block: 'center' })
       }
     }),
-    { id: finish.id, name: `${w.steps.length + 1} Finish`, value: finished ? 'Done' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: finished ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
+    { id: finish.id, name: `${w.steps.length + 1} Finish`, value: finished ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: finished ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
   ]
+
+  const line = view.lost ? null : machineLine(view, rented, now)
+  // (a run at rest that rented: whether anything of it is left. Not where the line already says what is.)
+  const left = view.money && !view.alive && !line && (view.lost || view.money.rentals.length > 0 || view.money.look || view.money.unread.length > 0) ? leftLine(view.money, now) : null
+  const unread = view.money && rented.phase !== 'unread' ? unreadText(view.money) : null
+  const known = view.lost ? leftMachines(view.money) : []
+  const openRentals = <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void flow.openRentals().then((no) => no && fail(no))}><I.Server className="rz-icon" aria-hidden />Open Rentals</button>
+  const again = async (): Promise<void> => {
+    const r = await flow.draftFrom(view.id)
+    if ('error' in r) fail(r.error)
+    else onDraft(r.ok.workflow)
+  }
 
   const log = view.log
   const [all, setAll] = useState(false)
@@ -261,7 +314,8 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
             {answerAt && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: answerRoute(w, answerAt.id), id: view.id, step: answerAt.id })}><I.Eye className="rz-icon" aria-hidden />{answerAt.type === 'review' ? 'Review' : 'Look at the check'}</button>}
             {finished && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
             {offers.start && <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => void send({ request: 'start' })}><I.Play className="rz-icon" aria-hidden />Start</button>}
-            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy} onClick={() => void send({ request: 'resume' })}><I.Play className="rz-icon" aria-hidden />Resume</button>}
+            {noneFound && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void again()}><I.SlidersHorizontal className="rz-icon" aria-hidden />Use these settings again</button>}
+            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished || asked.length > 0 ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy || answered(view)} onClick={() => void send({ request: 'resume' })}>{noneFound ? <I.Search className="rz-icon" aria-hidden /> : <I.Play className="rz-icon" aria-hidden />}{noneFound ? 'Look again' : 'Resume'}</button>}
             {offers.pause && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'pause' })}><I.Pause className="rz-icon" aria-hidden />Pause</button>}
             {offers.stop && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || offers.busy} onClick={() => void send({ request: 'stop' })}><I.Stop className="rz-icon" aria-hidden />Stop</button>}
             {offers.closeAnyway ? (
@@ -275,26 +329,42 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
           </>
         }
       />
-      {offers.busy && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done. Training and the LoRA test run to the end of their step first.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
+      {offers.busy && (rented.phase !== 'ending' || view.state.wanted !== null) && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done. Training and the LoRA test run to the end of their step first.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
       <StepPath nodes={nodes} label="Steps of this run" run />
       <PanelCard>
         <RunBand ring={{ bar: ringBar, kind: ringKind, label: `${name}${row?.progress ? ` ${row.progress.text}` : ''}` }} heading={heading} text={text}>
           <Stats items={tiles} />
         </RunBand>
+        {line && <StatusLine tone={line.tone} icon={line.icon} button={rented.phase === 'unread' || (rented.phase === 'left' && asked.length === 0) ? openRentals : undefined}>{line.text}</StatusLine>}
+        {known.map((x) => <StatusLine key={x.key} tone="warn" icon="server">{x.title}. {x.detail}</StatusLine>)}
+        {left && <StatusLine tone={left.tone} button={left.rentals ? openRentals : undefined}>{left.text}</StatusLine>}
+        {unread && <StatusLine tone="warn" button={left?.rentals ? undefined : openRentals}>{unread}</StatusLine>}
+        {view.money?.limitError && <StatusLine tone="warn">{view.money.limitError}</StatusLine>}
         {offers.closeAnyway && unsure?.unsure && (
           <StatusLine tone="warn">
             {unsure.unsure.programs.length} program{unsure.unsure.programs.length === 1 ? '' : 's'} of step {n} may still be running. No other workflow can start until this run is closed.
           </StatusLine>
         )}
-        {view.shown === 'failed' && !offers.closeAnyway && !why && !bandSaysError && hereState.error && <StatusLine tone="warn">{hereState.error.message}</StatusLine>}
+        {view.shown === 'failed' && !offers.closeAnyway && !why && !band && !bandSaysError && hereState.error && <StatusLine tone="warn">{hereState.error.message}</StatusLine>}
         {hereState.state === 'waiting-for-you' && here.type === 'job' && hereState.verdict && <StatusLine tone="warn">{hereState.verdict.reasons[0] ?? 'The check wants you to look at the dataset.'}</StatusLine>}
       </PanelCard>
+      {noneFound && (
+        <PanelCard title="What you can do" id="what-now">
+          <dl className="fl-facts">
+            <dt>Look again</dt>
+            <dd>{rented.ask && rented.ask.lookHours > 0 ? `Looks for another ${hoursText(rented.ask.lookHours)}` : 'Looks once more'}, with the same price and the same limit.</dd>
+            <dt>Use these settings again</dt>
+            <dd>Opens a new workflow with these settings, so that you can approve a higher price or another GPU. It starts from the first step.</dd>
+          </dl>
+        </PanelCard>
+      )}
+      <Machines view={view} resume={offers.resume} />
       {why && <WhyStopped view={view} step={why} error={bandSaysError ? null : hereState.error?.message ?? hereState.verdict?.reasons.join(' ') ?? null} />}
       <section className="rz-steps fl-steps" aria-label="Steps">
         {w.steps.map((s, i) => {
           const st = view.state.steps[s.id]
           const look = stepLook(s)
-          const b = stepBadge(st)
+          const b = stepBadgeIn(view, s)
           const nowStep = s.id === here.id && !finished
           const reviewDone = s.type === 'review' && st.state === 'done'
           const waiting = st.state === 'waiting-for-you' || (s.type === 'job' && st.state === 'failed' && st.verdict?.verdict === 'stop' && offers.answer && s.id === here.id)
@@ -325,9 +395,9 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
           <TintTile>{stepIcon('flag')}</TintTile>
           <div>
             <div className="rz-row__name">Finish</div>
-            <div className="rz-row__meta">The LoRA, the test pictures and the scores</div>
+            <div className="rz-row__meta">{view.money ? 'The LoRA, the test pictures, the scores and the cost' : 'The LoRA, the test pictures and the scores'}</div>
           </div>
-          <div><Badge tone={finished ? 'ok' : 'neutral'} icon={badgeIcon(finished ? 'check' : 'clock')}>{finished ? 'Done' : 'Waiting'}</Badge></div>
+          <div><Badge tone={finished ? 'ok' : 'neutral'} icon={badgeIcon(finished ? 'check' : 'clock')}>{finished ? 'Done' : restsRented(view) ? 'Not started' : 'Waiting'}</Badge></div>
           <div className="rz-step__act">
             {finished && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
           </div>

@@ -36,6 +36,8 @@ export interface WorkflowsOptions {
   launch(appId: string): Promise<void>
   /** This launcher may use vast.ai: only then are rented machines that a workflow left behind ended. */
   rent(): boolean
+  /** Shows the Rentals page in the launcher's own window. */
+  openRentals?(): void
   /** A Windows notification; its click opens the Workflows window. */
   notify(title: string, body: string, onClick: () => void): void
   log(line: string): void
@@ -126,6 +128,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     },
     openPath: (path) => shell.openPath(path),
     launch: o.launch,
+    openRentals: o.openRentals,
     onSettings: (s) => live()?.setBackgroundColor(BACKGROUND[s.theme]),
     log: o.log
   })

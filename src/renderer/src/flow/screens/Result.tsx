@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import type { RunId, RunView } from '@shared/flow/window'
 import { useData, useItems, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
+import { leftLine, spentTile, unreadText } from '../rent'
 import { bestOf, bestScores, howItWent, saveLabel, savesCompared, scoreText, strengthLabel, testCells, testGrid, testSaves, triesCount, unscoredNote } from '../model'
 import { Badge, PageHead, PanelCard, Seg, StatusLine, Stats } from '../ui/parts'
 import * as I from '../ui/icons'
@@ -44,6 +45,10 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
     if ('error' in r) fail(r.error)
     else onDraft(r.ok.workflow)
   }
+  const m = view.money
+  const left = m && !view.alive ? leftLine(m, Date.now()) : null
+  const unread = m ? unreadText(m) : null
+  const spent = m ? spentTile(m) : null
   const bestRow = best ? cells.find((c) => c.save === best.save && c.strength === best.strength) : undefined
   return (
     <>
@@ -74,14 +79,21 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
               </>
             )}
           </div>
-          {scored && best && (
-            <Stats items={[
-              { icon: <I.Trophy className="rz-icon" aria-hidden />, tint: 'teal', label: 'Combined', value: scoreText(best.score) },
-              { icon: <I.Gauge className="rz-icon" aria-hidden />, tint: 'blue', label: 'Face', value: scoreText(sc?.face ?? null) },
-              { icon: <I.Layers className="rz-icon" aria-hidden />, tint: 'violet', label: 'Body', value: scoreText(sc?.body ?? null) }
-            ]} />
+          {((scored && best) || spent) && (
+            <div className={spent && scored ? 'fl-win__four' : 'fl-win__stats'}><Stats items={[
+              ...(scored && best ? [
+              { icon: <I.Trophy className="rz-icon" aria-hidden />, tint: 'teal' as const, label: 'Combined', value: scoreText(best.score) },
+              { icon: <I.Gauge className="rz-icon" aria-hidden />, tint: 'blue' as const, label: 'Face', value: scoreText(sc?.face ?? null) },
+              { icon: <I.Layers className="rz-icon" aria-hidden />, tint: 'violet' as const, label: 'Body', value: scoreText(sc?.body ?? null) }
+              ] : []),
+              ...(spent ? [{ icon: <I.DollarSign className="rz-icon" aria-hidden />, tint: 'orange' as const, label: 'Spent', ...spent }] : [])
+            ]} /></div>
           )}
         </div>
+        {left && (
+          <StatusLine tone={left.tone} button={left.rentals && !unread ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => open(flow.openRentals())}><I.Server className="rz-icon" aria-hidden />Open Rentals</button> : undefined}>{left.text}</StatusLine>
+        )}
+        {unread && <StatusLine tone="warn" button={<button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => open(flow.openRentals())}><I.Server className="rz-icon" aria-hidden />Open Rentals</button>}>{unread}</StatusLine>}
       </PanelCard>
 
       {cells.length > 0 && (
@@ -132,7 +144,7 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
         <PanelCard title="How it went" id="how-it-went">
           {facts.length > 0 && (
             <dl className="fl-facts">
-              {facts.map((f) => <div key={f.label} className="fl-facts__row"><dt>{f.label}</dt><dd>{f.text}</dd></div>)}
+              {facts.map((f, i) => <div key={i} className="fl-facts__row"><dt>{f.label}</dt><dd>{f.text}</dd></div>)}
             </dl>
           )}
           <div className="fl-row">

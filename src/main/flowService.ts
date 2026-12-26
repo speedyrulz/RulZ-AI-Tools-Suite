@@ -6,7 +6,7 @@ import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import {
   FLOW_CHANNELS, type Draft, type Facts, type FlowSettings, type FolderPick, type FolderPurpose, type GpuFact, type ItemView, type MoneyView, type Options, type Overview,
-  type Result, type RunId, type RunView, type StepReport, type StepResult
+  type Result, type RowMachine, type RunId, type RunView, type StepReport, type StepResult
 } from '@shared/flow/window'
 import { sendPathOk } from '@shared/sendTo'
 import type { InstalledInfo } from '@shared/types'
@@ -27,6 +27,10 @@ export interface FlowPort {
   create(parent: string, workflow: { name: string; steps: unknown[] }, limit?: number): Promise<string>
   /** What a workflow with steps on vast.ai costs; null for any other. */
   money?(folder: string, workflow: Workflow, state: RunState | null, alive: boolean): Promise<MoneyView | null>
+  /** What of its rented machines is left for the user, for the list; undefined when nothing is. */
+  machine?(folder: string, workflow: Workflow, state: RunState | null, alive: boolean): RowMachine | undefined
+  /** Why this launcher may not rent a machine; null when it may. */
+  noRent?(): string | null
   send(folder: string, request: FlowRequest): Promise<string | null>
   jobApp(id: string): Promise<Obj>
   /** Runs work that uses the app outside a workflow, marked so that nothing changes it meanwhile; a sentence when it cannot. */
@@ -63,6 +67,8 @@ export interface FlowServiceDeps {
   openPath(path: string): Promise<string>
   /** The launcher's own Launch of an app. */
   launch(appId: string): Promise<void>
+  /** Shows the Rentals page in the launcher's window. */
+  openRentals?(): void
   onSettings?(s: FlowSettings): void
   /** The user's folder, hidden in reports; this PC's own unless a test says otherwise. */
   home?: string
@@ -153,7 +159,9 @@ export class FlowService {
     for (const f of [...folders].reverse()) {
       // (rowOf only reads the run, which the cache shares)
       const run = await this.loaded.get(f)
-      if (run) runs.push(rowOf(run, live !== null && runIdOf(live) === runIdOf(f)))
+      if (!run) continue
+      const alive = live !== null && runIdOf(live) === runIdOf(f)
+      runs.push(rowOf(run, alive, this.d.flow.machine?.(f, run.workflow, run.state, alive)))
     }
     return { runs, live: live ? runIdOf(live) : null, unknownRunner: info === 'unknown' || (!!info && !live) }
   }
@@ -186,6 +194,7 @@ export class FlowService {
         state: s,
         shown: shownStatus(s, alive),
         alive,
+        ...(run.damaged ? { lost: true as const } : {}),
         log: await readLog(folder),
         results,
         gpus,
@@ -228,7 +237,7 @@ export class FlowService {
       }
     }
     const runsFolder = await this.d.settings.runsFolder()
-    return { apps, gpus: (await this.d.gpus()) ?? [], diskFreeMb: await this.d.freeMb(runsFolder), runsFolder }
+    return { apps, gpus: (await this.d.gpus()) ?? [], diskFreeMb: await this.d.freeMb(runsFolder), runsFolder, noRent: this.d.flow.noRent?.() ?? null }
   }
 
   async options(appId: unknown, kind: unknown): Promise<Result<Options>> {
@@ -429,6 +438,12 @@ export class FlowService {
     }
   }
 
+  async openRentals(): Promise<string | null> {
+    if (!this.d.openRentals) return 'The Rentals page is in the launcher. Open it there.'
+    this.d.openRentals()
+    return null
+  }
+
   // ---------- settings ----------
 
   settings(): Promise<FlowSettings> {
@@ -482,6 +497,7 @@ export function flowHandlers(s: FlowService, isFlow: (event: FlowEvent) => boole
     [C.send, (id, request) => s.send(id, request)],
     [C.openFolder, (id, step) => s.openFolder(id, step)],
     [C.openInApp, (id, step) => s.openInApp(id, step)],
+    [C.openRentals, () => s.openRentals()],
     [C.settings, () => s.settings()],
     [C.setSettings, (change) => s.setSettings(change)],
     [C.setRunsFolder, (pick) => s.setRunsFolder(pick)]

@@ -297,6 +297,27 @@ seconds apart are without it, vast.ai answers 404 for it (or 200 with `instances
 The key is read as the launcher reads it, only by a runner with `--rent`. It is in no log, event or file of the run, and an
 error of vast.ai is never quoted.
 
+### What the window shows
+
+The Workflows window works nothing out itself: `money` of a run (`flowMoney.ts`) has every amount, and the most a new workflow can
+cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a cent, so typing what is shown is always enough.
+
+- **Set up.** Only the training chooses between this PC and vast.ai. Its test runs in the same place: the training is `hold`, the
+  test `{ use: 'step:train', then: 'delete' }`. vast.ai is greyed out, with the reason, where `Facts.noRent` is set (not the installed
+  launcher) or when the Trainer's command has no `rental-end`.
+- **Approve.** The field for the limit starts empty and lives only in that box: it is in no draft and never suggested. Approve and start
+  works once `approveRent` takes the amount.
+- **While it runs:** the search and until when it lasts, the machine, its price, what was spent at most, and when its own timer ends
+  it. `timerEndsAt` is null until that timer is known to run; until then the page says to keep this PC on.
+- **Afterwards:** "No rentals left" only with `look.sure` and nothing in `look.left`. When `known` is false the sum says "At least". A
+  price that is null is "not known", never $0.
+- **Questions** are sent back with their own values, once: a question stays locked until `handled` of the run changes. Delete anyway and
+  It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user, in the Trainer.
+- **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread` or `none-found`. All
+  but the first put it under "Waiting for you".
+- A run whose state is lost (`RunView.lost`) shows as failed, and only Stop and Close are offered.
+- `flow:open-rentals` shows the Rentals page in the launcher's own window. It takes no argument.
+
 ### When the PC was off
 
 A machine ends itself by its own timer. When the launcher starts it looks through all run folders, tells the user of each machine
