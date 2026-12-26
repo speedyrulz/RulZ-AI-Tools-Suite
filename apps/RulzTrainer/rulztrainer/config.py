@@ -745,6 +745,20 @@ ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ShootTheSound/Fizgig-MiniM
                                              "finetune": True}
 MINIMAX_H3_IMAGE_OSTRIS_ADAPTER = {"repo": "ostris/minimax_h3_training_adapter",
                                    "file": "minimax_h3_image_training_adapter_v1.safetensors"}
+# circlestone-labs' undistill adapter (rank 64, 0.62 GB, the port's names, the same 208 layers as ostris', no alpha;
+# read from its header, 26 December 2026), which diffusion-pipe trains the model with (its commit c0daeaf). It was made
+# with continuous noise levels, so the 6 heads, each distilled at one sigma, take any sigma in their interval.
+# diffusion-pipe draws sigmoid(N(0, 1)) without a shift, at 1024 px or more, and picks the head as the port does
+# (h3.model.pdd_span). Set by path only: auto stays Fizgig's. Not run on a GPU nor compared with Fizgig's adapter here
+MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER = {"repo": "circlestone-labs/MiniMax-H3-Image-Undistill-Lora",
+                                      "file": "minimax_h3_image_undistill_lora.safetensors"}
+
+
+def is_undistill_adapter(path: str) -> bool:
+    """Whether a training adapter file is circlestone-labs' undistill adapter for MiniMax-H3-Image, by its own name."""
+    return "undistill" in re.split(r"[\\/]", str(path or ""))[-1].lower()
+
+
 COMFY_REPOS["minimax_h3_image"] = "Comfy-Org/MiniMax-H3-Image"
 COMFY_DIFFUSION_FILES["MiniMaxAI/MiniMax-H3-Image"] = "diffusion_models/minimax_h3_image_{quant}.safetensors"
 COMFY_DIFFUSION_QUANTS["minimax_h3_image"] = ("int8_convrot", "bf16", "w4a8")

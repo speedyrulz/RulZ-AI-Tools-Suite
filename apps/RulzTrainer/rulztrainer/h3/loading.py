@@ -50,6 +50,7 @@ from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from . import convert as C
+from . import fasth3
 from . import single_file as hsf
 from .model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS, MiniMaxH3Transformer, timestep_embedding
 
@@ -235,6 +236,8 @@ def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.b
                      ref: bool = False, prune_rank: int | None = None) -> MiniMaxH3Transformer:
     """The FL2VA (or Ref2VA) transformer of a downloaded MiniMaxAI/MiniMax-H3 (transformer/ or transformer_ref/), or
     of a folder in MiniMaxAI's original layout (FL2VA/transformer, per-head interleaved qkv)."""
+    if problem := fasth3.problem(model_dir, ref):
+        raise ValueError(problem)
     sub = "transformer_ref" if ref and (Path(model_dir) / "transformer_ref").is_dir() else "transformer"
     tdir = Path(model_dir) / sub
     config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))

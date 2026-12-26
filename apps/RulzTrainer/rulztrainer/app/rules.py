@@ -218,7 +218,7 @@ EXTRA_TARGETS = {
                               "default)"),
     "text_fusion": (("krea2",), "the text fusion blocks that mix the 12 text encoder layers (on by default: the usual "
                                 "recipe leaves them under-trained)"),
-    "text_in": (("qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b"),
+    "text_in": (("krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b"),
                 "the text projection that brings the text encoder's features into the model"),
     "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
               "image / text / timestep embedders and the final layer"),

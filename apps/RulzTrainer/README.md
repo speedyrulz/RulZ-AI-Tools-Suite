@@ -8125,8 +8125,8 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
 <details><summary>LoRA targets</summary>
 
 - **LoRA targets**: the usual groups map onto `attn.to_q/k/v`, `attn.to_out.0`, `ff.gate/up`, `ff.down`; Krea 2 adds
-  `attn_gate` (the sigmoid output gate of every attention), `text_fusion` and `embed`. Krea's own LoRAs adapt all of
-  them (rank 32).
+  `attn_gate` (the sigmoid output gate of every attention), `text_fusion`, `text_in` and `embed`. Krea's own LoRAs
+  adapt all of them (rank 32).
   - **By default Krea 2 trains the usual groups plus `attn_gate` and `text_fusion`** (`lora_targets: []` means the
     family's default; a config that lists its targets keeps them). The text-fusion stack (2 layerwise + 2 refiner
     blocks mixing the 12 text-encoder layers) is under-trained by the attention + feed-forward recipe: in
@@ -8136,6 +8136,14 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
     ones, and since their gradient flows back through every block, `lora_blocks` no longer skips the backward of the
     earlier blocks while they are trained.
   - ComfyUI loads these keys (`transformer.text_fusion.*` and `attn.to_gate` map to its `txtfusion.*` / `attn.gate`).
+  - `text_in` (off by default) is the text projection alone: the two layers that bring the fused text features into the
+    main blocks. Before, it trained only together with the image and timestep projections and the final layer, as part
+    of `embed`, which still includes it.
+    - After diffusion-pipe, whose Krea 2 LoRAs train the text fusion and this projection besides the blocks. Its author
+      says that helps on just about any dataset, without numbers; it has not been measured here. Race the default
+      layers against the default with `text_in` to find out.
+    - It is saved as `transformer.txt_in.linear_1` / `linear_2`, the same names as under `embed`; ComfyUI maps them to
+      its `txtmlp.1` / `txtmlp.3`.
 
 </details>
 
@@ -9249,6 +9257,13 @@ layers H3 reads; the video VAE (5.2 GB) and the audio VAE (0.6 GB).
 weights are decoded on read to the int8 ConvRot weights they stand for, so they take int8's memory (the reader is
 [MiniMax-H3-Image's](#minimax-h3-image); not tried on a real w6a8 file).
 
+**FastH3 is refused.** FastVideo's few-step H3 models (FastH3 8-Step V2, Trim, Omni, the 4-step preview) are H3 with an
+extra layer in every block, `attn.to_gate_compress`, for video sparse attention, which this trainer does not run. A run
+that names such a file or folder as the model or the sampling model is refused at Start with that reason (before, it
+ended in a list of unexpected keys after the captions and pictures were cached and the whole file was read). A repo id
+is only recognized once it is downloaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file
+header FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured.
+
 A bf16 source is quantized layer by layer as it is read (`transformer_quant: auto`: int8 for about 30 GB of GPUs, else
 nvfp4), so the bf16 model never sits in RAM whole.
 
@@ -9536,7 +9551,7 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
     their grid points and train the head before.
   - Before v3.7.0 `reference` drew a position anywhere along the grid, so a head also trained on sigmas between its
     step and the next. The other samplers (logit-normal and so on) still work as for any model and still do that; the
-    log warns when one is set.
+    log warns when one is set, unless the undistill adapter is on (see *Training adapter* below).
 - **Clean-end share** (v3.11.0, `clean_share`, off by default; Fizgig's MiniMax-H3-Image presets use `40`). On this
   model it is the share of steps at the last level, 0.232 (the only one below 0.5: the nearly finished picture, where
   skin, eyes and fine detail are made); the other five levels share the rest evenly.
@@ -9590,6 +9605,20 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
   - Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes this model. circlestone-labs'
     *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version in the name) is
     an image adapter for H3 itself, despite its name, and is refused here.
+- **Undistill adapter** (optional, by path; `auto` stays Fizgig's). circlestone-labs'
+  [MiniMax-H3-Image-Undistill-Lora](https://huggingface.co/circlestone-labs/MiniMax-H3-Image-Undistill-Lora)
+  (`minimax_h3_image_undistill_lora.safetensors`, rank 64, 0.62 GB) was trained with continuous noise levels, so that
+  the model's 6 heads take any noise level and not only their own. diffusion-pipe trains MiniMax-H3-Image with it.
+  - To use it, download the file, set `training_adapter` to its path, and train with `timestep_sampling: logit_normal`
+    (mean 0, std 1: the defaults), `timestep_shift: 1` and `resolutions` of 1 MP or more, which are diffusion-pipe's
+    values. The wizard suggests these once the file is set.
+  - A step trains through the head whose interval holds its noise level, between one sampling step and the next. This is
+    how the trainer always picked the head; it is ComfyUI's rule, and diffusion-pipe's.
+  - The log tells the adapter by "undistill" in the file name: it drops the warning about noise levels between the
+    steps, and warns when `timestep_sampling` is still `reference`, which trains the 6 levels only.
+  - Checked without a GPU: its 208 layers are the ones ostris' adapter has, with this model's shapes and no alpha (from
+    the file's header, 26 December 2026), and the training pass is tested on a tiny model. It has not been loaded on the
+    real model here, nor compared with Fizgig's adapter. Its model card gives no numbers.
 
 </details>
 
@@ -9732,8 +9761,8 @@ Tests: `tests/test_h3image.py` (weight-free) checks:
 - a single file and both folder layouts loading the same model
 - the VAE decoder and its tiling
 - the sampler
-- the training sigmas and the head each one uses
-- the released training adapter's header against the port
+- the training sigmas and the head each one uses, also between the sampling steps
+- the headers of the released training adapters and the undistill adapter against the port
 - detection, downloads, caches and the wizard
 
 </details>

@@ -31,6 +31,11 @@ model names its layers and numbers its blocks its own way:
 A message names what was reset when you had changed it. Variants of one model (Krea-2-Raw and Krea-2-Turbo) keep your
 ticks, and loading a config or a previous run brings its own.
 
+On Krea 2 the **Target layers** also offer `text_in`, the text projection: the two layers that bring the text features
+into the main blocks. It is off by default. Before, it trained only as part of `embed`, together with the image and
+timestep layers and the final layer. diffusion-pipe trains it on Krea 2 and reports better results, without numbers. It
+has not been measured here: race the default layers against the default with `text_in` first.
+
 A config file that sets a refused value still stops at the start with the same reason, and so does a race row (race
 rows are free text and are not greyed out).
 
@@ -115,6 +120,8 @@ stops in its first seconds, before any download or model load, with a reason tha
 - a `split_plan` that does not cover the blocks
 - `id_align_layer` or `attn_localize_layers` out of range (FIBO 2.0: only blocks 6, 14, 22, 30 and 38)
 - LoRA Isolation with no trigger word
+- a FastH3 file or folder as the MiniMax H3 model or its sampling model (newer than 4.129.0; see
+  [Models and memory](RulzTrainer-Models-and-memory))
 - edit pictures (`control_dir`) on a model that cannot train edits
 - a negative learning rate or weight decay (or 0 for CAME)
 
@@ -413,6 +420,11 @@ and off for samples and probes, and is never saved into your file.
     loaded on the real model.
   - circlestone-labs' adapter with nearly the same name (no version in the file name) is for MiniMax H3 itself, and is
     refused for it.
+  - circlestone-labs' **undistill adapter** (`minimax_h3_image_undistill_lora.safetensors`, 0.62 GB, from
+    circlestone-labs/MiniMax-H3-Image-Undistill-Lora) works as a file. The model has one output head for each of its 6
+    noise levels, and this adapter was made so that they take any level. diffusion-pipe trains the model with it: use
+    `timestep_sampling: logit_normal`, `timestep_shift: 1` and 1 MP or more. Not tested on a GPU here, and not compared
+    with Fizgig's.
 - **Ideogram 4.6.** With version 1 (`fizgig_ideogram_4.6_training_adapter.safetensors`, rank 16, 85 MB, still usable as a
   file) Fizgig measured close-up likeness 81.8 against 71.4 without an adapter at epoch 20, with skin keeping its
   texture. In his comparison of the two, version 2 kept more skin texture and followed the lighting better, and
