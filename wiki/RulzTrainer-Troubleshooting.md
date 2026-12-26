@@ -21,6 +21,8 @@ the same point.
 
 - Each try is written at the top of the new `train.log`, and the failed try's logs are kept as `train_oom1.log` and
   `console_oom1.log`.
+- When locking system RAM failed (`CUDA error: out of memory`) and activation offloading is on, the lighter step turns
+  that off first, since more block swap would lock more RAM.
 - When it gives up, the end of `train.log` says why and what to change.
 - It does not retry a run you killed or stopped, a race or full fine-tune past its first steps (they keep no training
   state), or system memory more than once (more block swap would take more RAM).

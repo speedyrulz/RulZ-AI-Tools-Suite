@@ -15,10 +15,12 @@ on the same settings; then it stops, since more block swap would use more RAM, n
 run (3; 0 turns this off). Each try is kept in the job folder (oom_recovery.json), so a restarted WebUI keeps the
 count, and the logs of the failed tries are kept beside the new one (train_oom1.log, console_oom1.log, ...).
 
-One step lighter, in this order: nvfp4_backward_cache off; gradient checkpointing on; no blocks keeping their
-activations (checkpoint_keep_blocks 0); one more step of block swap (an eighth of the model's blocks, at least 2). Never the batch size, the
-resolution or the precision: those change what the run trains, so the run stops with advice instead. A fine-tune and
-a run on several GPUs have no block swap; a fine-tune and a race have no training state to carry on from."""
+One step lighter, in this order: activation_offload off when page-locking RAM failed (more block swap would take more
+page-locked RAM, not less); nvfp4_backward_cache off; gradient checkpointing on; no blocks keeping their activations
+(checkpoint_keep_blocks 0); one more step of block swap (an eighth of the model's blocks, at least 2). Never the batch
+size, the resolution or the precision: those change what the run trains, so the run stops with advice instead. A
+fine-tune and a run on several GPUs have no block swap; a fine-tune and a race have no training state to carry on
+from."""
 from __future__ import annotations
 
 import json
@@ -34,6 +36,9 @@ GPU_MARKS = ("cuda out of memory", "torch.outofmemoryerror", "outofmemoryerror",
              "cublas_status_alloc_failed", "cudnn_status_alloc_failed", "cuda error: out of memory")
 RAM_MARKS = ("defaultcpuallocator: can't allocate memory", "defaultcpuallocator: not enough memory", "memoryerror",
              "paging file is too small", "os error 1455", "cannot allocate memory", "std::bad_alloc")
+# what page-locking RAM fails with: a plain CUDA error, not torch.OutOfMemoryError ("CUDA out of memory. Tried to
+# allocate ..."), which is the GPU's own memory
+PIN_MARKS = ("cuda error: out of memory", "hip error: out of memory")
 KILLED = (-9, 137)  # SIGKILL as Popen reports it, and as a shell or a container reports it (Linux's OOM killer)
 
 
@@ -67,6 +72,12 @@ def classify(error: str | None, console_tail: str = "", returncode: int | None =
     return None
 
 
+def pin_failure(error: str | None) -> bool:
+    """Whether the error a run ended with is how page-locking RAM fails. classify() calls it "gpu", as the text does."""
+    low = (error or "").lower()
+    return any(m in low for m in PIN_MARKS)
+
+
 def complete_state(path) -> bool:
     """A training state folder the trainer finished writing (train_state.pt is written last)."""
     return bool(path) and (Path(path) / "train_state.pt").is_file()
@@ -85,9 +96,13 @@ def run_save(status: dict | None, cfg: dict) -> str | None:
     return started if complete_state(started) else None
 
 
-def lighter(cfg: dict, n_blocks: int) -> tuple[dict | None, str]:
-    """The next lighter setup: (config, what changed) or (None, why there is none)."""
+def lighter(cfg: dict, n_blocks: int, pinning: bool = False) -> tuple[dict | None, str]:
+    """The next lighter setup: (config, what changed) or (None, why there is none). pinning: the run ended because no
+    page-locked RAM was left (pin_failure)."""
     v = dict(cfg)
+    if pinning and v.get("activation_offload"):  # fewer kept blocks and more block swap both take more page-locked RAM
+        v["activation_offload"] = False
+        return v, "activation_offload off (its page-locked RAM)"
     if v.get("nvfp4_backward_cache"):  # first: its kept copies (and block swap refuses it)
         v["nvfp4_backward_cache"] = False
         return v, "nvfp4_backward_cache off (the fp4 backward's kept weights)"
@@ -174,7 +189,7 @@ def plan(cfg: dict, status: dict | None, kind: str | None, tries: list[dict], n_
         return d
     new = dict(cfg)
     if d.get("lighter"):
-        new, change = lighter(cfg, n_blocks)
+        new, change = lighter(cfg, n_blocks, pin_failure(status.get("error")))
         if new is None:
             return {**d, "do": "stop", "why": f"{d['why']}, but {change}"}
         d["change"] = change
@@ -262,5 +277,5 @@ def summary(tries: list[dict]) -> str:
     return "Out-of-memory recovery tried:\n" + "\n".join(lines)
 
 
-__all__ = ["add_try", "advice", "classify", "complete_state", "console_tail", "decide", "keep_logs", "lighter", "plan",
-           "read_tries", "reset", "run_save", "state_interval", "summary"]
+__all__ = ["add_try", "advice", "classify", "complete_state", "console_tail", "decide", "keep_logs", "lighter",
+           "pin_failure", "plan", "read_tries", "reset", "run_save", "state_interval", "summary"]

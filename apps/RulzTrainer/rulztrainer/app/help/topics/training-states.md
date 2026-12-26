@@ -40,7 +40,7 @@ A run that fails on an error saves its LoRA and a state first. A failed sample o
 Each retry goes in order:
 
 1. It continues from the newest training state on the same settings.
-2. If it runs out again at about the same point, it goes one step lighter: gradient checkpointing on first, then no blocks keeping their activations, then more block swap.
+2. If it runs out again at about the same point, it goes one step lighter: gradient checkpointing on first, then no blocks keeping their activations, then more block swap. When locking system RAM failed and activation offloading is on, it turns that off first.
 
 Batch size, resolution and precision are never changed. When nothing lighter is left, the log says what to change.
 
