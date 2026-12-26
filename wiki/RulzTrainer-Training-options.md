@@ -127,7 +127,8 @@ stops in its first seconds, before any download or model load, with a reason tha
 - a negative learning rate or weight decay (or 0 for CAME)
 
 These checks refuse only when the model is certain: a custom model file, a model link or a family the app can only guess
-is let through as before.
+is let through as before. A FastH3 file or folder is the exception: its extra layer names it also when the model
+type is `auto`.
 
 </details>
 

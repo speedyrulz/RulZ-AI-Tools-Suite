@@ -30198,9 +30198,11 @@ placeholder. Nothing fits one 16 GB card whole. Estimates, not measured: two 16 
 10.5 GB of weights each), or one card with **block swap** (about 25 of the 50 blocks in pinned system RAM; 64 GB of
 RAM advised). The text encoder spreads over the GPUs and system RAM (*Text encoder device* auto).
 
-FastVideo's few-step **FastH3** files are refused, as the model and as the sampling model: every block has an extra
-layer for video sparse attention, which this trainer does not run. Train on MiniMax H3 itself and load the LoRA on
-FastH3 in ComfyUI (FastH3 8-Step V2 has H3's layer names and sizes; how well a LoRA carries over is not measured).
+FastVideo's few-step **FastH3** models with video sparse attention (8-Step V2, Trim, Omni, the VSA 4-step preview) are
+refused, as the model and as the sampling model: every block has an extra layer, which this trainer does not run. Train
+on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI (FastH3 8-Step V2 has H3's layer names and sizes; how well a
+LoRA carries over is not measured). The dense 4-step preview has H3's own layers and is not recognized; training on it
+was not tried.
 
 H3 is CFG-distilled, so the **training adapter** is on by default: ostris' v3 adapter for the base you train (FL2VA or
 Ref2VA; circlestone-labs' image adapter before 3.15.0), on while
