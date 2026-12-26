@@ -6574,8 +6574,8 @@ class Trainer(RaceParallelMixin):
                     and any(fits(sl, j) for sl in slots)]
         paths = [done[str(j.out_path)] for j in jobs if str(j.out_path) in done]
         if len(paths) < len(jobs):
-            first = next(e for j in jobs if (e := errors.get(str(j.out_path))) is not None
-                         and str(j.out_path) not in done)
+            first = next((e for j in jobs if (e := errors.get(str(j.out_path))) is not None
+                          and str(j.out_path) not in done), next(iter(errors.values())))
             if not paths:
                 raise first
             self._samples_missing(jobs, paths, f"{type(first).__name__}: {first}")
