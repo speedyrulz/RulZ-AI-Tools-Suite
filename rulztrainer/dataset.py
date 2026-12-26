@@ -1,6 +1,7 @@
 """Image/caption dataset with aspect-ratio buckets and on-disk latent + text-embedding cache."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
@@ -1576,6 +1577,9 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
         except torch.OutOfMemoryError:
             if len(batch) == 1:
                 raise
+            embs = None
+        if embs is None:  # outside the except block: inside it the error's traceback still held the failed forward's
+            gc.collect()  # hidden states on the GPU, so the halves had less room than the whole batch
             torch.cuda.empty_cache()
             half = len(batch) // 2
             log.info("Text caching: a batch of %d prompts ran out of GPU memory; encoding it in halves", len(batch))

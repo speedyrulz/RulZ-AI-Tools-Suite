@@ -1710,7 +1710,8 @@ The settings of this section and their defaults:
   waiting on kernel launches most of the time.
 - Each caption is padded on the right and cut back to its own length, which gives it the same features as encoding it
   alone (the text encoders are causal), for every model.
-- A batch that runs out of GPU memory is split in half and retried.
+- A batch that runs out of GPU memory is split in half and retried, after the memory the failed batch held is given
+  back.
 
 </details>
 
