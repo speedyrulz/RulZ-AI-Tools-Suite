@@ -4,8 +4,8 @@ A workflow runs several RulZ apps one after the other, without their windows: it
 prepares and captions them, checks the dataset, trains a LoRA and tests it. You set it up once, approve it, and it works in
 the background, also while the launcher is closed. It stops and waits for you where you asked to look.
 
-**This is a preview** (launcher 1.53.0). The window and everything behind it are new and have not yet been tried with real
-models. Everything runs on this PC; renting a vast.ai machine comes in a later version.
+**This is a preview** (since launcher 1.53.0). Everything can run on this PC. Since launcher 1.62.0 the training and the test
+can also run on a rented vast.ai machine; that part has not been tried on a real machine yet.
 
 ## Turning it on
 
@@ -31,6 +31,26 @@ graphics card.
 | Check | RulZ AI Trainer | Checks that the dataset is good enough; it may ask you to look. You can then correct captions or leave pictures out, and the dataset is made again |
 | Train | RulZ AI Trainer | Trains the LoRA with a training config you saved in the Trainer |
 | Test | RulZ AI Trainer | Makes test pictures of each save at several strengths, and scores them against reference photos |
+
+## Training on a rented machine
+
+In the **Train** step, set **Where** to **vast.ai** (launcher 1.62.0 and RulZ AI Trainer 5.26.0 or newer, with your vast.ai key
+set up). The training and its test then run on one rented machine; the other steps stay on this PC.
+
+- **You decide what may be rented:** the GPU, the highest price per hour, the hours, the disk, the most for sending and
+  fetching data, and how long to look for a machine. Machines on your ignored list are never rented; a favorite comes first
+  when it costs at most 15% more.
+- **You type a spending limit** for each workflow when you approve it. Nothing is rented that could go past it while it runs.
+- **The machine ends by itself.** It has its own timer, so it stops when its hours are used up, even when this PC is off. In the
+  first minutes only this PC can stop it: keep it on until the run page says that the machine's own timer runs.
+- **It is deleted once every file is on this PC.** If a file is missing, it is stopped instead. A stopped machine's disk still
+  costs money each day, on top of your limit, until you delete it. The run page says how much, and offers **Save the files** and
+  **Delete anyway**.
+- **After its hours are used up**, a machine you start again runs for 30 minutes, to save its files, and then stops itself.
+- **When vast.ai does not answer**, the run page says that it is not known whether a machine was rented. Look on vast.ai, then
+  answer there. Nothing else is rented before that.
+
+**Runs** shows which workflow still has a machine. The launcher's **Rentals** page shows all your machines.
 
 ## While it runs
 

@@ -143,6 +143,19 @@ describe('the IPC of the Workflows window', () => {
   })
 })
 
+describe('the Rentals page', () => {
+  it('is shown by the launcher, asked for by the Workflows window only, with nothing the window can choose', async () => {
+    const openRentals = vi.fn()
+    const own = { id: 'flow' }
+    const handler = flowHandlers(service({ openRentals }), (e) => e.sender === own && e.senderFrame === own).get(FLOW_CHANNELS.openRentals)!
+    await expect(handler({ sender: { id: 'launcher' } })).rejects.toThrow('Only the Workflows window')
+    expect(openRentals).not.toHaveBeenCalled()
+    expect(await handler({ sender: own, senderFrame: own }, 'https://example.com/')).toBeNull()
+    expect(openRentals.mock.calls).toEqual([[]])
+    expect(await service().openRentals()).toMatch(/Rentals page/)
+  })
+})
+
 describe('the report of a step', () => {
   it('refuses bad ids, a review step and a step never begun', async () => {
     const s = service({ home: 'C:\\Users\\Jeff' })

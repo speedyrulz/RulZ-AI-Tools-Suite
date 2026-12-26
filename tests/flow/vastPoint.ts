@@ -176,6 +176,9 @@ export function everyVastPoint(part: number, parts: number): void {
           expect(again, where).toBeLessThanOrEqual(1)
           expect(dismissed, where).toBeLessThan(2)
           expect(w.vast.billing(), where).toEqual([])
+          // A stopped training deletes its machine, or hands it over running, so it can be deleted as approved. (It hands none over when
+          // its runner is gone: a STOP that comes before it has let go of the training finds its input closed, so it stops the machine.)
+          if (!trouble && (way.then === 'delete' || together || pauseMs)) expect(w.vast.machines, where).toEqual([])
           expect(w.state()!.rentals?.filter(openNote) ?? [], where).toEqual([])
           expect(w.running('jobs'), where).toEqual([])
           if (!again) expect(new Set(w.made).size, where).toBe(w.made.length)

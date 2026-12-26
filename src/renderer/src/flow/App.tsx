@@ -7,7 +7,7 @@ import markLight from '../assets/mark-light.png'
 import { useData, FlowProvider } from './data'
 import { parseRoute, placeOf, type Route } from './route'
 import { answersFromWorkflow, defaultAnswers, fillDefaults, listsLoading, LISTS, savedFrom, type Answers, type ListId, type Lists } from './workflow'
-import { fracOf, listsWanted, stepIdName } from './model'
+import { fracOf, listsWanted, needsUser, runCardRow, rowBadge, runProgressText, stepIdName } from './model'
 import { Rail, type MeterModel, type RunCardModel } from './ui/Rail'
 import * as I from './ui/icons'
 import { SetUp } from './screens/SetUp'
@@ -31,19 +31,19 @@ function useRoute(): Route {
 
 const gb = (mb: number): string => (mb / 1024).toFixed(1)
 
-/** The rail's card: the run that works, else the first that waits for the user, else idle. */
+/** The rail's card: the run that works, else the first that needs the user (a rented machine that is left first), else idle. */
 function runCardOf(runs: RunRow[], live: string | null): RunCardModel {
-  const row = runs.find((r) => r.id === live) ?? runs.find((r) => r.shown === 'waiting-for-you')
+  const row = runCardRow(runs, live)
   if (!row) return { href: '#/runs', dot: 'neutral', stateLabel: 'Idle', name: 'Nothing running', lines: [], bar: null, ringLabel: 'Idle' }
   const running = row.shown === 'working' || row.shown === 'checking'
   const frac = fracOf(row.progress)
   return {
     href: `#/run/${row.id}`,
     dot: running ? 'running' : 'failed',
-    stateLabel: running ? 'Running' : row.shown === 'waiting-for-you' ? 'Waiting for you' : 'Needs you',
+    stateLabel: row.machine ? rowBadge(row).label : running ? 'Running' : row.shown === 'waiting-for-you' ? 'Waiting for you' : 'Needs you',
     name: row.name,
-    lines: [`Step ${row.stepNumber} of ${row.steps}`, ...(running && row.progress?.total ? [`${(row.progress.done ?? 0).toLocaleString('en-US')} of ${row.progress.total.toLocaleString('en-US')}`] : running ? [] : [stepIdName(row.step)])],
-    bar: running ? frac ?? 'busy' : null,
+    lines: [row.allDone ? 'All steps done' : `Step ${row.stepNumber} of ${row.steps}`, ...(row.machine ? [runProgressText(row).sub] : running && row.progress?.total ? [`${(row.progress.done ?? 0).toLocaleString('en-US')} of ${row.progress.total.toLocaleString('en-US')}`] : running ? [] : [stepIdName(row.step)])],
+    bar: running ? (row.machine === 'ending' ? 'busy' : (frac ?? 'busy')) : null,
     ringLabel: row.progress?.text ?? stepIdName(row.step)
   }
 }
@@ -114,7 +114,7 @@ function Shell(): React.JSX.Element {
 
   const runs = overview.state === 'ready' ? overview.data.runs : []
   const live = overview.state === 'ready' ? overview.data.live : null
-  const waiting = runs.filter((r) => r.shown === 'waiting-for-you').length
+  const waiting = runs.filter(needsUser).length
   const meters: MeterModel = {
     gpus: (facts?.gpus ?? []).map((g) => {
       const used = g.totalMb - g.freeMb
@@ -138,7 +138,7 @@ function Shell(): React.JSX.Element {
       page = <Runs />
       break
     case 'run':
-      page = <RunPage key={route.id} id={route.id} />
+      page = <RunPage key={route.id} id={route.id} onDraft={applyDraft} />
       break
     case 'review':
       page = <ReviewPictures key={`${route.id}${route.step}`} id={route.id} step={route.step} />

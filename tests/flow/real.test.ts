@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -247,7 +247,12 @@ describe('the program file of the runner', () => {
     expect(state()?.status).toBe('working')
 
     expect(await flow.send(folder, { request: 'resume' })).toBeNull()
-    await until(() => state()?.status === 'done', 40_000)
+    // (this once took more than 40 s on CI: say what it was at)
+    await until(() => state()?.status === 'done', 40_000).catch(async (e: Error) => {
+      const files = readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((f) => /\.(log|jsonl)$|job\.json$/.test(f))
+      const said = files.map((f) => `--- ${f}\n${readFileSync(join(folder, f), 'utf8').slice(-3000)}`)
+      throw new Error([e.message, JSON.stringify(state()), `runner: ${JSON.stringify(await askRunner(pipe))}`, ...said].join('\n'))
+    })
     expect(lines('started.jsonl')).toHaveLength(1)
     const made = readFileSync(join(dir, 'made.txt'), 'utf8').trim().split('\n')
     expect(new Set(made).size).toBe(made.length)

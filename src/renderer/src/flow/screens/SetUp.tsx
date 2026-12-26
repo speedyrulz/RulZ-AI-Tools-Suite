@@ -2,7 +2,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FolderPick } from '@shared/flow/window'
 import { useData } from '../data'
-import { fieldProblems, firstStop, parseStrengths, problemsOf, setupSteps, appName, type Answers, type Lists, type Load, type Problem, type Saved, type SetupId } from '../workflow'
+import {
+  appName, buildWorkflow, CAPTION_HERE, fieldProblems, firstStop, GPU_CHOICES, gpusText, mostItCosts, noVast, parseStrengths, problemsOf, setupSteps, trainAsk, usdUp,
+  type Answers, type Lists, type Load, type Problem, type RentAnswers, type RentField, type Saved, type SetupId
+} from '../workflow'
+import { setupCostText } from '../rent'
 import { stepIcon } from '../icons'
 import * as I from '../ui/icons'
 import { Field, PageHead, StatusLine, SwitchRow, Seg, TintTile, UnitInput, type Tint } from '../ui/parts'
@@ -10,7 +14,6 @@ import { StepPath } from '../ui/StepPath'
 
 const TINT: Record<SetupId, Tint> = { collect: 'blue', look: 'neutral', prepare: 'violet', caption: 'amber', check: 'teal', train: 'orange', test: 'pink', finish: 'neutral' }
 const ICON: Record<SetupId, Parameters<typeof stepIcon>[0]> = { collect: 'globe', look: 'eye', prepare: 'wand', caption: 'captions', check: 'shield', train: 'dumbbell', test: 'flask', finish: 'flag' }
-const RENT = 'Renting comes in a later version.'
 
 function Card({ id, n, title, app, children }: { id: SetupId; n: number; title: string; app?: string; children: ReactNode }): React.JSX.Element {
   return (
@@ -35,15 +38,45 @@ function Env({ problems, step }: { problems: Problem[]; step: SetupId }): React.
   return <>{mine.map((p) => <StatusLine key={p.text} tone={p.level === 'stop' ? 'error' : 'warn'}>{p.text}</StatusLine>)}</>
 }
 
-/** The "Where" switch: this PC, and vast.ai shown but greyed out. */
-function Where({ id }: { id: string }): React.JSX.Element {
+/** The "Where" switch. With `no`, vast.ai is greyed out and that sentence says why. */
+function Where({ id, no, value = 'this-pc', onChange }: { id: string; no: string | null; value?: Answers['trainOn']; onChange?: (v: Answers['trainOn']) => void }): React.JSX.Element {
   return (
     <div className="fl-f">
       <span className="fl-lab" id={`${id}-l`}>Where</span>
       <div>
-        <Seg label="Where" value="this-pc" onChange={() => undefined} options={[{ value: 'this-pc', label: 'This PC' }, { value: 'vast', label: 'vast.ai', disabled: true, note: `${id}-n` }]} />
+        <Seg label="Where" value={value} onChange={(v) => onChange?.(v)} options={[{ value: 'this-pc', label: 'This PC' }, { value: 'vast', label: 'vast.ai', disabled: no !== null, note: no === null ? undefined : `${id}-n` }]} />
       </div>
-      <small id={`${id}-n`}>{RENT}</small>
+      {no !== null && <small id={`${id}-n`}>{no}</small>}
+    </div>
+  )
+}
+
+/** Screen 9: what may be rented for the training. */
+function RentBox({ r, errors, onChange }: { r: RentAnswers; errors: Partial<Record<RentField, string>>; onChange: (change: Partial<RentAnswers>) => void }): React.JSX.Element {
+  const key = (g: readonly string[]): string => g.join('|')
+  // (one of an earlier workflow may have others)
+  const choices = GPU_CHOICES.some((g) => key(g) === key(r.gpus)) ? GPU_CHOICES : [r.gpus, ...GPU_CHOICES]
+  const box = (id: RentField, label: string, value: string, unit: string, put: (v: string) => Partial<RentAnswers>, hint?: string): React.JSX.Element => (
+    <Field id={id} label={label} error={errors[id] ?? null} hint={hint}>
+      <UnitInput id={id} value={value} unit={unit} bad={!!errors[id]} hintId={errors[id] || hint ? `${id}-h` : undefined} onChange={(v) => onChange(put(v))} />
+    </Field>
+  )
+  return (
+    <div className="fl-rent" role="group" aria-labelledby="rent-t">
+      <h3 className="fl-lab" id="rent-t">What may be rented</h3>
+      <div className="fl-grid fl-grid--3">
+        <Field id="rentGpu" label="GPU">
+          <select className="rz-select" id="rentGpu" value={key(r.gpus)} onChange={(e) => onChange({ gpus: choices.find((g) => key(g) === e.target.value) ?? r.gpus })}>
+            {choices.map((g) => <option key={key(g)} value={key(g)}>{gpusText(g)}</option>)}
+          </select>
+        </Field>
+        {box('rentPrice', 'Highest price', r.price, '$ per hour', (price) => ({ price }))}
+        {box('rentHours', 'Longest', r.hours, 'hours', (hours) => ({ hours }))}
+        {box('rentDisk', 'Disk', r.disk, 'GB', (disk) => ({ disk }))}
+        {box('rentData', 'Most for data', r.data, '$', (data) => ({ data }), 'Some machines charge for every GB sent and fetched.')}
+        {box('rentLook', 'Keep looking for', r.look, 'hours', (look) => ({ look }), 'Then it stops and asks you.')}
+      </div>
+      <p className="fl-hint">The machine is picked when this step starts: a favorite first when it costs at most 15% more, and never one on your ignored list.</p>
     </div>
   )
 }
@@ -120,6 +153,12 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
   const most = Number(a.most)
   const mostOk = /^\d+$/.test(a.most.trim()) && most >= 1 && most <= 5000
   const strengths = parseStrengths(a.strengths)
+  const vast = a.trainOn === 'vast'
+  const no = noVast(facts)
+  const w = useMemo(() => buildWorkflow(a), [a])
+  const ask = trainAsk(w)
+  const rentOk = !(fields.rentPrice || fields.rentHours || fields.rentDisk || fields.rentData || fields.rentLook)
+  const cost = rentOk ? mostItCosts(w) : null
 
   const nodes = steps.map((s) => ({
     id: s.id,
@@ -226,9 +265,9 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
               <Field id="trig" label="Trigger word" hint="Also used for training and the test." error={err('trigger', a.trigger)}>
                 <input className="rz-input" id="trig" value={a.trigger} aria-describedby="trig-h" aria-invalid={!!err('trigger', a.trigger)} onChange={(e) => set({ trigger: e.target.value })} />
               </Field>
-              <Where id="where-caption" />
+              <Where id="where-caption" no={CAPTION_HERE} />
               {gpus.length > 1 && (
-                <Field id="gpu" label="Graphics card" hint="Every step that needs a card uses this one.">
+                <Field id="gpu" label="Graphics card" hint={vast ? 'Every step on this PC that needs a card uses this one.' : 'Every step that needs a card uses this one.'}>
                   <select className="rz-select" id="gpu" value={a.gpu ?? ''} aria-describedby="gpu-h" onChange={(e) => set({ gpu: e.target.value })}>
                     {gpus.map((g) => <option key={g.uuid} value={g.uuid}>{`GPU ${g.index}: ${g.name}`}</option>)}
                   </select>
@@ -253,8 +292,9 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
             <Env problems={problems} step="train" />
             <div className="fl-grid">
               <SavedSelect id="cfg" label="Training config" list={lists.train} value={a.config} onChange={(v) => set({ config: v })} hint="One you saved in RulZ AI Trainer. Only the pictures, the name and the trigger word change." />
-              <Where id="where-train" />
+              <Where id="where-train" no={facts ? no : 'Reading this PC…'} value={a.trainOn} onChange={(trainOn) => set({ trainOn })} />
             </div>
+            {vast && <RentBox r={a.rent} errors={fields} onChange={(change) => setAnswers((x) => ({ ...x, rent: { ...x.rent, ...change } }))} />}
           </Card>
 
           <Card id="test" n={7} title="What should the test show?" app={appName('rulz-trainer')}>
@@ -284,11 +324,11 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
                 <small id="ref-h">Needed for scores. Without them you get the pictures only.</small>
               </div>
             </div>
-            <p className="fl-hint">The test runs in the same place as the training. {RENT}</p>
+            <p className="fl-hint">The test runs in the same place as the training.</p>
           </Card>
 
           <Card id="finish" n={8} title="What happens at the end?">
-            <p className="fl-hint fl-hint--body">You get the LoRA, the test pictures and the scores on one page.</p>
+            <p className="fl-hint fl-hint--body">{vast ? 'You get the LoRA, the test pictures, the scores and the cost on one page. A rented machine is deleted once every file is on this PC. If a file is missing, the machine is stopped instead, and you decide.' : 'You get the LoRA, the test pictures and the scores on one page.'}</p>
           </Card>
         </div>
 
@@ -310,12 +350,12 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
               </ul>
               <div className="fl-tiles">
                 <div className="fl-tile"><b>{mostOk ? `Up to ${most.toLocaleString('en-US')}` : '–'}</b>pictures</div>
-                {strengths && <div className="fl-tile"><b>{strengths.length}</b>{strengths.length === 1 ? 'strength' : 'strengths'} tested</div>}
+                {vast ? <div className="fl-tile"><b>{cost !== null ? usdUp(cost) : '–'}</b>the most it can cost</div> : strengths && <div className="fl-tile"><b>{strengths.length}</b>{strengths.length === 1 ? 'strength' : 'strengths'} tested</div>}
               </div>
-              <p className="fl-hint">Everything runs on this PC. How long it takes is not known yet.</p>
+              <p className="fl-hint">{vast ? (cost !== null && ask ? setupCostText(ask) : 'What it can cost is not known yet: correct what may be rented.') : 'Everything runs on this PC. How long it takes is not known yet.'}</p>
             </div>
             <div className="rz-ticket__foot">
-              {!facts ? <StatusLine tone="wait">Reading this PC…</StatusLine> : stop ? <StatusLine tone="warn">Not ready yet. {stop.text}</StatusLine> : <StatusLine tone="ok">Ready. You approve it next.</StatusLine>}
+              {!facts ? <StatusLine tone="wait">Reading this PC…</StatusLine> : stop ? <StatusLine tone="warn">Not ready yet. {stop.text}</StatusLine> : <StatusLine tone="ok">{vast ? 'Ready. You approve the cost next.' : 'Ready. You approve it next.'}</StatusLine>}
               <button type="button" className="rz-btn rz-btn--primary rz-btn--lg" disabled={!facts || !!stop} onClick={onStart}>
                 <I.Play className="rz-icon" aria-hidden />Start
               </button>

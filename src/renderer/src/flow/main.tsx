@@ -7,12 +7,19 @@ import './guide/components.css'
 import './flow.css'
 import { FlowApp } from './App'
 import { makeFakeFlow } from './fake'
+import { LIVE_PHASES } from './fake/rented'
 
 // In the launcher, the preload gives the window `window.flow`. In a plain browser (to build and look at the screens) there
-// is none, and a fake with made-up runs takes its place. Add ?gpus=2, ?options=error or ?theme=light to the address to try those cases.
+// is none, and a fake with made-up runs takes its place. Add ?gpus=2, ?options=error or ?theme=light to the address to try those cases;
+// ?machine=looking, asked, starting, running, held or ending for what the working run does with its rented machine; and
+// ?rent=no or ?rent=old for a launcher or a Trainer that cannot rent; ?odd=1 for more than one machine and other rare cases.
 if (!window.flow) {
   const q = new URLSearchParams(window.location.search)
-  window.flow = makeFakeFlow({ delay: 60, twoGpus: q.get('gpus') === '2', optionsError: q.get('options') === 'error', theme: q.get('theme') === 'light' ? 'light' : 'dark' })
+  const rent = q.get('rent')
+  window.flow = makeFakeFlow({
+    odd: q.get('odd') === '1', machine: LIVE_PHASES.find((p) => p === q.get('machine')), noRent: rent === 'no' ? 'launcher' : rent === 'old' ? 'trainer' : undefined,
+    delay: 60, twoGpus: q.get('gpus') === '2', optionsError: q.get('options') === 'error', theme: q.get('theme') === 'light' ? 'light' : 'dark'
+  })
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -25,13 +25,14 @@ export function Badge({ tone = 'neutral', dot, icon, children }: { tone?: Tone; 
   )
 }
 
-/** StatusLine: one sentence with an icon. `error` and `warn` are read out when they appear. */
-export function StatusLine({ tone, children, action }: { tone: 'ok' | 'warn' | 'error' | 'wait'; children: ReactNode; action?: ReactNode }): React.JSX.Element {
-  const Icon = tone === 'ok' ? I.Check : tone === 'wait' ? I.Info : I.Warn
+/** StatusLine: one sentence with an icon, and with `button` what can be done about it, on the right. `error` and `warn` are read out when they appear. */
+export function StatusLine({ tone, children, action, icon, button }: { tone: 'ok' | 'warn' | 'error' | 'wait'; children: ReactNode; action?: ReactNode; icon?: 'cloud' | 'server' | null; button?: ReactNode }): React.JSX.Element {
+  const Icon = icon === 'cloud' ? I.Cloud : icon === 'server' ? I.Server : tone === 'ok' ? I.Check : tone === 'wait' ? I.Info : I.Warn
   return (
     <div className={`rz-status rz-status--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
       <Icon className="rz-icon" aria-hidden />
       <span className="fl-grow">{children}{action}</span>
+      {button}
     </div>
   )
 }
@@ -66,7 +67,7 @@ export function Chip({ pressed, count, onClick, children }: { pressed: boolean; 
 export function Seg<T extends string>({ label, value, options, onChange }: {
   label: string
   value: T
-  options: { value: T; label: string; disabled?: boolean; note?: string }[]
+  options: readonly { value: T; label: string; disabled?: boolean; note?: string }[]
   onChange: (v: T) => void
 }): React.JSX.Element {
   return (
@@ -92,10 +93,10 @@ export function Field({ id, label, hint, error, children }: { id: string; label:
 }
 
 /** A number box with its unit inside it on the right. */
-export function UnitInput({ id, value, unit, onChange, hintId }: { id: string; value: string; unit: string; onChange: (v: string) => void; hintId?: string }): React.JSX.Element {
+export function UnitInput({ id, value, unit, onChange, hintId, bad, disabled }: { id: string; value: string; unit: string; onChange: (v: string) => void; hintId?: string; bad?: boolean; disabled?: boolean }): React.JSX.Element {
   return (
     <span className="fl-unit">
-      <input className="rz-input" id={id} value={value} inputMode="decimal" aria-describedby={hintId} onChange={(e) => onChange(e.target.value)} />
+      <input className="rz-input" id={id} value={value} inputMode="decimal" autoComplete="off" aria-describedby={hintId} aria-invalid={bad || undefined} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
       <span aria-hidden>{unit}</span>
     </span>
   )

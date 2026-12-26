@@ -16,6 +16,7 @@ const api: FlowApi = {
   send: (id, request) => ipcRenderer.invoke(C.send, id, request),
   openFolder: (id, step) => ipcRenderer.invoke(C.openFolder, id, step),
   openInApp: (id, step) => ipcRenderer.invoke(C.openInApp, id, step),
+  openRentals: () => ipcRenderer.invoke(C.openRentals),
   settings: () => ipcRenderer.invoke(C.settings),
   setSettings: (change) => ipcRenderer.invoke(C.setSettings, change),
   setRunsFolder: (pick) => ipcRenderer.invoke(C.setRunsFolder, pick),

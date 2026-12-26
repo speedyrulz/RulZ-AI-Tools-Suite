@@ -483,6 +483,7 @@ async function main(): Promise<void> {
       await apps.launch(id)
     },
     rent: () => sysMode === 'real',
+    openRentals: openRentalsPage,
     notify: showNotification,
     log
   })

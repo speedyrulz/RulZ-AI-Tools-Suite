@@ -38,6 +38,34 @@ describe('groupOf', () => {
     expect(groupOf('stopped')).toBe('finished')
     expect(groupOf('closed')).toBe('finished')
   })
+
+  it('a finished one with something left about a rented machine waits for the user; one that is ending its machine does not', () => {
+    for (const machine of ['left', 'unclear', 'unread'] as const) for (const shown of ['done', 'stopped', 'closed'] as const) expect(groupOf(shown, machine), machine).toBe('waiting')
+    expect(groupOf('working', 'ending')).toBe('running')
+    expect(groupOf('done', 'ending')).toBe('finished')
+    expect(groupOf('interrupted', 'left')).toBe('waiting')
+  })
+})
+
+describe('offersOf with a rented machine', () => {
+  it('of one whose state is lost only Stop and Close are offered', () => {
+    const o = offersOf(w, state((x) => (x.status = 'failed')), false, true)
+    expect(o).toEqual({ start: false, pause: false, resume: false, stop: true, close: true, closeAnyway: false, answer: false, busy: false })
+    expect(offersOf(w, null, true, true)).toMatchObject({ stop: false, close: true, busy: true })
+  })
+
+  it('while its machine is being ended it can be neither paused nor stopped, and closed once', () => {
+    const ending = (after: 'stopped' | 'closed'): RunState => state((x) => Object.assign(x, { status: 'working', after }))
+    expect(offersOf(w, ending('stopped'), true)).toMatchObject({ pause: false, stop: false, close: true, busy: true })
+    expect(offersOf(w, ending('closed'), true)).toMatchObject({ pause: false, stop: false, close: false, busy: true })
+    // (cut off there: it can be ended again)
+    expect(offersOf(w, ending('stopped'), false)).toMatchObject({ stop: true, close: true, busy: false })
+  })
+
+  it('a close that left a machine offers Close anyway, with no program left either', () => {
+    expect(offersOf(w, state((x) => Object.assign(x, { status: 'failed', after: 'closed' })), false).closeAnyway).toBe(true)
+    expect(offersOf(w, state((x) => Object.assign(x, { status: 'failed', after: 'stopped' })), false).closeAnyway).toBe(false)
+  })
 })
 
 describe('offersOf', () => {

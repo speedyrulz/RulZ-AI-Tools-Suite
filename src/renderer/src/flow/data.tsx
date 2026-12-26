@@ -1,7 +1,8 @@
 // The window's data: what `window.flow` says, kept up to date by `flow.onChanged` (no polling), and handed to the screens.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Facts, FlowApi, FlowSettings, ItemView, Overview, Result, RunId, RunView } from '@shared/flow/window'
+import type { Facts, FlowApi, FlowSettings, ItemView, Overview, RentalQuestion, Result, RunId, RunView } from '@shared/flow/window'
 import { itemsKey, windowShown } from './model'
+import { answerer, answerLocked, type Answered } from './rent'
 import { Toasts } from './ui/parts'
 import type { Load } from './workflow'
 
@@ -18,6 +19,13 @@ interface Data {
   setSettings: (change: Partial<FlowSettings>) => Promise<void>
   reloadFacts: () => void
   subscribe: (l: (c: Change) => void) => () => void
+  /**
+   * Answers a question about a rented machine, with that question's own values. True when it was taken. It is locked at once,
+   * also on another page, until the run shows that its runner took the answer.
+   */
+  answerRental: (view: RunView, q: RentalQuestion) => Promise<boolean>
+  /** A question of this run was answered, and nothing newer is known of it yet. */
+  answered: (view: RunView) => boolean
   /** Says that an action failed, in a toast that stays until it is dismissed. */
   fail: (text: string) => void
   /** Says that an action worked, the same way. */
@@ -103,7 +111,27 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
 
   const say = useCallback((text: string) => setToasts((t) => [...t, { id: next.current++, text, ok: true }]), [])
 
-  const value = useMemo<Data>(() => ({ flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail, say }), [flow, overview, facts, settings, setSettings, reloadFacts, subscribe, fail, say])
+  // (kept here and not on the page of the run: a question that was answered stays answered when the user comes back to it)
+  const [shownLocks, setShownLocks] = useState<Answered>({})
+  const via = useRef({ flow, fail })
+  useEffect(() => {
+    via.current = { flow, fail }
+  }, [flow, fail])
+  // (made once: a second one would know nothing of the answers that are on their way)
+  const [rentals] = useState(() => answerer((id, r) => via.current.flow.send(id, r), (why) => via.current.fail(typeof why === 'string' ? why : sentence(why)), (a) => setShownLocks(a)))
+  const answerRental = rentals.answer
+  // A runner that broke off before it took the answer must not leave the question locked. By then the page has read the run again.
+  const liveNow = overview.state === 'ready' ? overview.data.live : null
+  const worked = useRef<RunId | null>(null)
+  useEffect(() => {
+    const was = worked.current
+    worked.current = liveNow
+    const mark = was && rentals.locks()[was]
+    if (was && mark && was !== liveNow) setTimeout(() => rentals.release(was, mark), 5000)
+  }, [liveNow, rentals])
+  const answered = useCallback((view: RunView) => answerLocked(shownLocks, view), [shownLocks])
+
+  const value = useMemo<Data>(() => ({ flow, overview, facts, settings, setSettings, reloadFacts, subscribe, answerRental, answered, fail, say }), [flow, overview, facts, settings, setSettings, reloadFacts, subscribe, answerRental, answered, fail, say])
   return (
     <Ctx.Provider value={value}>
       {children}
