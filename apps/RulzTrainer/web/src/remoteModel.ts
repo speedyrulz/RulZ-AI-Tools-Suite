@@ -169,11 +169,13 @@ export function downloadLine(d: RemoteDownload): string {
   const files = d.files_total != null ? `${groupInt(d.files_done ?? 0)} of ${groupInt(d.files_total)} files` : ''
   const bytes = d.bytes_total ? `${sizeShort(d.bytes_done ?? 0)} of ${sizeShort(d.bytes_total)}` : ''
   const amount = [files, bytes].filter(Boolean).join(', ')
-  if (d.state === 'starting') return `Starting the download${what}`
-  if (d.state === 'running') return `Downloading${what}${amount ? `: ${amount}` : ''}`
-  if (d.state === 'done') return `Downloaded${what}${amount ? `: ${amount}` : ''}`
-  if (d.state === 'refused') return `The download was refused${d.error ? `: ${d.error}` : ''}`
-  return `The download failed${d.error ? `: ${d.error}` : ''}`
+  const drive = d.to === 'drive'
+  const noun = drive ? 'upload to Google Drive' : 'download'
+  if (d.state === 'starting') return `Starting the ${noun}${what}`
+  if (d.state === 'running') return `${drive ? 'Uploading to Google Drive' : 'Downloading'}${what}${amount ? `: ${amount}` : ''}`
+  if (d.state === 'done') return `${drive ? 'Uploaded to Google Drive' : 'Downloaded'}${what}${amount ? `: ${amount}` : ''}`
+  if (d.state === 'refused') return `The ${noun} was refused${d.error ? `: ${d.error}` : ''}`
+  return `The ${noun} failed${d.error ? `: ${d.error}` : ''}`
 }
 
 // ---------------------------------------------------------------- a file the relay has not fetched yet

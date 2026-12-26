@@ -127,6 +127,25 @@
 .gp-table td { padding: var(--space-1\.5) var(--space-3) var(--space-1\.5) 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 .gp-events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1\.5); font: var(--text-ui); max-height: 360px; overflow: auto; }
 
+/* automatic downloads: a rule is when a kind is copied and where to */
+.gp-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); gap: var(--space-3); }
+.gp-kind { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.gp-kind p { margin: 0; }
+.gp-wrap { overflow-wrap: anywhere; }
+.gp-kind__name { font: var(--text-ui); font-weight: 600; color: var(--text); }
+.gp-kind__pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: var(--space-2); }
+
+/* Google Drive, under the rules */
+.gp-drive { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border); }
+.gp-drive p { margin: 0; }
+.gp-drive .gp-row { align-items: center; }
+.gp-drive .gp-row:empty { display: none; }
+.gp-drive .rz-dialog__foot { flex-wrap: wrap; }
+.gp-drive__h { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
+.gp-drive__h .gp-sub { margin: 0; }
+.gp-drive__word { display: inline-flex; align-items: center; gap: var(--space-1); font: var(--text-ui); color: var(--ok-text); }
+.gp-steps { list-style: decimal; margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); font: var(--text-ui); color: var(--body); }
+
 /* phone: cards stack, the filters are a sheet over the page */
 @media (max-width: 699.98px) {
   .gp-gpu { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }

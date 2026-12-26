@@ -250,8 +250,20 @@ export interface DownloadsAnswer {
   modes: Record<string, string>
   states_modes: Record<string, string>
   folder: string
-  going: { run: string; job: string; instance: number | null; kinds: string[]; state: string; manual: boolean; files_done: number | null; files_total: number | null; bytes_done: number | null; bytes_total: number | null; speed: number | null; error: string | null }[]
+  /** Where each kind that can go to Google Drive goes (docs/fleet-drive-contract.md); the other kinds stay on this PC. */
+  to?: Record<string, Destination>
+  drive_kinds?: string[]
+  destinations?: Record<string, string>
+  going: { run: string; job: string; instance: number | null; kinds: string[]; state: string; manual: boolean; files_done: number | null; files_total: number | null; bytes_done: number | null; bytes_total: number | null; speed: number | null; error: string | null; to?: 'pc' | 'drive'; of?: string | null }[]
 }
+
+export type Destination = 'pc' | 'drive' | 'both'
+export type DriveState = 'off' | 'waiting' | 'ready' | 'again'
+
+/** GET /fleet/drive: never the client ID, the secret or a token. */
+export interface DriveAnswer { connected: boolean; state: DriveState; client: boolean; folder_url: string; local: boolean; line: string; error: string }
+/** A download rule that names Google Drive (run null: the general rules). */
+export interface DriveUse { run: string | null; job: string; kinds: string[] }
 
 export interface Watch { id: string; metric: string; op: 'above' | 'below'; value: number; job?: string; instance?: number | null; repeat?: boolean; note?: string; by?: string; fired?: number | null }
 export interface WatchesAnswer { watches: Watch[]; metrics: { run: string[]; probe: string[]; machine: string[] } }
@@ -956,6 +968,48 @@ export function modesFor(d: DownloadsAnswer, kind: string): [string, string][] {
   return Object.entries(kind === 'states' ? d.states_modes : d.modes)
 }
 
+// ---------------------------------------------------------------- Google Drive
+
+/** rulz_fleet.DRIVE_KINDS: logs and probe images always stay on this PC. */
+export const DRIVE_KINDS = ['samples', 'maps', 'best', 'loras', 'states']
+export const DESTINATION_LABELS: Record<Destination, string> = { pc: 'This PC', drive: 'Google Drive', both: 'Both' }
+const DESTINATIONS: Destination[] = ['pc', 'drive', 'both']
+
+export const STAYS_REASON = 'Always this PC: the run pages and reports read them here.'
+export const STATES_DRIVE_ONLY = 'Training state goes to Google Drive only. A lost run cannot be continued on another machine from it, which matters most on interruptible rentals. Pick Both to keep a copy on this PC.'
+
+export interface SaveTo { value: Destination; disabled: boolean; options: { value: Destination; label: string; disabled: boolean }[] }
+
+/** The Save to select of a kind's rule; null for a kind that stays on this PC. While Drive is not connected it cannot be
+ * picked, and a rule that already names it can still be set back to This PC. */
+export function saveTo(d: DownloadsAnswer, kind: string, connected: boolean): SaveTo | null {
+  if (!d.drive_kinds?.includes(kind)) return null
+  const value = d.to?.[kind] ?? 'pc'
+  return {
+    value,
+    disabled: !connected && value === 'pc',
+    options: DESTINATIONS.map((v) => ({ value: v, label: d.destinations?.[v] ?? DESTINATION_LABELS[v], disabled: !connected && v !== 'pc' }))
+  }
+}
+
+export function driveBadge(state: DriveState): { word: string; icon: 'Circle' | 'Clock' | 'Check' | 'Warn'; cls: string } {
+  if (state === 'ready') return { word: 'Ready', icon: 'Check', cls: ' rz-badge--ok' }
+  if (state === 'again') return { word: 'Connect again', icon: 'Warn', cls: ' rz-badge--warn' }
+  if (state === 'waiting') return { word: 'Waiting', icon: 'Clock', cls: '' }
+  return { word: 'Off', icon: 'Circle', cls: '' }
+}
+
+export function driveUseLine(use: DriveUse, kinds: Record<string, string>): string {
+  return `${use.run ? use.job || use.run : 'Every run'}: ${use.kinds.map((k) => kinds[k] ?? k).join(', ')}`
+}
+
+/** A line of the going list: which run, where its files go, how far it is. */
+export function goingLine(g: DownloadsAnswer['going'][number]): string {
+  const where = g.to === 'drive' ? 'Google Drive' : 'this PC'
+  const files = g.files_total ? `, ${g.files_done ?? 0} of ${g.files_total} files` : ''
+  return `${g.job || g.of || g.run} to ${where}: ${g.state}${files}${g.error ? ` (${g.error})` : ''}`
+}
+
 export function watchText(w: Watch): string {
   const where = [w.job && w.job !== '*' ? `job ${w.job}` : '', w.instance ? `instance ${w.instance}` : ''].filter(Boolean).join(', ')
   return `${w.metric.replace(/_/g, ' ')} ${w.op} ${w.value}${where ? ` (${where})` : ''}, ${w.repeat ? 'every time' : 'once'}${w.note ? `: ${w.note}` : ''}`
@@ -966,7 +1020,8 @@ const EVENT_LABEL: Record<string, string> = {
   instance_down: 'Instance not reachable', instance_gone: 'Instance gone', download_failed: 'Download failed', queue_empty: 'Queue empty', update_failed: 'Update failed',
   send_failed: 'Send failed', send_alert: 'Send alert', run_started: 'Run started', run_continued: 'Run continued', dispatched: 'Queued run sent', instance_up: 'Instance up',
   instance_added: 'Instance added', instance_rebooting: 'Rebooting', instance_rebooted: 'Rebooted', instance_updated: 'Trainer updated', send_started: 'Send started',
-  instance_stopped_after_run: 'Stopped after its run', instance_destroyed_after_run: 'Destroyed after its run'
+  instance_stopped_after_run: 'Stopped after its run', instance_destroyed_after_run: 'Destroyed after its run',
+  drive_waiting: 'Google Drive cannot take files now', drive_failed: 'Upload to Google Drive failed', drive_fell_back: 'Not in Google Drive, so copied to this PC'
 }
 
 export function eventText(e: FleetEvent): string {
