@@ -9368,12 +9368,14 @@ layers H3 reads; the video VAE (5.2 GB) and the audio VAE (0.6 GB).
 weights are decoded on read to the int8 ConvRot weights they stand for, so they take int8's memory (the reader is
 [MiniMax-H3-Image's](#minimax-h3-image); not tried on a real w6a8 file).
 
-**FastH3 is refused.** FastVideo's few-step H3 models (FastH3 8-Step V2, Trim, Omni, the 4-step preview) are H3 with an
-extra layer in every block, `attn.to_gate_compress`, for video sparse attention, which this trainer does not run. A run
-that names such a file or folder as the model or the sampling model is refused at Start with that reason (before, it
-ended in a list of unexpected keys after the captions and pictures were cached and the whole file was read). A repo id
-is only recognized once it is downloaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file
-header FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured.
+**FastH3 is refused.** FastVideo's few-step H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni, the VSA
+4-step preview) are H3 with an extra layer in every block, `attn.to_gate_compress`, which this trainer does not run. A
+run that names such a file or folder as the model or the sampling model is refused at Start with that reason, also with
+`model_arch: auto` (before, it ended in a list of unexpected keys after the captions and pictures were cached and the
+whole file was read). A repo id is only recognized once it is downloaded: the model before the dataset is read, the
+sampling model when it is loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file header
+FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured. The dense 4-step
+preview has H3's own layers, so it is not recognized and not refused; training on it was not tried.
 
 A bf16 source is quantized layer by layer as it is read (`transformer_quant: auto`: int8 for about 30 GB of GPUs, else
 nvfp4), so the bf16 model never sits in RAM whole.

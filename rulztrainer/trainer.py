@@ -2388,6 +2388,14 @@ class Trainer(RaceParallelMixin):
         Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
+        if self.model_dir is not None and not (cfg.model_source == "files" and cfg.transformer_file):
+            # the first checks saw a repo id, now it is a folder: FastH3 is refused here and not by its loader, which
+            # comes after the face analysis and the caching
+            from .h3 import fasth3
+
+            ref = str(cfg.model_path or "").strip().lower().endswith(fasth3.REF_SUFFIX)
+            if problem := fasth3.problem(self.model_dir, ref):
+                raise ValueError(f"model_path: {problem}")
         cfg.model_arch = self.arch.name
         for note in runplan.expert_pair_settings(cfg, self.arch):  # (again: a single file names its family only now)
             log.info("%s", note)
