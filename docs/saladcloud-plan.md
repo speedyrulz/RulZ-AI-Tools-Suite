@@ -1,7 +1,8 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: plan, not built. 2026-12-24. Nothing here was tried on a real SaladCloud account. Facts about SaladCloud come
-from its docs and API spec (docs.salad.com) read that day; what they do not answer is listed under Phase 0.
+Status: plan, not built; the phase 0 trial is under way (see "Phase 0 answers so far" and
+[`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
+(docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
 ## Goal
 
