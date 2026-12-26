@@ -114,8 +114,20 @@ def install(cfg: dict, die) -> None:
                 raise SystemExit(done.stderr.decode() or "failed")
             return json.loads(done.stdout)
 
+    def hang(got):
+        """`hang`: a connection that lives and sends nothing. Over only when the command ends its ssh program. `slow`: one that
+        is through after so many seconds."""
+        if got.get("hang") or got.get("slow"):
+            cut = getattr(getattr(jr, "here", None), "cut", None) or threading.Event()
+            cut.wait(got.get("slow") or 300)
+            if got.get("slow") and not cut.is_set():
+                return
+            print("the copy was ended" if cut.is_set() else "nobody ended the copy", file=sys.stderr, flush=True)
+            raise SystemExit("tar on the instance ended with 1")
+
     def fetch(target, base, files, dest, *, progress=None):
         got = ask("fetch", iid=target.iid, base=base, files=list(files))
+        hang(got)
         if got.get("down"):
             raise SystemExit("ssh: connect refused")
         for n, (name, data) in enumerate(got["files"].items()):
@@ -132,7 +144,9 @@ def install(cfg: dict, die) -> None:
             files = [p for p in Path(path).rglob("*") if p.is_file()] if Path(path).is_dir() else [Path(path)]
             for p in files:
                 sent[name if p == Path(path) else f"{name}/{p.relative_to(path).as_posix()}"] = p.stat().st_size
-        if ask("send", iid=target.iid, target=folder, files=sent, names=[n for _, n in items], marks=marks).get("down"):
+        got = ask("send", iid=target.iid, target=folder, files=sent, names=[n for _, n in items], marks=marks)
+        hang(got)
+        if got.get("down"):
             raise SystemExit("ssh: connect refused")
         point("send")
 

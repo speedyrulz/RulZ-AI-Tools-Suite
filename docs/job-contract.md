@@ -302,8 +302,8 @@ user approved:
 - **`delete` only when every file is on this PC** and its SHA-256 fits: every result of every step that used the machine, by
   the app's own list of what it made there. Otherwise the machine is stopped, with the error `files-missing` naming what is
   missing and the price per day.
-- **A stopped machine is started again only to fetch such files**, on Resume of the step that made them, and only within
-  `hours` and `mostCost`. Otherwise the app asks the user.
+- **Only the user starts a stopped machine again**, in the app, to get such files. The Resume of the step that made them, or
+  the next `rental-end`, then fetches them and ends the machine.
 - **`hold`** is for `train` before `lora-test`: the machine and its timer stay as they are. The command gives the rental
   `"held": true`, then its job is `ended`. From then on the machine is the runner's to see to: it must start either the test
   with `use`, or `rental-end`. When a workflow ends in any way, is stopped or is closed, it starts `rental-end` for every

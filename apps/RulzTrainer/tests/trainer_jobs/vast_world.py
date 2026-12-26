@@ -343,6 +343,17 @@ class World:
         app.clear_stop(iid)
         assert self.running() == [iid]
 
+    def own_run(self, iid):
+        """The user starts a run of their own there, by hand: it goes on for long."""
+        m = self.machines[iid]
+        m.run("mine")
+        m.jobs["mine"].update(step=1, total=100_000, stage="training")
+        m.configs["mine"] = {"steps": 100_000, "save_every": 50_000}
+
+    def own_run_ends(self, iid):
+        self.machines[iid].out["mine/train.log"] = b"done\n"
+        tb.BootMachine.finish(self.machines[iid], "done")
+
     # -- vast.ai
     def rented(self, body):
         self.keys.append(self.key_of(body["label"]))
@@ -438,7 +449,8 @@ class World:
                 top = q["base"].removeprefix("/out").strip("/")
                 if self.odd_file == "never" and any(n.endswith("extra.bin") for n in q["files"]):
                     q["files"] = [n for n in q["files"] if not n.endswith("extra.bin")]
-                return {"files": {n: base64.b64encode(m.out[f"{top}/{n}".strip("/")]).decode() for n in q["files"]
+                return {"slow": q.get("slow"),
+                        "files": {n: base64.b64encode(m.out[f"{top}/{n}".strip("/")]).decode() for n in q["files"]
                                   if f"{top}/{n}".strip("/") in m.out}}
             done = shell.run(q["shell"], in_folder=False) if what == "run" else \
                 shell.agent(*q["args"], config=q["config"] and base64.b64decode(q["config"]))
