@@ -2863,6 +2863,9 @@ image and resolution, so a second run at the same resolutions starts immediately
 - The minimum is capped at half the resolution, so a 0.25 MP bucket keeps ~512x512 of area (ai-toolkit style) instead of
   getting a 512 short edge.
 - The maximum is raised to twice the resolution so 4 MP buckets keep their area too.
+- A bucket is never longer than the model has positions for: 4096 px on Anima, 8192 px on Z-Image and FIBO 2.0. It is
+  rescaled to that length with its shape kept. Only resolutions above 4 MP or a raised `max_bucket_side` get that far;
+  before, such a run stopped at its first step, after caching.
 - The old single `resolution` (a side length) still works when `resolutions` is empty.
 
 </details>

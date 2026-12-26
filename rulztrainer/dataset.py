@@ -142,10 +142,14 @@ def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tu
     aspect ratio (side defaults to cfg.resolution).
 
     min/max_bucket_side are applied as a uniform rescale first (so the aspect ratio survives the limit) and only
-    as a hard per-side clamp when an extreme aspect ratio cannot satisfy both limits."""
-    m = get_arch(cfg).size_multiple
+    as a hard per-side clamp when an extreme aspect ratio cannot satisfy both limits. A bucket longer than the model
+    has positions for (Arch.max_side) is rescaled to that length the same way: left as it was, the run would stop at
+    its first step, after everything had been cached."""
+    arch = get_arch(cfg)
+    m, longest = arch.size_multiple, arch.max_side or math.inf
     side = int(side or cfg.resolution)
     if not cfg.enable_buckets:
+        side = min(side, longest)
         return side // m * m, side // m * m
     aspect = w / h
     bw = math.sqrt(side * side * aspect)
@@ -155,6 +159,15 @@ def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tu
     # being inflated or shrunk until a fixed limit is met
     lo, hi = min(cfg.min_bucket_side, side // 2 // m * m), max(cfg.max_bucket_side, side * 2)
     lo, hi = -(-lo // m) * m, hi // m * m
+    size = _within(bw, bh, lo, hi, m)
+    if max(size) > longest:
+        top = longest // m * m
+        size = _within(bw, bh, min(lo, top), top, m)
+    return size
+
+
+def _within(bw: float, bh: float, lo: int, hi: int, m: int) -> tuple[int, int]:
+    """bucket_size's limits: bw x bh with both sides in lo..hi and multiples of m."""
     scale = 1.0
     if max(bw, bh) > hi:
         scale = hi / max(bw, bh)
