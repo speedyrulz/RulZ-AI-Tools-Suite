@@ -647,9 +647,11 @@ def _edit_family(run):
 def _fasth3(run):
     """A FastH3 file or folder (MiniMax H3 with FastVideo's sparse attention) as the model to train or to sample with:
     its loader refuses it (h3.fasth3.problem), but only once the captions and pictures are cached. Told by the header or
-    the shard index; a repo id is not looked at."""
+    the shard index; a repo id is not looked at (Trainer._run asks again once it is a folder). An unknown family (None:
+    model_arch auto with a folder, which the page writes for one of your own) is no reason to let it through: the layer
+    is FastH3's alone, and no family loads it."""
     cfg = run.cfg
-    if run.family() not in ("minimax_h3", "p_h3_image"):
+    if run.family() not in (None, "minimax_h3", "p_h3_image"):
         return None
     from .h3 import fasth3
 
