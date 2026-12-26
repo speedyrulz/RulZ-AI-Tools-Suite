@@ -778,6 +778,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | --- | --- |
 | `POST /api/v1/runs/{id}/stop` | the live job only: the classic `stop_training` (a `STOP` file; saved after the step) |
 | `POST /api/v1/runs/{id}/kill` | the live job only: `kill_training` (pauses a waiting queue, disarms autostop). The page asks first, with the classic text |
+| `POST /api/v1/runs/{id}/save-now`, `POST /api/v1/runs/{id}/sample-now` | the live job only: one save, or one round of samples, after its current step (`livereq.ask`: a `SAVE_NOW` or `SAMPLE_NOW` file the trainer takes). Only when its status offers it: `status.requests` is `{"save": "", "sample": ""}` while the run trains its steps, a text there says why not, and no `requests` means not now (loading, past the last step, an older Trainer). 409 with the reason otherwise, or while it is stopping |
 | `POST /api/v1/runs/{id}/race/drop` `{"name"}` | the live race only, `name` one of its configurations: `request_race_drop`. The page asks first |
 | `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
 | `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |

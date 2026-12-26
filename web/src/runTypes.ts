@@ -61,6 +61,8 @@ export interface RemoteBlock extends RowRemote {
   history: string | null
   /** The last Stop run from this PC (it goes in the background after the 202). */
   stop: { state: 'sending' | 'sent' | 'refused'; error: string | null; reply: string | null; at: number | null } | null
+  /** The last Save now or Sample now from this PC (in the background too). */
+  ask?: { what: 'save' | 'sample'; state: 'sending' | 'sent' | 'refused'; error: string | null; at: number | null } | null
   download: RemoteDownload | null
   actions: { stop: boolean; download: boolean }
 }
@@ -268,6 +270,8 @@ export interface RunStatusData {
   eta?: number | null
   error?: string | null
   done?: boolean
+  /** Save now and Sample now while the run trains its steps: '' when the trainer takes it, else why not. */
+  requests?: { save?: string; sample?: string } | null
   resume_notice?: string | null
   likeness_notice?: string | null
   merge_notice?: string | null

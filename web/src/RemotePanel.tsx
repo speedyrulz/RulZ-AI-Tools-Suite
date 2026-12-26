@@ -6,7 +6,7 @@ import { AppLink } from './components'
 import * as I from './icons'
 import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
-import { connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
+import { askLine, connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
 import { FoldCard } from './FoldCard'
 
@@ -30,6 +30,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
   const wait = queuedLine(remote)
   const dl = remote.download
   const stop = stopLine(remote.stop ?? null, now)
+  const ask = askLine(remote.ask ?? null, now)
   const pct = dl ? downloadPercent(dl) : null
   const where = [remote.instance != null ? `Instance ${remote.instance}${remote.label ? ` (${remote.label})` : ''}` : '', remote.gpu ?? '', remote.trainer ? `Trainer ${remote.trainer}` : ''].filter(Boolean).join(' · ')
   return (
@@ -52,6 +53,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
       )}
       {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{remote.error}</span></p>}
       {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{stop.text}</span></p>}
+      {ask && <p className={`rm-note${ask.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Info className="rz-icon" aria-hidden /><span>{ask.text}</span></p>}
       {dl && (
         <div className="rm-dl" role="status">
           <span>{downloadLine(dl)}</span>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AppLink } from './components'
+import { AskButtons } from './AskButtons'
 import { Overview } from './Overview'
 import { ChartsView } from './ChartsView'
 import { PicturesView } from './PicturesView'
@@ -215,6 +216,12 @@ export function RunPage({ id, view }: { id: string; view: View }) {
               <span className="rp-cloudnote" role="note">
                 <I.Info className="rz-icon" aria-hidden />This run is on vast.ai, but this PC's Fleet has no record of it, so it cannot be stopped from here. Look for its instance on the <AppLink href={placeHref('gpus')}>GPUs page</AppLink>.
               </span>
+            )}
+            {isLive && canonical && (remote || !where.cloud) && (
+              <AskButtons
+                id={canonical} status={answer?.status ?? null} fleet={!!remote} onAsked={remote ? q.reload : undefined}
+                off={busy != null || (remote != null && (!remote.actions.stop || remote.stop?.state === 'sending' || remote.stop?.state === 'sent'))}
+              />
             )}
             {remote && (
               <>

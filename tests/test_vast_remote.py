@@ -731,6 +731,29 @@ def test_stop_without_a_job_is_refused(install, capsys):
     assert run(capsys, "stop")[0] == 1
 
 
+def test_save_now_and_sample_now_are_the_trainers_files(install, capsys, running_job):
+    status = json.loads((running_job / "status.json").read_text(encoding="utf-8"))
+
+    def says(requests):
+        (running_job / "status.json").write_text(json.dumps({**status, "requests": requests}), encoding="utf-8")
+
+    assert "that knows" in run(capsys, "ask", "save")[2]  # an older trainer there, which would never look
+    says({"save": "", "sample": "This run has no sample prompts."})
+    assert run_json(capsys, "ask", "save", "--job", running_job.name)[1]["asked"] == "save"
+    assert (running_job / "SAVE_NOW").is_file()
+    code, _, err = run(capsys, "ask", "sample")
+    assert code == 1 and "no sample prompts" in err
+    (running_job / "SAVE_NOW").unlink()
+    assert run(capsys, "ask", "save", "--job", "another")[0] == 1
+    (running_job / "STOP").touch()
+    assert "stopping" in run(capsys, "ask", "save")[2]
+    assert not list(running_job.glob("*_NOW"))
+
+
+def test_save_now_without_a_job_is_refused(install, capsys):
+    assert run(capsys, "ask", "save")[0] == 1
+
+
 def test_the_queue_can_be_shown_paused_and_edited(install, capsys):
     entry = TrainQueue(agent.QUEUE_FILE).add({"job_name": "next"})
     assert run_json(capsys, "queue")[1]["waiting"] == [{"id": entry["id"], "job": "next"}]

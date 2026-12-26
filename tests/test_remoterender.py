@@ -544,7 +544,7 @@ def _fake_rendering(T, tr, monkeypatch, seen):
     tr._free_for_rendering = lambda: None
     tr._sampling_slots = lambda model, step: contextlib.nullcontext([])
 
-    def render_round(slots, jobs, neg_e, neg_m, board, on_done=None):
+    def render_round(slots, jobs, neg_e, neg_m, board, on_done=None, guard=None):
         seen.append(_weights(tr.injected))
         return [str(j.out_path) for j in jobs]
 

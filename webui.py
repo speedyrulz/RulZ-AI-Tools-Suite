@@ -56,6 +56,7 @@ from rulztrainer import combined as CB
 from rulztrainer import ignoremask, modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
+from rulztrainer import livereq  # Save now and Sample now of a run that trains
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
@@ -1154,7 +1155,8 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
         kept = keep_earlier_logs(job_dir)  # the first segment's log, console and status stay next to the new ones
         if kept is not None:
             return {"ok": False, "message": f"Not started: {kept}", "job_dir": None}
-    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):  # (a drop or pick asked of an earlier run)
+    # (a drop, a pick, a save or samples asked of an earlier run)
+    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW"):
         p = job_dir / stale
         if p.exists():
             p.unlink()
@@ -1204,6 +1206,21 @@ def stop_training() -> str:
             return "No job running."
         (JOB.job_dir / "STOP").touch()
     return "Stop requested; the trainer will save the LoRA after the current step."
+
+
+def ask_training(what: str) -> str:
+    """Save now ("save") and Sample now ("sample"): once, after the trainer's current step (livereq.py). Returns what
+    the page says, which is why not when the run cannot do it now."""
+    with JOB.start_lock:  # (as stop_training: the run that is checked is the one that gets the file)
+        reattach_job()
+        if not _running():
+            return "No job running."
+        status = read_status() or {}
+        why = livereq.refusal(status, what, stopping=(JOB.job_dir / "STOP").exists())
+        if why:
+            return f"{what.capitalize()} now: {why}"
+        livereq.ask(JOB.job_dir, what)
+    return livereq.answer(status, what)
 
 
 def _kill_tree(proc) -> None:
@@ -5845,6 +5862,13 @@ body:has(.q-menu[role="listbox"], .q-menu [role="listbox"]) .q-tooltip { visibil
   .rz-footer .q-btn .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
   .rz-footer .q-btn.rz-icon-only .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
   .rz-footer .q-btn.rz-icon-only .q-icon { margin-right: 0; }
+  /* a running job has Save now and Sample now too: a second row, so that Stop and Kill stay in view */
+  .rz-footer-btns:has(> .rz-now:not(.hidden)) { flex-wrap: wrap !important; }
+}
+@media (max-width: 1300px) {  /* ... and they are icons before the row overflows */
+  .rz-footer .rz-now .q-btn__content { flex-wrap: nowrap; white-space: nowrap; }
+  .rz-footer .rz-now .q-btn__content > .block { font-size: 0; max-width: 0; overflow: hidden; }
+  .rz-footer .rz-now .q-icon { margin-right: 0; }
 }
 @media (max-width: 1560px) { .rz-wordmark { display: none; } }
 @media (max-width: 1400px) { .rz-tabs { order: 3; flex-basis: 100%; margin: 0 -8px; } .rz-wordmark { display: block; } }
@@ -22157,6 +22181,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             w["theirs"] = hint("")
             with ui.row().classes("w-full items-center gap-2"):
                 w["stop"] = ui.button("Stop run", icon="stop", color=None).props("outline dense no-caps")
+                w["save"] = ui.button("Save now", icon="save", color=None).props("outline dense no-caps") \
+                    .tooltip("Save the LoRA after the current step; the run goes on")
+                w["sample"] = ui.button("Sample now", icon="photo_camera", color=None).props("outline dense no-caps") \
+                    .tooltip("Render the sample prompts after the current step; the run goes on")
                 w["open"] = ui.button("Open WebUI", icon="open_in_new", color=None).props("outline dense no-caps") \
                     .tooltip("This instance's own RulZ AI Trainer page in a new tab, signed in through vast.ai's Instance "
                              "Portal")
@@ -22348,7 +22376,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         w["theirs"].text = ("Its own queue: " + ", ".join(e.get("job") or "?" for e in theirs)) if theirs else \
             ("Its WebUI is not running, so it cannot start a run." if inst.get("webui_running") is False else "")
         w["theirs"].visible = bool(w["theirs"].text)
-        w["stop"].visible = running
+        for button in ("stop", "save", "sample"):
+            w[button].visible = running
         w["stop_target"] = (iid, job.get("job") or "")
         mine = fleet_card_run(state.get("runs") or [], iid)
         w["download_key"] = mine["key"] if mine else None
@@ -22382,6 +22411,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                 for inst in instances:
                     w = state["cards"][inst["id"]] = make_card(inst)
                     w["stop"].on_click(lambda _, w=w: stop_run(*w["stop_target"]))
+                    for what in ("save", "sample"):
+                        w[what].on_click(lambda _, w=w, what=what: act(
+                            fl.ask_run, str(w["stop_target"][0]), what, w["stop_target"][1],
+                            ok=livereq.ASKED[what]))
                     w["download"].on_click(lambda _, w=w: ask_download(w.get("download_key")))
                     w["report"].on_click(lambda _, w=w: report_runs([w["download_key"]] if w.get("download_key")
                                                                     else []))
@@ -28943,6 +28976,14 @@ def build_page(local: bool = True):
                     .props("outline").classes("rz-icon-only") \
                     .tooltip("Start this run after the current one (and any queued before it) is done")
                 start_btn = ui.button("Start training", icon="play_arrow", on_click=start_or_send).props("unelevated")
+                with ui.row().classes("items-center gap-2 no-wrap rz-now") as now_btns:  # (only while a run goes)
+                    for what, icon, tip in (("save", "save", "Save the LoRA after the current step and go on training"),
+                                            ("sample", "photo_camera", "Render the sample prompts after the current "
+                                                                       "step and go on training")):
+                        ui.button(f"{what.capitalize()} now", icon=icon, color=None,
+                                  on_click=lambda what=what: setattr(status_msg, "text", ask_training(what))) \
+                            .props("outline").classes("rz-icon-only").tooltip(tip)
+                now_btns.visible = False
                 stop_btn = ui.button("Stop", icon="stop",
                                      on_click=lambda: setattr(status_msg, "text", stop_training()), color=None) \
                     .props("outline").tooltip("Stop after the current step and save the LoRA")
@@ -29042,6 +29083,7 @@ def build_page(local: bool = True):
             start_btn.set_enabled(remote or not running)
             stop_btn.set_enabled(running)
             kill_btn.set_enabled(running)
+            now_btns.visible = running
 
     def machine_tick():
         """The header's machine chip: the least free space of the drives the runs and the models are on."""
@@ -30703,6 +30745,7 @@ def new_ui_hooks():
                  stop_training=lambda: stop_training(), kill_training=lambda: kill_training(),
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
+                 request_now=lambda d, what: livereq.ask(d, what),
                  busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
                  queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE, auto_test=lambda: auto_test_view(),
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,

@@ -57,6 +57,7 @@ class Hooks:
     kill_training: Callable[[], str] | None = None
     request_race_drop: Callable[[Any, str], None] | None = None
     request_race_pick: Callable[[Any, str], None] | None = None
+    request_now: Callable[[Any, str], None] | None = None  # (job folder, "save" | "sample"): livereq.ask
     busy_job_names: Callable[[], set] | None = None
     # webui.dispose_run_folder(folder) -> bool: delete a job folder, to the Recycle Bin where there is one (True), else
     # for good (False); OSError when it did not work (runremove.py; the tests and the demo pass a delete of their own)

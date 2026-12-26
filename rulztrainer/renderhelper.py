@@ -910,6 +910,7 @@ class Helper:
         if not ROUND_NAME.fullmatch(name):  # (_look only picks such names; this keeps _render safe on its own)
             raise RuntimeError(f"not a round name: {name!r}")
         work = inside(run_folder(self.work_dir, self.token) / "rounds" / name, self.work_dir)
+        failed = False
         try:
             rnd = w.get_json(f"{claimed}/round.json")
             if rnd.get("run_token") != self.token:
@@ -966,8 +967,7 @@ class Helper:
             raise
         except Exception as e:  # noqa: BLE001 - the instance is told, then renders the round itself
             log.error("Round %s failed: %s", name, traceback.format_exc())
-            if pool is None:
-                release_gpu()  # an OOM leaves cached blocks behind (a pool's workers are processes: they died with it)
+            failed = pool is None  # (a pool's workers are processes: their memory died with them)
             try:
                 w.write_json(f"{claimed}/error.json", {"error": f"{type(e).__name__}: {e}",
                                                        "traceback": traceback.format_exc()})
@@ -985,6 +985,8 @@ class Helper:
                 self._free_renderer()
                 self.status.update(state="preparing", message=f"Every GPU was dropped. {note}".strip(), gpus=[])
         finally:
+            if failed:  # an OOM leaves cached blocks behind; not in the handler: the error's traceback, which holds
+                release_gpu()  # the failed render's tensors, lives until it ends
             if pool is not None:
                 pool.drain()  # answered or killed: nothing renders into work/ after this
             shutil.rmtree(work, ignore_errors=True)

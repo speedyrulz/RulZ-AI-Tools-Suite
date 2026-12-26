@@ -247,6 +247,14 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_run_kill(run_id: str) -> Response:
         return reply(actions.kill(get_run(run_id), hooks))
 
+    @api.post("/runs/{run_id}/save-now")
+    def api_run_save_now(run_id: str) -> Response:
+        return reply(actions.ask(get_run(run_id), hooks, "save"))
+
+    @api.post("/runs/{run_id}/sample-now")
+    def api_run_sample_now(run_id: str) -> Response:
+        return reply(actions.ask(get_run(run_id), hooks, "sample"))
+
     @api.post("/runs/{run_id}/race/drop")
     def api_race_drop(run_id: str, body=Depends(json_body)) -> Response:
         return reply(actions.race_drop(get_run(run_id), hooks, as_dict(body).get("name")))
