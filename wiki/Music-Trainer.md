@@ -1200,6 +1200,9 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.1:** **Setup reads newer NVIDIA drivers.** Newer drivers name their CUDA version differently in `nvidia-smi`. Setup did not
+  recognise it and took the default PyTorch build without checking that the driver runs it. Both names are read now.
+  - The new name comes from another trainer's fix. It has not been tried with a real driver that prints it yet.
 - **0.33.0:** **Time and cost estimate.** The Train page says about how long a run or a race will take, and the dialog that sends
   a run to vast.ai also what it will cost. Both come from your own earlier runs on the same GPU; without one the time is
   unknown. See [Time and cost estimate](#time-and-cost-estimate-0330).

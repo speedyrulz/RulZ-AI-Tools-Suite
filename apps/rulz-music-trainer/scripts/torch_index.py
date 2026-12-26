@@ -3,7 +3,8 @@
 
 A CUDA build newer than the driver supports installs fine but then sees no GPU (torch.cuda.is_available() is False),
 so the newest of cu130 / cu128 / cu126 that the driver runs is picked, never newer than --default. nvidia-smi's header
-says what the driver supports ("CUDA Version: 12.8"). No nvidia-smi, or no such line: --default.
+says what the driver supports ("CUDA Version: 12.8", on newer drivers "CUDA UMD Version: 13.2"). No nvidia-smi, or no
+such line: --default.
 (OneTrainer does the same since #1572.)
 
     python scripts/torch_index.py                  # Windows' default: cu130 when the driver runs it
@@ -24,7 +25,7 @@ BUILDS = (("cu130", (13, 0)), ("cu128", (12, 8)), ("cu126", (12, 6)))  # newest 
 
 def driver_cuda(smi_output: str) -> tuple[int, int] | None:
     """The CUDA version nvidia-smi's header says the driver supports, or None."""
-    m = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", smi_output)
+    m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", smi_output)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
