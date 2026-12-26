@@ -160,3 +160,15 @@ Result, 2026-12-26, a real account: all six passed (4 at the first look; 6 after
 - The hour that a destroy waits for Google starts anew once Google has answered a check.
 - Known limit: a run that a program older than 5.27.0 saw to its end and downloaded is not sent to Drive afterwards. Its
   files are on this PC.
+
+## 11. Tried on a real rental (2026-12-26)
+
+One vast.ai instance (GTX 1650, Python 3.11), made-up runs, the Fleet's own code, a real account.
+
+- LoRAs of 230 MB and 2.5 GB, sample images, an empty file and a training state (930 MB) reached Drive; the 2.5 GB file
+  went at about 28 MB/s. "Both" put the images here too.
+- The proof before a destroy passed for them, named the logs as not in Drive, and caught a file changed afterwards.
+- No part of the sign-in and no upload address was found on the instance or in the Fleet's files.
+- Not tried there: the automatic destroy itself, a run that really trained, a full Drive, Google's daily limits.
+- As with downloads to this PC, the training state of a run that had ended before the Fleet first saw the instance is
+  not fetched.

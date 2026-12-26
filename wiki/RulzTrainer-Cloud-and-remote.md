@@ -647,6 +647,8 @@ Then pick **This PC**, **Google Drive** or **Both** under *Save to* beside each 
 - **Destroy after run** first proves each file: the machine's checksum and Google's must match. A file that is not in
   Drive is copied to this PC, with an event. If that fails, or Google cannot be asked about its files for an hour, the
   instance is stopped, not destroyed.
+- Tried on one real rental with made-up files up to 2.5 GB. The automatic destroy after an upload to Drive has only been
+  tested against a pretend vast.ai and Google.
 - Runs of a workflow always save to this PC, because the next steps read the files there.
 - Disconnecting, or removing a run in the app, leaves its files in Drive.
 - Command line: `rulz_fleet.py download --to loras=drive`, or `rulz_fleet.py pull <run> --what best --to both`.

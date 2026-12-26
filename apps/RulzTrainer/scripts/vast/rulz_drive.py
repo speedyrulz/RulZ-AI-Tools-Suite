@@ -1025,7 +1025,7 @@ def _settle(drive: Drive, entry: dict, sleep, patient: bool) -> bool:
 
 def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: Callable[[dict], None],
               began: dict | None = None, progress: Callable[[int, int], None] | None = None, cancel=None,
-              sleep=time.sleep, poll: float = 5.0) -> dict:
+              sleep=time.sleep, poll: float = 5.0, clock=time.monotonic) -> dict:
     """Have an instance send one file of a job to Drive, and return its record once Google has confirmed it.
 
     file: {"path", "size", "mtime", "sha256"} from hash_files. to: where it goes below the app's folder
@@ -1084,8 +1084,10 @@ def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: C
             if progress and state["id"] == entry["id"]:
                 progress(state["done"], size)
             sleep(pause)
-            quiet, spent, pause = quiet + pause, spent + pause, min(poll, pause * 2)
+            asked = clock()
             state = look()
+            took = pause + max(0.0, clock() - asked)  # (a slow answer is time too)
+            quiet, spent, pause = quiet + took, spent + took, min(poll, pause * 2)
         ended, state = state, None
         if ended["id"] != entry["id"]:  # an upload of this file from before, which no record names: now it is over
             continue
