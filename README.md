@@ -2974,7 +2974,9 @@ is named in the log with how many (since 4.47.0).
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.
 - **A run that runs out of memory** (3.9.0, `oom_retries`, default 3; 0 = off).
-  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before.
+  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before. What the
+    failed try held is given back first, and its pictures count once in the loss watch and the region watch (before,
+    they counted twice). The same goes for a step trained again because cuDNN failed. Checked on CPU only.
   - When a run ends because GPU or system memory ran out anyway, the WebUI starts it again by itself, before the next
     queued run:
 

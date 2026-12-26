@@ -20,6 +20,7 @@ saved training states."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
 import time
@@ -134,13 +135,15 @@ def _forward_backward(job):
         weights = weights * torch.tensor(look, device=weights.device, dtype=weights.dtype)
     mults: list[float] = []
     if ctx.loss_watch is not None:
+        notes = getattr(ctx, "watch_notes", None)  # the step's list: told once the step's last batch is through
         per_cpu, sig_cpu = (per if watched is None else watched).detach().cpu().tolist(), sigma.detach().cpu().tolist()
         for it, lv, sv in zip(batch, per_cpu, sig_cpu):
             # a regularisation picture or a sound recording: never recorded, judged or throttled
             if getattr(it, "reg", False) or getattr(it, "audio_only", False):
                 mults.append(1.0)
                 continue
-            ctx.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
+            note = functools.partial(ctx.loss_watch.observe, cur_step, it.key, float(lv), float(sv))
+            note() if notes is None else notes.append(note)
             mults.append(ctx.loss_watch.multiplier(it.key))
         if cfg.per_image_lr:
             weights = weights * torch.tensor(mults, device=weights.device, dtype=weights.dtype)
@@ -317,6 +320,7 @@ class RaceParallelMixin:
         t_step = time.perf_counter()
         while True:
             entries, owners, step_images = [], [], {}
+            watch_notes: list = []  # what this attempt's batches tell the lanes' loss watches (Trainer._watch_notes)
             sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
             sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
             for v, reps in lanes:
@@ -327,7 +331,8 @@ class RaceParallelMixin:
                 if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
                     look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
                         batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
-                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch,
+                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), watch_notes=watch_notes, look=look,
+                                      arch=self.arch,
                                       module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
                                       copy_of={r: i for i, r in enumerate(reps)})
                 per_rep: list[list] = [[] for _ in reps]
@@ -371,7 +376,9 @@ class RaceParallelMixin:
                 drop = getattr(self, "_drop_nvfp4_backward_caches", None)  # the kept W^T copies first
                 if not ((drop is not None and drop("in a parallel race step")) or self._shrink_kept_blocks()):
                     raise
-                free_cuda()
+            free_cuda()  # after the except block, whose traceback held the failed step's tensors
+        for note in watch_notes:  # (a step trained again would have counted the failed attempt's pictures too)
+            note()
         wall = time.perf_counter() - t_step
         for (r, _), lst in zip(entries, lists):
             if self.rp_done > 2:  # the first steps carry start-up costs, not the GPUs' speed
