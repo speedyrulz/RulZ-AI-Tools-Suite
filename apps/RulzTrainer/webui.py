@@ -6898,6 +6898,18 @@ def chart_points(points: list) -> tuple:
     return tuple(points)
 
 
+def smoothed(points: list, a: float) -> list:
+    """The running average of [x, y] points (a: how much of it stays at each point). A point that is not finite is left
+    out, as in the new UI: a status written before the trainer left broken steps out of its losses can hold one, and
+    taken in it made every later point of the line nan."""
+    out, ema = [], None
+    for x, v in points:
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            ema = v if ema is None else a * ema + (1 - a) * v
+            out.append([x, ema])
+    return out
+
+
 def _line(name: str, color: str, **kw) -> dict:
     return {"name": name, "type": "line", "showSymbol": False, "data": [], "itemStyle": {"color": color},
             "lineStyle": {"color": color, **kw.pop("lineStyle", {})}, **kw}
@@ -28522,10 +28534,7 @@ def build_page(local: bool = True):
                     start = max(0, lstep - len(losses))
                     raw = [[start + i + 1, v] for i, v in enumerate(losses)]
                     a = float(smoothing.value)
-                    sm, ema = [], None
-                    for x, v in raw:
-                        ema = v if ema is None else a * ema + (1 - a) * v
-                        sm.append([x, ema])
+                    sm = smoothed(raw, a)
                     loss_left: dict = {}
                     no_clock_left(True, loss_left)
                     if unnumbered:
@@ -28540,11 +28549,7 @@ def build_page(local: bool = True):
                     loss_chart.options["series"][0]["data"] = chart_points(tm(raw))
                     loss_chart.options["series"][1]["data"] = chart_points(tm(sm))
                     if id_pts:  # [step, id loss] (identity loss, steps with a face only)
-                        ism, ema = [], None
-                        for x, v in id_pts:
-                            ema = v if ema is None else a * ema + (1 - a) * v
-                            ism.append([x, ema])
-                        loss_chart.options["series"][2]["data"] = chart_points(tm(ism))
+                        loss_chart.options["series"][2]["data"] = chart_points(tm(smoothed(id_pts, a)))
                         loss_chart.options["yAxis"][1]["show"] = True
                         loss_chart.options["legend"]["data"] = ["raw", "smoothed", "id loss (smoothed)"]
                     elif mode == "time" and (st.get("clock_racers") or unnumbered):

@@ -346,7 +346,8 @@ What makes a run faster: torch.compile on longer runs, cached captions, and the 
 - **torch.compile** (`compile_model: auto`) pays off on runs of 100+ steps.
 - **Text caching** (since 2.25.0) encodes up to 16 captions per pass of the text encoder instead of one at a time
   (fewer when captions are long), so the first run on a dataset, or a recache, prepares faster. Each caption gets
-  exactly the features it would get alone. If a batch runs out of graphics memory it is split and retried by itself.
+  exactly the features it would get alone. If a batch runs out of graphics memory it is split and retried by itself,
+  after the memory the failed batch held is given back.
 - **cuDNN attention** is picked automatically on RTX 40 (Ada) and Blackwell cards (5-9% faster per step on the RTX
   4060 Ti, 15-22% on the RTX 5060 Ti).
 

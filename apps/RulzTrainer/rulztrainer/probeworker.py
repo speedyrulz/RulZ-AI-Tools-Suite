@@ -474,7 +474,8 @@ class Renderer:
                 self.model = self.train_injected = self.maps = None
                 self.sweep_pictures = {}
                 self.sweep_sigmas = None
-                import gc
+            if self.analysis_error is not None:  # after the except block: inside it the error's traceback still held
+                import gc  # what had been loaded of the model
 
                 gc.collect()
                 torch.cuda.empty_cache()

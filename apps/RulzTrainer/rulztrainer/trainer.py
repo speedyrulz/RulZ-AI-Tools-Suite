@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import functools
 import gc
 import json
 import logging
@@ -296,6 +297,12 @@ def prune_checkpoints(job_dir: Path, stem: str, keep: int, up_to: int | None = N
             except OSError as e:
                 log.warning("Could not delete the old checkpoint %s: %s", p, e)
     return gone
+
+
+def readable_loss(value: float, series: list) -> float:
+    """A step's value for a chart with one value per step: the series' last one again when it is not finite (the step
+    itself is left out), 0 before there is any."""
+    return value if math.isfinite(value) else (series[-1] if series else 0.0)
 
 
 def free_cuda():
@@ -1461,6 +1468,9 @@ class Trainer(RaceParallelMixin):
         self.audio_losses_on = False  # a run that trains sound (clips with sound, recordings) reports it
         self.loss_tools: dict[str, object] = {}  # Arch.loss_tools per training device (Ostris MGIT's feature loss)
         self._feature_seen: list[float] = []  # that loss' part of each batch this step, apart from the step's loss
+        # what this step's batches tell the loss watch and the region watch, passed on once the step's last batch is
+        # through: a step that is trained again (out of memory, a cuDNN failure) then counts its pictures once
+        self._watch_notes: list = []
         self.feature_losses: list[float] = []  # ... per step (0 where no picture had enough known codes)
         self._silent_rec_warned = False
         self.sample_graphs: set = set()  # (device, shape) pairs a compiled model has already traced for sampling
@@ -3038,8 +3048,9 @@ class Trainer(RaceParallelMixin):
                     if it.reg or getattr(it, "audio_only", False):
                         mults.append(1.0)
                         continue
-                    self.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
-                    mults.append(self.loss_watch.multiplier(it.key))
+                    self._watch_notes.append(functools.partial(self.loss_watch.observe, cur_step, it.key, float(lv),
+                                                               float(sv)))
+                    mults.append(self.loss_watch.multiplier(it.key))  # (changes at an epoch's end only)
                 if cfg.per_image_lr and not true_per_image_lr:
                     weights = weights * torch.tensor(mults, device=weights.device, dtype=weights.dtype)
             if region_obs is not None:  # a dropped caption's loss is another quantity: counted, not read
@@ -3047,10 +3058,10 @@ class Trainer(RaceParallelMixin):
                 own = [i for i, it in enumerate(batch) if not it.reg]
                 sig_cpu = sigma.detach().cpu().tolist()
                 if own:
-                    self.region_watch.observe(
-                        [batch[i].key for i in own], [sig_cpu[i] for i in own],
+                    self._watch_notes.append(functools.partial(
+                        self.region_watch.observe, [batch[i].key for i in own], [sig_cpu[i] for i in own],
                         *([row[i] for i in own] for row in region_obs),
-                        skip=[regions.text_paths[i] not in batch[i].all_text_paths() for i in own])
+                        skip=[regions.text_paths[i] not in batch[i].all_text_paths() for i in own]))
             if any(it.loss_scale != 1.0 for it in batch):  # LoRA Isolation's side-by-side pairs, self-training's
                 # pictures, the regularisation dataset's (reg_weight)
                 weights = weights * torch.tensor([it.loss_scale for it in batch], device=weights.device,
@@ -3179,6 +3190,7 @@ class Trainer(RaceParallelMixin):
             accum_loss = 0.0
             self._audio_seen.clear()
             self._feature_seen.clear()
+            self._watch_notes.clear()
             step_images = 0
             step_lr_mult = 1.0
             step_id: list[tuple] = []
@@ -3260,6 +3272,7 @@ class Trainer(RaceParallelMixin):
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
             step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
+            redo = False
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -3311,12 +3324,7 @@ class Trainer(RaceParallelMixin):
                 # the fp4 backward's kept W^T copies go first, then the blocks keeping their activations
                 if not (self._drop_nvfp4_backward_caches(f"at step {step + 1}") or self._shrink_kept_blocks()):
                     raise
-                retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
-                if id_loss_snapshot is not None:
-                    self.id_loss.rng.setstate(id_loss_snapshot[0])
-                    self.id_loss.n_eligible = id_loss_snapshot[1]
-                free_cuda()
-                continue
+                redo = True
             except RuntimeError as e:
                 # cuDNN's fused attention failed while it ran (PyTorch only falls back when cuDNN declines a call up
                 # front): cuDNN attention off for the rest of the run, the step redone on PyTorch's pick
@@ -3336,12 +3344,20 @@ class Trainer(RaceParallelMixin):
                 if self.compiled:  # every graph was dropped: replicas compile one after another again, samples retrace
                     self.dp_quiet_steps = 0
                     self.sample_graphs = set()
-                retry_jobs = (per_rep, step_images)
+                redo = True
+            if redo:
+                # after the except blocks: inside them the error's traceback still held the failed step's graph and
+                # activations, so emptying the cache gave little back and the retry started with less memory
+                retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
                 if id_loss_snapshot is not None:
                     self.id_loss.rng.setstate(id_loss_snapshot[0])
                     self.id_loss.n_eligible = id_loss_snapshot[1]
+                if self.block_swap is not None:
+                    self.block_swap.reset()  # prefetched copies of the aborted step are stale
                 free_cuda()
                 continue
+            for note in self._watch_notes:
+                note()
             if self.dp is not None:  # (Keel scales each replica's sum by the step's band and counts its vote)
                 self.dp.reduce_grads(take=getattr(optimizer, "take_replica", None))
             # (called through the optimizer, never kept in a local: a bound method left in this loop's scope held a
@@ -3432,11 +3448,13 @@ class Trainer(RaceParallelMixin):
                 compiling.report("after 5 steps")
                 self._save_compile_cache()
             losses.append(accum_loss)
-            step_audio = sum(self._audio_seen) if self._audio_seen else None  # (the sound's part of accum_loss)
+            # (the sound's part of accum_loss)
+            step_audio = readable_loss(sum(self._audio_seen), self.audio_losses) if self._audio_seen else None
             self.audio_losses.append(0.0 if step_audio is None else step_audio)
             if len(self.audio_losses) > 4000:
                 del self.audio_losses[:-2000]
-            step_feature = sum(self._feature_seen) if self._feature_seen else None  # (not part of accum_loss)
+            # (not part of accum_loss)
+            step_feature = readable_loss(sum(self._feature_seen), self.feature_losses) if self._feature_seen else None
             self.feature_losses.append(0.0 if step_feature is None else step_feature)
             if len(self.feature_losses) > 4000:
                 del self.feature_losses[:-2000]
@@ -3467,10 +3485,11 @@ class Trainer(RaceParallelMixin):
             if step_id:
                 n_id = sum(r[1] for r in step_id)
                 id_now = sum(r[0] * r[1] for r in step_id) / n_id
-                id_losses.append([step, id_now])
                 self.id_time += sum(r[2] for r in step_id)
                 self.id_count += n_id
-                id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
+                if math.isfinite(id_now):  # (one broken step made the log's average, and the chart's from there on, nan)
+                    id_losses.append([step, id_now])
+                    id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
             if step % 5 == 0 or compute_done == 1:
                 id_s = ""
                 if self.id_loss is not None and id_losses:
@@ -4254,8 +4273,8 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.exception("%s failed; training goes on without it", what)
             self.status.update(stage="training", side_job_error=f"{what}: {type(e).__name__}: {e}")
-            free_cuda()
-            return fallback
+        free_cuda()  # (after the except block: inside it the error's traceback still held the failed render's tensors)
+        return fallback
 
     def _save_compile_cache(self) -> None:
         t0 = time.time()

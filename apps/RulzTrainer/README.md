@@ -1710,7 +1710,8 @@ The settings of this section and their defaults:
   waiting on kernel launches most of the time.
 - Each caption is padded on the right and cut back to its own length, which gives it the same features as encoding it
   alone (the text encoders are causal), for every model.
-- A batch that runs out of GPU memory is split in half and retried.
+- A batch that runs out of GPU memory is split in half and retried, after the memory the failed batch held is given
+  back.
 
 </details>
 
@@ -2969,11 +2970,15 @@ is named in the log with how many (since 4.47.0).
   - 25 in a row end the run with an error (it is diverging; its LoRA is still healthy and gets saved).
   - While a race is undecided it goes on, because that configuration's probes drop it; a race's winner training on alone
     stops like any run.
+  - The identity loss line of the loss chart leaves such a step out. Before, one of them made the log's identity loss
+    average, and the rest of that line on the classic page, `nan`.
 - **A run that fails.** After an error the weights are still in memory, so the run saves them first: a normal checkpoint
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.
 - **A run that runs out of memory** (3.9.0, `oom_retries`, default 3; 0 = off).
-  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before.
+  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before. What the
+    failed try held is given back first, and its pictures count once in the loss watch and the region watch (before,
+    they counted twice). The same goes for a step trained again because cuDNN failed. Checked on CPU only.
   - When a run ends because GPU or system memory ran out anyway, the WebUI starts it again by itself, before the next
     queued run:
 
@@ -4248,6 +4253,10 @@ the end of the run instead).
 
 `automagic_groups: by_type` gives the text-side, attention, feed-forward and other layers their own rate (see the
 identity levers below).
+
+A layer whose first gradient comes late (sound layers in a set that also has silent clips, for example) starts at the
+rate the layers it shares a rate with have reached (after ai-toolkit). Before, it started at `learning_rate` and stayed
+that far from the others; Keel already did it this way. A run whose layers all train from step 1 keeps its numbers.
 
 **Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote

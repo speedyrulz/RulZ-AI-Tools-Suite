@@ -1811,7 +1811,8 @@ Which optimizer reaches likeness first is not measured yet: race them.
 <details><summary>Automagic 3 and 5</summary>
 
 The two Automagics set their own rate (the rate you enter is the start; **Automagic lr groups** `by_type` gives the
-text-side, attention, feed-forward and other layers their own rate).
+text-side, attention, feed-forward and other layers their own rate). A layer that gets its first gradient late, such as a
+sound layer when the first clips are silent, starts at the rate the others have reached, not at the rate you entered.
 
 - **Automagic 3** follows the signs of each weight's recent updates.
 - **Automagic 5** (`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest
