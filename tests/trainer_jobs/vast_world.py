@@ -45,6 +45,7 @@ class Machine(tf.FlowMachine):
         super().__init__(iid, box)
         self.world, self.there, self.stop, self.uploads = world, {}, False, {}
         self.alive_calls = 0
+        self.saved_at = {}  # of each state
 
     # -- training
     def answer(self, args, config):
@@ -61,7 +62,7 @@ class Machine(tf.FlowMachine):
             kinds = {args[i + 1] for i, a in enumerate(args) if a == "--what"} or {"logs"}
             return 0, {"base": "/out", "files": [
                 {**f, "sha256": hashlib.sha256(self.out[f["path"]]).hexdigest()} if kinds == {"states"} else f
-                for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) in kinds]}, b""
+                for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) in kinds and self.settled(f["path"])]}, b""
         if name == "files":
             return 0, {"base": "/out", "files": [f for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) != "states"]}, b""
         if name == "stop":
@@ -84,6 +85,10 @@ class Machine(tf.FlowMachine):
         name = path.split("/", 1)[1]
         return "states" if name.startswith("state_") else "loras" if name.endswith(".safetensors") else "logs"
 
+    def settled(self, path):
+        """The real one leaves out a state that is younger than 10 seconds: it may still be written."""
+        return self.kind(path) != "states" or self.world.clock.t - self.saved_at.get(path.rsplit("/", 1)[0], 0) >= 10
+
     def listed(self, top, cut=""):
         return [{"path": p.removeprefix(cut), "size": len(d), "mtime": 1} for p, d in self.out.items() if p.startswith(top)]
 
@@ -91,6 +96,7 @@ class Machine(tf.FlowMachine):
         self.out[f"{job}/{job}_{step:06d}.safetensors"] = f"lora {step} of {self.id}".encode()
         for old in [p for p in self.out if p.startswith(f"{job}/state_")]:
             del self.out[old]
+        self.saved_at[f"{job}/state_{step:06d}"] = self.world.clock.t
         for name in ("train_state.pt", "lora.safetensors"):
             self.out[f"{job}/state_{step:06d}/{name}"] = f"{name} {step}".encode()
 
