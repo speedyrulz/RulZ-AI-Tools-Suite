@@ -3005,6 +3005,11 @@ a real out-of-memory failure yet.
 - **A render that fails.** A sample round, a probe or a self-training round that fails (out of memory, say) is logged
   with its traceback and training goes on without it. A failure before the first step still stops the run: nothing is
   lost, and it is usually a setting.
+  - In a sample round only the picture that failed is missing: the others are saved and scored as usual, and the log
+    names the prompt. The round counts as failed only when no picture came out. After OneTrainer's #1688.
+  - When a sample runs out of GPU memory, the pictures of that size and larger are left out of that round and smaller
+    ones still render; with several GPUs, one that has the room renders them. The next round tries them all again.
+  - A probe round still counts as a whole, since its score compares a fixed set of pictures.
 - **Whole files.** LoRA files, training states, full fine-tune deltas, cached latents, text features and region maps
   are written to `<name>.tmp` and moved into place, so a crash or a full disk never leaves a torn file or costs the
   last good `<job>_best`.

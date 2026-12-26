@@ -307,6 +307,17 @@ def free_cuda():
         torch.cuda.empty_cache()
 
 
+def without_frames(exc: BaseException) -> BaseException:
+    """An error that is kept past its except block, without the frames that raised it (its causes' too): their local
+    variables are the failed render's tensors. Log its traceback first."""
+    e, seen = exc, set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        e.__traceback__ = None
+        e = e.__cause__ or e.__context__
+    return exc
+
+
 def optimizer_carry(opt):
     """What a fine-tune's next window takes over from the last window's optimizer (Automagic's adapted lr), without
     the optimizer itself: holding that would keep the old window's weights, gradients and state on the GPU. None for
@@ -4254,8 +4265,10 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.exception("%s failed; training goes on without it", what)
             self.status.update(stage="training", side_job_error=f"{what}: {type(e).__name__}: {e}")
-            free_cuda()
-            return fallback
+        # (after the handler: the error's traceback holds the failed render's tensors for as long as it runs, so a
+        # clean-up in there would hand nothing back)
+        free_cuda()
+        return fallback
 
     def _save_compile_cache(self) -> None:
         t0 = time.time()
@@ -6362,8 +6375,9 @@ class Trainer(RaceParallelMixin):
                 else:
                     m.to(d)
 
-    def _render_round(self, slots, jobs, neg_e, neg_m, board, on_done=None) -> list[str]:
-        """Render every job, each GPU pulling the next one; returns the image paths in job order."""
+    def _render_round(self, slots, jobs, neg_e, neg_m, board, on_done=None, guard=None) -> list[str]:
+        """Render every job, each GPU pulling the next one; returns the image paths in job order. The first failure ends
+        the round (guard: _render_samples' wrapper around each render, which makes a failed picture None instead)."""
         cfg = self.cfg
 
         def render(slot, job):
@@ -6425,6 +6439,8 @@ class Trainer(RaceParallelMixin):
             board.set(slot.device, f"{job.label} done")
             return str(job.out_path)
 
+        if guard is not None:
+            render = guard(render)
         if len(slots) > 1 and any(sl.compiled for sl in slots):
             # A compiled model traces new graphs for sampling shapes, and two threads tracing at once crash dynamo.
             # The first round of each shape runs serially (job i on GPU i % n); later rounds run in parallel under
@@ -6432,11 +6448,82 @@ class Trainer(RaceParallelMixin):
             needed = {(sl.device, j.shape_key) for sl in slots for j in jobs}
             if not needed <= self.sample_graphs or not stance_available():
                 res = run_queue(slots, jobs, render, serial=True, on_done=on_done)
-                self.sample_graphs |= {(slots[i % len(slots)].device, j.shape_key) for i, j in enumerate(jobs)}
+                self.sample_graphs |= {(slots[i % len(slots)].device, j.shape_key) for i, j in enumerate(jobs)
+                                       if res[i] is not None}  # (a failed picture traced nothing to count on)
                 return res
             with (no_recompile_stance() or contextlib.nullcontext()):
                 return run_queue(slots, jobs, render, on_done=on_done)
         return run_queue(slots, jobs, render, on_done=on_done)
+
+    def _render_samples(self, slots, jobs, neg_e, neg_m, board, on_done=None, oom_ends=False) -> list[str]:
+        """_render_round for a sample round: a picture that fails is logged with its prompt and left out, and the others
+        still render (after OneTrainer, #1688). Returns the paths of the ones that did, in job order; when none did,
+        the first error is raised and the round fails. Samples only: a probe's score compares a fixed set of pictures.
+
+        A GPU that ran out of memory gets no other picture of that size or larger in this round: it would fail the same
+        way, maybe only at the end of a whole render. A GPU that still has the room renders them. oom_ends: running out
+        of memory is raised at once (the second GPU's process: the trainer answers that by rendering everything on the
+        training GPU from there on)."""
+        done: dict[str, str] = {}  # out_path -> the picture
+        errors: dict[str, Exception] = {}  # out_path -> why it is not there (yet)
+        lost: set[str] = set()  # failed for another reason than memory: not tried again
+        full: dict[str, int] = {}  # GPU -> the smallest size it ran out of memory on
+
+        def size(job) -> int:
+            return job.width * job.height * job.frames
+
+        def fits(slot, job) -> bool:
+            return size(job) < full.get(slot.device, math.inf)
+
+        def guarded(render):
+            def one(slot, job):
+                if not fits(slot, job):
+                    return None
+                key = str(job.out_path)
+                try:
+                    return render(slot, job)
+                except Exception as e:  # noqa: BLE001
+                    oom = isinstance(e, torch.OutOfMemoryError)
+                    if oom and oom_ends:
+                        raise
+                    log.exception("%s failed on %s, the round goes on without it: %s", job.label[:1].upper()
+                                  + job.label[1:], slot.device, (job.shown or job.prompt)[:80])
+                    if oom:
+                        full[slot.device] = min(size(job), full.get(slot.device, size(job)))
+                    else:
+                        lost.add(key)
+                    errors.setdefault(key, without_frames(e))
+                free_cuda()  # (after the handler, as in _side_job: the next picture finds the memory)
+                return None
+
+            return one
+
+        said = None if on_done is None else lambda i, job, path: on_done(i, job, path) if path is not None else None
+        left = list(jobs)
+        while left:  # once; again only for pictures one GPU had no room for and another has
+            able = [sl for sl in slots if any(fits(sl, j) for j in left)]
+            got = self._render_round(able, left, neg_e, neg_m, board, on_done=said, guard=guarded)
+            done.update({str(j.out_path): path for j, path in zip(left, got) if path is not None})
+            left = [j for j in left if str(j.out_path) not in done and str(j.out_path) not in lost
+                    and any(fits(sl, j) for sl in slots)]
+        paths = [done[str(j.out_path)] for j in jobs if str(j.out_path) in done]
+        if len(paths) < len(jobs):
+            first = next(e for j in jobs if (e := errors.get(str(j.out_path))) is not None
+                         and str(j.out_path) not in done)
+            if not paths:
+                raise first
+            self._samples_missing(jobs, paths, f"{type(first).__name__}: {first}")
+        return paths
+
+    def _samples_missing(self, jobs, paths, why: str) -> None:
+        """Say that a sample round came in without some of its pictures (nothing when they are all there)."""
+        if len(paths) >= len(jobs):
+            return
+        there = set(paths)
+        gone = [(j.shown or j.prompt)[:80] for j in jobs if str(j.out_path) not in there]
+        log.warning("%d of %d samples did not render (%s); the others are kept. Missing: %s", len(gone), len(jobs), why,
+                    " | ".join(gone))
+        self.status.update(side_job_error=f"{len(gone)} of {len(jobs)} samples did not render: {why}")
 
     def _save_sound_clip(self, slot, job, frames, sound) -> None:
         """The clip with its sound as an MP4 beside the animated WebP (the same name, .mp4). A sound or encoder
@@ -10201,6 +10288,8 @@ class Trainer(RaceParallelMixin):
         if p.kind == "sample":  # the pictures, if they came; else rendered here from the state it was queued with
             paths = p.reply[1] if p.reply is not None and p.reply[0] == "done" else self._render_from_state(
                 self.replicas[0][0], p.step, p.state, p.jobs, "sample")
+            if p.reply is not None and p.reply[0] == "done":
+                self._samples_missing(p.jobs, paths, "the second GPU's log has the error")
             self._sample_finish(paths, p.step)
             return
         if p.extra.get("abandoned"):  # a split sweep whose local part failed: the sweeps are off
@@ -10342,7 +10431,8 @@ class Trainer(RaceParallelMixin):
                     self.status.update(stage=f"rendering the {negative_kind}s of step {step} here")
                     neg_e, neg_m = self.arch.pad_embeds([load_text_embeds(self.cfg,
                                                                           render_negative(self, negative_kind))])
-                    return self._render_round(slots, jobs, neg_e, neg_m, _Board(self.status, ""))
+                    render = self._render_samples if negative_kind == "sample" else self._render_round
+                    return render(slots, jobs, neg_e, neg_m, _Board(self.status, ""))
                 finally:
                     for sl in slots:
                         lora_mod.set_extras_enabled(sl.model, False)
@@ -10600,6 +10690,7 @@ class Trainer(RaceParallelMixin):
             log.info("Sample saved %s", path)
         log.info("The samples of step %d rendered on %s%s", p.step, w.device,
                  f" (in at step {now})" if now != p.step else "")
+        self._samples_missing(p.jobs, paths, f"see {getattr(w, 'log_path', None) or 'the log'} of the process")
         self._sample_finish(paths, p.step)
 
     def _remote_sample_take(self, model, r, wait: bool) -> None:
@@ -10785,9 +10876,9 @@ class Trainer(RaceParallelMixin):
             title = f"sampling at step {step} on {len(slots)} GPUs" if len(slots) > 1 and n_prompts > 1 else ""
             board = _Board(self.status, title)
             t0 = time.time()
-            paths = self._render_round(slots, jobs, neg_e, neg_m, board,
-                                       on_done=lambda i, job, p: log.info("Sample saved %s", p))
-            self._remote_note("sample", time.time() - t0, len(jobs))
+            paths = self._render_samples(slots, jobs, neg_e, neg_m, board,
+                                         on_done=lambda i, job, p: log.info("Sample saved %s", p))
+            self._remote_note("sample", time.time() - t0, len(paths))
         finally:
             for sl in slots:
                 lora_mod.set_extras_enabled(sl.model, False)
