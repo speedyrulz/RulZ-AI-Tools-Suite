@@ -40,6 +40,7 @@ from . import lora as lora_mod
 from . import lora_merge
 from . import lrtaper
 from .lrtaper import automagic_floor
+from .isolation import saved_subjects
 from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
@@ -4059,6 +4060,8 @@ class Trainer(RaceParallelMixin):
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
+                # LoRA Isolation: what each subject trains as (isolation.resumed_subject); [] without it
+                "isolation_subjects": saved_subjects(getattr(self, "isolation", None)),
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                 # the mode it was saved with; states without the key are single-check runs)
                 # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
@@ -4363,6 +4366,14 @@ class Trainer(RaceParallelMixin):
             st = {k: v for k, v in st.items() if k not in ("optimizer", "ema", "id_aligner", "id_align_opt")}
         self._resume_state_cache = (state_cache_key(path), st)
         return st
+
+    def _saved_state(self, cfg) -> dict | None:
+        """The training state this run resumes, without its big entries; None for a fresh run."""
+        if not getattr(cfg, "resume_state", ""):
+            return None
+        cached = getattr(self, "_resume_state_cache", None)
+        st = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else self._read_resume_state(cfg.resume_state)
+        return st if isinstance(st, dict) else None
 
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
@@ -7233,9 +7244,17 @@ class Trainer(RaceParallelMixin):
                 log.info("LoRA Isolation: %s has no trigger word: it trains as it is, not as a subject", spec.path)
                 continue
             caps = [it.caption for it in items if it.dataset == root and it.category == "image"]
-            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
-            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
-            s = iso.resolve_subject(spec.path, trigger, caps, cls, kind)
+            was = iso.resumed_subject(self._saved_state(cfg), spec, trigger, caps)
+            try:
+                s = iso.settings_subject(cfg, spec, trigger, caps)
+            except ValueError:
+                if was is None:
+                    raise
+                s = was
+            if was is not None and s.fused != was.fused:
+                log.info("LoRA Isolation: the resumed run trained %s as '%s', so it carries on with that word (from its "
+                         "settings now it would be '%s', which a new run trains on)", s.trigger, was.fused, s.fused)
+                s = was
             subjects.append(s)
             by_ds[root] = (s, spec)
         if not subjects:

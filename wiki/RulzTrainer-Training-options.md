@@ -2777,7 +2777,7 @@ All off unless noted.
 | `dop_weight`, `dop_every` | 2.0, 2 | The trigger-free pass that holds the LoRA to the model without it. |
 | `isolation_pairs`, `isolation_pair_weight` | 16, 2.0 | Side-by-side pictures per person, and their weight. |
 | `isolation_balance` | on | Smaller subject datasets repeat so each trains about as often as the largest. |
-| `isolation_class`, `isolation_kind` | empty, `auto` | The kind is `auto`, `person`, `thing` or `style`; a dataset entry has its own `class` and `kind`. |
+| `isolation_class`, `isolation_kind` | empty, `auto` | What the subject of a run with one dataset is, where its row does not say (`class`, `kind`). With several datasets only the rows count. The kind is `auto`, `person`, `thing` or `style`. Up to 5.27.0 the two boxes did nothing in a run started from the page. |
 | `likeness_per_person` | `auto` | `auto` or `off`. |
 
 Not with a full fine-tune, a parallel race, clips or Wan 2.2 A14B.

@@ -972,7 +972,7 @@
   ]
  },
  "isolation_class": {
-  "long": "What the subject is (man, woman, dog), for a single dataset folder. With several datasets, each row's 'Is a' field is used instead. Default: empty, so the subject comes from the captions (the box shows 'from captions'). Used by LoRA Isolation ([isolation](setting:isolation)) to pick the stranger pictures.",
+  "long": "What the subject is (man, woman, dog), when the run has one dataset. LoRA Isolation ([isolation](setting:isolation)) joins it to the trigger word. The 'Is a' of the dataset's own row comes first, and with several datasets only the rows count. Default: empty, so it comes from the captions (the box shows 'from captions'). A resumed run keeps the word it was trained on.",
   "topics": [
    "lora-isolation",
    "datasets"
@@ -986,7 +986,7 @@
   ]
  },
  "isolation_kind": {
-  "long": "Whether the subject is a person, a thing or a style, for a single dataset. Choices: `auto` (the default), `person`, `thing` (shown as animal / thing) or `style`. A person gets the fused trigger and the side-by-side pairs with strangers; an animal or thing gets the fused trigger only; a style keeps its trigger as written, with no pairs. `auto` picks a person when the class is one. With several datasets, each entry's own kind is used. Used by LoRA Isolation ([isolation](setting:isolation)).",
+  "long": "Whether the subject is a person, a thing or a style, when the run has one dataset. Choices: `auto` (the default), `person`, `thing` (shown as animal / thing) or `style`. A person gets the fused trigger and the side-by-side pairs with strangers; an animal or thing gets the fused trigger only; a style keeps its trigger as written, with no pairs. `auto` picks a person when the class is one. The kind of the dataset's own row comes first, and with several datasets only the rows count. Used by LoRA Isolation ([isolation](setting:isolation)).",
   "topics": [
    "lora-isolation",
    "datasets"

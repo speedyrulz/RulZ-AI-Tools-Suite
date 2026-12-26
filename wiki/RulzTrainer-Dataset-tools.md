@@ -284,6 +284,10 @@ It takes about 1.5 to 2 times as long to train.
 Each dataset row has a **Kind**: a person gets everything, an animal or thing the fused trigger, a style keeps its
 trigger as written.
 
+With one dataset you can also say it in Isolation's own boxes, **Subject is a** (man, woman, dog) and **Kind**. They count
+where the dataset's row says nothing; with several datasets only the rows count. Up to 5.27.0 these two boxes did nothing
+in a run started from the page. A run you resume keeps the joined word it was trained on: the log says so.
+
 Measured by Fizgig; not yet measured on RulZ AI Trainer's own runs.
 
 </details>
