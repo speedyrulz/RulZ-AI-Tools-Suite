@@ -856,7 +856,8 @@ def cmd_test_start(args) -> int:
     if not spec.get("test_id"):
         spec["test_id"] = "t" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     print(f"Test ID: {spec['test_id']}", flush=True)
-    return forward(args.remote.agent("test-start", config=json.dumps(spec).encode("utf-8"), retry=False))
+    keep = ["--keep-done"] if getattr(args, "keep_done", False) else []
+    return forward(args.remote.agent("test-start", *keep, config=json.dumps(spec).encode("utf-8"), retry=False))
 
 
 def cmd_push(args) -> int:
@@ -984,6 +985,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--show", type=int, default=20, help="how many fetched file names to list")
     p = command("test-start", cmd_test_start)
     p.add_argument("--spec", required=True, help="local JSON spec")
+    p.add_argument("--keep-done", action="store_true", help="start a test of this id again and keep what it finished")
     p = command("push", cmd_push)
     p.add_argument("source")
     p.add_argument("target", help="folder on the instance, relative to the install: datasets, say")

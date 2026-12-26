@@ -6,7 +6,8 @@ fake_app) run without it.
 What it changes in the command: the Trainer's folder (a temporary one with the pretend programs), the waits, the
 cards of this PC (one pretend card: nothing runs on it), the trainer's first checks (they load PyTorch: 10 s), the
 dataset check's detectors (fakes, the pose model fails as a missing one would), and, when asked, it ends the command by
-force at one step of a training's start, or writes STOP after a number of finished pictures."""
+force at one step of a training's start, or writes STOP after a number of finished pictures. With `vast` it works on
+the pretend vast.ai of vast_world.py (vast_client.py). It can never reach anything but this PC."""
 import json
 import os
 
@@ -109,4 +110,10 @@ def _install(cfg: dict) -> None:
 
 
 if _cfg:
-    _install(json.loads(_cfg))
+    import vast_client
+
+    _cfg = json.loads(_cfg)
+    vast_client.guard()
+    _install(_cfg)
+    if _cfg.get("vast"):
+        vast_client.install(_cfg, _die)

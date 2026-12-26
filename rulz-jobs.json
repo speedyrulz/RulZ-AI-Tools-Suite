@@ -1,1 +1,1 @@
-{ "version": 1, "kinds": ["dataset-check", "train", "lora-test"] }
+{ "version": 1, "kinds": ["dataset-check", "train", "lora-test", "rental-end"] }

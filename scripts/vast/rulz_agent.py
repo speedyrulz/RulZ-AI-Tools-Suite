@@ -637,10 +637,12 @@ def cmd_test_start(args):
     if lock is None:
         raise Refused("Another test start is in progress")
     with lock, CleanupGuard("test-start"):
-        return start_test_locked(spec)
+        return start_test_locked(spec, bool(getattr(args, "keep_done", False)))
 
 
-def start_test_locked(spec):
+def start_test_locked(spec, keep=False):
+    """Make and start a test. `keep` (--keep-done, a workflow's): the same id may be started again: one that is done stays
+    as it is, one that ended before goes on, and the pictures it finished are kept."""
     if job_process() is not None:
         # Training can use auxiliary GPUs dynamically, including auto placement.
         raise Refused("A training job is running; its GPU use cannot be determined safely")
@@ -653,7 +655,13 @@ def start_test_locked(spec):
         raise Refused(f"Test {other.name} is already running")
     if d is not None and d.exists():
         status = read_json(d / "status.json") or {}
-        if status.get("state") in TEST_FINAL:
+        if keep and status.get("state") == "done":
+            show({"test_id": test_id, "state": "done"})
+            return 0
+        if keep:
+            (d / "STOP").unlink(missing_ok=True)
+            status.update(error=None, reason=None)
+        elif status.get("state") in TEST_FINAL:
             raise Refused(f"Test {test_id} already ran")
         status.update(state="queued", pid=None, pid_created=None)
         write_json(d / "status.json", status)
@@ -669,7 +677,8 @@ def start_test_locked(spec):
         d = test_dir(test_id)
     try:
         with (d / "run.log").open("ab") as log:
-            proc = subprocess.Popen([sys.executable, "-m", "rulztrainer.loratest", "run", str(d)],
+            proc = subprocess.Popen([sys.executable, "-m", "rulztrainer.loratest", "run", str(d),
+                                     *(["--keep-done"] if keep else [])],
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         status = read_json(d / "status.json") or {}
@@ -4356,7 +4365,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--step", type=int, help="only this step's images and LoRA")
     p = command("proof", cmd_proof)
     p.add_argument("--list", action="store_true")
-    command("test-start", cmd_test_start)
+    p = command("test-start", cmd_test_start)
+    p.add_argument("--keep-done", action="store_true",
+                   help="start the same test again: what it finished is kept, a done one is left as it is")
     p = command("test-status", cmd_test_status)
     p.add_argument("test_id", nargs="?")
     p = command("test-stop", cmd_test_stop)
