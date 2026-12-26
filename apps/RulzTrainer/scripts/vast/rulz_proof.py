@@ -223,7 +223,12 @@ def put_in_place(staged, here) -> str:
             n += 1
         beside = f"{here.name}.pc-copy-{n}"
         os.rename(here, here.with_name(beside))
-    os.rename(staged, here)
+    try:
+        os.rename(staged, here)
+    except OSError:
+        if beside:  # nothing came in its place: it gets its name back
+            os.rename(here.with_name(beside), here)
+        raise
     return beside
 
 

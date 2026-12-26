@@ -71,7 +71,9 @@ def test_a_machine_that_is_listed_after_its_ending_said_deleted_is_ended_again(r
         assert not real.market.rentals()[0]["destroyed"]
     end = settled(real)
     assert 555 not in real.vast.instances and asked(real) == (2, 0)
-    assert end["then"] == (then or "stop") and end["state"] == "done" and end["rental"]["state"] == "deleted"
+    # (a machine that runs is proven the second time, also when the user said yes to the files that were on it before)
+    assert end["then"] == {None: "stop"}.get(then, "delete")
+    assert end["state"] == "done" and end["rental"]["state"] == "deleted"
 
 
 def test_the_alert_for_a_machine_nobody_uses_works_for_one_that_was_called_gone(real):

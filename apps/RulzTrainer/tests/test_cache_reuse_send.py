@@ -646,7 +646,7 @@ def test_the_instance_stopping_during_the_cache_step_ends_it(cw):
     cw.defer_cache = True
     send = cw.create(config=zip_config(), after="stop")
     reach_cache(cw, send["id"])
-    cw.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    cw.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped", billing=False)
     cw.tick()
     done = cw.view(send["id"])
     assert done["state"] == "done" and "not saved" in steps_of(done)["cache"]["text"]

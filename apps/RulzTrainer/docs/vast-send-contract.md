@@ -859,12 +859,18 @@ sends. When the delete does not go through it is stopped.
 `{key, label, state, instance, gpu, pricePerHour, diskPerDay, mostTraffic, startedAt, timerEndsAt, held}`. `state` is `asked`,
 `unclear`, `none`, `starting`, `running`, `stopped` or `deleted`; times are in ms. `pricePerHour` is the higher of the
 offer's and the contract's. `deleted` is said only of a machine that is **gone** (below). `diskPerDay` is null when it is not known. A machine is `starting` until the first contact gave
-`timerEndsAt`.
+`timerEndsAt`, and again while it is down and waits to start.
+
+One rule says whether a machine is **stopped** (`rulz_market.at_rest`, also for sends made by hand): vast.ai reports a resting
+status (`exited`, `stopped`, `offline`, `inactive`) and does not mean it to run. One that is down with `intended_status`
+`running` (a start that waits for a GPU, a lost bid) starts later and bills then: it is not stopped, so a stop is sent to it.
+One whose actual status is empty cannot be judged: a stop is sent to it once, and then it is only looked at until vast.ai says
+more, with one alert after 10 minutes.
 
 ### The hour limit on the machine (`rulz_boot.py`)
 
 The start command carries a second argument, `cap` = hours x 60 + 30 minutes, and the program of section 14 with one class
-more (`cap_program()`). Without a limit the command is byte for byte what it was. With the built-in template it is 3675
+more (`cap_program()`). Without a limit the command is byte for byte what it was. With the built-in template it is 3803
 characters (2845 without), of 4048.
 
 - Running time is added up from the monotonic clock at every look and written (fsync) to `ran`; `state.json` has a second
@@ -872,16 +878,23 @@ characters (2845 without), of 4048.
   machine is stopped does not count. Every new start of the container adds 120 seconds: nobody knows how long the last one
   ran after its last count, at most a sleep of 15 seconds and two requests of 30. So restarts make the limit earlier, never
   later. A `ran` that is there and cannot be read, without the other copy, means the limit is reached.
+- On a full disk both files are written over in place. While `ran` cannot be written at all, a restart would forget the time
+  since: the machine then stops half an hour of running after the first count it could not save, unless it can save again.
 - The limit is looked at **first**. Nothing outranks it: not `off`, standby, a contact, a run or a test.
 - At the limit it asks for the stop: every 60 seconds while refused, every 10 minutes while accepted but still running.
 - **Started again after that**, it runs for 30 minutes (`CAP_WINDOW`), to save files, and then stops itself again. The limit
   stays reached for good. The count at which this start ends is `end`, kept with the running time in both files and set once
   per start of the container: a restart of the program, a clock that is set, a contact, standby or a run never renews it. Only
   a new start does, one in which the 120 seconds use up the last of the limit included. The start in which the limit is reached
-  gets none. When both files cannot be read, there is one from then on; a machine that cannot tell its starts apart gets none.
+  gets none. When both files cannot be read, there is one from then on. A machine that cannot tell its starts apart (no boot id
+  of the host in its `key`) gets no new time, and neither does the first start that can be told again; what is left goes on.
 - The program cannot see who started the machine: a reboot at the host also gives the 30 minutes. The cost is
   at most half an hour of its price for each start, and downloads, possibly above the workflow's `mostCost`.
-- **No code starts such a machine**: `create()` refuses it, and nothing but the Start button and Reboot starts one.
+- **No code starts such a machine by itself**: only a click does (Start, Reboot, or a send made by hand with `start`).
+  `create()` refuses it **once this app knows** that the limit is used up: from the machine's own answer, or from what was
+  left when it was last seen running. A machine that ran on while the app was closed may have used up more: then `create()`
+  only warns that the time may be used up already, the start gives the 30 minutes, the machine says so at the first contact,
+  and the send fails without a run.
   While it runs it takes no new work: `create()`, `retry` and `add_test` refuse, the Fleet queue passes it over
   (`past_limit`) and refuses a run for it alone or a continue, and the machine itself refuses too (`rulz_agent.py start`,
   `test-start`, `queue resume`). A send that was on it fails and does not stop it. The proof, the fetch, a stop, a delete and
@@ -912,13 +925,18 @@ vast.ai can answer about one machine with nothing although it runs, and one list
 machine is **gone** only when the account's list was read twice, at least 20 seconds apart, without it (one that no list
 ever showed: not before 10 minutes after the rent). Only then the rental is `deleted`, `rentals.json` says `destroyed` and
 the send can be dismissed. An accepted delete is a request: while the machine is listed it is asked again, 5 times in all,
-then the machine is stopped. When the machine's own page is empty, `Market` takes its row from the list and still sends the
-stop or the delete.
+then the machine is stopped. A `delete` is asked again only with a proof that still holds. A machine that runs is looked at,
+and proven, as before the first time. For one that rests by then the first proof does only when no list showed it running
+since the delete, that delete is at most 2 minutes old, and the files of this PC are as the proof read them (after a restart
+nobody knows); else it stays stopped, `files-missing`. When the machine's own page is empty, `Market` takes its row from the
+list and still sends the stop or the delete.
 
 A machine that is listed again after it was taken for gone is not gone: `destroyed` is taken back, a held one goes on being
-held, and an ending that had said "deleted" **begins again** with the same `then`. So `ending(key)` can go from `done` back to
-`going`, and `rental(key)` from `deleted` to `running` or `stopped`. Not when somebody used or started the machine since: it is
-left alone then. The alert for a machine that no send uses works again for it, as for any send that failed or was cancelled.
+held, and an ending that had said "deleted" **begins again** with the same `then`, but a `delete-anyway` as `delete` when the
+machine runs: the user's yes was for the files that were on it then. So `ending(key)` can go from `done` back to `going`, and
+`rental(key)` from `deleted` to `running` or `stopped`. Not when somebody used or started the machine since (a send, a run, the
+Start button, or another start time in vast.ai's list): it is left alone then. The alert for a machine that no send uses works
+again for it, as for any send that failed or was cancelled, also when its send was dismissed meanwhile.
 
 ### Endings
 
@@ -929,7 +947,9 @@ workflow's are one write too; the rest (the rental's record, the reservation, th
 `tick()` when the program was closed in between. There is one:
 
 - when the send fails or is cancelled, for whatever reason, also for a machine that turns up after everybody gave up: a
-  machine that was never used is deleted, any other is stopped when nothing is going on there;
+  machine that was never used is deleted, any other is stopped when nothing is going on there. One in the 30 minutes after its
+  hour limit is left to stop itself, but only when its proof at start-up is `ok` and no stop of its own failed: without a key it
+  is stopped at once, and one that vast.ai still refuses after 10 minutes too;
 - after the run, for `then` = `stop` or `delete`: like `end_rental`, but it waits as long as something is going on there. A
   machine that is silent for 30 minutes is stopped. The countdown of rule 6 is for sends made by hand;
 - by `end_rental(key, then, confirm=None)`. It saves the request and returns. A send that is still going ends with it, and
@@ -950,7 +970,8 @@ failure or a cancel, although a machine that was never used is deleted: `rental.
 **Afterwards** the machine, if it still exists, is no longer the workflow's: it is not reserved, and a send made by hand can
 start it, use it and stop it again, **as long as its hour limit has time left**. Such a send says how much that is at most
 (`warnings`), and is refused when there is none. A machine that runs is asked itself. For one that rests it is what was left
-when it was last seen running, less the 2 minutes a new start counts for: the time it rests takes nothing away. Before the
+when it was last seen running (`ran_seen`, saved about once a minute), less the 2 minutes a new start counts for: the time it
+rests takes nothing away, and what it ran while the app was closed is not known, which the warning says. Before the
 ending is over, `create()` refuses a send made by hand to the machine, stopped or not, and names the workflow's run.
 
 A Start by hand on a machine the workflow holds and that is stopped frees it too, also when the list shows it running by the
@@ -965,9 +986,10 @@ The machine lists **everything** below `output/` with size and SHA-256: hidden f
 files that cannot be read and files that changed, came or went while it hashed are `problems`. This PC then compares, reading
 its own files anew each time; one that changes while it is read does not count. What is missing is fetched once, into a
 folder of its own (`.proof-<instance>`), and what arrived whole goes to its place (a run's files to its folder, everything
-else below `<downloads>/<instance>/`), also when the copy broke off, or with the next proof when the program was closed. A
-file of this PC that differs is never written over: it stays beside as `<name>.pc-copy-<n>`, named in `kept`. Then everything
-is hashed again.
+else below `<downloads>/<instance>/`), also when the copy broke off, or with the next proof when the program was closed. One
+that arrived whole and cannot be put there (the place is in use) stays in that folder, which the error names, and the next
+proof tries again. A file of this PC that differs is never written over: it stays beside as `<name>.pc-copy-<n>`, named in
+`kept`. Then everything is hashed again.
 
 Not proven either: a machine without an `output/` folder, and a run this rental's sends started of which nothing is listed.
 
@@ -979,7 +1001,9 @@ What they were is kept in memory only, so a restart means proving again as well.
 
 A proof may take as long as it needs while it moves: a step of it, a file compared, or bytes that arrive. The machine is stopped
 when nothing moved for 40 minutes, or when a proof that took more than 10 minutes comes within 10 minutes of the machine's own
-hour limit. The idle watchdog is told every 2 minutes that somebody is there.
+hour limit. The idle watchdog is told every 2 minutes that somebody is there. There is one proof of a machine at a time: a
+`delete` that took the place of another waits for the proof of that one, under the same limits. A proof cut off by a restart is
+not one of the 5.
 
 For a workflow's send, right after the run or later, the proof replaces "every run ended as done", the tree and "no LoRA test
 in `output/_tests`" of rule 6. The rest of that rule stays. A list that cannot be read, a time-out (25 minutes for the hashing,
