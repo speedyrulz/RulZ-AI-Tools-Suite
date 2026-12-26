@@ -1,6 +1,7 @@
 # SaladCloud as a second cloud for RulZ AI Trainer (plan)
 
-Status: plan, not built; the phase 0 trial is under way (see "Phase 0 answers so far" and
+Status: plan, not built. The phase 0 trial showed that **a container that exits is started again, so it cannot end its
+own billing**: the owner decides how to go on (Owner decisions, 5). (See "Phase 0 answers so far" and
 [`saladcloud-handoff.md`](saladcloud-handoff.md)). Facts about SaladCloud come from its docs and API spec
 (docs.salad.com) read on 2026-12-24, unless they are marked as answers of the trial.
 
@@ -126,16 +127,24 @@ Question 3 needs one run per card generation. It uses a stock PyTorch image, so 
 block swap stay open until phase 2. The billing after an exit has to be read from the Portal's usage page.
 
 ### Phase 0 answers so far
-From the trial of 2026-12-26 (UTC): RTX 3090, community, high priority, $0.20 per hour, from a Windows PC. One node, so speeds are
-one example. Still open: question 2 (billing after an exit), question 3 for RTX 40 and 50, a restart, and the
-Portal's usage.
+From the trials of 2026-12-26 (UTC): RTX 3090, community, high priority, $0.20 per hour, from a Windows PC. Two nodes were
+measured, so speeds are examples. Still open: question 3 for RTX 40 and 50, and the Portal's usage.
+- **An exit does not end the billing (question 2).** With `restart_policy: never` the group stayed `running`, and within
+  41 seconds of the exit a new instance was being created on the same machine. The trial stopped the group then, so the
+  new instance was not seen running (billed). The boot timer of vast.ai cannot work here by exiting.
+- **Restart: the disk stays**, on the same instance and machine (question 6: only a stop loses it).
+- **Slow starts are common:** in the last trial 3 of 5 starts were still downloading the image after 23 to 25
+  minutes; the other two were ready in 5 and 8. Downloading is not billed, but a send must give up and try another node.
 - **Connection: works.** The nested sshd kept exit codes, separate stderr, 8-bit data both ways and the end of stdin,
   with Windows' OpenSSH. The host key equals the API's fingerprint (the ssh-ed25519 key).
 - **Salad's own ssh is not a shell.** It seems to split a command on spaces and start one program: `&&`, `;`, `>` and
   `if` do nothing. Plain `cat` also did not give the same bytes back. Use it only for `/usr/sbin/sshd -i` and `cat FILE`.
-- **Speed:** 595 Mbit/s from Hugging Face; 35 Mbit/s to the PC and 7 Mbit/s from it (its own line may be the limit).
+- **Speed:** 595 and 827 Mbit/s from Hugging Face; 35 and 63 Mbit/s to the PC, 7 and 24 Mbit/s from it (its own line may
+  be the limit).
 - **Machine:** Windows with WSL2, driver 621.01, 24 CPUs, 31.5 GB RAM shown (24 ordered), 888 GB free disk, 8 GB
-  `/dev/shm`. bf16 training, 2 GB of pinned memory (14 and 24 GB/s) and torch.compile work.
+  `/dev/shm`. bf16 training, 2 GB of pinned memory (14 and 24 GB/s) and torch.compile work. The second node (driver
+  591.59, 8 CPUs, 23.6 GB RAM) **refused 2 GB of pinned memory** (CUDA out of memory) and did the rest: training must fall
+  back to normal memory.
 - **Start to ready:** 8 minutes with the 4.3 GB PyTorch image, 6 after a stop on another node.
 - **Bad nodes happen:** on the next run a node could not download an Ubuntu package (HTTP 400), so nothing should be
   installed at boot: our image has to hold everything, sshd included.
@@ -164,6 +173,12 @@ review on the PC.
 3. Default priority: High (recommended: not displaced by other customers, though the node can still go offline), or a
    cheaper one?
 4. Is it acceptable that version 1 needs the PC on for recovery (recommended), or should phase 5 come first?
+5. Go or no-go, now that an exit does not end the billing. If the PC goes off during a run, something else has to stop it:
+   - **Salad's scheduled scaling (recommended, if a small trial proves it).** The group gets a schedule on Salad's side
+     that sets it to 0 replicas (`scaling_actions`, cron times, UTC). The PC moves the time forward while it is on. Its
+     docs allow 0 replicas and bill only running instances, but do not promise how quickly it acts.
+   - Accept it: with the PC off, billing goes on until the prepaid credit is gone (auto-recharge off).
+   - No-go: stay with vast.ai.
 
 ## Sources
 docs.salad.com: container-groups/ssh-and-terminal, container-groups/disk-space, container-groups/deployment-lifecycle,
