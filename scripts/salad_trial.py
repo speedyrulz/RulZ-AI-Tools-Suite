@@ -49,8 +49,10 @@ URL_NAME = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]")  # organizations and proj
 GB = 1024 ** 3
 OUTER_BYTES = 1024 * 1024
 SPEED_BYTES = 32 * 1024 * 1024
-EXIT_WATCH = 360  # seconds the group is watched after its container ended
+EXIT_WATCH = 900  # seconds the group is watched after its container ended: long enough to see in the Portal's usage
 STOP_WAIT = 300
+NODE_WAIT = 1500  # seconds a machine gets to download the image and start (seen: 5 to 8 minutes)
+STOP_ROUNDS = 72  # times STOP_WAIT: how long the stop is tried while SaladCloud cannot be reached
 READY = "RULZ-READY"
 NO_SSHD = "RULZ-NO-SSHD"
 PYTHON = "PATH=/venv/main/bin:/opt/conda/bin:$PATH:/usr/lib/wsl/lib python3 -"  # (an ssh session has its own PATH)
@@ -61,6 +63,7 @@ PYTHON = "PATH=/venv/main/bin:/opt/conda/bin:$PATH:/usr/lib/wsl/lib python3 -"  
 TEXT_LIMIT = 1000
 BOOT = "; ".join((
     "rm -f /tmp/rulz-ready /tmp/rulz-exit",
+    "cat /proc/sys/kernel/random/uuid > /tmp/rulz-id",  # another one at every boot
     # apt without pipelining (a proxy on the way may answer it with 400), and only what sshd needs
     "a='apt-get -o Acquire::Retries=3 -o Acquire::http::Pipeline-Depth=0'",
     "for try in 1 2 3 4; do [ -x /usr/sbin/sshd ] && break; [ $try = 1 ] || sleep 5; "
@@ -360,10 +363,11 @@ class Trial:
         self.ssh = shutil.which("ssh") or "ssh"
         self.conn: dict = {}
         self.hosts: set[str] = set()  # taken out of the report
+        self.ran, self.ran_from = 0.0, None  # seconds with an instance in the state "running": what should be billed
 
     def note(self, text: str) -> None:
         self.say(text)
-        self.report["timeline"].append([time.strftime("%H:%M:%S"), text])
+        self.report["timeline"].append([time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime()), text])
 
     def left(self) -> float:
         return float("inf") if self.deadline is None else self.deadline - self.now()
@@ -371,14 +375,18 @@ class Trial:
     def look(self) -> tuple[str, list[dict]]:
         status = str((self.api.group(self.name).get("current_state") or {}).get("status"))
         rows = self.api.instances(self.name)
+        now = self.now()
+        if self.ran_from is not None:
+            self.ran += now - self.ran_from
+        self.ran_from = now if any(r.get("state") == "running" for r in rows) else None
         shown = (status, [(str(r.get("id"))[:8], str(r.get("machine_id"))[:8], r.get("state")) for r in rows])
         if shown != self.seen:
             self.seen = shown
             self.note(f"  group {status}; instances {shown[1] or 'none'}")
         return status, rows
 
-    def wait(self, what: str, test, limit: float | None = None):
-        """test() until it gives something, within the time limit (and `limit`, else TrialError)."""
+    def wait(self, what: str, test, limit: float | None = None, error=TrialError):
+        """test() until it gives something, within the time limit (else TrialError) and `limit` (else `error`)."""
         until = self.now() + min(self.left(), limit or self.left())
         while True:
             try:
@@ -390,7 +398,7 @@ class Trial:
             if found:
                 return found
             if self.now() >= until:
-                raise TrialError(f"Time ran out: {what}.")
+                raise (error if self.left() > 0 else TrialError)(f"Time ran out: {what}.")
             self.sleep(5)
 
     # -------- ssh
@@ -428,21 +436,48 @@ class Trial:
             err.seek(0)
             return subprocess.CompletedProcess(command, code, out.read(), err.read())
 
-    def reach(self) -> dict:
-        """Wait for the container and its ssh; returns the instance's row."""
-        def address():
-            for row in self.look()[1]:
-                if row.get("state") == "running" and row.get("ssh_ip") and row.get("ssh_port"):
-                    return row
-        row = self.wait("no instance with an ssh address", address)
-        for old in ("known_outer", "known_nested"):  # another node has other host keys
+    def address(self) -> dict | None:
+        """The row of the running instance that has an ssh address."""
+        for row in self.look()[1]:
+            if row.get("state") == "running" and row.get("ssh_ip") and row.get("ssh_port"):
+                return row
+        return None
+
+    def aim(self, row: dict) -> None:
+        """Send ssh to this row. Another node, or a new disk, has other host keys."""
+        for old in ("known_outer", "known_nested"):
             (self.folder / old).unlink(missing_ok=True)
         self.conn = {"host": row["ssh_ip"], "port": int(row["ssh_port"])}
         self.hosts.add(row["ssh_ip"])
+
+    def moved(self, row: dict) -> dict | None:
+        """The running row, when it is another instance or address than `row`."""
+        new = self.address()
+        return new if new and any(new.get(k) != row.get(k) for k in ("id", "ssh_ip", "ssh_port")) else None
+
+    def begin(self) -> dict:
+        """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
+        for more in (True, True, False):
+            save_state(self.name, False, self.api.place)
+            self.began = self.now()
+            self.api.do(self.name, "start")
+            try:
+                return self.reach()
+            except NodeError as e:
+                if not more:
+                    raise
+                self.note(f"  {e}\n  Trying another machine")
+                if not self.stop():
+                    raise TrialError("The group did not stop.") from None
+
+    def reach(self) -> dict:
+        """Wait for the container and its ssh; returns the instance's row."""
+        row = self.wait("no instance with an ssh address", self.address, NODE_WAIT, NodeError)
+        self.aim(row)
         denied = 0
 
         def ready() -> bool:
-            nonlocal denied
+            nonlocal denied, row
             done = self.ssh_run(self.outer("cat /tmp/rulz-ready"))
             if NO_SSHD.encode() in done.stdout:
                 text = done.stdout.decode("utf-8", "replace").replace(NO_SSHD, "").strip()
@@ -451,8 +486,14 @@ class Trial:
             denied += b"Permission denied" in done.stderr + done.stdout
             if denied >= 20:
                 raise TrialError("SaladCloud's ssh refuses your key. Save it in the Portal under SSH Keys, then try again.")
-            return READY.encode() in done.stdout
-        self.wait("ssh or the setup in the container did not answer", ready, 600)
+            if READY.encode() in done.stdout:
+                return True
+            new = self.moved(row)  # (Salad may have replaced it, or given it another port)
+            if new:
+                row = new
+                self.aim(row)
+            return False
+        self.wait("ssh or the setup in the container did not answer", ready, 600, NodeError)
         self.result("host_key", self.host_key(row.get("ssh_host_key_fingerprint")))
         return row
 
@@ -488,7 +529,7 @@ class Trial:
             raise TrialError("The time limit was reached.")
         try:
             self.result(name, test())
-        except (OSError, ValueError, KeyError, ApiError) as e:
+        except (OSError, ValueError, KeyError, ApiError, NodeError) as e:
             self.result(name, f"FAILED: {type(e).__name__}: {e}")
 
     def channel(self, way) -> dict:
@@ -562,9 +603,7 @@ class Trial:
         """After the container's exit: a clean start, so that the disk tests do not measure the exit."""
         if not self.stop():
             raise TrialError("The group did not stop.")
-        save_state(self.name, False, self.api.place)
-        self.api.do(self.name, "start")
-        self.last = self.reach()
+        self.last = self.begin()
         return "works"
 
     def stop_start(self, before: dict) -> dict:
@@ -574,38 +613,87 @@ class Trial:
         return {"disk_kept": self.marker(), "same_instance": row.get("id") == before.get("id"),
                 "same_machine": row.get("machine_id") == before.get("machine_id")}
 
+    def boot_id(self) -> str:
+        """What this boot of the container wrote about itself, "" without an answer. Salad's own ssh can read a file."""
+        self.heard = self.ssh_run(self.outer("cat /tmp/rulz-id"), timeout=30)
+        found = re.search(rb"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", self.heard.stdout)
+        return found.group().decode() if found else ""
+
+    def end_container(self, boot: str) -> bool:
+        """Tell the container to exit until its boot no longer answers. An answer to the command proves nothing: only
+        a boot that is gone does."""
+        for way in (self.way, self.outer, self.way):
+            self.ssh_run(way("touch /tmp/rulz-exit"), timeout=30)
+            self.note("  container told to exit")
+            quiet = 0
+            while quiet < 3:  # (one lost connection is no exit)
+                self.sleep(10)
+                now_id = self.boot_id()
+                if now_id == boot:
+                    break
+                if now_id:
+                    return True
+                quiet += 1
+            else:
+                return True
+        return False
+
     def watch_exit(self, before: dict) -> dict:
-        """End the container and see whether Salad starts it again (each start would bill). The file comes a little
-        later, so that the answer is out before the connection ends."""
-        if b"EXIT-SENT" not in self.ssh_run(self.way(
-                "(sleep 3; touch /tmp/rulz-exit) > /dev/null 2>&1 & echo EXIT-SENT")).stdout:
-            raise ValueError("the container could not be told to exit")
-        started, seen_at, statuses, rows, again = self.now(), 0.0, [], [], False
-        until = started + min(EXIT_WATCH, self.left())
-        while self.now() < until:
+        """End the container and see whether Salad starts it again (each start would bill)."""
+        new = self.moved(before)
+        if new:  # replaced during the tests before this one
+            before = self.reach()
+        boot = self.boot_id() or self.boot_id() or self.boot_id()
+        if not boot:
+            raise ValueError("the container's boot id could not be read: it was not told to exit")
+        if not self.end_container(boot):
+            return {"verdict": "unclear: the container never ended, so this tested nothing"}
+        with contextlib.suppress(ApiError):
+            self.look()  # (the running time up to here belongs to the time before the exit)
+        started, ran, statuses, rows, again = self.now(), self.ran, [], [], False
+        seen_at, gap = started, 0.0  # the longest time without an answer: a start could hide in it
+        until = started + min(EXIT_WATCH, self.left() - 120)
+        while self.now() < until and not again:
             self.sleep(10)
             try:
                 status, rows = self.look()
             except ApiError:
                 continue
-            seen_at = self.now()
+            seen_at, gap = self.now(), max(gap, self.now() - seen_at)
             statuses += [status] if status not in statuses[-1:] else []
             # another instance, or this one on its way up again: it will bill once it runs, however long that takes
-            again = again or any(r.get("id") != before.get("id") or r.get("state") in
-                                 ("allocating", "downloading", "creating") for r in rows)
+            again = any(r.get("id") != before.get("id") or r.get("state") in
+                        ("allocating", "downloading", "creating") for r in rows)
         if not statuses:
             raise ValueError("SaladCloud could not be read after the exit")
+        watched, now_id, said = round(seen_at - started), "", ""
         if again:
             verdict = "SaladCloud starts it again: an exit does not end the billing"
-        elif not rows and statuses[-1] in ("deploying", "pending", "running"):
+        elif rows:  # the same instance is still listed: did its container begin anew?
+            for _ in range(6):
+                with contextlib.suppress(ApiError):
+                    row = self.address()
+                    if row:
+                        self.aim(row)
+                now_id = self.boot_id()
+                if now_id:
+                    break
+                self.sleep(10)
+            said = (self.heard.stdout + self.heard.stderr)[-200:].decode("utf-8", "replace").strip()
+            if now_id and now_id != boot:
+                verdict = "SaladCloud restarted it in place: an exit does not end the billing"
+            elif now_id:
+                verdict = "unclear: the container never ended, so this tested nothing"
+            else:
+                verdict = f"unclear: the container is gone, but the instance is still shown as {rows[0].get('state')}"
+        elif statuses[-1] not in ("stopped", "succeeded", "failed"):
             verdict = f"unclear: no instance, but the group is {statuses[-1]}: it may be looking for another machine"
-        elif not rows:
-            verdict = f"not started again within {round(seen_at - started)} s (check the Portal's usage too)"
-        else:  # the same instance is still listed: did its container begin anew (that removes the exit file)?
-            seen = self.ssh_run(self.way("if [ -e /tmp/rulz-exit ]; then echo EXIT-THERE; else echo EXIT-GONE; fi"))
-            verdict = ("SaladCloud restarted it in place: an exit does not end the billing" if b"EXIT-GONE" in seen.stdout
-                       else f"unclear: the instance is still shown as {rows[0].get('state')}")
-        return {"verdict": verdict, "group_states": statuses, "instances_at_end": [r.get("state") for r in rows]}
+        elif watched < EXIT_WATCH - 60 or gap > 120:
+            verdict = f"unclear: no instance, but it was watched for only {watched} s, with a gap of {round(gap)} s"
+        else:
+            verdict = f"not started again within {watched} s (check the Portal's usage too)"
+        return {"verdict": verdict, "group_states": statuses, "instances_at_end": [r.get("state") for r in rows],
+                "watched_s": watched, "shown_running_s": round(self.ran - ran), "ssh_said": said}
 
     # -------- start to end
 
@@ -626,6 +714,7 @@ class Trial:
         finally:
             if self.created:
                 self.report["stopped"] = self.stop_surely()
+                self.report["running_s"] = round(self.ran)
             else:
                 self.report["stopped"] = True
                 save_state(self.name, True, self.api.place)
@@ -635,6 +724,10 @@ class Trial:
         for host in self.hosts:
             text = text.replace(host, "<address>")
         return json.loads(text)
+
+    def nested_works(self) -> bool:
+        got = self.report["results"]["nested_ssh"]
+        return isinstance(got, dict) and got["exit_code_kept"]
 
     def steps(self, body: dict, stop_test: bool) -> None:
         self.note(f"Creating {self.name} (stopped, does not bill)")
@@ -655,26 +748,15 @@ class Trial:
         self.wait("the image was not prepared", prepared, 2400)  # not billed
         self.note("Starting it")
         self.deadline = self.now() + self.limit
-        self.started, began = True, self.now()
-        self.api.do(self.name, "start")
-        for more in (True, True, False):
-            try:
-                row = self.reach()
-                break
-            except NodeError as e:
-                if not more:
-                    raise
-                self.note(f"  {e}\n  Trying another machine")
-                if not self.stop():
-                    raise TrialError("The group did not stop.") from None
-                save_state(self.name, False, self.api.place)
-                began = self.now()
-                self.api.do(self.name, "start")
-        self.result("start_to_ready_s", round(self.now() - began))
+        self.started = True
+        row = self.last = self.begin()
+        self.result("start_to_ready_s", round(self.now() - self.began))
         self.attempt("salad_ssh", lambda: self.channel(self.outer))
         self.attempt("nested_ssh", lambda: self.channel(self.nested))
-        works = self.report["results"]["nested_ssh"]
-        works = isinstance(works, dict) and works["exit_code_kept"] and works["round_trip_unchanged"]
+        works = self.nested_works()
+        if not works:  # one lost connection must not cost all the tests after it
+            self.attempt("nested_ssh", lambda: self.channel(self.nested))
+            works = self.nested_works()
         # From here on a real shell: Salad's own ssh seems to hand the words of a command to one program, without a shell
         # (the second trial: "a && b" and "if" did nothing).
         way = self.way = self.nested if works else self.outer
@@ -725,15 +807,22 @@ class Trial:
 
     def stop_surely(self) -> bool:
         self.note("Stopping the group")
-        done = False
-        for _ in range(3):
+        done, broken = False, 0
+        for _ in range(STOP_ROUNDS):
             try:
                 done = self.stop()
-                break
+                if done:
+                    break
+                self.say(f"\n*** {self.name} MAY STILL BE RUNNING AND BILLING. Still trying to stop it: leave this window "
+                         "open, or stop it in https://portal.salad.com ***\n")
             except KeyboardInterrupt:
+                broken += 1
                 self.say("Still stopping it: please wait.")
             except Exception as e:  # noqa: BLE001  (never leave without the warning below)
+                broken += 1
                 self.say(f"  stop: {type(e).__name__}, trying again")
+            if broken >= 3:
+                break
         if done:
             save_state(self.name, True, self.api.place)
             self.note("  stopped: SaladCloud shows no instance")
@@ -806,9 +895,18 @@ def cmd_run(api: Api, args, ask=input) -> int:
                   price=str(price), platform=sys.platform)
     out = HOME / f"{name}.json"
     out.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(f"\nEnded: {report['ended']}\nReport: {out}\n"
-          "Now compare the Portal's usage with the time in the report: did it bill after the container ended?")
+    print(f"\nEnded: {report['ended']}\nReport: {out}\n" + bill(report, price))
     return 0 if report["ended"] == "complete" and report["stopped"] else 1
+
+
+def bill(report: dict, price: Decimal) -> str:
+    """What the Portal should show for this group, with and without billing after the container's exit."""
+    ran, exit_ = report.get("running_s", 0), report["results"].get("container_exit")
+    lines = [f"Shown as running for {ran} s: about ${price * ran / 3600:.3f}. Compare that with the Portal's usage."]
+    if isinstance(exit_, dict) and exit_["verdict"].startswith("not started again"):
+        more = ran + max(0, exit_["watched_s"] - exit_["shown_running_s"])
+        lines.append(f"If it went on billing after the exit, the Portal shows about ${price * more / 3600:.3f} instead.")
+    return "\n".join(lines)
 
 
 def same_place(api: Api, last: dict) -> None:
@@ -826,7 +924,8 @@ def cmd_stop(api: Api, args) -> int:
     same_place(api, last)
     trial = Trial(api, last["name"], Path("-"), 1)
     try:
-        return 0 if trial.stop_surely() else 1
+        with awake():
+            return 0 if trial.stop_surely() else 1
     finally:
         shutil.rmtree(trial.folder, ignore_errors=True)
 
@@ -876,7 +975,7 @@ def parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run")
     run.add_argument("--gpu", required=True, help="a GPU's name or id, as `check` lists it")
     run.add_argument("--priority", choices=PRIORITIES, default="high")
-    run.add_argument("--max-minutes", type=bounded(15, 120), default=60)
+    run.add_argument("--max-minutes", type=bounded(15, 120), default=90)
     run.add_argument("--max-dollars", type=dollars, default=Decimal("1.00"))
     run.add_argument("--ram", type=bounded(4, 60), default=24, help="GB")
     run.add_argument("--cpu", type=bounded(1, 16), default=4)
