@@ -188,9 +188,10 @@ def failed_because(error) -> str:
     return f"The training failed: {first}"
 
 
-def start_problems(cfg) -> list[tuple[str, str]]:
+def start_problems(cfg, files: bool = True) -> list[tuple[str, str]]:
     """What the WebUI refuses to start and can be asked without it (start_checks): the trainer's first checks on a
-    copy, the state paths, a model link, missing model files, files of another model, a missing turbo LoRA."""
+    copy, the state paths, a model link, missing model files, files of another model, a missing turbo LoRA. `files`
+    False: the run goes to another machine, where the plan of what is sent decides about missing files."""
     from . import modellink, runplan
 
     try:
@@ -207,13 +208,13 @@ def start_problems(cfg) -> list[tuple[str, str]]:
     problem = modellink.link_problem(cfg)
     if problem:
         out.append(("missing", problem))
-    if cfg.model_source == "files":
+    if files and cfg.model_source == "files":
         for n in ("transformer_file", "text_encoder_file", "vae_file"):
             if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
                 out.append(("missing", f"A model file of the training settings is missing: {getattr(cfg, n)}"))
     for found in cfg.foreign_sampling_files():
         out.append(("bad-request", f"The training settings name another model's file: {found}"))
-    for lost in cfg.missing_turbo_lora_files():
+    for lost in cfg.missing_turbo_lora_files() if files else ():
         out.append(("missing", f"The turbo LoRA is missing: {lost}"))
     return out
 
@@ -305,6 +306,8 @@ def saves(run_dir: Path) -> list[tuple[str, Path]]:
 
 
 class Train:
+    files_here = True  # it trains on this PC: every file its settings name must be here
+
     def __init__(self, job: rj.Job):
         self.job = job
         self.s = job.settings
@@ -398,7 +401,7 @@ class Train:
         if bad:
             raise rj.JobError("bad-request", bad[0])
         self.job.progress("Checking the training settings")
-        for code, message in start_problems(cfg):
+        for code, message in start_problems(cfg, self.files_here):
             raise rj.JobError(code, message)
         for note in notes:
             self.job.note(note, "info")
@@ -554,11 +557,18 @@ class Train:
 
     def collect(self, run_dir: Path, st: dict) -> dict:
         """The run has finished: its saves into --out, then done."""
-        job = self.job
         found = saves(run_dir)
         if not found:
             self.ended(run_dir)
             raise rj.JobError("failed", "The training finished without saving a LoRA.")
+        self.how_it_ended(run_dir, st)
+        summary = self.place_saves(found, run_dir / "config.yaml")
+        self.ended(run_dir)  # finished: an earlier run of the user's own from now on
+        return summary
+
+    def how_it_ended(self, run_dir: Path, st: dict) -> None:
+        """A note when the run ended below its steps."""
+        job = self.job
         step, total = int(st.get("step") or 0), int(st.get("total") or 0)
         if total and not complete(st):
             if stop_seen(run_dir) is None:
@@ -566,6 +576,10 @@ class Train:
             elif self.stopped_marker(job.long.key) is None:
                 job.note(f"The training was stopped in the Trainer at step {step} of {total}; its saves are used.",
                          "warning")
+
+    def place_saves(self, found: list[tuple[str, Path]], config: Path | bytes) -> dict:
+        """The saves and the settings into --out; answers the summary."""
+        job = self.job
         for n, (sid, path) in enumerate(found):
             job.progress("Copying the saves", done=n, total=len(found))
             if sid in job.finished and job.finished[sid]["file"] == path.name:
@@ -573,8 +587,7 @@ class Train:
             job.place(path.name, path)
             job.done(sid, path.name)
         job.progress("Copying the saves", done=len(found), total=len(found))  # the last line a finished step shows
-        sha = job.place("config.yaml", run_dir / "config.yaml")
-        self.ended(run_dir)  # finished: an earlier run of the user's own from now on
+        sha = job.place("config.yaml", config)
         return {"best": "best" if any(sid == "best" for sid, _ in found) else None,
                 "config": {"file": "config.yaml", "sha256": sha}}
 

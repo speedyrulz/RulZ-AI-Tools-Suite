@@ -2307,9 +2307,17 @@ class VastUI:
         if not self.guard_local():
             return
         extra = max(0.0, (num(row.get("dph_total")) or 0.0) - (num(row.get("storage_per_hour")) or 0.0))
+        manager = self.services.manager
+        try:
+            past = manager is not None and hasattr(manager, "past_limit") and await run.io_bound(manager.past_limit, row["id"])
+        except Exception:  # noqa: BLE001 - (its record cannot be read just now: the usual words are the careful ones)
+            past = False
+        goes_on = ("A workflow rented it and its hours are used up: it runs for 30 minutes, to save its files, and then stops "
+                   "itself. It takes no run." if past else
+                   "It keeps billing until you stop or destroy it, with or without a run on it.")
         if not await confirm(f"Start instance {row['id']} ({instance_label(row)})?",
-                             [f"It bills {per_hour(row.get('dph_total'))} from the moment it starts. It keeps billing until you stop "
-                              "or destroy it, with or without a run on it." + self.credit_after(extra),
+                             [f"It bills {per_hour(row.get('dph_total'))} from the moment it starts. {goes_on}"
+                              + self.credit_after(extra),
                               "Everything on its disk is still there."], "Start it", "play_arrow"):
             return
         try:  # what is billed is what was shown: read it again right before the start
@@ -2327,7 +2335,7 @@ class VastUI:
             await self.paint_tab(snap)
             return
         if await self.market_call("start", row["id"], ok=f"Starting instance {row['id']}."):
-            manager = self.services.manager  # a stop asked for earlier must not stop this start again
+            # a stop asked for earlier must not stop this start again
             if manager is not None and hasattr(manager, "clear_stop"):
                 await run.io_bound(manager.clear_stop, row["id"])
 

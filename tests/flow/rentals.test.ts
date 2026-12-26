@@ -3,7 +3,7 @@ import type * as Fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openNote } from '@shared/flow/rentals'
 import type { RunState } from '@shared/flow/run'
-import { mayHaveRented, readRentals, wasBegun } from '../../src/runner/ledger'
+import { mayHaveRented, readRentals, straysOf, wasBegun } from '../../src/runner/ledger'
 import { EIGHT, RENTAL, rented, World } from './world'
 
 // (in memory: thousands of small writes would slow down every other test file. service.test.ts and real.test.ts use the disk)
@@ -174,7 +174,7 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
   }
 
   it('gives a step with a machine 30 minutes, and then deletes the machine as approved', async () => {
-    w = new World(rented('delete'), 5)
+    w = new World(rented('hold'), 5)
     w.plans = { 'run train': [{ longMs: 3_600_000, slowStop: 25 * 60_000 }] }
     const s = await stopIt()
     expect(s.status).toBe('stopped')
@@ -201,7 +201,8 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
 
   it('leaves a machine stopped when files are missing, and says which', async () => {
     w = new World(rented('delete'), 5)
-    w.plans = { 'run train': [{ longMs: 3_600_000 }], 'run rental-end': [{ missing: ['saves/0002.safetensors'] }] }
+    const missing = ['saves/0002.safetensors']
+    w.plans = { 'run train': [{ longMs: 3_600_000, missing }], 'run rental-end': [{ missing }] }
     const s = await stopIt('close')
     expect(s.status).toBe('closed')
     expect(s).not.toHaveProperty('rentalError')
@@ -238,6 +239,278 @@ describe('Stop and Close', { timeout: 60_000 }, () => {
     expect(w.vast.billing()).toEqual([])
     expect(s.status).toBe('failed')
     expect(s.rentals!.filter(openNote)).toEqual([])
+  })
+})
+
+describe('a machine that a stopped training hands over', { timeout: 60_000 }, () => {
+  const LONG = { longMs: 3_600_000 }
+  /** What every rental-end was asked for. (A runner that was cut off may have used a number and not come to write its request.) */
+  const thens = (): string[] => {
+    const all: string[] = []
+    for (let n = 1; n < 10; n++) if (existsSync(w.path('ends', `${n}.json`))) all.push(ends(n).settings.then)
+    return all
+  }
+  const handed = (): boolean => {
+    try {
+      const job = w.json<{ state: string; rentals: { held?: true }[] }>('steps', '7-train', 'job.json')
+      return job.state === 'ended' && job.rentals.some((r) => r.held)
+    } catch {
+      return false
+    }
+  }
+  const stopIt = async (request = 'stop'): Promise<RunState> => {
+    w.ask({ request: 'start' })
+    return (await w.engine(Infinity, onceItRuns(() => w.ask({ request })))).state!
+  }
+  /** Whenever the training is started again, the machine before it is ended. */
+  const neverBeside = (): void => {
+    let trained = runs('train')
+    w.onTime = () => {
+      if (w.vast.billing().length > 1) throw new Error('two machines cost money at once')
+      const now = runs('train')
+      if (now > trained && w.vast.billing().length) throw new Error('the training was started beside a machine that was handed over')
+      trained = now
+    }
+  }
+
+  it('is ended at once, by the final wish of the workflow', async () => {
+    for (const [end, request, status] of [['delete', 'stop', 'stopped'], ['stop', 'stop', 'stopped'], ['delete', 'close', 'closed']] as const) {
+      const name = `${end}, ${request}`
+      w = new World(rented('hold', end), 5)
+      w.plans = { 'run train': [LONG] }
+      const s = await stopIt(request)
+      expect(handed(), name).toBe(true)
+      expect([s.status, s.steps['7-train'].state], name).toEqual([status, 'stopped'])
+      expect(thens(), name).toEqual([end])
+      expect(ends(1).settings.rentals, name).toEqual([{ key: note(s).rental.key, steps: [w.path('steps', '7-train')] }])
+      expect([runs('train'), starts().filter((x) => x.endsWith('lora-test') && x.startsWith('run'))], name).toEqual([1, []])
+      expect(w.vast.machines.map((m) => m.status), name).toEqual(end === 'delete' ? [] : ['exited'])
+      expect(s, name).not.toHaveProperty('rentalError')
+      expect(w.events().join('\n'), name).toMatch(/is handed over, so that it can be ended/)
+      expect(w.events().join('\n'), name).not.toMatch(/kept for the next step/)
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('is held for the test only once the training is done, and for the training only when a runner was cut off', async () => {
+    w = new World(rented(), 5)
+    w.together = true
+    w.plans = { 'run train': [LONG] }
+    w.ask({ request: 'start' })
+    w.dieAt = handed
+    await w.engine(Infinity, onceItRuns(() => w.ask({ request: 'stop' })))
+    const [train, test] = w.workflow.steps.slice(1)
+    const s = w.state()!
+    // (the runner was ended before it saved this)
+    const [n] = readRentals(w.folder, w.workflow).files.map((f) => ({ ...note(s), rental: f.rentals[0] }))
+    expect(n.rental).toMatchObject({ state: 'running', held: true })
+    const kept = (step: typeof train, state: RunState['steps'][string]['state'], keep = true): boolean => {
+      s.steps[train.id].state = state
+      return !straysOf(w.folder, s, [n], step, keep).length
+    }
+    const out = (name: string): string => w.path('steps', '7-train', name)
+    const all = ['done', 'running', 'checking', 'waiting-for-app', 'stopped', 'failed', 'waiting'] as const
+    expect(all.filter((x) => kept(test, x))).toEqual(['done'])
+    expect(existsSync(out('STOP'))).toBe(true)
+    expect(all.filter((x) => kept(train, x))).toEqual([])
+    // it was done when the Stop came
+    writeFileSync(out('result.json'), '{}')
+    expect(all.filter((x) => kept(train, x))).toEqual(['running', 'checking', 'waiting-for-app'])
+    rmSync(out('result.json'))
+    rmSync(out('STOP'))
+    expect(all.filter((x) => kept(train, x))).toEqual(['running', 'checking', 'waiting-for-app'])
+    expect(all.filter((x) => kept(train, x, false) || kept(test, x, false))).toEqual([])
+  })
+
+  it('one that the app had to stop is not deleted, until the user says so', async () => {
+    w = new World(rented(), 5)
+    w.plans = { 'run train': [{ ...LONG, stop: 'stops' }] }
+    const s = await stopIt()
+    expect([handed(), s.status, thens()]).toEqual([false, 'stopped', ['delete']])
+    expect(w.vast.machines).toMatchObject([{ status: 'exited' }])
+    await click('rental', about('delete-anyway'))
+    expect(w.vast.machines).toEqual([])
+  })
+
+  // The runner, the launcher or the PC goes off at any point after the training has handed its machine over.
+  for (const next of ['stop', 'resume', 'close', 'launcher'] as const) {
+    it(`is ended from every point on: ${next}`, async () => {
+      let points = 0
+      for (let at = 1; ; at++) {
+        w = new World(rented(), 8)
+        w.plans = { 'run train': [LONG, {}] }
+        w.together = at % 2 === 0
+        let seen = 0
+        w.ask({ request: 'start' })
+        w.dieAt = () => handed() && ++seen === at
+        const { how } = await w.engine(Infinity, onceItRuns(() => w.ask({ request: 'stop' })))
+        w.dieAt = null
+        if (how !== 'killed') break
+        points++
+        const where = `ended before point ${at}`
+        neverBeside()
+        if (next === 'launcher') w.options = { endsOnly: true }
+        else w.ask({ request: next })
+        const s = (await w.engine()).state!
+        w.options = {}
+        expect(w.vast.billing(), where).toEqual([])
+        expect(w.vast.machines, where).toEqual([])
+        // (one that was cut off may be asked for once more)
+        expect(new Set(thens()), where).toEqual(new Set(['delete']))
+        expect(s.rentals!.filter(openNote), where).toEqual([])
+        expect(s.status, where).toBe({ stop: 'stopped', resume: 'done', close: 'closed', launcher: 'stopped' }[next])
+        // The test only ever comes after a training that was made to its end, on that one's machine.
+        expect([runs('lora-test'), w.vast.rented.length], where).toEqual(next === 'resume' ? [1, 2] : [0, 1])
+        w.remove()
+      }
+      expect(points).toBeGreaterThan(15)
+    })
+  }
+
+  it('is ended before the training begins again, also when that failed before', async () => {
+    for (const bad of [{ stuck: true }, { error: 'failed' }]) {
+      const name = JSON.stringify(bad)
+      w = new World(rented(), 8)
+      w.plans = { 'run train': [LONG, {}], 'run rental-end': [bad] }
+      let s = await stopIt()
+      expect(s.status, name).toBe('failed')
+      expect(s.rentalError, name).toMatch(/instance 501/)
+      // (tried once more as a plain stop, as always)
+      expect(thens(), name).toEqual(['delete', 'stop'])
+      neverBeside()
+      s = await click('resume')
+      expect([s.status, runs('train'), w.vast.rented.length, w.vast.billing().length], name).toEqual(['failed', 1, 1, 1])
+      await click('rerun', { step: '7-train', settings: null })
+      expect(w.events().join('\n'), name).toMatch(/not ended yet\. End it first/)
+      w.plans['run rental-end'] = [{}]
+      s = await click('resume')
+      expect([s.status, runs('train'), runs('lora-test'), w.vast.rented.length], name).toEqual(['done', 2, 1, 2])
+      expect(w.vast.machines, name).toEqual([])
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('that the training held before the Stop came can still be deleted, and a pause waits for the test', async () => {
+    const trained = (): boolean => w.state()?.steps['7-train'].state === 'done'
+    // Right when the training is through, and once the runner knows that it is.
+    for (const [when, after] of [['held', handed], ['done', trained]] as const) {
+      for (const request of ['stop', 'close', 'pause']) {
+        const name = `${request}, ${when}`
+        w = new World(rented(), 5)
+        // (the check of the test lasts until it is stopped, so the test has not begun)
+        if (request !== 'pause') w.plans = { 'check lora-test': [{}, { hang: true }] }
+        let did = false
+        w.ask({ request: 'start' })
+        // (at the next thing the runner does)
+        w.dieAt = () => {
+          if (!did && after()) {
+            did = true
+            w.ask({ request })
+          }
+          return false
+        }
+        const s = (await w.engine()).state!
+        expect(did, name).toBe(true)
+        expect(w.vast.machines, name).toEqual([])
+        expect(runs('train'), name).toBe(1)
+        if (request === 'pause') expect([s.status, runs('lora-test'), thens()], name).toEqual(['done', 1, []])
+        else {
+          expect([s.status, runs('lora-test'), thens()], name).toEqual([request === 'stop' ? 'stopped' : 'closed', 0, ['delete']])
+          expect(s.steps['7-train'].state, name).toBe('done')
+        }
+        w.remove()
+      }
+    }
+    w = new World(rented(), 5)
+  })
+})
+
+// A training approved with `delete`, and the test on the machine of a training, prove their files and delete it themselves.
+describe('a machine that a stopped step deletes itself', { timeout: 60_000 }, () => {
+  const MIN = 60_000
+  const STEPS = [['train', '7-train', 'delete'], ['lora-test', '8-test', 'hold']] as const
+  type Which = (typeof STEPS)[number]
+  const jobOf = (step: string): { state: string; rentals: { state: string }[] } | null =>
+    existsSync(w.path('steps', step, 'job.json')) ? w.json('steps', step, 'job.json') : null
+  /** Stops the step 20 seconds after its machine runs for it. */
+  const stopped = async ([kind, step, then]: Which, plan: object, dieAt: ((what: string) => boolean) | null = null): Promise<Awaited<ReturnType<World['engine']>>> => {
+    w = new World(rented(then), 8)
+    w.plans = { [`run ${kind}`]: [{ longMs: 60 * MIN, ...plan }, {}] }
+    let from: number | null = null
+    let did = false
+    w.ask({ request: 'start' })
+    w.dieAt = dieAt
+    const r = await w.engine(Infinity, () => {
+      if (jobOf(step)?.rentals.at(-1)?.state === 'running') from ??= w.now
+      if (!did && from !== null && w.now - from >= 20_000) {
+        did = true
+        w.ask({ request: 'stop' })
+      }
+      return false
+    })
+    w.dieAt = null
+    expect(did).toBe(true)
+    return r
+  }
+
+  it('gets its 30 minutes for that, and the runner starts no rental-end when it is deleted', async () => {
+    for (const which of STEPS) {
+      const [kind, step] = which
+      for (const missing of [[], ['saves/0002.safetensors']]) {
+        const name = `${kind}, ${missing.length} missing`
+        const s = (await stopped(which, { slowStop: 29 * MIN, missing })).state!
+        expect(w.ended, name).toEqual([])
+        expect(w.events().join('\n'), name).not.toMatch(/did not stop by itself/)
+        expect([s.status, s.steps[step].state, runs(kind)], name).toEqual(['stopped', 'stopped', 1])
+        expect(s, name).not.toHaveProperty('rentalError')
+        expect(jobOf(step), name).toMatchObject({ state: 'ended', rentals: [{ state: missing.length ? 'stopped' : 'deleted' }] })
+        // (one that is only stopped is asked for once more, for the names of the missing files, and stays)
+        expect(runs('rental-end'), name).toBe(missing.length ? 1 : 0)
+        expect(w.vast.machines.map((m) => m.status), name).toEqual(missing.length ? ['exited'] : [])
+        expect(w.vast.rented, name).toHaveLength(1)
+        w.remove()
+      }
+      // (and no longer than that)
+      await stopped(which, { slowStop: 32 * MIN })
+      expect(w.events().join('\n'), kind).toMatch(/did not stop by itself in time/)
+      expect(w.vast.billing(), kind).toEqual([])
+      w.remove()
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('is asked for no more, whenever the runner was cut off after that', async () => {
+    for (const which of STEPS) {
+      const [kind, step] = which
+      for (const next of ['stop', 'launcher']) {
+        let points = 0
+        for (let at = 1; ; at++) {
+          let seen = 0
+          const { how } = await stopped(which, {}, () => jobOf(step)?.rentals.at(-1)?.state === 'deleted' && ++seen === at)
+          if (how !== 'killed') break
+          points++
+          const where = `${kind}, ${next}, ended before point ${at}`
+          if (next === 'launcher') w.options = { endsOnly: true }
+          else w.ask({ request: next })
+          const s = (await w.engine()).state!
+          expect([s.status, s.steps[step].state], where).toEqual(['stopped', 'stopped'])
+          expect([runs(kind), runs('rental-end'), w.vast.machines.length], where).toEqual([1, 0, 0])
+          w.remove()
+        }
+        expect(points, `${kind}, ${next}`).toBeGreaterThan(3)
+      }
+    }
+    w = new World(rented(), 5)
+  })
+
+  it('and that a training says it holds, though it was to delete it, is a job.json that cannot be read', async () => {
+    await stopped(STEPS[0], {}, () => jobOf('7-train')?.state === 'ended')
+    const job = jobOf('7-train')!
+    const held = { ...job.rentals[0], state: 'running', held: true }
+    writeFileSync(w.path('steps', '7-train', 'job.json'), JSON.stringify({ ...job, rentals: [held] }))
+    expect(readRentals(w.folder, w.workflow)).toEqual({ files: [], unread: ['steps/7-train'] })
   })
 })
 

@@ -12,6 +12,8 @@ decisions can be tested without a GPU; the cache names and the batch loading are
 from __future__ import annotations
 
 import logging
+import math
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -113,8 +115,9 @@ def small_missing(it) -> bool:
 def native_reason(cfg, regions, *, id_loss_on: bool = False, region_watch_on: bool = False, face_gain_on: bool = False,
                   thinning_on: bool = False, audio: bool = False, refs: bool = False) -> str | None:
     """Why this batch must train on its native latent grid (the per-step features that read it), else None. Region
-    weights and the prior mask alone are fine: they are resized to the small grid (resize_regions). When unsure the
-    answer is a reason."""
+    weights and the prior mask alone are fine: they are resized to the small grid (resize_regions), and so is a parts
+    map that is only carried: the region sweeps and held-out photos make one, but read it in passes of their own. What
+    reads it in the training step has a setting, checked here. face_gain_on: Keel's face gain is above 0."""
     if audio:
         return "sound"
     if refs:
@@ -135,9 +138,35 @@ def native_reason(cfg, regions, *, id_loss_on: bool = False, region_watch_on: bo
         return "background_kept"
     if region_watch_on or face_gain_on or cfg.wants_parts() or str(getattr(cfg, "region_class_weights", "") or "").strip():
         return "region features"
-    if any(getattr(rm, "parts", None) is not None for rm in regions.meta):  # (the face box alone is read by the
-        return "region features"  # features above, which are off here)
     return None
+
+
+def config_reasons(cfg) -> list[str]:
+    """The settings of this run that keep batches at full size while they are active (native_reason's, known before the
+    first step), as their names; empty when none does. For the start-of-run warning only: native_reason decides per
+    batch, and a feature can turn itself off later (an identity loss without reference faces)."""
+    from .config import KEEL, effective_optimizer
+    from .thinning import share
+
+    found = (
+        ("background_kept", share(getattr(cfg, "background_kept", "all")) is not None),
+        ("id_loss_weight", cfg.id_loss_weight > 0),
+        ("id_align", cfg.id_align),
+        ("body_align", cfg.body_align),
+        ("attn_localize", cfg.attn_localize),
+        ("element_boost", cfg.element_boost),
+        ("isolation with dop_weight", getattr(cfg, "isolation", False) and getattr(cfg, "dop_weight", 0) > 0),
+        ("region_steer" if cfg.region_steer else "region_watch", cfg.wants_region_watch()),
+        ("region_class_weights", str(getattr(cfg, "region_class_weights", "") or "").strip()),
+        ("keel_face_gain", effective_optimizer(cfg)[0] in KEEL and cfg.keel_face_gain > 0),
+        ("hull_regions", cfg.wants_parts()),
+    )
+    return [name for name, on in found if on]
+
+
+def start_step(cfg, total_steps: int) -> int:
+    """The steps trained at full size before the first batch can train small (past_start's boundary)."""
+    return math.ceil(float(cfg.high_noise_from) * max(1, int(total_steps)))
 
 
 def past_start(cfg, step: int, total_steps: int) -> bool:
@@ -153,6 +182,14 @@ def trains_small(cfg, step: int, total_steps: int, sigma: torch.Tensor, small_la
     if small_latents is None or reason is not None or not past_start(cfg, step, total_steps):
         return False
     return bool((sigma > float(cfg.high_noise_sigma)).all())
+
+
+def full_size_reason(cfg, small_latents, reason: str | None) -> str:
+    """Why a batch past the start that did not train small stayed at full size, for the log: the feature that needs the
+    native grid, a picture without a small latent, or else its noise level."""
+    if reason is not None:
+        return reason
+    return "a picture without a small latent" if small_latents is None else f"noise not above {cfg.high_noise_sigma:g}"
 
 
 def resize_regions(regions, size: tuple[int, int]):
@@ -173,26 +210,33 @@ def resize_regions(regions, size: tuple[int, int]):
 
 
 class Stats:
-    """Batches trained small and full size, for the log."""
+    """Batches trained small and full size since the small latents could start, and why the full-size ones were."""
 
     def __init__(self) -> None:
         self.small = 0
         self.full = 0
+        self.why: Counter = Counter()
 
-    def add(self, small: bool) -> None:
+    def add(self, small: bool, why: str = "") -> None:
         if small:
             self.small += 1
         else:
             self.full += 1
+            if why:
+                self.why[why] += 1
 
-    def text(self) -> str:
+    def text(self, start: int = 0) -> str:
+        """The log line's part. start: the step the small latents start after, named until a batch has passed it."""
         total = self.small + self.full
-        return f"{self.small} of {total} batches on small latents" if total else "no batches yet"
+        if not total:
+            return f"small latents start after step {start}" if start else "no batches yet"
+        kept = ", ".join(f"{n} {why}" for why, n in self.why.most_common())
+        return f"{self.small} of {total} batches on small latents" + (f" (full size: {kept})" if kept else "")
 
 
 def announce(cfg, n_items: int) -> str:
     """The one line that says the setting is on."""
-    start = int(round(float(cfg.high_noise_from) * cfg.steps))
+    start = start_step(cfg, cfg.steps)
     return (f"Smaller latents on high-noise steps: pictures scaled to x{cfg.high_noise_downscale:g} of their bucket "
             f"({n_items} items have a small latent) for batches whose sigmas are all above {cfg.high_noise_sigma:g}, "
-            f"from step {start} of {cfg.steps}; the sigma draw, loss and optimizer are unchanged")
+            f"after step {start} of {cfg.steps}; the sigma draw, loss and optimizer are unchanged")

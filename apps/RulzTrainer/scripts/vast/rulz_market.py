@@ -980,6 +980,123 @@ def pick_offer(candidates, base=None, margin: float = FAVORITE_PRICE_MARGIN):
     return min(favs, key=price) if favs else base
 
 
+# ---------------------------------------------------------------- renting within an approval (contract section 15)
+
+PRICE_WAIT = 300.0  # seconds a rented machine may stay without a readable contract price before its rental is ended
+_START_KEY = re.compile(r"rulz-flow-[0-9a-f]{16}")
+_FLOAT_SLACK = 1e-9  # what adding up prices as floats may be off; no tolerance on the price itself
+
+
+def approval_limits(approval: dict, down_gb: float, up_gb: float, key: str | None = None) -> dict:
+    """The user's approval as the record every money rule reads, kept on the send, the intent and the rental:
+    {"v", "key", "gpus", "price", "hours", "disk", "traffic", "look", "most", "down_gb", "up_gb", "cap"}. `approval` is
+    where.rental of the job contract. down_gb / up_gb: what the machine is planned to download (the uploads of this PC
+    and the model files it fetches itself) and to send (the results). `cap`: the minutes the machine may run in all.
+    Raises MarketError ("bad", definite) for an approval with a number that is missing or makes no sense."""
+    def number(source, name, low, high, above=False):
+        v = source.get(name)
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and low <= v <= high and not (above and v == low)
+        if not ok:
+            raise MarketError(f"The approval has no usable {name}, so nothing is rented.", "bad", True)
+        return v
+    if not isinstance(approval, dict):
+        raise MarketError("There is no approval, so nothing is rented.", "bad", True)
+    gpus = approval.get("gpus")
+    if not isinstance(gpus, list) or not gpus or not all(isinstance(g, str) and g.strip() for g in gpus):
+        raise MarketError("The approval names no GPU, so nothing is rented.", "bad", True)
+    if key is not None and not (isinstance(key, str) and _START_KEY.fullmatch(key)):
+        raise MarketError("The start key is not valid, so nothing is rented.", "bad", True)
+    planned = {"down_gb": down_gb, "up_gb": up_gb}
+    hours = number(approval, "hours", 0, 168, above=True)
+    disk = number(approval, "diskGb", 1, 10000)
+    if int(disk) != disk:
+        raise MarketError("The approval's diskGb is not a whole number, so nothing is rented.", "bad", True)
+    return {"v": 1, "key": key, "gpus": list(gpus), "hours": float(hours), "disk": int(disk),
+            "price": float(number(approval, "pricePerHour", 0, 100, above=True)),
+            "traffic": float(number(approval, "mostTraffic", 0, 100000)),
+            "look": float(number(approval, "lookHours", 0, 168)),
+            "most": float(number(approval, "mostCost", 0, 100000)),
+            "down_gb": float(number(planned, "down_gb", 0, 1e6)), "up_gb": float(number(planned, "up_gb", 0, 1e6)),
+            "cap": rulz_boot.cap_minutes(hours)}
+
+
+def worst_cost(per_hour: float, limits: dict) -> float:
+    """The most a rental can cost up to its own timer: the price per hour (vast.ai's total, the disk included) for the
+    approved hours and the reserve, and the whole traffic allowance."""
+    return per_hour * limits["cap"] / 60 + limits["traffic"]
+
+
+def price_problem(per_hour, limits: dict) -> tuple[str, str]:
+    """(code, why) when this price per hour does not fit the approval, ("", "") when it does."""
+    if per_hour is None or not per_hour > 0:
+        return "price-unknown", "vast.ai does not show its price"
+    if per_hour > limits["price"] + _FLOAT_SLACK:
+        return "price", f"it costs ${per_hour:.3f} per hour, more than the approved ${limits['price']:.3f}"
+    worst = worst_cost(per_hour, limits)
+    if worst > limits["most"] + _FLOAT_SLACK:
+        return "cost", f"it could cost ${worst:.2f} in all, more than the ${limits['most']:.2f} still free"
+    return "", ""
+
+
+def offer_problem(o: Offer, limits: dict, ignored=()) -> tuple[str, str]:
+    """(code, why) when this offer may not be rented within the approval, ("", "") when it may. A price that vast.ai
+    does not show never fits. Codes: type, gone, count, gpu, machine, ignored, disk, duration, disk-price,
+    traffic-price,
+    traffic, price-unknown, price, cost."""
+    if o.type != "ask":
+        return "type", "it is not an on-demand offer"
+    if not o.rentable:
+        return "gone", "it cannot be rented now"
+    if o.num_gpus != 1:
+        return "count", f"it has {o.num_gpus} GPUs"
+    if o.gpu_name not in limits["gpus"]:
+        return "gpu", f"its GPU ({o.gpu_name or 'unknown'}) is not an approved one"
+    if not o.machine_id:
+        return "machine", "vast.ai does not say which machine it is, so the ignored list cannot be checked"
+    if o.machine_id in ignored:
+        return "ignored", "the machine is on your ignored list"
+    if o.disk_space is not None and o.disk_space < limits["disk"]:
+        return "disk", f"it has only {o.disk_space:.0f} GB of disk"
+    if o.duration_days is not None and o.duration_days * 1440 < limits["cap"]:
+        return "duration", "its host offers it for a shorter time than approved"
+    if o.storage_dph is None:
+        return "disk-price", "vast.ai does not show its disk price"
+    if o.inet_down_per_gb is None or o.inet_up_per_gb is None:
+        return "traffic-price", "vast.ai does not show its price for uploads and downloads"
+    traffic = o.inet_down_per_gb * limits["down_gb"] + o.inet_up_per_gb * limits["up_gb"]
+    if traffic > limits["traffic"] + _FLOAT_SLACK:
+        return "traffic", (f"its uploads and downloads could cost ${traffic:.2f}, more than the "
+                           f"${limits['traffic']:.2f} allowed")
+    return price_problem(o.dph_total, limits)
+
+
+def choose_offer(offers, limits: dict, ignored=()) -> dict:
+    """The offer to rent within the approval, from offers searched with the approval's disk (their price includes it):
+    {"offer": Offer or None, "worst": the most it can cost or None, "refused": [{"offer", "machine", "gpu", "code",
+    "why"}]}. The cheapest that fits, or a favorite that fits and costs at most 15% more (pick_offer)."""
+    fits, refused = [], []
+    for o in offers:
+        code, why = offer_problem(o, limits, ignored)
+        if code:
+            refused.append({"offer": o.id, "machine": o.machine_id, "gpu": o.gpu_name, "code": code, "why": why})
+        else:
+            fits.append(o)
+    best = pick_offer(fits)
+    return {"offer": best, "worst": None if best is None else worst_cost(best.dph_total, limits), "refused": refused}
+
+
+def rental_record(entry: dict, state: str) -> dict:
+    """A rental or an intent made within an approval as the job contract's rental record. `state` and what only the send
+    knows (timerEndsAt, held) are the caller's. pricePerHour is the offer's price until the contract's was read, then
+    the higher of the two; diskPerDay is None when it is not known."""
+    limits, storage = entry["limits"], entry.get("storage")
+    return {"key": limits["key"], "label": entry["label"], "state": state,
+            "instance": entry.get("id") if state not in ("asked", "unclear", "none") else None,
+            "gpu": entry.get("gpu_name") or "", "pricePerHour": max(entry["price"], entry.get("real_price") or 0.0),
+            "diskPerDay": None if storage is None else storage * 24, "mostTraffic": limits["traffic"],
+            "startedAt": int(entry["created"] * 1000), "timerEndsAt": None, "held": False}
+
+
 # ---------------------------------------------------------------- the catalog of GPU models and countries
 
 
@@ -1145,6 +1262,14 @@ def parse_instance(raw) -> dict | None:
         "public_ip": _text(raw.get("public_ipaddr"), 100),
         "machine_id": _pos_int(raw.get("machine_id")), "host_id": _pos_int(raw.get("host_id")),
     }
+
+
+def at_rest(inst: dict) -> bool | None:
+    """Whether vast.ai reports an instance (parse_instance) as stopped: a known resting status, and it is not meant to run.
+    One that is meant to run waits for its GPU and bills once it has it. None: no actual status, so nobody can tell."""
+    if not inst["actual_status"]:
+        return None
+    return inst["actual_status"] in STOPPED_STATUSES and inst["intended_status"] != "running"
 
 
 def account(api: Api, now=time.time) -> dict:
@@ -1323,6 +1448,10 @@ class Market:
     def path(self) -> Path:
         return self.home / "rentals.json"
 
+    @property
+    def keys_path(self) -> Path:
+        return self.home / "rent_keys.json"
+
     def _load(self) -> dict:
         data = _load_json(self.path, {}, strict=True)
         for name in ("rentals", "intents"):
@@ -1345,6 +1474,22 @@ class Market:
         """Offers to show (a list); `.hidden` holds those of ignored machines. Every pick of an offer goes through
         here, so the Rent GPUs tab, the send dialog's rent and the command line all skip ignored machines."""
         return search(self.api, self.prefs()["filters"] if filters is None else filters, template)
+
+    def choose(self, limits: dict, filters=None) -> dict:
+        """One search within an approval (approval_limits) and choose_offer()'s answer for it. `filters`: the caller's
+        own wishes (a region, a download speed); what the approval says goes over them. Raises MarketError when the
+        search
+        fails or the ignored list cannot be read (it could hold the machine that would be picked)."""
+        wanted = clean_filters(dict(filters or {}, type="ask", num_gpus="1", gpu_name=list(limits["gpus"]),
+                                    disk=limits["disk"], sort="price_up", unavailable=False))
+        if wanted["disk"] != limits["disk"]:  # (the prices would be for another disk than the one that is rented)
+            disk = FILTER_BY_KEY["disk"]
+            raise MarketError(f"A machine's disk can be {disk.lo} to {disk.hi} GB, not {limits['disk']} GB.",
+                              "bad", True)
+        found = self.search(wanted)
+        if found.machines_error:
+            raise MarketError(f"{found.machines_error} Nothing is rented without it.", "machines", True)
+        return choose_offer([*found, *found.hidden], limits, {o.machine_id for o in found.hidden})
 
     def machines(self) -> tuple[list[dict], list[dict], str]:
         """The ignored and favorite machines (newest first) and the read error."""
@@ -1450,14 +1595,14 @@ class Market:
         except MarketError:
             pass  # the file cannot be read or written just now: a note for a dialog must not hold a send up
 
-    def _boot_start(self, template: dict | None, minutes) -> tuple[str | None, dict, str]:
+    def _boot_start(self, template: dict | None, minutes, cap=None) -> tuple[str | None, dict, str]:
         """(the start command for the rent's body or None, the record's boot_timer, the template's own text) for a
         rent with the timer. Raises (definite: nothing was rented) when the template's start command cannot be read:
         ours would replace it."""
         timer = {"minutes": int(minutes), "state": "unknown", "why": ""}
         hash_id = (template or {}).get("hash_id")
         if not hash_id:
-            return rulz_boot.start_command(minutes, BUILTIN_ONSTART), timer, ""
+            return rulz_boot.start_command(minutes, BUILTIN_ONSTART, cap=cap), timer, ""
         try:
             raw = next((r for r in self._templates_raw() if r.get("hash_id") == hash_id), None)
         except MarketError as e:
@@ -1520,7 +1665,7 @@ class Market:
 
     def rent(self, offer, filters=None, template: dict | None = None, disk: int | None = None,
              label_note: str = "", bid: float | None = None, send_id: str | None = None,
-             boot_minutes: int | None = None) -> dict:
+             boot_minutes: int | None = None, limits: dict | None = None, on_asked=None) -> dict:
         """Rent an offer, once. Returns the rental record. Raises MarketError: `definite` True = nothing was
         rented; kind `pending` (definite False) = the answer was lost, an intent is checking the account for the
         label (see settle(), check_intent()), and no other rent is allowed until it is settled.
@@ -1530,7 +1675,13 @@ class Market:
         interruptible rent the bid must reach the fresh min_bid.
 
         boot_minutes: the machine stops itself when this PC does not connect for that long (rulz_boot, contract section
-        14); the record's `boot_timer` says what became of it. None: no timer, and the body is the plain one."""
+        14); the record's `boot_timer` says what became of it. None: no timer, and the body is the plain one.
+
+        limits (approval_limits): a workflow's rent (contract section 15). On-demand, the built-in template and the
+        approved disk only; the offer as it is right before the PUT has to fit the approval, without the 0.5%; the
+        machine gets its own hour limit; the limits stay on the intent and the rental. on_asked(record): called with
+        rental_record() in state "asked" after the intent was saved and before the PUT, while no other rent can start.
+        It must not call this Market's rent. When it raises, nothing was rented and the intent is gone."""
         o = offer if isinstance(offer, Offer) else parse_offer(offer, clean_filters(filters)["type"])
         if o is None:
             raise MarketError("That offer is not valid.", "bad", True)
@@ -1539,6 +1690,14 @@ class Market:
         if kind == "reserved":
             raise MarketError("Reserved offers cannot be rented here. Rent them on vast.ai.", "reserved", True)
         disk = int(disk or f["disk"])
+        if limits is not None:
+            if kind != "ask" or bid is not None or (template or {}).get("hash_id"):
+                raise MarketError("A workflow rents on-demand machines from the built-in template only.", "bad", True)
+            if boot_minutes is None:
+                raise MarketError("A workflow's machine needs its start-up timer.", "bad", True)
+            disk = limits["disk"]
+        elif on_asked is not None:
+            raise MarketError("Only a rent within an approval can be announced.", "bad", True)
         if kind == "bid":
             if num(bid) is None or num(bid) <= 0:
                 raise MarketError("An interruptible rent needs a bid.", "bid", True)
@@ -1555,14 +1714,15 @@ class Market:
             if held is None:
                 raise MarketError("Another rent is being sent (by another window of this app). Wait for it to "
                                   "finish.", "busy", True)
-            return self._rent_locked(o, kind, f, template, disk, label_note, bid, send_id, shown, boot_minutes)
+            return self._rent_locked(o, kind, f, template, disk, label_note, bid, send_id, shown, boot_minutes, limits,
+                                     on_asked)
         finally:
             if held is not None:
                 held.close()
             self._busy.release()
 
     def _rent_locked(self, o: Offer, kind: str, f: dict, template, disk: int, note: str, bid, send_id, shown,
-                     boot_minutes=None) -> dict:
+                     boot_minutes=None, limits=None, on_asked=None) -> dict:
         with self.lock:
             if self._load()["intents"]:
                 raise MarketError("Another rent is still open. Wait until it is settled (or dismiss it once you have "
@@ -1570,7 +1730,7 @@ class Market:
         self.reachable_before_rent()
         start, timer, own = None, None, ""  # (read before the offer is looked up: nothing comes between that and the PUT)
         if boot_minutes is not None:
-            start, timer, own = self._boot_start(template, boot_minutes)
+            start, timer, own = self._boot_start(template, boot_minutes, limits and limits["cap"])
         base = {"limit": 10, "type": kind, "allocated_storage": disk, "external": {"eq": False},
                 "order": [["dph_total", "asc"]]}
         fresh_raw = self.api.find_offer(o.id, base)
@@ -1578,8 +1738,13 @@ class Market:
         if fresh is None or not fresh.rentable:
             raise MarketError("That offer is gone. Search again.", "gone", True)
         machine = fresh.machine_id or o.machine_id  # ignored in another app since the results were shown?
-        if machine and machine in rulz_machines.ids()[0]:
+        ignored, _, unread = rulz_machines.ids()
+        if machine and machine in ignored:
             raise MarketError("Hidden: this machine is on your ignored list. Un-ignore it to rent it.", "ignored", True)
+        if limits is not None:
+            code, why = ("machines", unread) if unread else offer_problem(fresh, limits, ignored)
+            if code:
+                raise MarketError(f"Nothing was rented: {why.rstrip('.')}.", code, True, new_price=fresh.dph_total)
         if kind == "ask":
             if fresh.dph_total > shown * PRICE_RISE_REFUSE:
                 raise MarketError(f"The price rose from ${shown:.3f} to ${fresh.dph_total:.3f} per hour, so nothing "
@@ -1610,19 +1775,45 @@ class Market:
                   "machine_id": fresh.machine_id or o.machine_id or None, "host_id": fresh.host_id or o.host_id or None,
                   "template": (template or {}).get("hash_id"), "type": kind, "state": "sending", "done": 0,
                   "since": None, "message": "", "boot_timer": timer}
+        if limits is not None:  # the offer as it was looked up just now is what the approval was checked against
+            intent.update(price=fresh.dph_total, storage=fresh.storage_dph, gpu_name=fresh.gpu_name,
+                          limits=dict(limits))
         with self.lock:
             data = self._load()
             if data["intents"]:
                 raise MarketError("Another rent is still open.", "busy", True)
+            if limits is not None and limits.get("key"):
+                if self.key_used(limits["key"]):
+                    raise MarketError("This start key was used before: a rent is never sent a second time.", "used",
+                                      True)
             data["intents"].append(intent)
             self._save(data)  # fsynced before the PUT
+            if limits is not None and limits.get("key"):
+                # after the intent and before the PUT. So an intent whose key is not in that file was never sent, and
+                # dropping it leaves the key free; every other one leaves its key behind (see _drop_intent)
+                try:
+                    self._keep_key(limits["key"], True)
+                except Exception as e:  # noqa: BLE001
+                    self._drop_intent(label)
+                    raise MarketError(f"Nothing was rented: the start key could not be saved ({type(e).__name__}).",
+                                      "state", True) from e
         self._sending.add(label)
+        if on_asked is not None:
+            try:
+                on_asked(rental_record(intent, "asked"))
+            except BaseException as e:  # nothing was sent: whatever stopped the caller stops the rent
+                self._sending.discard(label)
+                self._drop_intent(label, unsent=True)
+                if not isinstance(e, Exception):
+                    raise
+                raise MarketError("Nothing was rented: the rent was called off before it was sent "
+                                  f"({type(e).__name__}).", "aborted", True) from e
         try:
             contract = self.api.rent(o.id, body)
         except MarketError as e:
             self._sending.discard(label)
             if e.definite:
-                self._drop_intent(label)
+                self._drop_intent(label, unsent=True)
                 raise _without_own(e, own) from None
             self._set_intent(label, state="checking", since=self.now(), done=0,
                              message="The rent request got no clear answer. It may have been rented: the app is "
@@ -1633,9 +1824,28 @@ class Market:
         self._sending.discard(label)
         return self._adopt(intent, contract, None)
 
-    def _drop_intent(self, label: str) -> None:
+    def key_used(self, key: str) -> bool:
+        """Whether a rent with this start key was ever sent, or may have been (also when its intent was dismissed or its
+        machine is long gone). The keys have a file of their own: an older version of this app rewrites rentals.json
+        with only what it knows."""
         with self.lock:
             data = self._load()
+            return key in _load_json(self.keys_path, [], strict=True) or any(
+                (r.get("limits") or {}).get("key") == key for r in [*data["rentals"], *data["intents"]])
+
+    def _keep_key(self, key: str, used: bool) -> None:
+        """Called with the lock held. used=False: vast.ai said a definite no, or nothing was sent."""
+        keys = [k for k in _load_json(self.keys_path, [], strict=True) if k != key]
+        _save_json(self.keys_path, keys + [key] if used else keys)
+
+    def _drop_intent(self, label: str, unsent: bool = False) -> None:
+        """Take an intent away. unsent=True (nothing was sent, or vast.ai said a definite no) frees its start key, and
+        does so first: whatever is cut short there, the key of an intent that was sent stays used."""
+        with self.lock:
+            data = self._load()
+            for i in data["intents"]:
+                if unsent and i.get("label") == label and (i.get("limits") or {}).get("key"):
+                    self._keep_key(i["limits"]["key"], False)
             data["intents"] = [i for i in data["intents"] if i.get("label") != label]
             self._save(data)
 
@@ -1668,6 +1878,10 @@ class Market:
                   "machine_id": intent.get("machine_id"), "host_id": intent.get("host_id"),
                   "template": intent.get("template"), "send": intent.get("send"), "note": intent.get("note", ""),
                   "created": intent["created"], "adopted": self.now(), "destroyed": None, "boot_timer": timer}
+        if intent.get("limits"):
+            rental.update(limits=intent["limits"], storage=intent.get("storage"))
+            if real and real["storage_per_hour"] > 0:
+                rental["storage"] = max(real["storage_per_hour"], rental["storage"] or 0.0)
         if rental["price_over"]:
             rental["note"] = (rental["note"] + " " if rental["note"] else "") + \
                 f"The contract costs ${real_price:.3f} per hour, more than the ${shown:.3f} shown."
@@ -1677,6 +1891,33 @@ class Market:
             data["rentals"] = [r for r in data["rentals"] if r.get("id") != contract_id] + [rental]
             self._save(data)
         return dict(rental)
+
+    def read_price(self, instance_id: int) -> tuple[str, str]:
+        """The contract price of a machine rented within an approval, against that approval: ("ok", ""), ("over", why)
+        or ("unknown", why). Read again from vast.ai while it is not known, and kept on the rental once it is."""
+        iid = _pos_int(instance_id)
+        rental = next((r for r in self.rentals() if r.get("id") == iid), None)
+        if rental is None or not rental.get("limits"):
+            return "unknown", "there is no record of this rental's approval"
+        if rental.get("real_price") is None:
+            try:
+                real = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
+            except MarketError:
+                real = None
+            price = real["dph_total"] if real and real["dph_total"] > 0 else None
+            if price is None:
+                return "unknown", "vast.ai does not show its price"
+            rental["real_price"] = price
+            with self.lock:
+                data = self._load()
+                for r in data["rentals"]:
+                    if r.get("id") == iid:
+                        r["real_price"] = price
+                        if real["storage_per_hour"] > 0:
+                            r["storage"] = max(real["storage_per_hour"], r.get("storage") or 0.0)
+                self._save(data)
+        why = price_problem(rental["real_price"], rental["limits"])[1]
+        return ("over", why) if why else ("ok", "")
 
     def settle(self) -> list[dict]:
         """One step of settling the rents whose answer was lost: an intent left by a crash (state `sending` that
@@ -1761,11 +2002,43 @@ class Market:
 
     # -- start, stop, destroy, bid
 
+    def _limited(self, iid) -> bool:
+        """A machine rented within an approval: it counts as gone only when its send saw it gone (rental_gone)."""
+        return any(r.get("id") == iid and r.get("limits") for r in self.rentals())
+
+    def _listed_rental(self, iid) -> dict | None:
+        """The row vast.ai's whole list has for a machine rented within an approval. Its own page can answer 200 with
+        no row for a machine that runs, and then it must still be stopped or deleted."""
+        if not self._limited(iid):
+            return None
+        return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
+
+    def rental_gone(self, instance_id: int) -> None:
+        """Record that a machine rented within an approval is gone (its send saw it missing for long enough)."""
+        with self.lock:
+            data = self._load()
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits")
+                    and not r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = self.now()
+            if rows:
+                self._save(data)
+
+    def rental_back(self, instance_id: int) -> None:
+        """Take rental_gone() back: vast.ai lists the machine again."""
+        with self.lock:
+            data = self._load()
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits") and r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = None
+            if rows:
+                self._save(data)
+
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
         if iid is None:
             raise MarketError("That instance id is not valid.", "bad", True)
-        inst = parse_instance(self.api.show_instance(iid))
+        inst = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
         if inst is None:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
@@ -1789,18 +2062,18 @@ class Market:
 
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
-        known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
-        instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        known resting status (exited, stopped, offline, inactive) and the intended status is not running (at_rest), or
+        the instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id)))
+            inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
             return {"stopped": True, "status": "gone", "known": True}
-        actual, intended = inst["actual_status"], inst["intended_status"]
-        if not actual:
-            return {"stopped": False, "status": intended or "unknown", "known": False}
-        return {"stopped": actual in STOPPED_STATUSES and intended != "running", "status": actual, "known": True}
+        rests = at_rest(inst)
+        if rests is None:
+            return {"stopped": False, "status": inst["intended_status"] or "unknown", "known": False}
+        return {"stopped": rests, "status": inst["actual_status"], "known": True}
 
     def watch_stop(self, instance_id: int, every: float = STOP_EVERY, limit: float = STOP_LIMIT) -> dict:
         """Follow a stop until vast.ai no longer reports the instance running (a look every `every` seconds, for
@@ -1827,16 +2100,19 @@ class Market:
     def destroy(self, instance_id: int, require_rental: bool = False) -> dict:
         """Destroy an instance and its disk for good. `require_rental` (the after-run action): only an instance
         in rentals.json whose label is still the recorded one. A click on Destroy with its confirmation passes
-        False and may destroy any instance of the account. {"id", "ok"}."""
+        False and may destroy any instance of the account. {"id", "ok"}. For a machine rented within an approval this
+        only means that vast.ai took the request: rental_gone() records the end."""
         inst = self._instance(instance_id)
-        rec = next((r for r in self.rentals() if r["id"] == inst["id"] and not r.get("destroyed")), None)
+        limited = self._limited(inst["id"])
+        # (vast.ai can list a machine again that was missing for a while: a limited one is then still deleted)
+        rec = next((r for r in self.rentals() if r["id"] == inst["id"] and (limited or not r.get("destroyed"))), None)
         if require_rental and (rec is None or rec["label"] != inst["label"]):
             raise MarketError(f"Instance {inst['id']} was not rented by this app (or its label changed), so it is "
                               "not destroyed.", "refused", True)
         try:
             self.api.delete_instance(inst["id"])
         except MarketError as e:
-            if e.definite:
+            if e.definite or limited:
                 raise
             try:  # no clear answer: it counts as destroyed only when the instance is gone
                 gone = self.api.show_instance(inst["id"]) is None
@@ -1845,7 +2121,7 @@ class Market:
             if not gone:
                 raise
         self._record_instance_action(inst["id"], "destroy")
-        if rec is not None:
+        if rec is not None and not limited:
             with self.lock:
                 data = self._load()
                 for r in data["rentals"]:
@@ -1867,6 +2143,23 @@ class Market:
                               path=f"/api/v0/instances/bid_price/{inst['id']}/")
         self._record_instance_action(inst["id"], "bid")
         return {"id": inst["id"], "price": p}
+
+    def started_at(self, instance_id: int) -> float | None:
+        """When start() last started this instance, when that was the last thing this app asked of it (None: never, or
+        it was stopped since). A start() of one that ran already is not on record."""
+        last = None
+        try:
+            with (self.home / "instance_actions.jsonl").open(encoding="utf-8") as lines:
+                for line in lines:
+                    try:
+                        row = json.loads(line)
+                        if row["id"] == instance_id and row["action"] in ("start", "stop", "destroy"):
+                            last = float(row["at"]) if row["action"] == "start" else None
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            return None
+        return last
 
     def _record_instance_action(self, iid: int, action: str) -> None:
         self.home.mkdir(parents=True, exist_ok=True)

@@ -29,12 +29,24 @@ export interface RunRow {
   step: string
   stepNumber: number
   steps: number
+  /** Every step is done, whatever became of its rented machine. */
+  allDone?: true
   progress: Progress | null
   startedAt: number | null
   endedAt: number | null
   /** The run folder, to show. */
   label: string
+  /** What of its rented machines the user has to know in the list. */
+  machine?: RowMachine
 }
+
+/**
+ * `left`: there is a machine, or one that is stopped. `unclear`: it is not known whether one was rented. `unread`: its files do
+ * not say which machines it had. `none-found`: none was offered within the approval, so nothing was rented. `ending`: the
+ * runner is ending its machines now; the others are only said while nobody works on it. `closed-left`: it was closed anyway, and
+ * vast.ai still listed a machine then. The user knew, so it is only a quiet word.
+ */
+export type RowMachine = 'ending' | 'left' | 'unclear' | 'unread' | 'none-found' | 'closed-left'
 
 export interface Overview {
   runs: RunRow[]
@@ -92,6 +104,8 @@ export interface RunView {
   state: RunState & { steps: Record<string, StepStateV> }
   shown: Shown
   alive: boolean
+  /** What it was doing cannot be read any more: only Stop and Close are taken, which end its machines. */
+  lost?: true
   /** At most the newest 200. */
   log: LogLine[]
   results: Record<string, StepResult | null>
@@ -124,7 +138,12 @@ export interface RentalView {
   /** At most, until its own timer ends it. Null: not known. */
   worst: number | null
   startedAt: number | null
+  /** Null until the machine's own timer is known to run: until then only this PC can end it. */
   timerEndsAt: number | null
+  /** When it was first known to be stopped or gone; null while it is neither. It ended by then, maybe long before. */
+  endedAt: number | null
+  /** When it was deleted; null when it is not, or when that time is not known. */
+  deletedAt: number | null
   /** It is kept for the test that comes next. */
   held: boolean
   /** vast.ai does not list it any more, and this workflow did not delete it. */
@@ -240,6 +259,8 @@ export interface Facts {
   diskFreeMb: number | null
   /** Where new runs are saved, to show. */
   runsFolder: string
+  /** Why this launcher may not rent a machine, as a sentence; null when it may. */
+  noRent: string | null
 }
 
 /** A list a job command offers for one setting, as its `options` printed it. */
@@ -304,6 +325,8 @@ export interface FlowApi {
   openFolder(id: RunId, step: string | null): Promise<string | null>
   /** Opens the app of a step (RulZ AI Trainer for `train` and `lora-test`) at its result. */
   openInApp(id: RunId, step: string): Promise<string | null>
+  /** Shows the Rentals page in the launcher's own window. */
+  openRentals(): Promise<string | null>
 
   settings(): Promise<FlowSettings>
   setSettings(change: Partial<FlowSettings>): Promise<FlowSettings>
@@ -328,6 +351,7 @@ export const FLOW_CHANNELS = {
   send: 'flow:send',
   openFolder: 'flow:open-folder',
   openInApp: 'flow:open-in-app',
+  openRentals: 'flow:open-rentals',
   settings: 'flow:settings',
   setSettings: 'flow:set-settings',
   setRunsFolder: 'flow:set-runs-folder',

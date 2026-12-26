@@ -10,7 +10,7 @@ import type { JobApp } from './apps'
 import type { CommandEnd, Running } from './command'
 import type { EngineDeps } from './engine'
 import { listed, logFile, readJson } from './files'
-import { readRentals, readSpend, renterOf, spendLost, straysOf, type Spend } from './ledger'
+import { holderFor, readRentals, readSpend, renterOf, spendLost, straysOf, type Spend } from './ledger'
 import { endLeftover, endUnnamed } from './leftover'
 import { endTree, type Root } from './processes'
 import { readJob, readResult } from './result'
@@ -134,7 +134,8 @@ export class RentedMachines {
       const r = n.rental
       if (!was || was.rental.state !== r.state || was.rental.held !== r.held) {
         const step = this.h.w.steps.find((x) => x.id === n.step)
-        this.h.event(changeText(n), r.state === 'unclear' ? 'warning' : 'info', step)
+        const { wanted } = this.h.state()
+        this.h.event(changeText(n, wanted === 'stop' || wanted === 'close'), r.state === 'unclear' ? 'warning' : 'info', step)
       }
     }
   }
@@ -186,9 +187,9 @@ export class RentedMachines {
     return this.open().some((n) => this.usedBy(n, step)) || !!this.h.state().unread?.some((o) => !o.includes('/') || this.isOut(o, step))
   }
 
-  /** The machine that is held for this step, which has not taken it over yet. */
+  /** The machine that is held for this step, which has not taken it over yet. One whose training is not done is held for nobody. */
   heldFor(step: Step): RentalNote | null {
-    const from = this.any ? usedStep(step) : null
+    const from = this.any && usedStep(step) !== null ? holderFor(this.h.folder, this.h.state(), step) : null
     return from === null ? null : (this.notes.find((n) => n.step === from && n.rental.held && n.rental.state === 'running') ?? null)
   }
 

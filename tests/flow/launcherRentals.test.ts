@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -265,6 +265,19 @@ describe('a workflow whose files are damaged or lost', () => {
     job(first, rental('running', { held: true }))
     expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: true, offline: true }])
   })
+
+  it('a machine that a stopped training handed over is to be ended', async () => {
+    const f = flow()
+    const folder = await f.create(dir, WORK, 5)
+    setState(folder, (s) => {
+      Object.assign(s, { status: 'working', wanted: 'stop', step: '7-train' })
+      Object.assign(s.steps['1-collect'], { state: 'done', attempt: 1, out: 'steps/1-collect' })
+      Object.assign(s.steps['7-train'], { state: 'running', attempt: 1, out: 'steps/7-train' })
+    })
+    job(folder, rental('running', { held: true }))
+    writeFileSync(join(folder, 'steps', '7-train', 'STOP'), '')
+    expect(await f.leftRentals()).toMatchObject([{ state: 'interrupted', toEnd: true, notes: [{ rental: { state: 'running', held: true } }] }])
+  })
 })
 
 describe('machines that were left behind', () => {
@@ -469,6 +482,100 @@ describe('what the Workflows window is given', () => {
     expect(await money()).toMatchObject({ known: false, unread: ['steps/7-train'] })
     rmSync(approvalCopy(data(), folder))
     expect(await money()).toMatchObject({ limit: null, limitError: expect.stringMatching(/nothing is rented/) as string })
+  })
+
+  it('the list says which run still has something about a machine, and what', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    await f.create(dir, LOCAL)
+    const machine = async (): Promise<unknown> => (await s.overview()).runs.find((r) => r.name === 'mira')!.machine
+    expect(await machine()).toBeUndefined()
+    for (const status of ['failed', 'stopped', 'done', 'closed'] as const) {
+      setState(folder, (x) => (x.status = status))
+      job(folder, rental('stopped'))
+      // (one that is over is not read again: its machine is in the state)
+      if (status === 'done' || status === 'closed') setState(folder, (x) => Object.assign(x, { status, rentals: [{ rental: rental('stopped'), at: NOW, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt: NOW }] }))
+      expect(await machine(), status).toBe('left')
+    }
+    setState(folder, (x) => (x.status = 'failed'))
+    job(folder, rental('unclear'), 'asked')
+    expect(await machine()).toBe('unclear')
+    writeFileSync(join(folder, 'steps', '7-train', 'job.json'), '{')
+    expect(await machine()).toBe('unread')
+    job(folder, rental('deleted'))
+    expect(await machine()).toBeUndefined()
+    // vast.ai still lists one: also when every step is done
+    const look = { at: NOW, sure: true, left: [{ key: KEY, instance: 5, label: 'a', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 1 }], why: null }
+    setState(folder, (x) => Object.assign(x, { status: 'done', look }))
+    expect(await machine()).toBe('left')
+    // closed the plain way with one that was deleted and is still listed as stopped: nobody was told
+    const deleted = [{ rental: rental('deleted'), at: NOW, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt: NOW }]
+    setState(folder, (x) => Object.assign(x, { status: 'closed', look, rentals: deleted }))
+    expect(await machine()).toBe('left')
+    // (sure is changed too: two saves of one size in the same moment look the same to the window's cache)
+    setState(folder, (x) => Object.assign(x, { status: 'closed', look: { ...look, sure: false, at: NOW - 25 * 3_600_000 }, rentals: deleted }))
+    expect(await machine(), 'a day later').toBe('closed-left')
+    // closed anyway: the user saw it, so it is only a quiet word
+    setState(folder, (x) => Object.assign(x, { status: 'closed', after: 'closed', rentalError: 'vast.ai still lists it.', look, rentals: deleted }))
+    expect(await machine()).toBe('closed-left')
+    setState(folder, (x) => Object.assign(x, { status: 'closed', rentals: deleted }))
+    expect(await machine()).toBeUndefined()
+    rmSync(join(folder, 'steps'), { recursive: true })
+    setState(folder, (x) => {
+      Object.assign(x, { status: 'failed', step: '7-train' })
+      Object.assign(x.steps['7-train'], { state: 'failed', error: { code: 'no-offer', message: 'None.' } })
+    })
+    expect(await machine()).toBe('none-found')
+    // while a runner works on it only that it is ending its machine
+    runner = { pid: 1, version: '1', folder, apps: [] }
+    expect(await machine()).toBeUndefined()
+    setState(folder, (x) => Object.assign(x, { status: 'working', after: 'stopped' }))
+    expect(await machine()).toBe('ending')
+  })
+
+  it('when a machine was known to be stopped, and nothing before that', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    const first = async (): Promise<unknown> => {
+      const r = await s.run(runIdOf(folder))
+      return 'ok' in r ? r.ok.money?.rentals[0] : r.error
+    }
+    setState(folder, (x) => (x.status = 'failed'))
+    job(folder, rental('running'), 'started')
+    expect(await first()).toMatchObject({ endedAt: null })
+    job(folder, rental('stopped'))
+    expect(await first()).toMatchObject({ endedAt: NOW, deletedAt: null, perDay: 0.5 })
+    // deleted three hours after that: the first time stays, and is not the time of the deletion
+    const file = join(folder, 'steps', '7-train', 'job.json')
+    const seen = (settledAt: number): void => setState(folder, (x) => Object.assign(x, { status: 'failed', rentals: [{ rental: rental('stopped'), at: settledAt, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt }] }))
+    seen(NOW - 3 * 3_600_000)
+    job(folder, rental('deleted'))
+    utimesSync(file, NOW / 1000, NOW / 1000)
+    expect(await first()).toMatchObject({ state: 'deleted', endedAt: NOW - 3 * 3_600_000, deletedAt: null })
+    // stopped and deleted by one command
+    seen(NOW - 60_000)
+    expect(await first()).toMatchObject({ endedAt: NOW - 60_000, deletedAt: NOW })
+  })
+
+  it('that what a workflow was doing is lost', async () => {
+    const f = flow()
+    const s = service(f)
+    const folder = await f.create(dir, WORK, 5)
+    const view = async (): Promise<unknown> => {
+      const r = await s.run(runIdOf(folder))
+      return 'ok' in r ? r.ok : r.error
+    }
+    expect(await view()).not.toHaveProperty('lost')
+    job(folder, rental('stopped'))
+    writeFileSync(join(folder, 'state.json'), '{')
+    expect(await view()).toMatchObject({ lost: true, shown: 'failed', money: { questions: [], error: expect.stringMatching(/cannot be read any more/) as string } })
+  })
+
+  it('whether this launcher may rent, in a sentence', async () => {
+    expect(await service(flow()).facts()).toMatchObject({ noRent: null })
+    expect(await service(flow({ rent: () => false })).facts()).toMatchObject({ noRent: expect.stringMatching(/^Only the installed launcher/) as string })
   })
 
   it('a workflow made from its draft, with the limit; a later draft of it has none', async () => {

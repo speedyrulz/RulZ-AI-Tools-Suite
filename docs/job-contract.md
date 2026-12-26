@@ -188,7 +188,7 @@ picture it was made from, or `null`.
 
 | What happens | What the runner does | What the command does |
 | --- | --- | --- |
-| **Stop** | Writes `STOP` into `--out` | Finishes the item in hand, ends its long job and everything it started, frees the GPU, stops its rental, exit 3 |
+| **Stop** | Writes `STOP` into `--out` | Finishes the item in hand, ends its long job and everything it started, frees the GPU, ends its rental as below, exit 3 |
 | **The runner is gone** | Nothing: its end of stdin closes | Short work ends as for Stop. A **long job is let go**: it carries on. Exit 3 |
 | **Resume** | Removes `STOP`, then starts the same command with the same `--out` | Keeps finished items, finds its long job again, carries on |
 | **Run again** | Starts the command with a **new** `--out` (`steps/6-train-2`). Only when `job.json` of the old one has no open job and each of its rentals is settled, see Which file counts | Begins from nothing |
@@ -199,10 +199,19 @@ picture it was made from, or `null`.
 - **The runner waits** for an end: 60 seconds, 10 minutes when `job.json` has an open job, or 30 minutes when the step has a
   rental, its own or one it uses. Then it ends that process tree, but never a program named in `job.json`, starts the
   command once more with `STOP` still there, and tells the user if that does not end with 3.
-- **What a Stop may leave behind.** Exit 3 after a Stop means that nothing of the step runs any more. Its rental is stopped, and
-  the runner's `rental-end` then deletes it when every file it made is on this PC. A rental or a training run that may still
-  be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is. The one exception is a rental
-  that was `held` before the Stop came: the command leaves it as it is, and the runner ends it.
+- **What a Stop may leave behind.** Exit 3 after a Stop means that nothing of the step runs any more. A rental or a training run
+  that may still be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is. The one exception
+  is a rental that was `held` before the Stop came, or that `train` holds because of the Stop: it runs, and the runner ends it at once.
+- **The rental after a Stop.** The files on a machine can be compared with this PC only while it runs, so one that is stopped can
+  never be proven and is not deleted. What the command does before its 3 depends on `then`, after the work was ended and its
+  files were fetched:
+  - `delete` (`train` and `lora-test`): it proves the files and deletes the machine itself: `deleted`. With a file missing, or no
+    proof after at most 19 minutes, it stops it: `stopped`. All of it fits into the runner's 30 minutes.
+  - `hold` (`train`): it hands the machine over running. The rental gets `"held": true`, the job is `ended`, and there is no
+    `result.json`. The runner starts `rental-end` with the `then` of the test. `train` does this only when `STOP` is in `--out`, stdin
+    is open (somebody is there to end the machine), every file arrived, the machine runs and its `hours` are not over. Else it
+    stops the machine.
+  - `stop`: it stops it.
 - `--watch-stdin`: a daemon thread notices that stdin closed. On Windows it polls the pipe and never waits in a read, as
   `apps/RulzTrainer/docs/score-contract.md` explains.
 - **An item counts as finished** when its line in `items.jsonl` has the `source` the picture has now, and its file has the
@@ -238,8 +247,10 @@ only news and may have been missed.
    A **rent is never sent again**, see "Not known whether it was rented".
 5. After a Stop the job is `ended`. Resume then starts a new one with a new key, from the last saved state where the app
    can, and says in a `note` which it is. The rentals of the old job stay in `rentals`: they cost money, and a stopped one
-   still does. While one of them is `held` no new job is started. Nor when there are 20, the most a `job.json` can list: the
-   command then ends with `failed` before it writes a new job, and the step has to be made again.
+   still does. While one of them is `held` no new job is started. One that was handed over after a Stop is ended by the runner
+   before it starts `train` again: the app then writes what became of it into `rentals`, without `held`, and starts the new
+   job. Such a training is not done, though its last rental was `held`. Nor is a new job started when there are 20, the most
+   a `job.json` can list: the command then ends with `failed` before it writes a new job, and the step has to be made again.
 
 **Programs.** What has to outlive the command (the Trainer's WebUI) is started detached, outside its process tree, and
 listed in `programs`. At `done` and at Stop the command ends the ones it started itself, unless they now do something else
@@ -248,7 +259,7 @@ match. Programs that were already running are never ended. `startedAt` is the st
 the time the app wrote it down: more than a second off, and the runner cannot tell for certain which program is meant.
 
 `job.json` says `ended`, or does not exist, before a `done` and before a 3. The one exception is a job that is let go because
-the runner is gone. So a `done` may leave a machine running only when it is `held`.
+the runner is gone. So a `done` or a 3 may leave a machine running only when it is `held`.
 
 Every other program a command starts (a model server, a browser) must end with the command, also when the command is ended by
 force: it is put into a Windows job object with "kill on close", or it is listed in `programs`. Otherwise it would keep the GPU
@@ -303,12 +314,13 @@ user approved:
 - **`delete` only when every file is on this PC** and its SHA-256 fits: every result of every step that used the machine, by
   the app's own list of what it made there. Otherwise the machine is stopped, with the error `files-missing` naming what is
   missing and the price per day.
-- **A stopped machine is started again only to fetch such files**, on Resume of the step that made them, and only within
-  `hours` and `mostCost`. Otherwise the app asks the user.
+- **Only the user starts a stopped machine again**, in the app, to get such files. The Resume of the step that made them, or
+  the next `rental-end`, then fetches them and ends the machine.
 - **`hold`** is for `train` before `lora-test`: the machine and its timer stay as they are. The command gives the rental
   `"held": true`, then its job is `ended`. From then on the machine is the runner's to see to: it must start either the test
-  with `use`, or `rental-end`. When a workflow ends in any way, is stopped or is closed, it starts `rental-end` for every
-  rental that is not `deleted` or `none`.
+  with `use`, or `rental-end`. After a Stop `train` holds its machine for `rental-end` only, see "The rental after a
+  Stop". When a workflow ends in any way, is stopped or is closed, it starts `rental-end` for every rental that is not
+  `deleted` or `none`.
 - A `rental` line is printed at every change, the first one **before** the rent is sent. `job.json` is always written first:
   when that fails, nothing is printed and nothing is rented.
 
@@ -353,7 +365,7 @@ key, is never held, also when it was started again. A training that needs a mach
 | `then` | Does | Who may ask for it |
 | --- | --- | --- |
 | `stop` | Stops the machine | The runner |
-| `delete` | Deletes it when every file is on this PC, else stops it and lists what is missing | The runner |
+| `delete` | Deletes it when it runs and every file is on this PC, else stops it and lists what is missing. One that is stopped already cannot prove its files: it stays stopped, and costs its disk, until the user decides | The runner |
 | `delete-anyway` | Deletes it with the files on it, for good | **Only the user**, in a question that names the machine and the missing files |
 | `dismiss` | Closes a rental that is `asked` or `unclear` and was not found once more: state `none` | **Only the user**, after looking at vast.ai |
 

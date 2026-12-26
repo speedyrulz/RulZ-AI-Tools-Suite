@@ -178,7 +178,7 @@ added up. Any problem: `failed` at that step, and nothing has run.
 ## Stop
 
 1. `wanted` is saved, then `STOP` is written into `--out`.
-2. Wait 60 seconds, 10 minutes with an open job, or 30 minutes when the step has a rented machine (its files are fetched first).
+2. Wait 60 seconds, 10 minutes with an open job, or 30 minutes when the step has a rented machine (its files are fetched and compared first).
 3. Still there: its process tree is ended, without the programs named in `job.json`.
 4. The command is started once more with `STOP` in place, as the contract says: it starts nothing, ends its long job if there is
    one, and ends with 3. It gets the same time again.
@@ -253,12 +253,20 @@ A step's job counts as over when all its rentals are settled, also when its own 
 
 | When | What |
 | --- | --- |
-| Before the workflow comes to rest in any way: done, failed, stopped, paused, closed | Every open machine, as approved: `then` of the step that uses it last. One that was stopped only because files were missing is asked to be deleted once more |
-| Before a step begins | Every open machine that does not belong to this step. So there is never a second one |
+| Before the workflow comes to rest in any way: done, failed, stopped, paused, closed | Every open machine, as approved: `then` of the step that uses it last. One that is stopped and was approved to be deleted is asked for once more; the app does not delete a stopped machine, since it cannot compare its files, so it stays until the user says `delete-anyway` |
+| Before a step begins | Every open machine that does not belong to this step, also one that this very step handed over after a Stop. So there is never a second one |
 | At the start of the launcher, 10 seconds in, then every half hour | See below |
 
 - A machine that is **held** goes only to the very next step, the test, which gets its start key in `use`. A pause waits until
-  that test is done. The first check of the test has `"later"` there.
+  that test is done. The first check of the test has `"later"` there. A Stop or Close between the training and the test ends the
+  machine while it still runs, so it can be deleted as approved.
+- It is held for the test only once the training is **done**. After a Stop a `train` with `hold` hands its machine over running (`held`, job
+  `ended`, exit 3), so that its files can be compared and it can be deleted. That one is held for nobody: the runner ends it with
+  one `rental-end` before the workflow rests. When the runner was cut off right after that 3, the next one ends it before a
+  Resume or anything else begins, or the launcher has it ended when it starts. The training itself keeps a held machine only
+  when a runner was cut off before it could save that the training is done: then its `result.json` is there, or no `STOP` is.
+- After a Stop a `train` or `lora-test` that was approved with `delete` proves its files and deletes the machine itself, before its 3.
+  Then no `rental-end` is started. When it could only stop the machine, one is started, which names the missing files.
 - One `rental-end` gets at most 20 machines; more of them are ended one group after the other.
 - What a `rental-end` cannot do is tried once more as a plain `stop`. `busy` with `retry` is tried every 30 seconds, for 30
   minutes. One that prints nothing for 30 minutes, or takes 3 hours, is stopped and then ended like any other command.
@@ -289,6 +297,39 @@ seconds apart are without it, vast.ai answers 404 for it (or 200 with `instances
 The key is read as the launcher reads it, only by a runner with `--rent`. It is in no log, event or file of the run, and an
 error of vast.ai is never quoted.
 
+### What the window shows
+
+The Workflows window works nothing out itself: `money` of a run (`flowMoney.ts`) has every amount, and the most a new workflow can
+cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a cent, so typing what is shown is always enough.
+
+- **Set up.** Only the training chooses between this PC and vast.ai. Its test runs in the same place: the training is `hold`, the
+  test `{ use: 'step:train', then: 'delete' }`. vast.ai is greyed out, with the reason, where `Facts.noRent` is set (not the installed
+  launcher) or when the Trainer's command has no `rental-end`.
+- **Approve.** The field for the limit starts empty and lives only in that box: it is in no draft and never suggested. Approve and start
+  works once `approveRent` takes the amount.
+- **While it runs:** the search and for how long at most it lasts (when this search began is in no file), the machine, its price, what
+  was spent at most, and when its own timer ends it. `timerEndsAt` is null until that timer is known to run; until then the page
+  says to keep this PC on. While machines are being ended it names those of `state.end.keys`, and beside them any other that is left.
+- **Afterwards:** "No rentals left" only with `look.sure` and nothing in `look.left`. When `known` is false the sum says "At least". A
+  price that is null is "not known", never $0. `endedAt` of a machine is when it was first known to be stopped **or** gone. A time of
+  the deletion is only shown from `deletedAt`, which is null unless both are known to be the same moment.
+- **More than one machine left:** the line gives what they cost together, each panel its own cost, those nobody knows of first, then
+  the newest.
+- **Files and list differ:** a machine that is stopped by the files and costs its full price in vast.ai's last look is shown as not
+  ended, with the price vast.ai gives. A look from before it was stopped does not count.
+- **A settled machine:** a step keeps its error until it is begun anew. When its machine is deleted or was never there, the page says
+  that instead; the old sentence stays in What happened.
+- **Every step done, the machine not ended:** the workflow is `failed` with `after: 'done'`. Its result can be opened all the same,
+  and `RunRow.allDone` lets the list say so.
+- **Questions** are sent back with their own values, once: a question stays locked until `handled` of the run changes. Delete anyway and
+  It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user, in the Trainer.
+- **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`, `none-found` or
+  `closed-left`. All but the first and the last put it under "Waiting for you". `closed-left` is a quiet word on a run that was closed
+  anyway while vast.ai still listed a machine. A plain Close can end that way too, with a machine that was deleted and is still listed
+  as stopped: nobody was told of that one, so it is `left` for a day, then `closed-left` (nothing looks at vast.ai for a closed run any more).
+- A run whose state is lost (`RunView.lost`) shows as failed, and only Stop and Close are offered.
+- `flow:open-rentals` shows the Rentals page in the launcher's own window. It takes no argument.
+
 ### When the PC was off
 
 A machine ends itself by its own timer. When the launcher starts it looks through all run folders, tells the user of each machine
@@ -304,7 +345,7 @@ and cut off again is looked after again.
 | --- | --- |
 | At rest, or cut off while it ended its machines | They are ended |
 | Interrupted, the machine works for its step | Only told: Resume, Stop or Close decide |
-| Interrupted, the machine is held and the test has not begun | Ended, since it costs money for nobody |
+| Interrupted, the machine is held and the test has not begun, or a stopped training handed it over | Ended, since it costs money for nobody |
 | `state.json` damaged, newer, or gone although the workflow was begun | Ended by what the other files say, also by Stop, Close or any other request. The state is not written |
 | `state.json` gone, and nothing says what was rented | Only told: look at the Rentals page |
 | `workflow.json` damaged | Only told, from `spend.jsonl` |

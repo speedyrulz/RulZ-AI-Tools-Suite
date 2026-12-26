@@ -1,7 +1,8 @@
 # The apps' job commands
 
 How stage 2 of `workflow-pilot-plan.md` is built: the commands with which the Image Crawler, the Image Preparer, the Training
-Captioner and the AI Trainer do their step of a workflow without a window, on this PC only. `job-contract.md` has the
+Captioner and the AI Trainer do their step of a workflow without a window. The commands run on this PC; the Trainer's
+`train` and `lora-test` can work on a rented vast.ai machine ("On a rented machine" below). `job-contract.md` has the
 rules; this has the design. For whoever changes one of these commands or adds one.
 
 | App | Module | Kinds | Python (in the app's folder) |
@@ -9,7 +10,7 @@ rules; this has the design. For whoever changes one of these commands or adds on
 | RulZ Image Crawler | `crawler_app.jobs` | `crawl` | `.venv` |
 | RulZ Image Preparer | `rulz.jobs` | `prepare` | `.venv` |
 | Rulz Training Captioner | `captioner.jobs` | `caption` | `.venv` |
-| RulZ AI Trainer | `rulztrainer.jobs` | `dataset-check`, `train`, `lora-test` | `venv` |
+| RulZ AI Trainer | `rulztrainer.jobs` | `dataset-check`, `train`, `lora-test`, `rental-end` | `venv` |
 
 Each app has `rulz-jobs.json` in its folder, and the launcher's catalog names file, module, Python and kinds.
 
@@ -219,6 +220,110 @@ Writes a spec for `rulztrainer.loratest` and runs it as a part of the command, s
 - **Resume**: `loratest` begins again from nothing today. It gets a way to keep the pictures that are in `results.json` and still exist.
 - `best` is the test's own winner. Without reference photos, or when no LoRA is better than none, it is `null`, and a `note` says which.
 
+## On a rented machine
+
+`where.place` is `vast`. The command stays on this PC. The renting, the sending, the hour limit, the proof before a delete and
+the delete itself are the Trainer's own (`scripts/vast`: `Market`, `SendManager`, `Fleet`), the same code as its Rent GPUs and
+Fleet tabs. The command adds only what a workflow needs.
+
+| Module | What it has |
+| --- | --- |
+| `jobs_rent` | What the three commands share: run the sends, copy what is known of a rental into `job.json`, follow an ending |
+| `jobs_vast` | `train` |
+| `jobs_vast_test` | `lora-test` on the machine the training holds |
+| `jobs_end` | `rental-end` |
+
+**Who does the work.** The sends and the Fleet are moved on by one program of this PC at a time (`send.lock`). The command does
+it while no other program does, and only watches while an open Trainer or Fleet window does. A window of an older version, which does
+not know a workflow's rentals, is `busy` with `retry`. When the other program does nothing for an ending (5 minutes for a stop, 50 for
+a delete, whose proof takes long), the command stops its own machine through vast.ai itself. It never deletes that way.
+A program that hangs is not waited for without end: a machine that is at rest for half an hour while nobody moves its send on, or a rent that
+cannot be called off, is `busy`; a rent nobody looks for any more is `rental-unclear` after 20 minutes. When the app's own record of its sends cannot be read
+(10 minutes in a training, 2 at an end), the machine is stopped through vast.ai's list, never deleted.
+
+**One key, one rent.** `ask()` writes the key, and `SendManager.rent_and_send` calls back with the rental before the rent is sent, so
+`job.json` has it as `asked` first. A key that was used is refused by the app as well. After an error of the rent the key is closed (`none`, or no rental at all)
+only when nothing was sent for certain: the error came before the callback was through, or it is a definite no. After any other error the key is
+followed. After a kill:
+
+| `job.json` | What the next command does |
+| --- | --- |
+| Open, no rental | It was not sent. Called off, then a new key |
+| Open, with a rental | Follows the send of that key. An unanswered rent is looked for for 10 minutes, then `rental-unclear` |
+| Ended, its run finished (held or not) | vast.ai is asked how the machine is. The saves again, `done`. A save that is not here: `files-missing` again, with what is true of the machine now. A file that came here meanwhile is not missing |
+| Ended, its machine was stopped and runs again | The user started it, to get the files. The job is open again (`started`) while they are fetched and the machine is ended as approved; then as the other lines say. A step that was done misses nothing: it stays `done`, and the machine is left alone, also when it had been held and was ended by `rental-end` or by its own hour limit |
+| Ended, held, cut short by a Stop | Never a result. First `job.json` gets what the runner's `rental-end` made of the machine, without `held`; one that still runs is stopped. Only then as below: never two at a time |
+| Ended, stopped or failed before the run finished | A new key, from the newest training state that arrived on this PC, with a `note`. While the stopped machine has a newer one: `files-missing` with its step, and nothing is rented. When that machine is gone, or could not say which states it has, a warning says so |
+
+**`deleted` is final**, so it is written only when vast.ai's whole list has not had the machine twice, a minute apart, and for one nobody had reached yet not before ten
+minutes after the rent. A machine is known by its number once there is one, whatever its label says by then: vast.ai gives a number once, and it came
+with the answer to this rent or from the row with this rent's label. All the same nothing the app says is taken as final before the command ends: when vast.ai lists a
+machine again, the app takes its ending up again, and `rental-end` looks at every machine once more after the last one is through.
+
+**A machine the user took back.** Only the user starts a stopped machine again, in the Trainer (Rent GPUs); no command does. When a run or a LoRA test of their own goes on there, a run waits for
+it in the Fleet's queue or in its own, or another send uses it, no command touches it on any path: `rental-left`, which says that it is in use, was left alone and still costs its price per hour. The app's record decides,
+and before anything is ended the machine itself is asked whether a run goes on there that is not the workflow's. When that record cannot be read, or the machine does not answer for a minute, nobody can say so, and the machine is stopped. Without such a run it was
+started to save files, and is ended as asked.
+
+**Copies.** The Fleet downloads by itself when it sees that a run is over. The command waits for such a download, and counts only its own as one of its three tries. The command's own copies to and from a machine (photos, test pictures, a download that is tried again) run beside its progress lines and have a deadline: half an hour, and never more than
+20 minutes past the approved hours; after a Stop what is left of the time the test has for it. Then, and at a Stop, the ssh program is ended. The command's other questions over ssh have a time limit of
+their own (10 minutes at most).
+
+**The machine's own hour limit** is 30 minutes after the approved hours. Once it is used up, a new start by the user gives the machine 30 minutes to save its files, and nothing
+else: it is not `held` then, no test begins on it (`over-limit` or `job-lost`), and a `rental-end` with `delete` fetches what is missing, proves it and deletes it.
+
+### `train`
+
+- **`check`** counts the upload (dataset, model files of this PC) and works out the rest from the settings, rounded up: what the machine downloads, what comes back,
+  the disk it needs. It says in notes what leaves this PC. What cannot be sent, or does not fit `diskGb`, is a problem. A model link is only checked in `run`.
+- **The offer**: searched every minute for `lookHours`, at least once. A definite no of vast.ai ends that key (`none`) and the search goes on with a new
+  one. In `job.json` such a `none` gives its place to the next rent when all 20 are taken; a machine that was rented never does. `mostCost`, the price and the traffic are checked against the offer right before the rent, with these sizes.
+- **The approved hours** end the training 30 minutes before the machine's own timer: it saves and ends, and its saves are the result, with a `note`.
+- **The end**: `delete` and `stop` as the approval says. `hold` leaves the machine running only when the run was good, every file arrived and the approved hours are not over; otherwise it is stopped.
+  When the run is over, the machine is asked for its list of files, because a stopped one cannot be asked. After a finished training, whatever `then` says, a save that did
+  not come here is `files-missing` with its name, and any other file is named in a warning, with what the stopped machine's disk costs.
+- **An error of the command itself** while the training runs leaves it running: it goes on, and a Resume follows it. Once the training is over, the machine is
+  stopped before the command ends with the error.
+- `summary.config` has this PC's paths, as after a training here. The test on the machine uses the run's own `config.yaml` there.
+- **Stop**: the run on this rental's machine is stopped over ssh, also while an older program holds the sends; it saves and ends (up to 8 minutes), and its files are
+  fetched (up to 7). Then the machine is stopped. Exit 3 only when vast.ai says it is stopped, else `rental-left`.
+- **Stop with `hold`**: a stopped machine cannot be compared with this PC, so it could never be deleted. When the run ended and everything was fetched, nothing ends the
+  machine, the approved hours are not over and the runner still listens, the machine is left running as `held`, the job is `ended`, exit 3. The runner's
+  `rental-end` follows at once with the workflow's last wish, and compares and deletes it. In every other case the machine is stopped.
+- **Stop with `delete`** (`lora-test` too): when the run ended and its files came, the command asks for the delete itself, or lets the send's own delete go on. A file that is
+  missing here ends in a stopped machine and a warning with its name. When vast.ai has not confirmed the delete 19 minutes after the first Stop
+  (`.work/stop.json`: a command that was killed goes on counting, a Resume begins anew, and a time that is still to come, after the clock was set back, counts as used up), the machine is stopped instead, which takes up to 9 minutes: all of it fits into the
+  runner's 30. Exit 3 only when it is confirmed deleted or stopped.
+- **This PC was off** until the machine stopped itself: `files-missing`. What it saved after the last look is only there: the command does not start a stopped
+  machine again to fetch files. Once the user has started it, a Resume fetches them. Else Resume goes on from the newest state on this PC, on a new machine, and says when
+  the stopped one could not be asked for a newer state.
+- Reference photos are not used in a training, here or there.
+
+### `lora-test`
+
+- Only on a machine that a training holds (`use`); none is rented for a test. `later` in `check` says what leaves this PC: the prompts and the reference photos.
+- Before it touches the machine: is it there, and does the test fit the hours left (3 minutes and 5 seconds a picture)? Else `job-lost` or `over-limit`.
+  From the moment the rental is in this command's `job.json`, this command ends the machine, whatever happens: the test fails, a photo is gone on Resume, the machine's answers
+  make no sense, this PC's drive is full. Only a command that is let go and `busy` leave it.
+- The approved hours count for sending and starting too: no test is started after them. Only what it finished is still fetched, for up to 20 of the last 30 minutes.
+- Saves on the machine are compared by SHA-256 and not sent again. Photos go to `datasets/_workflow_<test>/` as `ref_001.<type>`, so no file name of this PC is sent.
+- The test's id is written down and named to the app before the start, so a delete needs its files here. `test-start --keep-done` starts the same test again after a
+  lost answer and keeps the pictures it finished. While photos are sent, the machine's idle watchdog is told that somebody works there.
+- **Stop**: the test finishes its picture and what it has is fetched, in 5 minutes together. Then the machine is stopped, or deleted as `train` does it. Exit 3 only when that is confirmed.
+
+### `rental-end`
+
+The runner starts it when a workflow comes to rest with a rental that is not settled. `settings` is `{ "rentals": [{ "key", "steps": [folders] }], "then" }`,
+the answer `summary.rentals: [{ "key", "state", "missing" }]`.
+
+- Every rental is written into its own `job.json` before a machine is touched. What the app does not know any more is read from the steps' folders.
+- `delete` with files that are only on the machine: `done`, state `stopped`, their names in `missing`. `delete-anyway` deletes the machine whose number is in the
+  rental. `dismiss` looks once more and closes a rent nobody knows the answer of; a machine that is there after all is `rental-left`.
+- A machine the app has no record of, or whose record cannot be read, is found by its number (without one by its label), stopped, and never deleted. It counts as stopped when vast.ai says that
+  it is at rest and is not meant to run: one that waits for its graphics card is told to stop.
+- Several machines are ended side by side, within 2.5 hours: the runner gives the command three.
+- **Stop**: a running machine is stopped, also when it was to be deleted, before exit 3.
+
 ## Changes to the contract
 
 Nothing a runner of launcher 1.51.0 would refuse, so `contract` stays 1.
@@ -238,3 +343,8 @@ few small pictures: to the end, stopped in the middle and resumed, its input clo
 left). The Preparer and the Captioner compare the files with those of the window. The Trainer's `train` is tested with a pretend trainer that
 writes `status.json` as the real one does, also ended at each of the six steps above. At the end the four commands run one after
 the other through the real runner. No test uses a GPU or the network.
+
+The rented machine is tested with the real `Market`, `SendManager` and `Fleet` over a pretend vast.ai (`tests/trainer_jobs/vast_world.py`): it
+lives in the test's own process, so it goes on when a command is ended by force before and after the rent, during the run, the download, the test
+and the ending. After each: no start key was sent twice (read from the app's own record at the moment of the rent), no machine that nobody knows of, no result lost. In every test of the Trainer's commands,
+connections to anything but this PC are refused, and so are `ssh`, `scp` and `vastai`.

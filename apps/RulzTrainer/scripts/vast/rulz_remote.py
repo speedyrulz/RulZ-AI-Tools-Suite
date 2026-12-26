@@ -65,7 +65,7 @@ PYTHON = '"$(test -x /venv/main/bin/python && echo /venv/main/bin/python || echo
 AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "stop", "queue", "snapshot",
                   "record", "update", "webui", "test-status", "test-stop", "file-state", "file-done", "file-fetch",
                   "fetch-state", "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack",
-                  "cache-pack-state", "cache-place", "cache-state"}  # rulz_agent.py's
+                  "cache-pack-state", "cache-place", "cache-state", "proof"}  # rulz_agent.py's
 CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a local config
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
@@ -74,7 +74,8 @@ SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "q
                   "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
                   "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack", "cache-pack-state",
                   "cache-state"}  # agent commands that only read or touch a file
-# (file-done and cache-place hash: no limit; dataset-unzip only starts its detached child; unzip-stop waits 20 s at most)
+# (file-done, cache-place and proof hash: no limit;
+# dataset-unzip only starts its detached child; unzip-stop waits 20 s at most)
 SYNC_PATHS = ("rulztrainer", "webui.py", "scripts", "requirements.txt")  # what a run needs of the code
 VASTAI_TIMEOUT = 120  # seconds for one vastai CLI call: a hung API request must not hold up every look after it
 UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_digest() of what was sent
@@ -855,7 +856,8 @@ def cmd_test_start(args) -> int:
     if not spec.get("test_id"):
         spec["test_id"] = "t" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     print(f"Test ID: {spec['test_id']}", flush=True)
-    return forward(args.remote.agent("test-start", config=json.dumps(spec).encode("utf-8"), retry=False))
+    keep = ["--keep-done"] if getattr(args, "keep_done", False) else []
+    return forward(args.remote.agent("test-start", *keep, config=json.dumps(spec).encode("utf-8"), retry=False))
 
 
 def cmd_push(args) -> int:
@@ -983,6 +985,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--show", type=int, default=20, help="how many fetched file names to list")
     p = command("test-start", cmd_test_start)
     p.add_argument("--spec", required=True, help="local JSON spec")
+    p.add_argument("--keep-done", action="store_true", help="start a test of this id again and keep what it finished")
     p = command("push", cmd_push)
     p.add_argument("source")
     p.add_argument("target", help="folder on the instance, relative to the install: datasets, say")

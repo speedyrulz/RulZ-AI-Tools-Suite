@@ -1414,6 +1414,17 @@ def test_stop_state(world):
     assert world.stop_state(5) == {"stopped": False, "status": "unknown", "known": False}
 
 
+@pytest.mark.parametrize("actual, intended, rests", [
+    ("exited", "stopped", True), ("offline", "", True), ("exited", "running", False), ("running", "stopped", False),
+    ("loading", "stopped", False), (None, "stopped", None), (None, None, None), (None, "running", None)])
+def test_what_counts_as_stopped_is_one_rule(world, actual, intended, rests):
+    row = inst_row(5, actual_status=actual, intended_status=intended)
+    assert mk.at_rest(mk.parse_instance(row)) is rests
+    world.vast.instances = {5: row}
+    said = world.stop_state(5)
+    assert (said["stopped"], said["known"]) == (rests is True, rests is not None)
+
+
 def test_watch_stop_does_not_take_a_missing_status_for_stopped(world):
     world.vast.instances = {5: inst_row(5, actual_status=None, intended_status="stopped")}
     out = world.watch_stop(5)

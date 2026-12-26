@@ -67,7 +67,8 @@ export function Help({ onClose }: { onClose: () => void }): React.JSX.Element {
         <p>When you asked to look, it waits for you after collecting and after captioning. You untick the pictures that do not belong and correct the captions. Nothing is deleted: a picture you leave out stays in its folder and is not used.</p>
         <p>You can pause it, stop it, or close it. Pause carries on where it was. Stop ends the programs it started. Close ends the run for good, and its files stay in their folder.</p>
         <p>When it is done, the result page shows the best save, the test pictures and the scores. With reference photos the pictures are scored; without them you get the pictures only.</p>
-        <p>Renting a machine on vast.ai comes in a later version. Until then every step runs on this PC.</p>
+        <p>The training and its test can run on a machine rented on vast.ai. You say what may be rented and type a spending limit for each workflow. Nothing is rented that could go past it. The other steps run on this PC.</p>
+        <p>A rented machine is deleted once every file is on this PC. If a file is missing, it is stopped instead, and you decide. A stopped machine still costs money for its disk each day, on top of your limit.</p>
       </div>
     </SidePanel>
   )

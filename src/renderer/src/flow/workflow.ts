@@ -1,6 +1,8 @@
 // The one workflow the window makes, and the rules that say whether it is ready to start. Pure: no React, no window, so the
 // tests can check `buildWorkflow` against `readWorkflow` and the contract.
+import { approveRent, onVast, rentalAsk, vastSteps, type RentalAsk } from '@shared/flow/approval'
 import { name as nameOk } from '@shared/flow/contract'
+import { dollars, usd, worstOf } from '@shared/flow/rentals'
 import type { Step, Workflow } from '@shared/flow/run'
 import type { Facts, FolderPick, FolderRef, Options } from '@shared/flow/window'
 
@@ -40,6 +42,21 @@ export const APP_NAME: Record<string, string> = {
 }
 export const appName = (app: string): string => APP_NAME[app] ?? app
 
+/** What may be rented for the training, as it is typed. What it may cost in all is not here: the limit is only ever in the approval. */
+export interface RentAnswers {
+  gpus: string[]
+  price: string
+  hours: string
+  disk: string
+  data: string
+  look: string
+}
+
+/** The GPUs that can be chosen, with the names vast.ai has for them. Any one of a row may be rented. */
+export const GPU_CHOICES: readonly string[][] = [
+  ['RTX 4090', 'RTX 5090'], ['RTX 5090'], ['RTX 4090'], ['RTX 3090', 'RTX 4090', 'RTX 5090'], ['RTX 3090'], ['RTX 6000Ada', 'L40S'], ['A100 SXM4', 'H100 SXM']
+]
+
 /** Everything the user decides on the set-up screen. Number fields stay text while they are typed. */
 export interface Answers {
   name: string
@@ -65,6 +82,9 @@ export interface Answers {
   references: FolderPick[]
   /** The card of every step that needs one (its UUID); null when the PC has none. */
   gpu: string | null
+  /** Where the training runs, and its test with it. */
+  trainOn: 'this-pc' | 'vast'
+  rent: RentAnswers
 }
 
 export function defaultAnswers(): Answers {
@@ -72,7 +92,8 @@ export function defaultAnswers(): Answers {
     name: '', trigger: '', lookAfterCollect: true, lookAfterCaption: true,
     source: 'website', website: '', folder: null, keep: '', most: '300', signIn: false,
     cropAround: 'person', notFound: 'leave-out', cleanUp: 'light', prompt: null,
-    fewest: '15', flaggedPercent: '5', config: null, prompts: null, strengths: '0.6, 0.8, 1.0', references: [], gpu: null
+    fewest: '15', flaggedPercent: '5', config: null, prompts: null, strengths: '0.6, 0.8, 1.0', references: [], gpu: null,
+    trainOn: 'this-pc', rent: { gpus: GPU_CHOICES[0], price: '0.80', hours: '8', disk: '100', data: '1.00', look: '6' }
   }
 }
 
@@ -86,12 +107,23 @@ export function parseStrengths(text: string): number[] | null {
 const wholeIn = (text: string, lo: number, hi: number): number | null => (/^\d+$/.test(text.trim()) && Number(text) >= lo && Number(text) <= hi ? Number(text) : null)
 const numberIn = (text: string, lo: number, hi: number): number | null => (/^\d*\.?\d+$/.test(text.trim()) && Number(text) >= lo && Number(text) <= hi ? Number(text) : null)
 
+/** The numbers of the machine that may be rented; what cannot be read is 0, which `fieldProblems` names and the contract refuses. */
+const askOf = (r: RentAnswers, then: RentalAsk['then']): RentalAsk => ({
+  gpus: r.gpus, pricePerHour: numberIn(r.price, 0, 100) ?? 0, hours: numberIn(r.hours, 0, 168) ?? 0, diskGb: wholeIn(r.disk, 1, 10_000) ?? 0,
+  mostTraffic: numberIn(r.data, 0, 1000) ?? 0, lookHours: numberIn(r.look, 0, 168) ?? 0, mostCost: 0, then
+})
+
 const where = (gpu: string | null): { place: 'this-pc'; gpu: string | null } => ({ place: 'this-pc', gpu })
 const ref = (p: FolderPick): FolderRef => ({ folderToken: p.token })
 
-/** The workflow as the answers say it. It is not checked: `problemsOf` says what is missing, `readWorkflow` what is invalid. */
-export function buildWorkflow(a: Answers): Workflow {
+/**
+ * The workflow as the answers say it. It is not checked: `problemsOf` says what is missing, `readWorkflow` what is invalid.
+ * On vast.ai the training holds its machine for the test, which ends it. Without a test (`test`) nothing comes after the
+ * training that could end the machine, so the training does.
+ */
+export function buildWorkflow(a: Answers, test = true): Workflow {
   const trigger = a.trigger
+  const vast = a.trainOn === 'vast'
   const steps: Step[] = [
     {
       id: 'collect', type: 'job', app: JOBS.collect.app, kind: JOBS.collect.kind, input: null, where: where(a.gpu),
@@ -109,14 +141,65 @@ export function buildWorkflow(a: Answers): Workflow {
   if (a.lookAfterCaption) steps.push({ id: 'look-captions', type: 'review', of: 'caption' })
   steps.push(
     { id: 'check', type: 'job', app: JOBS.check.app, kind: JOBS.check.kind, input: 'caption', where: where(null), settings: { fewest: Number(a.fewest), flaggedPercent: Number(a.flaggedPercent), trigger } },
-    { id: 'train', type: 'job', app: JOBS.train.app, kind: JOBS.train.kind, input: 'check', where: where(a.gpu), settings: { config: a.config, name: a.name, trigger } },
+    { id: 'train', type: 'job', app: JOBS.train.app, kind: JOBS.train.kind, input: 'check', where: vast ? { place: 'vast', rental: askOf(a.rent, test ? 'hold' : 'delete') } : where(a.gpu), settings: { config: a.config, name: a.name, trigger } },
     {
-      id: 'test', type: 'job', app: JOBS.test.app, kind: JOBS.test.kind, input: 'train', where: where(a.gpu),
+      id: 'test', type: 'job', app: JOBS.test.app, kind: JOBS.test.kind, input: 'train',
+      where: vast ? { place: 'vast', rental: { use: 'step:train', then: 'delete' } } : where(a.gpu),
       settings: { prompts: a.prompts, strengths: parseStrengths(a.strengths) ?? [], references: a.references.map(ref), trigger }
     }
   )
-  return { version: 1, name: a.name, steps }
+  return { version: 1, name: a.name, steps: test ? steps : steps.filter((s) => s.id !== 'test') }
 }
+
+// ---------- a rented machine ----------
+
+/** What the training may rent; null when it runs on this PC. */
+export const trainAsk = (w: Workflow): RentalAsk | null => vastSteps(w).map(rentalAsk).find((x) => x !== null) ?? null
+
+/** Never less than the amount: whoever types what is shown types enough. */
+export const usdUp = (v: number): string => usd(Math.ceil(dollars(v) * 100 - 1e-6) / 100)
+
+/** The most the rented machine of a workflow can cost, the test on it included; null when nothing is rented. */
+export function mostItCosts(w: Workflow): number | null {
+  const ask = trainAsk(w)
+  return ask && worstOf(ask)
+}
+
+/** The spending limit as it was typed. It can be approved only with `reason` null. */
+export function readLimit(w: Workflow, typed: string): { limit: number; reason: null } | { limit: null; reason: string } {
+  const t = typed.trim()
+  if (t === '') return { limit: null, reason: 'Type your spending limit.' }
+  if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t)) return { limit: null, reason: 'Type an amount in dollars: digits, and at most two after a dot.' }
+  const limit = Number(t)
+  const rent = approveRent(w, limit)
+  if (typeof rent !== 'string') return { limit, reason: null }
+  // (its own sentence rounds the amount to the nearest cent, which can be too little to type)
+  const most = mostItCosts(w)
+  const low = most !== null && limit > 0 && most > dollars(limit)
+  return { limit: null, reason: low ? `That is less than the ${usdUp(most)} it can cost. Type a higher limit, or go back and rent for less.` : rent }
+}
+
+const TRAINER = JOBS.train.app
+
+/** Why the training cannot run on vast.ai here, as one sentence; null when it can, or when that is not known yet. */
+export function noVast(facts: Facts | null): string | null {
+  if (!facts) return null
+  if (facts.noRent) return facts.noRent
+  const t = facts.apps[TRAINER]
+  if (!t?.installed) return `Install ${appName(TRAINER)} first: it does the renting.`
+  return t.kinds.includes('rental-end') ? null : `This ${appName(TRAINER)} cannot rent a machine for a workflow yet. Update it first.`
+}
+export const CAPTION_HERE = 'Captioning runs on this PC so far.'
+
+/** "RTX 4090 or 5090" */
+export function gpusText(gpus: string[]): string {
+  const first = gpus[0]?.split(' ')[0]
+  const names = gpus.map((g, i) => (i > 0 && g.startsWith(`${first} `) ? g.slice(first.length + 1) : g))
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
+}
+
+/** "8 hours", "1 hour" */
+export const hoursText = (h: number): string => `${h.toLocaleString('en-US')} hour${h === 1 ? '' : 's'}`
 
 const asObj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 const asSaved = (v: unknown): Saved | null => {
@@ -128,7 +211,12 @@ const pick = (v: unknown, label: string): FolderPick | null => {
   return typeof t === 'string' ? { token: t, label } : null
 }
 
-/** The answers that make a workflow, to set it up again (`draftFrom`). What `w` does not say stays as in `base`. */
+const money = (v: number): string => (Number.isInteger(dollars(v * 100)) ? v.toFixed(2) : String(v))
+
+/**
+ * The answers that make a workflow, to set it up again (`draftFrom`). What `w` does not say stays as in `base`. A spending
+ * limit is in no workflow, so it has to be typed again.
+ */
 export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers()): Answers {
   const job = (id: string): { settings: Record<string, unknown>; gpu: string | null } | null => {
     const s = w.steps.find((x) => x.id === id)
@@ -166,6 +254,10 @@ export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers(
   }
   const train = job('train')
   if (train) a.config = asSaved(train.settings.config) ?? a.config
+  const trainStep = w.steps.find((x) => x.id === 'train')
+  if (trainStep) a.trainOn = onVast(trainStep) ? 'vast' : 'this-pc'
+  const ask = rentalAsk(trainStep)
+  if (ask) a.rent = { gpus: ask.gpus, price: money(ask.pricePerHour), hours: String(ask.hours), disk: String(ask.diskGb), data: money(ask.mostTraffic), look: String(ask.lookHours) }
   const test = job('test')
   if (test) {
     a.prompts = asSaved(test.settings.prompts) ?? a.prompts
@@ -248,7 +340,10 @@ export function websiteProblem(v: string): string | null {
   }
 }
 
-export type FieldId = 'name' | 'website' | 'folder' | 'most' | 'trigger' | 'fewest' | 'flaggedPercent' | 'strengths'
+export type FieldId = 'name' | 'website' | 'folder' | 'most' | 'trigger' | 'fewest' | 'flaggedPercent' | 'strengths' | RentField
+/** The boxes of the machine that may be rented. */
+export type RentField = 'rentPrice' | 'rentHours' | 'rentDisk' | 'rentData' | 'rentLook'
+const RENT_FIELDS: RentField[] = ['rentPrice', 'rentHours', 'rentDisk', 'rentData', 'rentLook']
 
 /** What is wrong with each box the user fills, by box. The screen shows one only when the box is not empty (or is a number). */
 export function fieldProblems(a: Answers): Partial<Record<FieldId, string>> {
@@ -264,6 +359,14 @@ export function fieldProblems(a: Answers): Partial<Record<FieldId, string>> {
   if (wholeIn(a.fewest, 1, 5000) === null) out.fewest = 'Fewest pictures is a whole number from 1 to 5000.'
   if (numberIn(a.flaggedPercent, 0, 100) === null) out.flaggedPercent = 'Captions with a problem is a number from 0 to 100.'
   if (parseStrengths(a.strengths) === null) out.strengths = 'Strengths are 1 to 10 numbers above 0 and up to 2, such as 0.6, 0.8, 1.0.'
+  if (a.trainOn === 'vast') {
+    const r = a.rent
+    if (!numberIn(r.price, 0, 100)) out.rentPrice = 'Highest price is a number above 0, up to 100.'
+    if (!numberIn(r.hours, 0, 168)) out.rentHours = 'Longest is a number of hours above 0, up to 168.'
+    if (wholeIn(r.disk, 1, 10_000) === null) out.rentDisk = 'Disk is a whole number from 1 to 10000.'
+    if (numberIn(r.data, 0, 1000) === null) out.rentData = 'Most for data is a number from 0 to 1000.'
+    if (numberIn(r.look, 0, 168) === null) out.rentLook = 'Keep looking for is a number of hours from 0 to 168.'
+  }
   return out
 }
 
@@ -305,6 +408,11 @@ export function problemsOf(a: Answers, facts: Facts | null, lists: Lists): Probl
 
   app('train', JOBS.train.app, JOBS.train.kind)
   list('train', 'train', a.config)
+  if (a.trainOn === 'vast') {
+    const no = noVast(facts)
+    if (no) stop('train', `${no} Or choose This PC for the training.`, true)
+    for (const id of RENT_FIELDS) if (f[id]) stop('train', f[id])
+  }
   if (f.name) stop('name', f.name)
 
   app('test', JOBS.test.app, JOBS.test.kind)
@@ -347,14 +455,15 @@ export function setupSteps(a: Answers, problems: Problem[]): SetupLook[] {
   const bad = (id: SetupId): boolean => problems.some((p) => p.level === 'stop' && (p.step === id || (id === 'train' && p.step === 'name')))
   const looks = a.lookAfterCollect && a.lookAfterCaption ? 'Twice' : a.lookAfterCollect || a.lookAfterCaption ? 'Once' : 'Off'
   const looksTicket = a.lookAfterCollect && a.lookAfterCaption ? 'Pictures, captions' : a.lookAfterCollect ? 'Pictures' : a.lookAfterCaption ? 'Captions' : 'None'
+  const place = a.trainOn === 'vast' ? 'vast.ai' : 'This PC'
   const rows: [SetupId, string, string, string][] = [
     ['collect', 'Collect', a.source === 'website' ? 'A website' : 'A folder', a.source === 'website' ? 'A website' : 'A folder'],
     ['look', 'Review', looks, looksTicket],
     ['prepare', 'Prepare', cropText(a.cropAround), cropText(a.cropAround)],
     ['caption', 'Caption', 'This PC', 'This PC'],
     ['check', 'Check', `${a.fewest.trim() || '?'} or more`, `${a.fewest.trim() || '?'} or more`],
-    ['train', 'Train', 'This PC', 'This PC'],
-    ['test', 'Test', promptCount(a.prompts), 'This PC'],
+    ['train', 'Train', place, place],
+    ['test', 'Test', promptCount(a.prompts), place],
     ['finish', 'Finish', 'One page', 'One page']
   ]
   return rows.map(([id, name, value, ticket], i) => ({ id, n: i + 1, name, value, ticket, bad: bad(id) }))
