@@ -26481,8 +26481,8 @@ def build_page(local: bool = True):
                         with fields() as iso_fields:
                             w["isolation_class"] = ui.input("Subject is a (one dataset)", value=d.isolation_class,
                                                             placeholder="from captions").classes("w-48") \
-                                .tooltip("With a single dataset folder: what the subject is (man, woman, dog). "
-                                         "With datasets: each row's 'Is a'.")
+                                .tooltip("With one dataset: what the subject is (man, woman, dog). Its row's own "
+                                         "'Is a' comes first. With several datasets only the rows count.")
                             w["isolation_kind"] = ui.select({"auto": "auto", "person": "person",
                                                              "thing": "animal / thing", "style": "style"},
                                                             value=d.isolation_kind, label="Kind (one dataset)") \
@@ -29806,8 +29806,8 @@ while it waits. The GPUs sit idle while it waits, which a rented GPU bills for.
 names a subject also trains without its trigger, held to the model without the LoRA (DOP); the trigger is joined to its
 class word (`gwelt, a man` trains as `gweltman`: prompt with that word, the sample and probe prompts are rewritten);
 each person gets side-by-side pictures of one of their photos next to a generated stranger, captioned stranger first;
-and several subjects, one per dataset with its own *Trigger* on the Dataset rows, balance. *Is a* sets what a subject
-is when its captions don't say; *Kind* makes it a person (fused trigger + pairs), an animal or thing (fused trigger) or
+and several subjects, one per dataset with its own *Trigger* on the Dataset rows, balance. *Is a* on a dataset row sets what a
+subject is when its captions don't say (with one dataset, *Subject is a* beside the switch does too); *Kind* makes it a person (fused trigger + pairs), an animal or thing (fused trigger) or
 a style (trigger kept, no pairs). Fizgig measured on Krea 2: strangers reading as the subject 48 of 50 -> 0 of 50,
 likeness unchanged. Training takes about 1.5-2x as long.
 

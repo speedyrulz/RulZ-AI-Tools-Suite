@@ -7250,9 +7250,10 @@ Unmeasured here. Its parts:
    token is shared by every other man; joined to the trigger it becomes a different token, so the subject's look does
    not attach to it.
    - **Prompt with the joined word** (`gweltman at a cafe`); the sample and probe prompts are rewritten for you, and
-     the log names the word. The class comes from the dataset's *Is a* (`class:`), else from the captions' "<trigger>,
-     a [young] man". When the tokenizer splits the joined word so the class word is no longer a whole token
-     (`zk | re | ab | oy`), the log warns: a trigger ending in a consonant cluster joins better.
+     the log names the word. The class comes from the dataset's *Is a* (`class:`), else (with one dataset) from
+     **Subject is a** (`isolation_class`), else from the captions' "<trigger>, a [young] man". When the tokenizer splits
+     the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
+     in a consonant cluster joins better.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
@@ -7282,10 +7283,14 @@ Unmeasured here. Its parts:
 
 </details>
 
-A single `dataset_dir` uses `trigger_word`, `isolation_class` and `isolation_kind`. A dataset without any trigger
-trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a DOP pass took about twice as
-long as one without (an extra forward without gradients and one with); Fizgig reports about 1.5x over a run. Not with
-a fine-tune or a `race_parallel` race.
+With one dataset, `isolation_class` (**Subject is a**) and `isolation_kind` (**Kind**) say what the subject is, unless
+its row has a class or a kind of its own. With several datasets only the rows count. Up to 5.27.0 the two boxes did
+nothing in a run started from the page. A resumed run keeps the joined word it was trained on, whatever the boxes say
+now: the log names both, and a new run takes the new one.
+
+A dataset without any trigger trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a
+DOP pass took about twice as long as one without (an extra forward without gradients and one with); Fizgig reports
+about 1.5x over a run. Not with a fine-tune or a `race_parallel` race.
 
 ### Per-person likeness checks
 
