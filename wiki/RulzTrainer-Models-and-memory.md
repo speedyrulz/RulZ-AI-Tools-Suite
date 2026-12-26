@@ -51,10 +51,13 @@ Comfy-Org's Hugging Face repackages on the first run, and reused after that.
 **Already have the files?** Point the optional file fields (`transformer_file`, `text_encoder_file`, `vae_file`) at them;
 only the empty ones are downloaded. The original diffusers repos work too (`model_source: hf`).
 
-**FastH3 is refused.** FastVideo's few-step MiniMax H3 files have an extra layer in every block for video sparse
-attention, which the trainer does not run. A run that names one as the model or the sampling model is stopped at Start
-with that reason. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: FastH3 8-Step V2 has H3's layer
-names and sizes. How well a LoRA carries over has not been measured.
+**FastH3 is refused.** FastVideo's few-step MiniMax H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni,
+the VSA 4-step preview) have an extra layer in every block, which the trainer does not run. A run that names such a file
+or folder as the model or the sampling model is stopped at Start with that reason, also when the model type is `auto`. A
+repo id is only recognized once it is downloaded: the model before the dataset is read, the sampling model when it is
+loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: FastH3 8-Step V2 has H3's layer names and
+sizes. How well a LoRA carries over has not been measured. The dense 4-step preview has H3's own layers, so it is not
+recognized and not refused; training on it was not tried.
 
 </details>
 

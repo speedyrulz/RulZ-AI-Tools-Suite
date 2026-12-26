@@ -678,6 +678,13 @@ def test_fasth3_files_and_folders_are_refused_by_name(tmp_path, monkeypatch):
     assert fasth3.problem(folder + HL.REF_SUFFIX) is None and fasth3.problem(folder, ref=True) is None
     for other in ("", None, "MiniMaxAI/MiniMax-H3", tmp_path / "missing.safetensors", tmp_path, tdir / "config.json"):
         assert fasth3.problem(other) is None, other
+    # FastH3 Omni has transformer_ref/ alone: told without "#ref2va" too (it ended in a missing transformer/config.json)
+    omni = tmp_path / "omni"
+    omni.mkdir()
+    tdir.rename(omni / "transformer_ref")
+    with pytest.raises(ValueError, match="FastH3") as e:
+        HL.load_any_transformer(str(omni), "cpu")
+    assert "FL2VA or Ref2VA files" in str(e.value) and "FastH3" in fasth3.problem(str(omni) + HL.REF_SUFFIX)
 
 
 # ---------------------------------------------------------------- LoRA: names, export, adapters, turbo
