@@ -136,6 +136,8 @@ Portal's usage.
 - **Machine:** Windows with WSL2, driver 621.01, 24 CPUs, 31.5 GB RAM shown (24 ordered), 888 GB free disk, 8 GB
   `/dev/shm`. bf16 training, 2 GB of pinned memory (14 and 24 GB/s) and torch.compile work.
 - **Start to ready:** 8 minutes with the 4.3 GB PyTorch image, 6 after a stop on another node.
+- **Bad nodes happen:** on the next run a node could not download an Ubuntu package (HTTP 400), so nothing should be
+  installed at boot: our image has to hold everything, sshd included.
 - **Stop:** no instance was left within 1 second. The next start gave another instance on another machine, so the disk
   is gone (question 6).
 
