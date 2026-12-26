@@ -152,6 +152,9 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
   saturates a home connection; RulZ AI Trainer sets `HF_XET_FIXED_DOWNLOAD_CONCURRENCY=8` (found by OneTrainer), which
   still fills a fast link.
   - Set the variable yourself for another number.
+- **An expired Hugging Face login.** Hugging Face refuses an expired or revoked login even for a public model. The
+  trainer then downloads once more without it and says so once in the log (after Fizgig). Gated and private repos still
+  need a login that works: the run stops and says to log in again (`hf auth login`, or a new `HF_TOKEN`).
 
 </details>
 

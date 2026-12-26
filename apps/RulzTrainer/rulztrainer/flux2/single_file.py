@@ -279,8 +279,8 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models", size: str
     repo = TOKENIZER_REPO_4B if size == "4b" else TOKENIZER_REPO
     local = Path(models_dir) / f"tokenizer__{repo.split('/')[-1]}"
     if not (local / "tokenizer_config.json").is_file():
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Downloading the %s tokenizer to %s", repo.split("/")[-1], local)
-        snapshot_download(repo, local_dir=str(local), allow_patterns=TOKENIZER_FILES)
+        hf_snapshot(repo, local_dir=str(local), allow_patterns=TOKENIZER_FILES)
     return local
