@@ -376,6 +376,8 @@ other kinds are for racing against it.
     pictures separated by `;`) give the subject to keep; write `<Picture 1>` in the prompt where it belongs.
   - Reference pictures also go through Qwen3-VL's vision tower, which is read from the text-encoder file you already
     have (about 1.2 GB of it, loaded once at the start and freed); pictures are read once when the run starts.
+  - Reference pictures are read as training pictures are: upright, transparency on white, other colour profiles
+    converted to sRGB and 16-bit grey scaled to 8 bits.
   - Training is unchanged: these only change the previews.
   - Pictures set on another base or on stills are ignored with a note in the log.
   - Rendered on real weights by a check script on an RTX 5090 (about 25 s and 28.5 GB for a 39-frame 512 x 768 clip;

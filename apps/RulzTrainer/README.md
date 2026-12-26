@@ -3516,7 +3516,7 @@ pass on, and a longer **PDF**.
 - The **probe renders at up to six points of the run**, the same seeds in every row, with the best checkpoint's row
   framed in gold and the top-scoring render of each row outlined, and each render's own score under it (*no body* where
   a full-body render lost its body).
-- Examples of the dataset.
+- Examples of the dataset, drawn as training reads them (phone photos upright, transparent pictures on white).
 - The training maps of the last capture (or the held-out sweeps, or the loss, whichever the run has).
 - A short result list: the best checkpoint, lost framing, a rising copy score, near-duplicate photos, where the held-out
   photos peaked, a race's winner.
@@ -10457,6 +10457,11 @@ A text encoder file whose vision tensors are quantized, or that has none, is ref
 The pictures are read once at the start: the prompts' features, row tags and the pictures' pixels (what the VAE
 encodes at render time) are cached in the text cache, named after the prompt, each picture file (path, size, time) and
 the sample size.
+
+They are read as training pictures are: upright, transparency on white, other colour profiles converted to sRGB and
+16-bit grey scaled to 8 bits. Before, a cut-out PNG was read on the colour its transparent pixels hold (often black),
+a 16-bit grey picture as white, and a Display P3 photo in slightly wrong colours. Such a picture is encoded again once;
+the cache of every other picture is kept.
 
 A picture changed during the run is said once in the log and the samples keep the one read at the start; the next
 start encodes the new one. The transformer's sequence grows by about (w/32)(h/32) rows per picture in the text and as

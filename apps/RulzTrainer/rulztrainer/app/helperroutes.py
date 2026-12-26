@@ -32,7 +32,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from rulztrainer import promptcheck
-from rulztrainer.pictures import MEDIA_TYPES
+from rulztrainer.pictures import MEDIA_TYPES, to_rgb
 
 from .answers import JSONResponse
 from . import configfiles
@@ -266,12 +266,13 @@ def clean_previews(folder: Path, pattern: str, keep: set[str]) -> None:
 
 
 def thumb_bytes(path: Path, side: int = 256) -> bytes:
-    from PIL import Image
+    """A small JPEG of a dataset photo, upright and in the colours training sees."""
+    from PIL import Image, ImageOps
 
     with Image.open(path) as im:
+        im.draft(None, (2 * side, 2 * side))  # (a large JPEG is decoded at a part of its size, as thumbnail() does)
+        im = to_rgb(ImageOps.exif_transpose(im))
         im.thumbnail((side, side))
-        if im.mode not in ("RGB", "L"):
-            im = im.convert("RGB")
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=85)
         return buf.getvalue()

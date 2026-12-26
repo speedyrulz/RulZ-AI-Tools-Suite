@@ -384,3 +384,32 @@ def test_the_maps_page_names_the_level_as_the_run_does(tmp_path):
     meta = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**meta, "sigma_labels": {"0.5": "50% of the codes hidden"}}), encoding="utf-8")
     assert R.maps_level(R.load(job)) == "50% of the codes hidden"
+
+
+def test_dataset_photos_are_drawn_as_training_reads_them(tmp_path):
+    """A phone photo (stored lying down, with the note to turn it) lay on its side in the report, and a cut-out PNG
+    stood on the black its hidden pixels hold. Renders and map pictures are drawn as before."""
+    import numpy as np
+
+    from rulztrainer.pictures import upright
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    side, cut, render = tmp_path / "side.jpg", tmp_path / "cut.png", tmp_path / "render.png"
+    Image.new("RGB", (400, 300), (200, 80, 40)).save(side, exif=exif)
+    Image.new("RGBA", (300, 300), (0, 0, 0, 0)).save(cut)
+    Image.fromarray(np.random.default_rng(0).integers(0, 256, (640, 480, 3), dtype=np.uint8)).save(render)
+    plt = R._mpl()
+    page = R.Page(plt, 8, 8)
+    for path in (side, cut, render):
+        assert page.picture(0, 0, 4, 4, path, max_px=1000) is not None
+        drawn, want = np.asarray(page._thumbs[(str(path), 1000)]), np.asarray(upright(path))
+        assert drawn.shape == want.shape and (drawn == want).all(), path.name
+    assert page._thumbs[(str(side), 1000)].size == (300, 400)
+    assert np.asarray(page._thumbs[(str(cut), 1000)]).min() == 255
+    with Image.open(render) as im:
+        was = im.convert("RGB")
+        was.thumbnail((420, 420))
+    page.picture(0, 0, 4, 4, render)
+    assert (np.asarray(page._thumbs[(str(render), 420)]) == np.asarray(was)).all()
+    plt.close(page.fig)

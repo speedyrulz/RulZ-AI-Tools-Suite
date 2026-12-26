@@ -149,6 +149,14 @@ def file_colour_tag(path: str | Path) -> str:
         return colour_tag(im)
 
 
+def pixel_tag(path: str | Path) -> str:
+    """What to_rgb() does to a picture file beyond convert("RGB"), for the name of something cached from its pixels:
+    "|on-white" for one with transparency, then its colour_tag; "" for every other picture (dataset.latent_key names a
+    training picture's latents the same way). Reads the header only."""
+    with Image.open(path) as im:
+        return ("|on-white" if has_alpha(im) else "") + colour_tag(im)
+
+
 def _grey_to_8bit(im: Image.Image) -> Image.Image:
     """An 8-bit grey copy of a 16-bit grey picture (v / 257, rounded) or a 32-bit integer one (by its 16-bit range when
     it fits, else by the 31 bits a positive value has)."""
