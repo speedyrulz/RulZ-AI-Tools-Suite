@@ -558,9 +558,10 @@ def _inside_any(path: str, folders: list[str]) -> bool:
 
 def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
     """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
-    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
-    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
-    cleared, in words ([] when there was nothing to clear)."""
+    Isolation and its settings (back to TrainConfig's defaults), the subject description of the preset prompts, and the
+    face and body references that name something outside every picked dataset (those inside a picked folder stay). The
+    trigger word stays: it may be the new one, typed before the folder was ticked (new_training_note names it). `w` is
+    the form's widgets. Returns what was cleared, in words ([] when there was nothing to clear)."""
     dflt = TrainConfig()
     cleared: list[str] = []
 
@@ -583,6 +584,8 @@ def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
     iso = reset(SUBJECT_ISOLATION_KEYS)
     if iso:
         cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    if reset(("probe_subject",)):
+        cleared.append("the subject description")
     for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
         el = w.get(key)
         if el is None:
@@ -597,10 +600,14 @@ def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
     return cleared
 
 
-def new_training_note(cleared: list[str]) -> str:
-    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+def new_training_note(cleared: list[str], trigger: str = "") -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer) and left the trigger word
+    `trigger` in its box ("": there is none)."""
+    kept = f"the trigger word is still '{trigger}'." if trigger else ""
+    if not cleared:
+        return f"New dataset: {kept}"
     words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
-    return f"New dataset: cleared {words} from the last run."
+    return f"New dataset: cleared {words} from the last run." + (f" T{kept[1:]}" if kept else "")
 
 
 class PickHistory:
@@ -2145,11 +2152,12 @@ class RulesEngine:
 
     # ---- moved from build_page in phase 3 release 2 (recorded first on the code before the move)
     def new_training(self, _prev, now) -> None:
-        """A person picked a different dataset: the last run's subject settings go (a restore, a Reset, the wizard or a
-        loaded config set the datasets without this event)."""
+        """A person picked a different dataset: the last run's subject settings go, and a trigger word that is still set
+        is named (a restore, a Reset, the wizard or a loaded config set the datasets without this event)."""
         cleared = reset_subject_settings(self.w, now)
-        if cleared:
-            self.notify(new_training_note(cleared), type="info")
+        trigger = str(getattr(self.w.get("trigger_word"), "value", None) or "").strip()
+        if cleared or trigger:
+            self.notify(new_training_note(cleared, trigger), type="info")
 
     # ---- wiring
     def wire(self, role: str, *keys: str, boxes=None, start_lr=None, why=None, note=None) -> None:

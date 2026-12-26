@@ -2337,8 +2337,11 @@ Set it in the Train tab's *Regularisation dataset* section.
 <details><summary>When ticking another dataset clears it</summary>
 
 - Since 4.61.0, ticking a dataset on the Train tab that replaces the last one (none ticked, and not one of the last
-  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, and face and body
-  references outside the new folder, with a note saying what was cleared.
+  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, the subject description of
+  the preset prompts (`probe_subject`), and face and body references outside the new folder, with a note saying what was
+  cleared.
+  - The trigger word stays, because you may have typed the new one first. The note names it, so change it if it is the
+    last subject's.
   - Adding a second folder beside a ticked one, ticking the same folder again, Reset, the Wizard, a loaded config, a
     queue entry and the settings restored when the page opens change nothing.
   - Ticking the new folder before unticking the old one counts as adding a subject, so nothing is cleared then.

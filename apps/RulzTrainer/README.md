@@ -7347,8 +7347,12 @@ here has compared a LoRA with and without one, so treat it as something to try, 
 
 **A new dataset clears the last run's subject settings (since 4.61.0).** On the Train tab, ticking a dataset when none
 is ticked and it was not among the last picks (you replaced the folder) sets the regularisation folder and its
-settings, LoRA Isolation and its settings back to their defaults and drops face and body reference lines that are not
-inside a picked folder, with a note saying what was cleared.
+settings, LoRA Isolation and its settings back to their defaults, empties the subject description of the preset prompts
+(`probe_subject`) and drops face and body reference lines that are not inside a picked folder, with a note saying what
+was cleared.
+
+The trigger word is not cleared, because you may have typed the new one before ticking the folder. The note names the
+one that is set ("The trigger word is still 'anna1'"), so change it if it is the last subject's.
 
 Adding a second folder beside a ticked one, ticking the same folder again, Reset, the wizard, a loaded config, a queue
 entry and the settings restored when the page opens change nothing. Ticking the new folder before unticking the old
