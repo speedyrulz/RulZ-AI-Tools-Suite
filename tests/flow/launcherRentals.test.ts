@@ -513,6 +513,9 @@ describe('what the Workflows window is given', () => {
     const deleted = [{ rental: rental('deleted'), at: NOW, step: '7-train', outs: [], hours: 4, price: 0.7, settledAt: NOW }]
     setState(folder, (x) => Object.assign(x, { status: 'closed', look, rentals: deleted }))
     expect(await machine()).toBe('left')
+    // (sure is changed too: two saves of one size in the same moment look the same to the window's cache)
+    setState(folder, (x) => Object.assign(x, { look: { ...look, sure: false, at: NOW - 25 * 3_600_000 } }))
+    expect(await machine(), 'a day later').toBe('closed-left')
     // closed anyway: the user saw it, so it is only a quiet word
     setState(folder, (x) => Object.assign(x, { status: 'closed', after: 'closed', rentalError: 'vast.ai still lists it.', look, rentals: deleted }))
     expect(await machine()).toBe('closed-left')

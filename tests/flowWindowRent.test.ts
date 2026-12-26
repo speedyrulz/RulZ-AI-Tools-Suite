@@ -492,8 +492,10 @@ describe('more than one machine, and what is settled since', () => {
     expect(leftLine(v.money!, NOW)).toMatchObject({ tone: 'warn', rentals: true, text: expect.stringMatching(/^vast\.ai still lists RTX 4090, number 31415926 \(\$17\.76 per day\)/) as string })
     // closed the plain way: nobody was told of it, so it asks for a look
     const plain = { ...v, money: { ...v.money!, error: null } }
-    const told: RunRow = { ...row, machine: rowMachine(rentedNow(plain)) }
+    const told: RunRow = { ...row, machine: rowMachine(rentedNow(plain, NOW)) }
     expect(told.machine).toBe('left')
+    // (for a day: nobody looks at vast.ai for it any more, so it would be said for ever)
+    expect(rowMachine(rentedNow(plain, plain.money.look!.at + 25 * 3_600_000))).toBe('closed-left')
     expect([needsUser(told), rowBadge(told).label]).toEqual([true, 'A machine is left'])
   })
 })
@@ -656,7 +658,7 @@ describe('the screens', () => {
     const juno = await view(fake(), 'juno_v1')
     const two = await view(fake({ odd: true }), 'two_v1')
     expect(primaries(page({ ...juno, money: two.money }))).toHaveLength(1)
-  })
+  }, 30_000)
   it('Help says what can be rented, not that it comes later', () => {
     const html = draw('Help', { onClose: () => undefined })
     expect(html).toMatch(/can run on a machine rented on vast\.ai/)

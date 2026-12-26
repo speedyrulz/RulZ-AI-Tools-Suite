@@ -1,7 +1,7 @@
 // What the Workflows window offers for a run, worked out from its files alone. Pure, so the window and its tests share it,
 // and so that no button is shown that `answerRequest` (run.ts) would refuse.
 import { endOf } from './approval'
-import { costOf, exists, gone, openNote, perDay, type RentalNote } from './rentals'
+import { costOf, exists, gone, openNote, perDay, type LastLook, type RentalNote } from './rentals'
 import { nextStep, type RunState, type Workflow } from './run'
 import type { RentalQuestion, RentalView, RowMachine, Shown, StepStateV } from './window'
 
@@ -53,6 +53,13 @@ export interface Offers {
 const SAME_MS = 10 * 60_000
 const deletedAt = (n: RentalNote): number | null =>
   n.rental.state === 'deleted' && !n.vanished && n.settledAt !== null && Math.abs(n.settledAt - n.at) <= SAME_MS ? n.at : null
+
+/**
+ * A closed run whose machines are all deleted, as far as is known, while vast.ai still listed one at the last look. After Close
+ * anyway (`error`) the user knows. After a plain close nobody was told, so it is said for a day; but nothing looks at vast.ai for
+ * a closed run any more, and its list may only have been late, so it is not said for ever.
+ */
+export const leftOfClosed = (error: string | null, look: LastLook, now: number): 'left' | 'closed-left' => (error !== null || now - look.at > 86_400_000 ? 'closed-left' : 'left')
 
 /** One rented machine as the window is given it. */
 export function rentalView(n: RentalNote, now: number): RentalView {

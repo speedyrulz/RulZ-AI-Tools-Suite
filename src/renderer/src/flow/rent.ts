@@ -3,6 +3,7 @@
 import { rentalAsk, type RentalAsk } from '@shared/flow/approval'
 import { dollars, gone, NO_ANSWER, settled, unreadName, usd, worstOf } from '@shared/flow/rentals'
 import { nextStep, usedStep, type JobStep, type RentalRequest, type Step } from '@shared/flow/run'
+import { leftOfClosed } from '@shared/flow/view'
 import type { MoneyView, RentalQuestion, RentalView, RowMachine, RunId, RunView } from '@shared/flow/window'
 import { gpusText, hoursText, trainAsk, usdUp } from './workflow'
 
@@ -138,7 +139,7 @@ export interface Rented {
 
 const open = (r: RentalView): boolean => !settled(r)
 
-export function rentedNow(view: RunView): Rented {
+export function rentedNow(view: RunView, now = Date.now()): Rented {
   const m = view.money ?? null
   const i = view.workflow.steps.findIndex((s) => rentalAsk(s) !== null)
   const step = i >= 0 ? (view.workflow.steps[i] as JobStep) : null
@@ -162,7 +163,7 @@ export function rentedNow(view: RunView): Rented {
   const [left] = notGone(m)
   if (left) return is(maybe(left) ? 'unclear' : 'left', left)
   // (as in the list of runs, src/main/flowMoney.ts: after Close anyway the user knows)
-  if (m.look?.left.length) return is(s.status === 'closed' && m.error !== null ? 'closed-left' : 'left')
+  if (m.look?.left.length) return is(s.status === 'closed' ? leftOfClosed(m.error, m.look, now) : 'left')
   if (s.status !== 'closed' && m.unread.length) return is('unread')
   if (s.status === 'failed' && here && s.steps[here.id].error?.code === 'no-offer') return is('none-found')
   const waits = !view.lost && !['done', 'closed'].includes(s.status) && s.steps[step.id].attempt === 0 && !m.rentals.length

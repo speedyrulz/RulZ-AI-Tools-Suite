@@ -1,7 +1,7 @@
 import { approvedLimit, vastSteps } from '@shared/flow/approval'
 import { exists, foldNotes, gone, joinNotes, openNote, totalsOf, type RentalNote } from '@shared/flow/rentals'
 import type { RunState, Workflow } from '@shared/flow/run'
-import { rentalQuestions, rentalView } from '@shared/flow/view'
+import { leftOfClosed, rentalQuestions, rentalView } from '@shared/flow/view'
 import type { MoneyView, RowMachine } from '@shared/flow/window'
 import { mayHaveRented, readRentals, readSpend, renterOf, spendLost } from '../runner/ledger'
 
@@ -39,7 +39,7 @@ export function machineOf(folder: string, w: Workflow, state: RunState | null, a
   if (there.length) return 'left'
   // (closed anyway, which leaves `rentalError`: the user saw it and closed it all the same. A plain close gets here too, with a
   // machine that was deleted and that vast.ai still lists: that one nobody was told of.)
-  if (state?.look?.left.length) return state.status === 'closed' && state.rentalError ? 'closed-left' : 'left'
+  if (state?.look?.left.length) return state.status === 'closed' ? leftOfClosed(state.rentalError ?? null, state.look, now) : 'left'
   if (state?.status === 'closed') return undefined
   if (rented.unread.length || rented.lost) return 'unread'
   return state?.status === 'failed' && state.steps[state.step]?.error?.code === 'no-offer' ? 'none-found' : undefined

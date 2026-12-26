@@ -323,7 +323,7 @@ cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a 
 - **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`, `none-found` or
   `closed-left`. All but the first and the last put it under "Waiting for you". `closed-left` is a quiet word on a run that was closed
   anyway while vast.ai still listed a machine. A plain Close can end that way too, with a machine that was deleted and is still listed
-  as stopped: nobody was told of that one, so it is `left`.
+  as stopped: nobody was told of that one, so it is `left` for a day, then `closed-left` (nothing looks at vast.ai for a closed run any more).
 - A run whose state is lost (`RunView.lost`) shows as failed, and only Stop and Close are offered.
 - `flow:open-rentals` shows the Rentals page in the launcher's own window. It takes no argument.
 
