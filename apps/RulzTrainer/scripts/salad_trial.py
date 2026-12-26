@@ -5,6 +5,7 @@ there. Not part of the app. Standard library and the OpenSSH client only.
     python scripts/salad_trial.py check                            # reads only: GPUs, prices, quota, your ssh key
     python scripts/salad_trial.py run --gpu "RTX 3090"             # shows the plan and the cost; creates nothing
     python scripts/salad_trial.py run --gpu "RTX 3090" --spend     # asks you to type yes, then bills
+    python scripts/salad_trial.py schedule --gpu "RTX 3060 (12 GB)" [--spend]   # the timed stop instead (see below)
     python scripts/salad_trial.py stop                             # stops the last trial's group (after a crash)
     python scripts/salad_trial.py delete                           # deletes the last trial's group
 
@@ -15,19 +16,24 @@ What it does: creates a group with one replica (stopped), reads it back, starts 
 the container exit and watches what Salad does, then checks the disk after a restart and after a stop and start. The
 group is stopped at the end, after an error and on Ctrl+C. Only losing this PC or its internet connection can leave it going:
 then run `stop`, or stop it in the Portal. The container also ends itself after the time limit, but whether that ends
-the billing is one of the questions. The report never holds the API key or an address."""
+the billing is one of the questions. The report never holds the API key or an address.
+
+`schedule` asks another question: can SaladCloud itself end a run while this PC is off? It gives the group a schedule that
+sets it to 0 machines at a minute (UTC), moves that minute forward once, as the app would while the PC is on, and then
+only watches. It uses a small image and no ssh, and its container waits twice the time limit. Whether the API takes the schedule is found out before anything bills."""
 from __future__ import annotations
 
 import argparse
 import base64
+import calendar
 import contextlib
 import ctypes
+import email.utils
 import hashlib
 import http.client
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -43,6 +49,7 @@ from pathlib import Path
 BASE = "https://api.salad.com/api/public"
 HOME = Path(os.environ.get("RULZ_SALAD_HOME") or Path.home() / ".rulz_salad")
 IMAGE = "docker.io/pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"
+SMALL_IMAGE = "docker.io/library/ubuntu:24.04"  # for the schedule test: about 30 MB
 PRIORITIES = ("high", "medium", "low", "batch")
 NAME = re.compile(r"rulz-trial-[0-9a-f]{8}")
 URL_NAME = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]")  # organizations and projects, as the API takes them
@@ -52,6 +59,11 @@ SPEED_BYTES = 32 * 1024 * 1024
 EXIT_WATCH = 900  # seconds the group is watched after its container ended: long enough to see in the Portal's usage
 STOP_WAIT = 300
 NODE_WAIT = 1500  # seconds a machine gets to download the image and start (seen: 5 to 8 minutes)
+FIRST_END = 480  # seconds from the start of the schedule test to the first planned end, which is moved
+MOVED_BY = 480  # seconds it is moved forward
+FIRE_WAIT = 900  # seconds after the planned end in which SaladCloud must have ended it
+LATEST = 300  # seconds after the moved end in which it must act: later, the old time could have done it
+QUIET_WATCH = 600  # seconds without a machine after that
 STOP_ROUNDS = 72  # times STOP_WAIT: how long the stop is tried while SaladCloud cannot be reached
 READY = "RULZ-READY"
 NO_SSHD = "RULZ-NO-SSHD"
@@ -143,6 +155,7 @@ class Api:
 
     def __init__(self, key: str, org: str, project: str, opener=None, sleep=time.sleep):
         self.key, self.sleep, self.place = key, sleep, f"{org}/{project}"
+        self.date = None  # SaladCloud's own clock in its last answer
         self.open = opener or urllib.request.urlopen
         self.org = f"/organizations/{urllib.parse.quote(org, safe='')}"
         self.groups = f"{self.org}/projects/{urllib.parse.quote(project, safe='')}/containers"
@@ -152,11 +165,12 @@ class Api:
         for attempt in range(tries):
             request = urllib.request.Request(
                 BASE + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                headers={"Salad-Api-Key": self.key, "Accept": "application/json", "Content-Type": "application/json",
-                         "User-Agent": "salad-trial/1"})
+                headers={"Salad-Api-Key": self.key, "Accept": "application/json", "User-Agent": "salad-trial/1",
+                         "Content-Type": "application/merge-patch+json" if method == "PATCH" else "application/json"})
             try:
                 with self.open(request, timeout=30) as reply:
                     raw = reply.read()
+                    self.date = (getattr(reply, "headers", None) or {}).get("Date")
                 return json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as e:
                 try:
@@ -230,6 +244,87 @@ def group_body(name: str, gpu: dict, args, pubkey: str) -> dict:
                           "environment_variables": {"RULZ_PUBKEY": pubkey, "RULZ_LIMIT": str(args.max_minutes * 60)},
                           "resources": {"cpu": args.cpu, "memory": args.ram * 1024, "gpu_classes": [gpu["id"]],
                                         "shm_size": min(8, args.ram // 2) * 1024, "storage_amount": args.disk * GB}}}
+
+
+def schedule_body(name: str, gpu: dict, args) -> dict:
+    """A small container that only waits, well past the end of the test: its own exit must not be taken for the stop."""
+    return {"name": name, "display_name": name, "autostart_policy": False, "restart_policy": "never", "replicas": 1,
+            "container": {"image": args.image, "priority": args.priority,
+                          "command": ["sh", "-c", f"sleep {args.max_minutes * 120}"],
+                          "resources": {"cpu": 1, "memory": 2048, "gpu_classes": [gpu["id"]]}}}
+
+
+def cron(at: float) -> str:
+    """The minute `at` (seconds, UTC) as a cron schedule for that date only: it comes back after a year, not each day."""
+    t = time.gmtime(at)
+    return f"{t.tm_min} {t.tm_hour} {t.tm_mday} {t.tm_mon} *"
+
+
+def clock(at: float) -> str:
+    return time.strftime("%H:%M:%SZ", time.gmtime(at))
+
+
+def plans(actions) -> list:
+    """Scaling actions in one form, whatever the order, spaces or leading zeros of the answer."""
+    return sorted(([str(int(p)) if p.isdigit() else p for p in str(a.get("schedule")).split()], a.get("replicas"))
+                  for a in actions or [])
+
+
+def running(sample: dict) -> bool:
+    return any(r["state"] == "running" for r in sample["rows"])
+
+
+def scaled_at(samples: list[dict]) -> float | None:
+    """When the group was first seen set to 0 or stopped, twice in a row: one odd answer proves nothing."""
+    return next((a["at"] for a, b in zip(samples, samples[1:]) if a["off"] and b["off"]), None)
+
+
+def judge(samples: list[dict], first: float, second: float, begin: float, end: float) -> dict:
+    """What the record says about a planned end at `first` that was moved to `second` before it came."""
+    times = [begin] + [s["at"] for s in samples] + [end]
+    gap = max(b - a for a, b in zip(times, times[1:]))
+    last, off = samples[-1], scaled_at(samples)
+    out = {"planned": clock(first), "moved_to": clock(second), "longest_gap_s": round(gap), "group_at_end": last["group"],
+           "replicas_at_end": last["replicas"], "instances_at_end": [r["state"] for r in last["rows"]]}
+    # A change to a running group could make Salad start its container anew: a run would lose its work at every move.
+    early = [s for s in samples if s["at"] < min(first - 10, off or first)]
+    boots = {(r["id"], r["update_time"]) for s in early for r in s["rows"]}
+    restarted = len(boots) != 1 or not all(running(s) for s in early)
+    out["machine_after_the_changes"] = ("CHANGED or restarted: see the timeline" if restarted else
+                                        "same instance, no sign of a restart")
+
+    def says(verdict: str) -> dict:
+        return {"verdict": verdict, **out}
+    if gap > 120:
+        return says("unclear: SaladCloud could not be read for part of the test")
+    if off is None:
+        return says(f"NO: still running {round((end - second) / 60)} minutes after the planned end" if running(last) else
+                    "unclear: no machine is running, but the group still asks for one")
+    out["ended_after_s"] = round(off - second)
+    if off < first - 10:
+        return says("unclear: it ended before either planned time: something else did that")
+    if off < second - 90:
+        return says("NO: it ended before the moved time: moving the planned end does not work")
+    if off > second + LATEST:
+        return says("unclear: it ended, but so late that the old time may have done it")
+    before, after = [s for s in samples if s["at"] < off], [s for s in samples if s["at"] >= off]
+    if any(s["off"] for s in before):
+        return says("unclear: it was shown as ended once before that, and then not")
+    if not running(before[-1]):
+        return says("unclear: the machine had left before the planned end")
+    ids = {r["id"] for r in before[-1]["rows"]} | {r["id"] for r in after[0]["rows"]}
+    gone = next((n for n, s in enumerate(after) if not running(s)), None)
+    if gone is None:
+        return says("NO: the group was set to 0, but the machine went on running")
+    out["billed_after_planned_end_s"] = max(0, round(after[gone]["at"] - second))
+    if any(running(s) or not s["off"] or any(r["id"] not in ids for r in s["rows"]) for s in after[gone:]):
+        return says("NO: it was ended, but a machine came back")
+    if end - after[gone]["at"] < QUIET_WATCH - 60:
+        return says("unclear: it ended, but was not watched long enough after that")
+    if last["rows"]:
+        return says(f"unclear: a machine is still shown as {last['rows'][0]['state']}")
+    return says("YES: SaladCloud ended it by itself at the moved time, and no machine came back (check the Portal's "
+                "usage too)" + (", BUT changing the schedule seems to restart the machine" if restarted else ""))
 
 
 def check_created(group: dict, body: dict) -> None:
@@ -351,9 +446,12 @@ def plain_print(text: str) -> str:
 
 class Trial:
     def __init__(self, api: Api, name: str, key: Path, minutes: int, now=time.monotonic, sleep=time.sleep,
-                 run=subprocess.run, say=print):
+                 run=subprocess.run, say=print, wall=time.time):
         self.api, self.name, self.key = api, name, key
-        self.now, self.sleep, self.run_process, self.say = now, sleep, run, say
+        self.now, self.sleep, self.run_process, self.say, self.wall = now, sleep, run, say, wall
+        self.ahead = self.safety = 0.0
+        self.samples: list[dict] = []
+        self.replicas = self.spelling = None  # (the group's, as last read; how the API spells the schedule's fields)
         self.limit, self.deadline = minutes * 60, None  # the deadline is set at the start
         self.started = True  # go() clears it: a group this program never started cannot bill
         self.report: dict = {"group": name, "results": {}, "timeline": []}
@@ -373,16 +471,18 @@ class Trial:
         return float("inf") if self.deadline is None else self.deadline - self.now()
 
     def look(self) -> tuple[str, list[dict]]:
-        status = str((self.api.group(self.name).get("current_state") or {}).get("status"))
+        group = self.api.group(self.name)
+        status = str((group.get("current_state") or {}).get("status"))
         rows = self.api.instances(self.name)
+        self.replicas = group.get("replicas")
         now = self.now()
         if self.ran_from is not None:
             self.ran += now - self.ran_from
         self.ran_from = now if any(r.get("state") == "running" for r in rows) else None
-        shown = (status, [(str(r.get("id"))[:8], str(r.get("machine_id"))[:8], r.get("state")) for r in rows])
+        shown = (f"{status}, {self.replicas} wanted", [(str(r.get("id"))[:8], str(r.get("machine_id"))[:8], r.get("state")) for r in rows])
         if shown != self.seen:
             self.seen = shown
-            self.note(f"  group {status}; instances {shown[1] or 'none'}")
+            self.note(f"  group {shown[0]}; instances {shown[1] or 'none'}")
         return status, rows
 
     def wait(self, what: str, test, limit: float | None = None, error=TrialError):
@@ -455,14 +555,14 @@ class Trial:
         new = self.address()
         return new if new and any(new.get(k) != row.get(k) for k in ("id", "ssh_ip", "ssh_port")) else None
 
-    def begin(self) -> dict:
+    def begin(self, reach=None) -> dict:
         """Start the group and reach it, on another machine when one is no good. Returns the instance's row."""
         for more in (True, True, False):
             save_state(self.name, False, self.api.place)
             self.began = self.now()
             self.api.do(self.name, "start")
             try:
-                return self.reach()
+                return (reach or self.reach)()
             except NodeError as e:
                 if not more:
                     raise
@@ -695,13 +795,113 @@ class Trial:
         return {"verdict": verdict, "group_states": statuses, "instances_at_end": [r.get("state") for r in rows],
                 "watched_s": watched, "shown_running_s": round(self.ran - ran), "ssh_said": said}
 
+    # -------- the timed stop
+
+    def set_end(self, at: float) -> None:
+        """Have SaladCloud set the group to 0 machines at the minute `at`, and read it back. Setting it twice is safe.
+        The end of the time limit stays in the schedule as well: the safety net while this PC is offline.
+        The API's spec writes the two fields with hyphens, its examples with underscores."""
+        want = [{"schedule": cron(t), "replicas": 0} for t in sorted({at, self.safety})]
+        said = "nothing"
+        for spelling in [self.spelling] * 4 if self.spelling else ["-", "_"] * 2:
+            fields = [f"scheduled{spelling}scaling{spelling}enabled", f"scaling{spelling}actions"]
+            try:
+                self.api.call("PATCH", f"{self.api.groups}/{self.name}", {fields[0]: True, fields[1]: want})
+            except ApiError as e:
+                said = str(e)
+            for _ in range(2):  # (a read right after a change may still show the old state)
+                with contextlib.suppress(ApiError):
+                    group = self.api.group(self.name)
+                    for shown in ("-", "_"):
+                        on = group.get(f"scheduled{shown}scaling{shown}enabled")
+                        actions = group.get(f"scaling{shown}actions")
+                        if on is True and plans(actions) == plans(want):
+                            self.spelling = shown
+                            self.note(f"  planned end: 0 machines at {clock(at)} ({cron(at)})")
+                            return
+                        if actions or on:
+                            said = f"it shows enabled {on!r}, actions {actions!r}"
+                self.sleep(3)
+        raise TrialError(f"SaladCloud did not take the schedule ({said[:300]}).")
+
+    def server_clock(self) -> float:
+        """Seconds SaladCloud's clock is ahead of this PC's: the schedule runs on its clock. Asked before any billing."""
+        for _ in range(5):
+            asked = self.wall()
+            self.api.group(self.name)
+            if self.wall() - asked < 5:  # (a slow or repeated read says little about the time)
+                break
+            self.sleep(5)
+        else:
+            raise TrialError("SaladCloud answers too slowly to read its clock.")
+        try:
+            return calendar.timegm(email.utils.parsedate(self.api.date)) - (asked + self.wall()) / 2
+        except (TypeError, ValueError):
+            raise TrialError("SaladCloud's answer has no usable time: the schedule cannot be planned safely.") from None
+
+    def salad_time(self) -> float:
+        return self.wall() + self.ahead
+
+    def running_row(self) -> dict | None:
+        return next((r for r in self.look()[1] if r.get("state") == "running"), None)
+
+    def sample(self) -> None:
+        """One look for the record that judge() reads. An answer that did not come leaves a gap in it."""
+        if self.left() <= 0:
+            raise TrialError("The time limit was reached.")
+        with contextlib.suppress(ApiError):
+            status, rows = self.look()
+            self.samples.append({"at": self.salad_time(), "off": self.replicas == 0 or status in ("stopped", "succeeded"),
+                                 "group": status, "replicas": self.replicas, "rows": [
+                                     {k: r.get(k) for k in ("id", "state", "update_time")} for r in rows]})
+
+    def watch_schedule(self) -> dict:
+        if self.left() < FIRST_END + MOVED_BY + FIRE_WAIT + QUIET_WATCH + 120:
+            raise TrialError("Too little of the time limit is left for the test of the timed stop.")
+        self.samples, begin = [], self.salad_time()
+        self.sample()
+        first = (self.salad_time() + FIRST_END) // 60 * 60
+        second = first + MOVED_BY
+        self.set_end(first)
+        while self.salad_time() < first - FIRST_END // 2:
+            self.sleep(10)
+            self.sample()
+        self.set_end(second)
+        if self.salad_time() > first - 60:
+            raise ValueError("the planned end could not be moved in time: this tested nothing")
+        until, left = second + FIRE_WAIT, None
+        while self.salad_time() < until:
+            self.sleep(10)
+            self.sample()
+            off = scaled_at(self.samples)
+            if left is None and off is not None:  # ended: from the moment the machine is gone, it must stay away
+                left = next((s["at"] for s in self.samples if s["at"] >= off and not running(s)), None)
+                until = left + QUIET_WATCH if left else until
+        if not self.samples:
+            raise ValueError("SaladCloud could not be read")
+        return judge(self.samples, first, second, begin, self.salad_time())
+
+    def schedule_steps(self, body: dict) -> None:
+        self.create(body)
+        self.ahead = self.server_clock()
+        self.report["salad_clock_ahead_s"] = round(self.ahead)
+        self.safety = (self.salad_time() + self.limit + 120) // 60 * 60
+        self.set_end(self.safety)  # before anything bills
+        self.result("schedule_accepted", f"yes, spelled with {self.spelling!r}")
+        self.note("Starting it")
+        self.deadline = self.now() + self.limit
+        self.started = True
+        self.begin(lambda: self.wait("no running instance", self.running_row, NODE_WAIT, NodeError))
+        self.result("start_to_running_s", round(self.now() - self.began))
+        self.attempt("timed_stop", self.watch_schedule)
+
     # -------- start to end
 
-    def go(self, body: dict, stop_test: bool = True) -> dict:
+    def go(self, body: dict, stop_test: bool = True, steps=None) -> dict:
         save_state(self.name, False, self.api.place)
         self.started, self.created = False, True
         try:
-            self.steps(body, stop_test)
+            steps(body) if steps else self.steps(body, stop_test)
             self.report["ended"] = "complete"
         except KeyboardInterrupt:
             self.report["ended"] = "stopped with Ctrl+C"
@@ -729,7 +929,7 @@ class Trial:
         got = self.report["results"]["nested_ssh"]
         return isinstance(got, dict) and got["exit_code_kept"]
 
-    def steps(self, body: dict, stop_test: bool) -> None:
+    def create(self, body: dict) -> None:
         self.note(f"Creating {self.name} (stopped, does not bill)")
         try:
             self.api.call("POST", self.api.groups, body)
@@ -746,6 +946,9 @@ class Trial:
                 raise TrialError("SaladCloud could not prepare the image.")
             return status == "stopped"
         self.wait("the image was not prepared", prepared, 2400)  # not billed
+
+    def steps(self, body: dict, stop_test: bool) -> None:
+        self.create(body)
         self.note("Starting it")
         self.deadline = self.now() + self.limit
         self.started = True
@@ -794,7 +997,8 @@ class Trial:
                     return True
                 # A start is answered before it shows. One quiet look right after it proves nothing, least of all when
                 # SaladCloud has not accepted a stop.
-                quiet = quiet + 1 if status in ("stopped", "succeeded", "failed") and not rows else 0
+                off = self.replicas == 0 or status in ("stopped", "succeeded", "failed")
+                quiet = quiet + 1 if off and not rows else 0
                 if quiet >= (2 if accepted else 6):
                     return True
                 asked = asked and status not in ("running", "deploying")  # (asked again while it still goes)
@@ -867,8 +1071,10 @@ def cmd_run(api: Api, args, ask=input) -> int:
     last = load_state()
     if last and not last.get("stopped"):
         raise TrialError(f"The last trial ({last['name']}) is not known to be stopped. Run `stop` first.")
-    key, pubkey = public_key(args.key)
-    key_works(key, pubkey)
+    timed = args.cmd == "schedule"
+    key, pubkey = (Path("-"), "") if timed else public_key(args.key)
+    if not timed:
+        key_works(key, pubkey)
     api.check_project()
     gpu = pick_gpu(api.gpu_classes(), args.gpu)
     price = price_of(gpu, args.priority)
@@ -878,7 +1084,8 @@ def cmd_run(api: Api, args, ask=input) -> int:
           f"Price:     ${price} per hour while running (image download is not billed)\n"
           f"Time:      at most {args.max_minutes} minutes from the start, then it is stopped\n"
           f"Estimate:  at most ${most:.2f} (limit you set: ${args.max_dollars})\n"
-          f"Not covered: this PC going off or offline during the trial. Turn off auto-recharge.")
+          f"Not covered: SaladCloud not answering the stop, or this PC going off or offline during the trial. Turn off auto-recharge." +
+          (" If that happens and the schedule does not work, it bills until you stop it in the Portal." if timed else ""))
     if most > args.max_dollars:
         raise TrialError("That is over --max-dollars. Nothing was created.")
     if not args.spend:
@@ -890,7 +1097,9 @@ def cmd_run(api: Api, args, ask=input) -> int:
     name = f"rulz-trial-{uuid.uuid4().hex[:8]}"
     print("Keep this window open until it says the group is stopped: closing it skips the stop.")
     with awake():
-        report = Trial(api, name, key, args.max_minutes).go(group_body(name, gpu, args, pubkey), not args.no_stop_test)
+        trial = Trial(api, name, key, args.max_minutes)
+        report = (trial.go(schedule_body(name, gpu, args), steps=trial.schedule_steps) if timed else
+                  trial.go(group_body(name, gpu, args, pubkey), not args.no_stop_test))
     report.update(gpu=gpu["name"], gpu_class_type=gpu.get("gpu_class_type"), priority=args.priority,
                   price=str(price), platform=sys.platform)
     out = HOME / f"{name}.json"
@@ -972,18 +1181,19 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--key", help="private ssh key file (default: ~/.ssh/id_ed25519, then id_rsa)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
-    run = sub.add_parser("run")
-    run.add_argument("--gpu", required=True, help="a GPU's name or id, as `check` lists it")
-    run.add_argument("--priority", choices=PRIORITIES, default="high")
-    run.add_argument("--max-minutes", type=bounded(15, 120), default=90)
-    run.add_argument("--max-dollars", type=dollars, default=Decimal("1.00"))
+    run, timed = sub.add_parser("run"), sub.add_parser("schedule")
+    for cmd, image in ((run, IMAGE), (timed, SMALL_IMAGE)):
+        cmd.add_argument("--gpu", required=True, help="a GPU's name or id, as `check` lists it")
+        cmd.add_argument("--priority", choices=PRIORITIES, default="high")
+        cmd.add_argument("--max-minutes", type=bounded(15 if cmd is run else 75, 120), default=90)
+        cmd.add_argument("--max-dollars", type=dollars, default=Decimal("1.00"))
+        cmd.add_argument("--image", default=image)
+        cmd.add_argument("--spend", action="store_true", help="really run it (asks once more)")
     run.add_argument("--ram", type=bounded(4, 60), default=24, help="GB")
     run.add_argument("--cpu", type=bounded(1, 16), default=4)
     run.add_argument("--disk", type=bounded(20, 250), default=50, help="GB")
-    run.add_argument("--image", default=IMAGE)
     run.add_argument("--no-stop-test", action="store_true",
                      help="skip the stop, second start and restart (saves a second download)")
-    run.add_argument("--spend", action="store_true", help="really run it (asks once more)")
     sub.add_parser("stop")
     sub.add_parser("delete")
     return ap
@@ -992,7 +1202,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        return {"check": cmd_check, "run": cmd_run, "stop": cmd_stop, "delete": cmd_delete}[args.cmd](make_api(), args)
+        return {"check": cmd_check, "run": cmd_run, "schedule": cmd_run, "stop": cmd_stop, "delete": cmd_delete}[args.cmd](make_api(), args)
     except TrialError as e:
         print(f"[stopped] {e}", file=sys.stderr)
         return 1

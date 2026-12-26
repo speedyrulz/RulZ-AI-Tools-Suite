@@ -1,11 +1,14 @@
 """scripts/salad_trial.py with a fake SaladCloud, ssh and clock: nothing here can reach the network or spend."""
 import base64
+import calendar
+import email.utils
 import hashlib
 import http.client as http_client
 import io
 import json
 import subprocess
 import sys
+import time
 import urllib.error
 from decimal import Decimal
 from pathlib import Path
@@ -119,7 +122,7 @@ class Cloud:
 
 def spec_texts(body):
     """The API's rules for a command part and an environment value (salad-cloud.yaml): ^.*$ and 1 to 1000 characters."""
-    texts = body["container"]["command"] + list(body["container"]["environment_variables"].values())
+    texts = body["container"]["command"] + list(body["container"].get("environment_variables", {}).values())
     if any("\n" in v or not 1 <= len(v) <= 1000 for v in texts):
         raise http(400, b'{"title": "One or more validation errors occurred.", "errors": {"command": ["bad"]}}')
 
@@ -549,3 +552,179 @@ def test_a_machine_without_sshd_is_left_for_another_within_the_time_limit():
     cloud.answer = lambda c, i: subprocess.CompletedProcess(c, 0, b"RULZ-NO-SSHD\nE: 400", b"")
     report = trial(cloud)
     assert "E: 400" in report["ended"] and report["stopped"] and cloud.calls.count("POST start") == 3
+
+
+class Answer(io.BytesIO):
+    headers: dict = {}
+
+
+class Timed(Cloud):
+    """A SaladCloud with schedules. `spelling`: the fields it knows; others are ignored without an error. `pc`: how far
+    this PC's clock is off. `plan` holds the planned ends that count."""
+
+    def __init__(self, spelling="-", works=True, late=20, pc=0, date=True, **kw):
+        super().__init__(**kw)
+        self.spelling, self.works, self.late, self.pc, self.date = spelling, works, late, pc, date
+        self.plan, self.plans, self.status = [], [], None
+        self.t = 1_800_000_000.0
+
+    def tick(self):
+        if self.works and self.group and any(p + self.late <= self.t < p + self.late + 60 for p in self.plan):
+            self.group["replicas"], self.running = 0, False
+
+    def sleep(self, s):
+        while s > 0:
+            self.t += min(s, 10)
+            s -= 10
+            self.tick()
+
+    def open(self, request, timeout):
+        if request.get_method() == "PATCH":
+            self.calls.append("PATCH")
+            assert request.get_header("Content-type") == "application/merge-patch+json"
+            body, x = json.loads(request.data), self.spelling
+            known = {f"scheduled{x}scaling{x}enabled", f"scaling{x}actions"}
+            self.group.update({k: v for k, v in body.items() if k in known})
+            if known <= set(body):
+                self.plan = [self.when(a["schedule"]) for a in body[f"scaling{x}actions"]]
+                self.plans.append(self.plan)
+            reply = Answer(b"{}")
+        else:
+            reply = Answer(super().open(request, timeout).read())
+        reply.headers = {"Date": email.utils.formatdate(self.t, usegmt=True)} if self.date else {}
+        return reply
+
+    def when(self, schedule):
+        m, h, d, mo = map(int, schedule.split()[:4])
+        return calendar.timegm((time.gmtime(self.t).tm_year, mo, d, h, m, 0))
+
+
+def timed(cloud):
+    args = st.parser().parse_args(["schedule", "--gpu", "RTX 3090"])
+    api = st.Api(KEY, "org", "proj", opener=lambda r, timeout: cloud.open(r, timeout), sleep=cloud.sleep)
+    t = st.Trial(api, "rulz-trial-00000000", Path("key"), args.max_minutes, now=lambda: cloud.t, sleep=cloud.sleep,
+                 run=cloud.run, say=lambda *_: None, wall=lambda: cloud.t + cloud.pc)
+    return t.go(st.schedule_body(t.name, GPU, args), steps=t.schedule_steps)
+
+
+@pytest.mark.parametrize("spelling, pc", [("-", 0), ("_", 0), ("-", -10800), ("-", 500)])
+def test_a_timed_stop_that_works(spelling, pc):
+    cloud = Timed(spelling, pc=pc)
+    report = timed(cloud)
+    got = report["results"]["timed_stop"]
+    assert got["verdict"].startswith("YES") and "BUT" not in got["verdict"] and 10 <= got["ended_after_s"] <= 40
+    assert report["ended"] == "complete" and report["stopped"] and report["running_s"] < 1300
+    safety, one, two = cloud.plans[0], cloud.plans[-2], cloud.plans[-1]
+    assert safety[0] in one and safety[0] in two and min(two) - min(one) == st.MOVED_BY and safety[0] > max(min(two), 0)
+
+
+def test_the_schedule_is_read_in_any_usual_form():
+    cloud = Timed()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        reply = opened(request, timeout)
+        got = json.loads(reply.read())
+        for a in got.get("scaling-actions") or []:
+            a["schedule"] = "  ".join(p.zfill(2) if p.isdigit() else p for p in a["schedule"].split())
+        new = Answer(json.dumps(got).encode())
+        new.headers = reply.headers
+        return new
+    cloud.open = open_
+    assert timed(cloud)["results"]["timed_stop"]["verdict"].startswith("YES")
+
+
+@pytest.mark.parametrize("kw, said", [({"spelling": "?"}, "did not take the schedule"), ({"date": False}, "no usable time")])
+def test_without_a_schedule_or_a_clock_nothing_bills(kw, said):
+    cloud = Timed(**kw)
+    report = timed(cloud)
+    assert said in report["ended"] and "POST start" not in cloud.calls and report["stopped"]
+
+
+def test_a_timed_stop_that_never_comes_is_stopped_by_the_script():
+    cloud = Timed(works=False)
+    report = timed(cloud)
+    assert report["results"]["timed_stop"]["verdict"].startswith("NO: still running") and not cloud.running
+
+
+def test_the_safety_end_works_while_the_pc_is_offline():
+    cloud = Timed()
+    opened, tick = cloud.open, cloud.tick
+
+    def missed():  # the moved end is missed; only the safety end is left
+        cloud.plan = cloud.plan[-1:] if len(cloud.plans) >= 3 else cloud.plan
+        tick()
+
+    def open_(request, timeout):
+        if len(cloud.plans) >= 3 and min(cloud.plans[2]) - 60 < cloud.t < cloud.plans[0][0] + 600:
+            raise urllib.error.URLError("offline")
+        return opened(request, timeout)
+    cloud.open, cloud.tick = open_, missed
+    report = timed(cloud)
+    assert "could not be read" in report["results"]["timed_stop"]["verdict"] and report["stopped"]
+    assert cloud.group["replicas"] == 0
+
+
+def test_a_group_at_0_that_never_says_stopped_is_stopped():
+    cloud = Timed()
+    opened = cloud.open
+
+    def open_(request, timeout):
+        reply = opened(request, timeout)
+        if b"current_state" not in reply.getvalue() or cloud.group["replicas"]:
+            return reply
+        new = Answer(json.dumps({**json.loads(reply.getvalue()), "current_state": {"status": "running"}}).encode())
+        new.headers = reply.headers
+        return new
+    cloud.open = open_
+    start = cloud.t
+    report = timed(cloud)
+    assert report["results"]["timed_stop"]["verdict"].startswith("YES") and report["stopped"] and cloud.t - start < 7200
+
+
+FIRST, SECOND = 1000.0, 1480.0
+
+
+def record(off=SECOND + 20, left=None, end=None, skip=(), back=None, update=None, tail=None, blip=None):
+    """Samples every 10 seconds: replicas 0 from `off`, no machine from `left`, no answers within `skip`."""
+    left, end = off if left is None else left, end or min(off, SECOND + 900) + 600
+    out = []
+    for at in range(600, int(end) + 1, 10):
+        if skip and skip[0] < at < skip[1]:
+            continue
+        rows = [{"id": "a", "state": "running", "update_time": 2 if update and at > update else 1}]
+        if at >= left:
+            rows = [{**rows[0], "state": tail}] if tail else []
+        if back and at >= back:
+            rows = [{"id": "b", "state": "creating", "update_time": 3}]
+        out.append({"at": float(at), "off": at >= off or at == blip, "group": "running", "replicas": 0 if at >= off else 1, "rows": rows})
+    return st.judge(out, FIRST, SECOND, 600.0, float(end))
+
+
+@pytest.mark.parametrize("kw, verdict", [
+    ({}, "YES"),
+    ({"off": SECOND - 40}, "YES"),  # the scheduler's clock is a little ahead
+    ({"update": 700}, "YES: SaladCloud ended it by itself at the moved time, and no machine came back (check the Portal's "
+                      "usage too), BUT"),
+    ({"off": FIRST + 20}, "NO: it ended before the moved time"),
+    ({"off": FIRST + 20, "left": SECOND + 10}, "NO: it ended before the moved time"),  # set to 0 early, slow to go
+    ({"off": FIRST + 540 + 300}, "unclear: it ended, but so late"),
+    ({"off": 800.0}, "unclear: it ended before either"),
+    ({"off": 9999.0, "end": SECOND + 900}, "NO: still running"),
+    ({"off": 9999.0, "left": SECOND, "end": SECOND + 900}, "unclear: no machine is running"),
+    ({"off": SECOND + 200, "left": SECOND + 20}, "unclear: the machine had left"),
+    ({"left": 9999.0}, "NO: the group was set to 0, but"),
+    ({"back": SECOND + 200}, "NO: it was ended, but a machine came back"),
+    ({"blip": 1010}, "unclear: it was shown as ended once"),
+    ({"left": SECOND + 500}, "unclear: it ended, but was not watched long enough"),
+    ({"skip": (590, SECOND + 15)}, "unclear: SaladCloud could not be read"),
+    ({"tail": "stopping"}, "unclear: a machine is still shown as stopping"),
+    ({"skip": (SECOND, SECOND + 900)}, "unclear: SaladCloud could not be read"),
+    ({"off": 9999.0, "end": SECOND + 900, "skip": (SECOND, 9999)}, "unclear: SaladCloud could not be read"),
+])
+def test_the_record_is_judged_right(kw, verdict):
+    assert record(**kw)["verdict"].startswith(verdict)
+
+
+def test_the_planned_minute_over_midnight_and_new_year():
+    assert st.cron(calendar.timegm((2026, 12, 31, 23, 59, 59)) + 1) == "0 0 1 1 *"
