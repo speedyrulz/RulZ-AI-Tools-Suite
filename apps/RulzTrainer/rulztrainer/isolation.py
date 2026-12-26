@@ -77,19 +77,54 @@ def fuse(text: str, rules) -> str:
     return text
 
 
+# "gweltman, a young man": the words after a subject's word say what the subject is. These patterns find where they name
+# somebody (or something) else. In doubt the word is swapped as ever: a subject named twice is a smaller fault than one
+# that is gone.
+_PLACE = ("in|on|at|to|with|by|from|near|next|beside|behind|above|below|under|over|around|across|against|opposite|"
+          "between")
+_NO_ADJECTIVE = (  # "a woman beside a man", "a man walking his dog", "a second man"
+    r"(?:an?|the|this|that|his|her|its|their|my|our|your|and|or|of|for|like|as|who|is|another|other|second|third|"
+    rf"different|{_PLACE})\b")
+_NOT_THE_SUBJECT = (  # "a man's jacket", "a man-made lake", "a dog bed", "an old man behind him"
+    r"(?:\w|['\u2019-]\w|"
+    r"\s+(?:beds?|house|park|toys?|food|bowl|collar|tree|seats?|door|cave|show|poster|statue|costume)\b|"
+    r"\s+(?:\w+ing\s+)?(?:beside|behind|near|next\s+to|with|in\s+front\s+of)\s+(?:him|her|it|them)\b|"
+    r"\s+in\s+(?:the\s+)?background\b)")
+_LEAD_IN = re.compile(  # "Beside gweltman, a young man laughs", "In this photo of gweltman, a young man smiles": the
+    r"(?:^|\n|[^\w\s'\u2019-])\s*(?:and\s+)?"  # man after the comma is the sentence's own subject
+    rf"(?=(?:{_PLACE}|left|right|(?!(?:showing|featuring|depicting|painting|drawing|rendering)\b)\w+ing)\b)"
+    rf"(?:[\w'\u2019-]+\s+)*(?:{_PLACE}|of|\w+ing)\s*$", re.I)
+_MARK = "\ue000"  # a character no caption uses
+
+
+def _described(word: str, phrase: str) -> re.Pattern:
+    """A subject's word, with its comma, in front of its own description: an article, up to three words (as
+    resolve_subject reads the class) and the class noun."""
+    adjectives = rf"(?:(?!{_NO_ADJECTIVE})[\w'\u2019-]+\s+){{0,3}}?"
+    noun = rf"{re.escape(phrase.split()[-1])}(?!{_NOT_THE_SUBJECT})"
+    return re.compile(rf"{_word(word).pattern}(?:\s*,)?\s*(?=(?:an?|the)\s+{adjectives}{noun})", re.I)
+
+
 def dop_caption(caption: str, pairs) -> str | None:
-    """The trigger-free caption: every subject's word swapped for its class phrase (dropped when that is empty), or
-    None when the caption names no subject (nothing to keep apart)."""
+    """The trigger-free caption: every subject's word swapped for its class phrase (dropped when that is empty, or when
+    the caption goes on to say it: "gweltman, a young man walking" is "a young man walking", never "a man, a young man
+    walking"; after Fizgig), or None when the caption names no subject (nothing to keep apart)."""
     if not caption:
         return None
     out, hit = caption, False
-    for word, phrase in pairs:
+    for i, (word, phrase) in enumerate(pairs):
         pat = _word(word)
         if pat.search(out):
             hit = True
-            out = pat.sub(lambda _m, p=phrase: p, out)
+            if phrase:
+                out = _described(word, phrase).sub(
+                    lambda m: m.group() if _LEAD_IN.search(m.string[:m.start()]) else _MARK * 2, out)
+            out = pat.sub(f"{_MARK}{i}{_MARK}", out)
     if not hit:
         return None
+    # the phrases go in last (a dropped word's mark has no number): in "gweltman, bobman" the second "a man" must not
+    # read as the first one's description
+    out = re.sub(rf"{_MARK}(\d*){_MARK}", lambda m: pairs[int(m.group(1))][1] if m.group(1) else "", out)
     out = re.sub(r"\s*,\s*(?:,\s*)+", ", ", out)  # a dropped trigger leaves ", ," or a stray comma
     out = re.sub(r"^\s*,\s*|\s*,\s*$", "", out)
     return re.sub(r"\s{2,}", " ", out).strip()
