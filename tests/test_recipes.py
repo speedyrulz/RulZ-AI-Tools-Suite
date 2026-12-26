@@ -243,3 +243,30 @@ def test_the_civitai_token_never_reaches_a_recipe_or_the_draft(train, home, tmp_
         assert SENTINEL not in p.read_text(encoding="utf-8")
     assert "transformer_link" not in recipes.read("tok")["settings"]
     assert SENTINEL not in (tmp_path / ".webui_draft.json").read_text(encoding="utf-8")
+
+
+SUBJECT = {"isolation_class": "woman", "isolation_kind": "person", "probe_subject": "a young woman with brown hair"}
+
+
+def test_a_recipe_does_not_say_who_the_subject_is(train, home):
+    """The dialog promises a recipe without what belongs to one run: a class, a kind and a description of the last
+    person would train the next one as that person's class, and probe it with a prompt that describes her."""
+    train.change({"isolation": True, "lora_rank": 48, **SUBJECT})
+    assert save(train, "Faces").status_code == 200
+    settings = yaml.safe_load((home / "recipes" / "faces.yaml").read_text(encoding="utf-8"))["settings"]
+    assert settings["isolation"] is True and settings["lora_rank"] == 48 and not set(settings) & set(SUBJECT)
+
+
+@pytest.mark.parametrize("old", [SUBJECT, {}])
+def test_applying_a_recipe_keeps_what_is_typed_for_the_new_person(train, home, old):
+    """Also a recipe file from before, which still holds the last person's."""
+    (home / "recipes").mkdir(parents=True)
+    (home / "recipes" / "faces.yaml").write_text(yaml.safe_dump(
+        {"version": 1, "name": "Faces", "created": 1.0, "settings": {"isolation": True, "lora_rank": 48, **old}}),
+        encoding="utf-8")
+    typed = {"isolation_class": "man", "isolation_kind": "thing", "probe_subject": "a tall man"}
+    train.change({"isolation": True, **typed})
+    r = apply(train, "faces")
+    assert r.status_code == 200, r.text
+    values = r.json()["draft"]["values"]
+    assert values["lora_rank"] == 48 and {k: values[k] for k in typed} == typed
