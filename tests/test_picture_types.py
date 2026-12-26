@@ -156,6 +156,78 @@ def test_two_pictures_of_one_name_share_the_caption_and_nothing_else(tmp_path):
     assert (ds / "excluded_by_look" / "x.txt").is_file() and names(lookfilter.excluded_images(ds)) == ["x.jfif"]
 
 
+def shared_lines(lines) -> list[str]:
+    return [t for t in lines if "same name" in t]
+
+
+def test_the_log_names_the_pictures_that_share_a_caption(tmp_path, caplog):
+    ds = tmp_path / "twins"
+    pic(ds / "x.jpg")
+    pic(ds / "x.png", caption=None)  # (reads x.txt as well, whatever it shows)
+    pic(ds / "sub" / "x.jpg", "a blue car")  # another folder: its own caption
+    pic(ds / "x2.jpg")
+    pic(ds / "alone.jpg", caption=None), pic(ds / "alone.png", caption=None)  # one name, but no caption at all
+    raw(ds / "x2.mp4")
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        items = D.scan_dataset(config(ds, resolutions=[0.25, 0.5]))
+        D.scan_reg(config(tmp_path, reg_dir=str(ds), reg_caption="a car"))
+    assert len(items) == 12  # (each picture at two sizes, named once)
+    lines = shared_lines(r.getMessage() for r in caplog.records)
+    assert len(lines) == 2 and str(ds) in lines[0] and lines[1].startswith("Regularisation folder")
+    for line in lines:
+        assert "1 caption file is shared" in line and "x.txt (x.jpg, x.png)" in line and "alone" not in line, line
+
+
+def test_no_word_about_captions_when_none_is_shared(tmp_path, caplog):
+    ds = tmp_path / "plain"
+    for n in ("a.jpg", "b.png", "sub/a.png"):
+        pic(ds / n)
+    bare = tmp_path / "bare"
+    for n in ("a.jpg", "a.png"):  # (a dataset without captions trains on the trigger word alone)
+        pic(bare / n, caption=None)
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        D.scan_dataset(config(ds, reg_dir=str(ds))), D.scan_reg(config(ds, reg_dir=str(ds)))
+        D.scan_dataset(config(bare))
+    assert shared_lines(r.getMessage() for r in caplog.records) == []
+    assert shared_lines(webui.start_warnings(config(ds, reg_dir=str(ds)))) == []
+    assert shared_lines(webui.start_warnings(config(bare))) == []
+
+
+def test_the_note_names_a_few_and_looks_only_at_the_pairs(tmp_path):
+    from rulztrainer.pictures import shared_caption_note, shared_captions
+
+    names_ = [f"p{i}.{ext}" for i in range(5) for ext in ("jpg", "png")] + [f"q{i}.jpg" for i in range(50)]
+    asked = []
+
+    def caption_of(p):
+        asked.append(p.name)
+        return p.with_suffix(".txt")
+
+    files = [tmp_path / n for n in names_]
+    for i in range(5):
+        (tmp_path / f"p{i}.txt").write_text("a car", encoding="utf-8")
+    note = shared_caption_note(files, caption_of)
+    assert "5 caption files are shared" in note and "p0.txt (p0.jpg, p0.png)" in note and "p2.txt" in note
+    assert "p3" not in note and "and 2 more" in note
+    assert sorted(set(asked)) == [f"p{i}.jpg" for i in range(5)] and len(asked) == 5  # (nothing for the other 50)
+    assert len(shared_captions([*files, *files], caption_of)[0][1]) == 2  # (a picture listed twice is one picture)
+
+
+def test_the_start_warnings_name_the_shared_captions_once_per_folder(tmp_path):
+    ds, reg = tmp_path / "twins", tmp_path / "others"
+    for folder in (ds, reg):
+        pic(folder / "x.jpg"), pic(folder / "x.png")
+    cfg = TrainConfig(datasets=[{"path": str(ds)}, {"path": str(ds), "resolutions": [0.5]}], reg_dir=str(reg),
+                      trigger_word="ohwx")
+    lines = shared_lines(webui.start_warnings(cfg))
+    assert [t.split(":")[0] for t in lines] == ["twins", "others"] and all("x.txt (x.jpg, x.png)" in t for t in lines)
+    # a family that reads JSON captions names the file it reads
+    (ds / "x.json").write_text('{"short_description": "a car"}', encoding="utf-8")
+    fibo = TrainConfig(model_arch="fibo2", dataset_dir=str(ds), trigger_word="ohwx")
+    line, = shared_lines(webui.start_warnings(fibo))
+    assert "x.json (x.jpg, x.png)" in line
+
+
 # ---------------------------------------------------------------- everything else that looks for pictures
 
 def test_every_list_of_pictures_is_the_same_one(mixed):
@@ -170,6 +242,21 @@ def test_every_list_of_pictures_is_the_same_one(mixed):
     assert sorted(names(p for p in score_folders.picture_files(mixed) if p.parent == mixed)) == sorted(found)
     assert names(runreport.dataset_images(ROOT, {"datasets": [{"path": str(mixed)}]})) == found
     assert names(jobs_test.pictures([str(mixed)])) == found
+
+
+def test_avif_pictures_are_in_every_list_where_pillow_reads_them(tmp_path):
+    """The workflow's LoRA test, its dataset step and the run report kept lists of their own without .avif."""
+    from rulztrainer.pictures import AVIF_EXTS
+
+    if not AVIF_EXTS:
+        pytest.skip("this Pillow has no AVIF codec")
+    ds = tmp_path / "photos"
+    pic(ds / "b.png")
+    Image.new("RGB", (64, 64), (200, 80, 40)).save(ds / "a.avif")
+    assert names(jobs_test.pictures([str(ds)])) == ["a.avif", "b.png"]
+    assert names(runreport.dataset_images(ROOT, {"datasets": [{"path": str(ds)}]})) == ["a.avif", "b.png"]
+    assert names(it.image for it in D.scan_dataset(config(ds))) == ["a.avif", "b.png"]
+    assert ".avif" in datacheck.IMAGE_EXTS  # (what jobs_data leaves pictures out by)
 
 
 def test_the_copy_and_the_upload_take_them(tmp_path, mixed):

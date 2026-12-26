@@ -5120,11 +5120,7 @@ class Trainer(RaceParallelMixin):
             keys = json.loads((h.metadata() or {}).get("file_keys", "[]"))
         warned = self.__dict__.setdefault("_reference_changed", set())
         for path, key in zip(job.ref_images, keys):
-            try:
-                now = reference.file_key(path)
-            except OSError:
-                now = None
-            if now != key and path not in warned:
+            if path not in warned and reference.file_changed(path, key):
                 warned.add(path)
                 log.info("Reference picture %s changed (or went) since the run started: the samples keep the picture "
                          "as it was then (restart the run to use the new one)", path)

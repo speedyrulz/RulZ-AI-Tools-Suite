@@ -3605,7 +3605,7 @@ pass on, and a longer **PDF**.
 - The **probe renders at up to six points of the run**, the same seeds in every row, with the best checkpoint's row
   framed in gold and the top-scoring render of each row outlined, and each render's own score under it (*no body* where
   a full-body render lost its body).
-- Examples of the dataset.
+- Examples of the dataset, drawn as training reads them (phone photos upright, transparent pictures on white).
 - The training maps of the last capture (or the held-out sweeps, or the loss, whichever the run has).
 - A short result list: the best checkpoint, lost framing, a rising copy score, near-duplicate photos, where the held-out
   photos peaked, a race's winner.
@@ -7802,7 +7802,8 @@ of your own) without first making a merged checkpoint.
 A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
 4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
 3.11 and later). `x.jpg` and `x.jfif` beside each other are two pictures that share the caption `x.txt`, as `x.jpg` and
-`x.png` are.
+`x.png` are. If they show different things, one of them trains with the wrong caption, so the log, the start warnings
+and *Check dataset* name such pictures (three caption files at most). Nothing is said when there is no `x.txt`.
 
 HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
 the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
@@ -7958,10 +7959,13 @@ itself.
   headshot probes tend to drift to chest-up.
 - **Resolution.** The photos that would be upscaled by more than 1.25x in area at the largest of the Train tab's
   *Training resolutions* (1 MP when none is picked), and how many aspect buckets the set makes.
+- **Shared captions.** Pictures with the same name and different endings (`a.jpg` and `a.png`), which train on one
+  caption file.
 - **Warnings** come first: for example "38 of 40 photos are frontal: add three-quarter and profile views", or "Only 1
   of 20 photos shows the full body". The thresholds are starting values (named constants in
   `rulztrainer/datacheck.py`). When the report is current, its first warning is also listed with the start warnings of
-  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check.
+  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check. Shared
+  captions are left out of that line, because the start warnings look for them themselves.
 - **Where it lives.** Inside the dataset, in `.rulz_cache/`: `sscd.npz` (descriptors), `datacheck_items.json` (faces
   and poses) and `check.json` (the last report). They are keyed by each picture's path, time and size, so the next
   Check only reads pictures that changed, and a report is shown as out of date once a picture is added, removed or
@@ -10602,6 +10606,11 @@ A text encoder file whose vision tensors are quantized, or that has none, is ref
 The pictures are read once at the start: the prompts' features, row tags and the pictures' pixels (what the VAE
 encodes at render time) are cached in the text cache, named after the prompt, each picture file (path, size, time) and
 the sample size.
+
+They are read as training pictures are: upright, transparency on white, other colour profiles converted to sRGB and
+16-bit grey scaled to 8 bits. Before, a cut-out PNG was read on the colour its transparent pixels hold (often black),
+a 16-bit grey picture as white, and a Display P3 photo in slightly wrong colours. Such a picture is encoded again once;
+the cache of every other picture is kept.
 
 A picture changed during the run is said once in the log and the samples keep the one read at the start; the next
 start encodes the new one. The transformer's sequence grows by about (w/32)(h/32) rows per picture in the text and as
