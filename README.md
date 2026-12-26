@@ -3063,6 +3063,10 @@ kohya `ss_*` training keys and the run's settings as `rulztrainer_config`.
 The private parts are left out: folders and file paths, prompts, captions, trigger and class words, and anything named
 like a token, key or URL.
 
+The best files (`_best`, `_best_face`, `_best_body`, `_holdout_best`, a person's best) and the files of race
+configurations that left the race (`_dropped`, `_final`) carry them too, each race configuration its own settings. Such
+files from older versions name the step, the score and the architecture, but no base model and no settings.
+
 <details><summary>The keys in full</summary>
 
 - Kohya keys: `ss_seed`, `ss_learning_rate`, `ss_lr_scheduler`, `ss_optimizer`, `ss_max_train_steps`,

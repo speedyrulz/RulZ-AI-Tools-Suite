@@ -401,7 +401,7 @@ def _network(header: dict, cfg: dict) -> tuple[str, str]:
 
 
 def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
-    """The header's keys with the gaps filled from the run's config.yaml (public fields only, never a path): a
+    """The header's keys with the gaps filled from the run's config.yaml (public fields only, never a path): an older
     likeness "_best" LoRA carries almost no ss_* keys. The base model falls back to the config's model_path when that
     is an HF repo id and the model comes from the hub."""
     h = dict(header)
