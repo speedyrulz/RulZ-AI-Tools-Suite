@@ -5,7 +5,7 @@ Read [`saladcloud-plan.md`](saladcloud-plan.md) next: it has the design, the pha
 
 **Update, 2026-12-26: the "Next step" below is done.** Run 5 (reworked script, released as 5.26.1) answered the deciding
 question: SaladCloud starts the container again after an exit, so an exit does not end the billing. It showed 177 s
-running (about $0.01) and was confirmed stopped. The answers are in the plan; next is the owner's decision 5 there.
+running (about $0.01) and was confirmed stopped. The answers are in the plan; the owner said go (decision 5).
 Run 6 (`salad_trial.py schedule`, new in 5.26.2; RTX 3060, 925 s, about $0.02, stopped) showed that SaladCloud's own schedule
 ends a run on time and can be moved while it runs.
 The script was reviewed by Codex; the fixes after that review were tested (59 tests on Windows) but not reviewed again.
@@ -80,7 +80,7 @@ The numbers are under "Phase 0 answers so far" in the plan. What matters for the
 1. Put the answers and a go or no-go into the plan (docs only: no version bump).
 2. The owner decides the four points under "Owner decisions" in the plan before phase 2: public image, what to do when
    the final download keeps failing, default priority, and whether version 1 may need the PC on.
-3. Phase 1 (string ids and a provider interface, vast.ai unchanged) can ship alone. It is review level 3.
+3. Phase 1 (an `ids` object per manager, vast.ai unchanged) is built: released as 5.26.3.
 
 Still open after the next run: RTX 40 and 50 cards (one run each), other nodes' speeds, block swap, and the start time
 of our own image.
