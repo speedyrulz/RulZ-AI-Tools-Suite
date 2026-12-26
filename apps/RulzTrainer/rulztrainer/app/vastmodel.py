@@ -377,8 +377,22 @@ def destroy_findings(iid: int, row: dict, fleet, manager, tester) -> tuple[list[
                 warnings.append({"code": "running_run", "text": f"{safe_text(running[0].get('job') or 'A run', 160)} "
                                                                 "is running on it: destroying ends it at once, "
                                                                 "without a final save."})
+            try:
+                settings = fleet.read()["settings"] if hasattr(fleet, "drive_open") else None
+                drive = [r for r in recs if settings and fleet.drive_open(r, settings)]
+                only = {r.get("key") for r in recs if settings and fleet.drive_only(r, settings)}
+                going = bool(settings and fleet.drive_going(iid))
+            except Exception:  # noqa: BLE001
+                drive, only, going = [], set(), False
+                warnings.append({"code": "drive_unchecked", "text": "Could not check whether files on it are still to "
+                                                                    "be saved to Google Drive."})
+            if drive or going:
+                names = ", ".join(safe_text(r.get("job") or r.get("key") or "", 80) for r in drive[:5])
+                warnings.append({"code": "not_on_drive", "text": "Files on it are not all saved to Google Drive yet"
+                                 f"{f' ({names}' + (', ...' if len(drive) > 5 else '') + ')' if names else ''}: they are "
+                                 "deleted with its disk."})
             waiting = [r for r in recs if r.get("final_pull") or
-                       (r.get("state") in ENDED and not r.get("pulled_final"))]
+                       (r.get("state") in ENDED and not r.get("pulled_final") and r.get("key") not in only)]
             if waiting:
                 names = ", ".join(safe_text(r.get("job") or r.get("key") or "", 80) for r in waiting[:5])
                 warnings.append({"code": "not_downloaded", "text": f"Files of {len(waiting)} run"

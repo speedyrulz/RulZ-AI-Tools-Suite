@@ -49,6 +49,7 @@ from rulztrainer import hfzip, storage
 from .answers import JSONResponse
 from . import state
 from .fleet import ROOT
+from .remoterun import pull_outcome
 from .security import ApiError, is_local_viewer
 from .testroutes import _AMZ, _AUTH, _HEX, _SECRET, ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
@@ -743,34 +744,44 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
                           "files_total": number_or_none(e.get("files_total")),
                           "bytes_done": number_or_none(e.get("bytes_done")),
                           "bytes_total": number_or_none(e.get("bytes_total")), "speed": number_or_none(e.get("speed")),
-                          "error": redact(e.get("error"), 300) if e.get("error") else None})
+                          "error": redact(e.get("error"), 300) if e.get("error") else None,
+                          "to": "drive" if e.get("to") == "drive" else "pc", "of": e.get("of")})
+        to = view.get("download_to") or {}
         return {"download": view.get("download") or {}, "every": view.get("download_every"),
                 "kinds": dict(mod.DOWNLOAD_KINDS), "modes": dict(mod.DOWNLOAD_MODES),
-                "states_modes": dict(mod.STATES_MODES), "folder": str(f.pulls), "going": going}
+                "states_modes": dict(mod.STATES_MODES), "folder": str(f.pulls), "going": going,
+                "to": {k: to.get(k) if to.get(k) in mod.DESTINATIONS else "pc" for k in mod.DRIVE_KINDS},
+                "drive_kinds": list(mod.DRIVE_KINDS), "destinations": dict(mod.DESTINATIONS)}
 
     @api.get("/fleet/downloads")
     def api_downloads() -> Response:
         """{"download": {kind: mode}, "every", "kinds", "modes", "states_modes", "folder", "going": [downloads going
-        or just finished]}."""
+        or just finished, each with "to" ("pc" | "drive") and, for Drive, "of" (the run's key)], "to": {kind: "pc" |
+        "drive" | "both"} for the "drive_kinds", "destinations": {value: label}}."""
         return reply(downloads_answer(fleet_()))
 
     @api.put("/fleet/downloads")
     def api_downloads_put(body=Depends(json_body)) -> Response:
-        """{"modes"?: {kind: "off" | "end" | "during" (states also "auto")}, "every"?: seconds (30 or more), "run"?:
-        <record key>: that run's own rules}: Fleet.set_download. The answer is /fleet/downloads again."""
+        """{"modes"?: {kind: "off" | "end" | "during" (states also "auto")}, "to"?: {kind: "pc" | "drive" | "both"},
+        "every"?: seconds (30 or more), "run"?: <record key>: that run's own rules}: Fleet.set_download. 409 `refused`
+        for a kind that stays on this PC and for Drive while it is not connected. The answer is /fleet/downloads
+        again."""
         b = as_dict(body)
-        only(b, {"modes", "every", "run"})
+        only(b, {"modes", "every", "run", "to"})
         modes = b.get("modes", {})
         if not isinstance(modes, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in modes.items()):
             raise bad('modes is {kind: "off" | "end" | "during"}.')
+        to = b.get("to", {})
+        if not isinstance(to, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in to.items()):
+            raise bad('to is {kind: "pc" | "drive" | "both"}.')
         every = whole(b["every"], "every", 30, 86400) if "every" in b else None
-        if not modes and every is None:
-            raise bad("Send modes, every, or both.")
+        if not modes and not to and every is None:
+            raise bad("Send modes, to, every, or more than one of them.")
         f = fleet_()
         run = record(f, text_of(b["run"], "run", 200, empty=False))["key"] if "run" in b else None
         if run and every is not None:
             raise bad("every is for every run: leave it out with run.")
-        call(f.set_download, modes, every=every, run=run)
+        call(f.set_download, modes, every=every, run=run, **({"to": to} if to else {}))
         return reply(downloads_answer(f))
 
     # ---------------------------------------------------------------- watches and events
@@ -902,7 +913,7 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
         except Exception:  # noqa: BLE001  (a state file that cannot be read: the records as they are)
             pass
         found = found[:limit]
-        going = {e.get("run") for e in f.downloads() if e.get("state") == "going"}
+        going = {e.get("of") or e.get("run") for e in f.downloads() if e.get("state") == "going"}
         roots = f.resolved_roots()  # (once for every row, not again for each)
         return reply({"runs": [run_row(f, r, going, roots) for r in found]})
 
@@ -1052,10 +1063,11 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
 
     @api.post("/fleet/runs/{key}/download")
     def api_run_download(key: str, body=Depends(json_body)) -> Response:
-        """{"kinds": [logs, probes, samples, maps, best, loras, states], "start_key"}: Fleet.pull_now in the background
-        (training state alone). {"job"}: read /fleet/jobs/<job>; the download's progress is in /fleet/downloads."""
+        """{"kinds": [logs, probes, samples, maps, best, loras, states], "to"?: "pc" (default) | "drive" | "both",
+        "start_key"}: Fleet.pull_now in the background (training state alone; Drive and both not for logs and probes).
+        {"job"}: read /fleet/jobs/<job>; the download's progress is in /fleet/downloads."""
         b = as_dict(body)
-        only(b, {"kinds", "start_key"})
+        only(b, {"kinds", "start_key", "to"})
         kinds = b.get("kinds")
         mod = rf()
         if not isinstance(kinds, list) or not 1 <= len(kinds) <= len(mod.DOWNLOAD_KINDS) \
@@ -1063,6 +1075,11 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
             raise bad(f"kinds is a list of: {', '.join(mod.DOWNLOAD_KINDS)}.")
         if "states" in kinds and len(kinds) != 1:
             raise ApiError(409, "refused", "Download training states separately from other kinds.")
+        to = b.get("to", "pc")
+        if not isinstance(to, str) or ("to" in b and to not in mod.DESTINATIONS):
+            raise bad('to is "pc", "drive" or "both".')
+        if to != "pc" and any(k not in mod.DRIVE_KINDS for k in kinds):
+            raise ApiError(409, "refused", "Logs and probe images always stay on this PC.")
         f = fleet_()
         rec = record(f, key)
         inst = f.read()["instances"].get(str(rec.get("instance")))
@@ -1075,23 +1092,24 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
 
             def go():
                 try:
-                    result = f.pull_now(rec["key"], list(kinds))
+                    result = f.pull_now(rec["key"], list(kinds)) if to == "pc" else \
+                        f.pull_now(rec["key"], list(kinds), to=to)
                 except (mod.Refused, mod.remote.Unreachable, SystemExit, OSError) as e:
                     jobs.finish(jid, "failed", redact(str(e), 300) or "The download did not work.")
                     return
                 except Exception as e:  # noqa: BLE001 - a job must always end
                     jobs.finish(jid, "failed", type(e).__name__)
                     return
-                if isinstance(result, dict) and result.get("error"):
-                    jobs.finish(jid, "failed", redact(result["error"], 300))
+                error, moved = pull_outcome(result, to)
+                if error:
+                    jobs.finish(jid, "failed", redact(error, 300))
                 else:
-                    r = result if isinstance(result, dict) else {}
-                    jobs.finish(jid, "done", "", {"fetched": r.get("fetched"), "mb": r.get("mb")})
+                    jobs.finish(jid, "done", "", moved)
 
             _spawn(go)
             return job_answer(jid)
 
-        return once(b, "run.download", {"key": rec["key"], "kinds": kinds}, work)
+        return once(b, "run.download", {"key": rec["key"], "kinds": kinds, "to": to}, work)
 
     @api.post("/fleet/runs/{key}/report")
     def api_run_report(key: str, body=Depends(json_body)) -> Response:

@@ -1,6 +1,7 @@
 // Phase 6: the Fleet queue (docs/new-ui-contract-p6-fleet.md) as plain functions and the calls to its routes (tested).
 import { getJson, sendJson } from './api'
 import type { KeyHolder } from './remoteModel'
+import type { Destination } from './gpusModel'
 
 export interface FleetEntry {
   id: string
@@ -133,8 +134,8 @@ export const fleetCalls = {
         ? { plan: plan.plan, uploads_hash: plan.uploads_hash, confirm_uploads: true, start_key }
         : { plan: plan.plan, start_key })),
   pastRuns: (): Promise<{ runs: FleetPastRun[] }> => getJson(`${API}/runs?limit=200`),
-  download: (keys: KeyHolder, key: string, kinds: string[]): Promise<{ job: string }> =>
-    keys.run((start_key) => sendJson('POST', `${API}/runs/${encodeURIComponent(key)}/download`, { kinds, start_key })),
+  download: (keys: KeyHolder, key: string, kinds: string[], to: Destination = 'pc'): Promise<{ job: string }> =>
+    keys.run((start_key) => sendJson('POST', `${API}/runs/${encodeURIComponent(key)}/download`, to === 'pc' ? { kinds, start_key } : { kinds, to, start_key })),
   report: (keys: KeyHolder, key: string): Promise<{ job: string }> =>
     keys.run((start_key) => sendJson('POST', `${API}/runs/${encodeURIComponent(key)}/report`, { start_key })),
   forget: (keys: KeyHolder, key: string): Promise<unknown> =>

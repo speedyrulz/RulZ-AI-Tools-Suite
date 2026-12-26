@@ -80,6 +80,8 @@ CACHE_MAX_FILES = 4000
 CACHE_MAX_AGE = 7 * 24 * 3600.0
 DOWNLOAD_KINDS = ("logs", "probes", "samples", "maps", "best", "loras", "states")  # rulz_fleet.DOWNLOAD_KINDS
 DOWNLOAD_DEFAULT = ["logs", "probes", "samples", "best"]
+DRIVE_KINDS = ("samples", "maps", "best", "loras", "states")  # rulz_fleet.DRIVE_KINDS: the others stay on this PC
+DESTINATIONS = ("pc", "drive", "both")  # rulz_fleet.DESTINATIONS
 OLD_NOTE = "Update the Trainer on this instance to see everything: only the Fleet's summary of this run is shown."
 UNKNOWN_NOTE = "Waiting for the Fleet's first look at this instance."
 MISMATCH_NOTE = "This run's folder on the instance now holds another run: nothing of it is shown from there."
@@ -202,6 +204,26 @@ def capped_agent(target, args: tuple, cap: int, *, retry: bool = True, timeout: 
         return subprocess.CompletedProcess(cmd, 124, bytes(out), f"ssh gave no answer within {timeout:g} s".encode())
     return subprocess.CompletedProcess(cmd, proc.returncode if proc.returncode is not None else 124, bytes(out),
                                        bytes(err))
+
+
+def pull_outcome(result, to: str) -> tuple[str | None, dict]:
+    """(error or None, what it moved) of Fleet.pull_now's answer for that destination: {"fetched", "mb"} to this PC,
+    {"to": "drive", "sent", "mb"} to Google Drive, and for both the PC's numbers with "to": "both" and "drive": {"sent",
+    "mb"}."""
+    r = result if isinstance(result, dict) else {}
+    part = r.get("drive") if to == "both" and isinstance(r.get("drive"), dict) else None
+    errors = []
+    if r.get("error"):
+        errors.append(f"This PC: {r['error']}" if to == "both" else str(r["error"]))
+    if part and part.get("error"):
+        errors.append(f"Google Drive: {part['error']}")
+    if to == "drive":
+        moved = {"to": "drive", "sent": _num(r.get("sent")), "mb": r.get("mb")}
+    else:
+        moved = {"fetched": r.get("fetched"), "mb": r.get("mb")}
+    if part is not None:
+        moved.update(to="both", drive={"sent": _num(part.get("sent")), "mb": _num(part.get("mb"))})
+    return (" ".join(errors) or None), moved
 
 
 def parse_version(text) -> tuple | None:
@@ -346,7 +368,7 @@ class Relay:
         self._fetch: dict[tuple, dict] = {}  # (key, rel) -> {"state", "error", "at"}
         self._stops: set[str] = set()  # runs whose stop is on its way (the duplicate guard)
         self._stop_state: dict[str, dict] = {}  # key -> the last Stop run's outcome (status answer: remote.stop)
-        self._downloads: dict[str, dict] = {}
+        self._downloads: dict[tuple[str, str], dict] = {}  # (run, "pc" or "drive"): this page's last press for it
         self._read: tuple = (-1e18, None, None)  # (when, state, snapshots)
         self._view: tuple = (None, -1e18, None)
         self._swept = False
@@ -1026,6 +1048,11 @@ class Relay:
         kinds = list(dict.fromkeys(kinds))
         if "states" in kinds and len(kinds) != 1:
             raise ApiError(400, "bad_request", "Download the training state on its own.")
+        to = (body or {}).get("to", "pc")
+        if not isinstance(to, str) or to not in DESTINATIONS:
+            raise ApiError(400, "bad_request", f"to: one of {', '.join(DESTINATIONS)}.")
+        if to != "pc" and any(k not in DRIVE_KINDS for k in kinds):
+            raise ApiError(400, "bad_request", "Logs and probe images always stay on this PC.")
         key = str(rec_seen["key"])
         fl = self.fleet()
         if fl is None:
@@ -1039,36 +1066,43 @@ class Relay:
             raise ApiError(409, "state", "The instance is gone: its files can no longer be downloaded.")
         try:
             going = bool(fl.downloading(key))
+            if going and to != "both":  # a copy to this PC and an upload to Google Drive do not hold each other up
+                rows = [e for e in fl.downloads() if e.get("state") == "going" and key in (e.get("run"), e.get("of"))]
+                going = not rows or any((e.get("to") == "drive") == (to == "drive") for e in rows)
         except Exception:  # noqa: BLE001
             going = False
+        slots = [(key, place) for place in ("pc", "drive") if to in (place, "both")]
+
+        def keep(**fields) -> None:  # (under self._lock)
+            row = {"error": None, "at": self.now(), "kinds": kinds, "to": to, "result": None, **fields}
+            for slot in slots:  # (put at the end: the newest press is the last)
+                self._downloads.pop(slot, None)
+                self._downloads[slot] = row
         with self._lock:
-            mine = self._downloads.get(key)
-            if going or (mine is not None and mine["state"] in ("starting", "running")):
+            if going or any((self._downloads.get(slot) or {}).get("state") in ("starting", "running") for slot in slots):
                 raise ApiError(409, "busy", "A download of this run is already going; it finishes on its own.")
-            self._downloads[key] = {"state": "starting", "error": None, "at": self.now(), "kinds": kinds,
-                                    "result": None}
+            keep(state="starting")
 
         def work():
             with self._lock:
-                self._downloads[key]["state"] = "running"
+                keep(state="running")
             try:
-                result = fl.pull_now(key, kinds)
-                err = (result or {}).get("error") if isinstance(result, dict) else None
+                result = fl.pull_now(key, kinds) if to == "pc" else fl.pull_now(key, kinds, to=to)
+                err, moved = pull_outcome(result, to)
                 state = "failed" if err else "done"
             except (Exception, SystemExit) as ex:  # noqa: BLE001
-                result, err, state = None, str(ex) or type(ex).__name__, "refused"
+                result, moved, err, state = None, None, str(ex) or type(ex).__name__, "refused"
             with self._lock:
-                self._downloads[key] = {"state": state, "error": redact(err), "at": self.now(), "kinds": kinds,
-                                        "result": {k: result.get(k) for k in ("fetched", "mb")}
-                                        if isinstance(result, dict) else None}
+                keep(state=state, error=redact(err), result=moved if isinstance(result, dict) else None)
 
         try:
             self.spawn(work)
         except Exception as e:  # noqa: BLE001
             with self._lock:
-                self._downloads.pop(key, None)
+                for slot in slots:
+                    self._downloads.pop(slot, None)
             raise ApiError(503, "unavailable", "The download could not be started.") from e
-        return {"ok": True, "started": True, "kinds": kinds}
+        return {"ok": True, "started": True, "kinds": kinds, "to": to}
 
     def download_view(self, key: str) -> dict | None:
         """The run's download: Fleet's own entry while it goes (any program's), else what the last Download now of
@@ -1076,11 +1110,17 @@ class Relay:
         fl = self.fleet()
         entry = None
         try:
-            entry = next((e for e in fl.downloads() if e.get("run") == key), None) if fl is not None else None
+            # (an upload to Google Drive is its own entry, "<run>#drive", that names the run under "of")
+            rows = [e for e in fl.downloads() if isinstance(e, dict) and key in (e.get("run"), e.get("of"))] \
+                if fl is not None else []
+            # of two (this PC and Drive): the one going, else one that failed, else the newest
+            entry = next((e for want in ("going", "failed") for e in rows if e.get("state") == want),
+                         max(rows, key=lambda e: _num(e.get("updated")) or 0) if rows else None)
         except Exception:  # noqa: BLE001
             entry = None
         with self._lock:
-            mine = dict(self._downloads.get(key) or {}) or None
+            rows = [r for (run, _), r in reversed(self._downloads.items()) if run == key]
+            mine = dict(max(rows, key=lambda r: (r["state"] in ("starting", "running"), r["at"]))) if rows else None
         fresher = mine is None or (mine["state"] not in ("starting", "running")
                                    and (_num(entry.get("updated")) or 0) >= mine["at"]) if isinstance(entry, dict) \
             else False
@@ -1089,10 +1129,12 @@ class Relay:
                     "files_done": _int(entry.get("files_done")), "files_total": _int(entry.get("files_total")),
                     "bytes_done": _int(entry.get("bytes_done")), "bytes_total": _int(entry.get("bytes_total")),
                     "kinds": [k for k in entry.get("kinds") or [] if k in DOWNLOAD_KINDS],
-                    "error": redact(entry.get("error")), "manual": bool(entry.get("manual"))}
+                    "error": redact(entry.get("error")), "manual": bool(entry.get("manual")),
+                    "to": "drive" if entry.get("to") == "drive" else "pc"}
         if mine is not None:
             return {"state": mine["state"], "files_done": None, "files_total": None, "bytes_done": None,
-                    "bytes_total": None, "kinds": mine["kinds"], "error": mine["error"], "manual": True}
+                    "bytes_total": None, "kinds": mine["kinds"], "error": mine["error"], "manual": True,
+                    "to": mine.get("to", "pc")}
         return None
 
     # -- what the list and the topics show

@@ -25,6 +25,8 @@ export interface RemoteDownload {
   kinds: string[] | null
   error: string | null
   manual: boolean | null
+  /** where the files go; missing from an older server: this PC */
+  to?: 'pc' | 'drive' | 'both'
 }
 
 export interface RemoteSummary {

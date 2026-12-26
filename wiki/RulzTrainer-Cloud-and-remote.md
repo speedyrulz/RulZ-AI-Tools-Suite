@@ -610,6 +610,49 @@ Each kind has its own rule: never, when the run ends, or while it runs (every 30
 - Since 3.39.0 a run that had already ended when the fleet first saw it (say you opened RulZ AI Trainer after it
   finished) is downloaded by the same rules too.
 - The newest training state has its own rule: see [Resume points off the instance](#resume-points-off-the-instance-4210).
+- Each kind can go to this PC, to Google Drive, or to both: see [Downloads to Google Drive](#downloads-to-google-drive-5270).
+
+</details>
+
+### Downloads to Google Drive (5.27.0)
+
+Files of a vast.ai run can go straight from the rented machine to a folder in your Google Drive, without passing through your PC. You choose per kind of file; this PC stays the default.
+
+The folder is called **RulZ AI Trainer** in My Drive, with one folder per instance and run. The app sees only the files it made itself.
+
+<details><summary>Set it up</summary>
+
+You need your own Google project, once. It takes a few minutes in the [Google Cloud console](https://console.cloud.google.com/):
+
+1. Make a project and enable the **Google Drive API** for it.
+2. Open **Google Auth Platform**, press **Get started** and choose **External**.
+3. Under **Audience**, press **Publish app**, or add yourself under **Test users**. With a test user the sign-in ends
+   after 7 days and has to be made again.
+4. Under **Clients**, press **Create client**, pick **Desktop app**, then **Download JSON**.
+5. In RulZ AI Trainer (the new UI, in a browser on the PC it runs on), open **GPUs > Automation > Automatic downloads**,
+   press **Set up Google Drive**, give it that file and press **Connect**.
+
+Then pick **This PC**, **Google Drive** or **Both** under *Save to* beside each kind. The Download window of a run has the same choice.
+
+</details>
+
+<details><summary>What to know</summary>
+
+- Sample images, training maps, the best LoRA, every LoRA and training states can go to Drive. Logs and probe images
+  always stay on this PC, because the run pages read them here.
+- A **training state** saved to Google Drive only cannot be used to continue a lost run on another machine. Pick *Both*
+  on interruptible rentals.
+- The rented machine never gets your Google sign-in. For each file it gets an address that can write that one new file.
+- When Drive is full, the sign-in ended or Google cannot be reached, the Fleet waits and tries again, and says so once.
+- **Destroy after run** first proves each file: the machine's checksum and Google's must match. A file that is not in
+  Drive is copied to this PC, with an event. If that fails, or Google cannot be asked about its files for an hour, the
+  instance is stopped, not destroyed.
+- Tried on one real rental with made-up files up to 2.5 GB. The automatic destroy after an upload to Drive has only been
+  tested against a pretend vast.ai and Google.
+- Runs of a workflow always save to this PC, because the next steps read the files there.
+- Disconnecting, or removing a run in the app, leaves its files in Drive.
+- What the app does with your Google account: the [privacy policy](RulzTrainer-Google-Drive-Privacy).
+- Command line: `rulz_fleet.py download --to loras=drive`, or `rulz_fleet.py pull <run> --what best --to both`.
 
 </details>
 

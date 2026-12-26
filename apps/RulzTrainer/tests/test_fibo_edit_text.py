@@ -390,7 +390,7 @@ def test_image_pad_expansion_from_hf_cache():
 
 
 def _local_qwen_tokenizer():
-    cand = Path(r"\\wsl.localhost\Ubuntu-24.04\home\jeff\ComfyUI\comfy\text_encoders\qwen25_tokenizer")
+    cand = Path(r"C:\ai\ComfyUI\comfy\text_encoders\qwen25_tokenizer")
     if (cand / "tokenizer_config.json").is_file():
         return cand
     return None

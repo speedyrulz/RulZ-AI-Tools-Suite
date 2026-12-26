@@ -40,6 +40,7 @@ describe('the remote states in words', () => {
     expect(stopLine({ state: 'refused', error: 'no such job', reply: null, at: 1 }, 1)).toMatchObject({ tone: 'err' })
     expect(downloadLine({ state: 'running', files_done: 2, files_total: 10, bytes_done: null, bytes_total: null, kinds: ['logs'], error: null, manual: true })).toBe('Downloading (logs): 2 of 10 files')
     expect(downloadLine({ state: 'failed', files_done: 0, files_total: 1, bytes_done: 0, bytes_total: 0, kinds: null, error: 'disk full', manual: true })).toContain('disk full')
+    expect(downloadLine({ state: 'done', files_done: 1, files_total: 1, bytes_done: null, bytes_total: null, kinds: ['best'], error: null, manual: true, to: 'drive' })).toBe('Uploaded to Google Drive (best): 1 of 1 files')
   })
   it('sends states only on its own', () => {
     expect(kindsToSend(['logs', 'states'])).toEqual(['states'])

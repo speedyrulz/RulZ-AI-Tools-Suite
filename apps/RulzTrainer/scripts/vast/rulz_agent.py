@@ -384,6 +384,7 @@ def cmd_snapshot(args) -> int:
         jobs.append(dict(job_line(d, active), run_id=status.get("run_id"), state=job_state(status, running)))
     data["jobs"] = jobs
     data["tests_running"] = tests_running_count()
+    data["drive_running"] = drive_running_count()
     data["watchdog"] = watchdog_block(data["now"])
     data["autostop"] = autostop_block()
     data["boot_timer"] = boot_timer_contact()
@@ -1890,6 +1891,473 @@ def cmd_file_fetch(args) -> int:
 def cmd_fetch_state(args) -> int:
     sent_path(args.path)
     show(fetch_status(args.path))
+    return 0
+
+
+# ---------------------------------------------------------------- drive-put: a run's file sent to Google Drive from here
+
+DRIVE_PROGRAM = r'''#!/usr/bin/env python3
+"""Sends one file to an upload session of Google Drive, detached from the agent that started it (rulz_agent.py
+drive-put). The job (file, size, mtime, the session's address, state file) arrives as one JSON line on stdin: the
+address is never on a command line, on disk or in a text, because whoever has it can write to that one upload. There is
+no other credential here. The file is opened once, compared with the size and time it had when it was hashed, and sent
+from that handle in pieces; Google's own answer says where the next piece starts. What Google holds at the end is
+checked by the PC, never by this program."""
+import http.client
+import json
+import os
+import re
+import signal
+import ssl
+import stat
+import sys
+import time
+import urllib.parse
+
+CHUNK = 64 * 1024 * 1024  # bytes per PUT: a multiple of 256 KiB, as Google asks of every piece but the last
+BLOCK = 1024 * 1024
+TIMEOUT = 120  # seconds one read or write of the connection may take
+STALL = 1800.0  # seconds without one more byte confirmed by Google: then it ends, so it never keeps a rental awake
+HOST = "www.googleapis.com"
+PATH = "/upload/drive/v3/files"
+ALLOW_LOOPBACK = False  # tests only
+SLEEP = time.sleep
+CLOCK = time.monotonic
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+RATE = ("rateLimitExceeded", "userRateLimitExceeded")  # a 403 that means "later", as 429 does
+
+
+class End(Exception):
+    """The upload is over: state is what the state file says, reason Google's own word for a refusal."""
+
+    def __init__(self, state, text, reason=""):
+        super().__init__(text)
+        self.state, self.text, self.reason = state, text, reason
+
+
+def address_allowed(url):
+    """https, exactly www.googleapis.com, below /upload/drive/v3/files."""
+    if not isinstance(url, str) or len(url) > 8192 or not re.fullmatch(r"[!-~]+", url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port, host = parts.port, (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if "@" in parts.netloc or parts.fragment or not (parts.path == PATH or parts.path.startswith(PATH + "/")):
+        return False
+    if any(bad in parts.path for bad in ("\\", "%", "//", "..")):
+        return False
+    if ALLOW_LOOPBACK and host in LOOPBACK and parts.scheme in ("http", "https"):
+        return True
+    return parts.scheme == "https" and host == HOST and port in (None, 443)
+
+
+def replace(src, dst):
+    """os.replace, waited out while another process has dst open (Windows only: drive-state reading it)."""
+    for attempt in range(40):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 39:
+                raise
+            time.sleep(0.025)
+
+
+def reason_of(body):
+    """Google's reason word ("storageQuotaExceeded") of an error answer: letters only, never its text."""
+    try:
+        word = json.loads(body.decode("utf-8"))["error"]["errors"][0]["reason"]
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return ""
+    return word if isinstance(word, str) and re.fullmatch(r"[A-Za-z]{1,60}", word) else ""
+
+
+class Sender:
+    def __init__(self, job):
+        self.job, self.size = job, int(job["size"])
+        parts = urllib.parse.urlsplit(job["address"])
+        self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
+        self.target = parts.path + ("?" + parts.query if parts.query else "")
+        self.conn, self.file, self.first = None, None, None
+        self.best = 0  # the bytes Google has confirmed, and since when there were no more
+        self.moved = self.started = CLOCK()
+        self.tries, self.written = 0, 0.0
+        try:
+            self.created = __import__("psutil").Process().create_time()
+        except Exception:
+            self.created = None
+
+    def write(self, state="running", error=None, reason="", force=False):
+        now = time.time()
+        if not force and 0 <= now - self.written < 1.0:
+            return
+        self.written = now
+        data = {"path": self.job["path"], "id": self.job["id"], "state": state, "done": self.best, "size": self.size,
+                "pid": os.getpid(), "created": self.created, "updated": now, "error": error, "reason": reason,
+                "speed": round(self.best / max(1.0, CLOCK() - self.started))}
+        tmp = self.job["state"] + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            replace(tmp, self.job["state"])
+        except OSError:  # a full disk: the upload itself needs none of it, so only the first and last state must be written
+            if force:
+                raise
+
+    def tick(self):
+        if CLOCK() - self.moved > STALL:
+            raise End("stalled", "Google took no more bytes for %d minutes." % (STALL // 60))
+        self.write()
+
+    def open(self):
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            self.file = os.fdopen(os.open(self.job["file"], flags), "rb", buffering=0)
+        except OSError:
+            raise End("changed", "The file is not there any more.")
+        self.first = os.fstat(self.file.fileno())
+        if (not stat.S_ISREG(self.first.st_mode) or self.first.st_size != self.size
+                or int(self.first.st_mtime) != int(self.job["mtime"])):
+            raise End("changed", "The file changed after it was hashed.")
+
+    def same(self):
+        now = os.fstat(self.file.fileno())
+        if (now.st_size, now.st_mtime_ns) != (self.first.st_size, self.first.st_mtime_ns):
+            raise End("changed", "The file changed while it was sent.")
+
+    def read(self, count):
+        try:
+            data = self.file.read(count)
+        except OSError:
+            raise End("failed", "The file could not be read.")
+        if not data:
+            raise End("changed", "The file got shorter while it was sent.")
+        return data
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def put(self, content_range, start=0, length=0):
+        """One PUT of length bytes from start: (status, Range header, reason word). http.client follows no redirect."""
+        if self.conn is None:
+            if self.scheme == "https":
+                self.conn = http.client.HTTPSConnection(self.host, self.port, timeout=TIMEOUT,
+                                                        context=ssl.create_default_context())
+            else:
+                self.conn = http.client.HTTPConnection(self.host, self.port, timeout=TIMEOUT)
+        conn = self.conn
+        conn.putrequest("PUT", self.target, skip_accept_encoding=True)
+        conn.putheader("Content-Length", str(length))
+        if content_range:
+            conn.putheader("Content-Range", content_range)
+        conn.endheaders()
+        if length:
+            self.file.seek(start)
+        while length:
+            data = self.read(min(BLOCK, length))
+            conn.send(data)
+            length -= len(data)
+            self.tick()
+        answer = conn.getresponse()
+        body = answer.read(65536)
+        out = answer.status, answer.getheader("Range"), reason_of(body)
+        if not answer.isclosed():  # more than any answer of Google's: not read, and the connection not used again
+            self.close()
+        return out
+
+    def pause(self):
+        SLEEP(min(60, 2 ** min(self.tries, 6)))
+        self.tries += 1
+
+    def there(self, header):
+        """How many bytes a 308's Range header says Google has: none without the header."""
+        if not header:
+            return 0
+        m = re.fullmatch(r"bytes=0-(\d{1,19})", header.strip())
+        if not m or int(m.group(1)) >= self.size:
+            raise End("failed", "Google's answer names bytes this file does not have.")
+        return int(m.group(1)) + 1
+
+    def send(self):
+        offset = None  # None: ask Google how much is there (a session may have been begun before this program)
+        while True:
+            self.tick()
+            sent = offset is not None
+            try:
+                if not sent:
+                    status, header, reason = self.put("bytes */%d" % self.size)
+                elif self.size == 0:  # an empty file: one PUT with no bytes and no range
+                    status, header, reason = self.put("")
+                else:
+                    self.same()
+                    count = min(CHUNK, self.size - offset)
+                    status, header, reason = self.put("bytes %d-%d/%d" % (offset, offset + count - 1, self.size),
+                                                      offset, count)
+            except ssl.SSLCertVerificationError:
+                raise End("failed", "The server could not prove that it is Google.")
+            except (OSError, http.client.HTTPException):  # dropped, or no answer in time
+                self.close()
+                self.pause()
+                offset = None
+                continue
+            if status in (200, 201):
+                self.best = self.size
+                return
+            if status == 308:
+                offset = self.there(header)
+                if offset > self.best:
+                    self.best, self.moved, self.tries = offset, CLOCK(), 0
+                elif sent:  # a piece that brought nothing on: not again at once
+                    self.pause()
+                if self.size and offset == self.size:  # all is there but not closed yet: asked again
+                    self.pause()
+                    offset = None
+                continue
+            if status in (404, 410):
+                raise End("expired", "The upload session is over.")
+            if status in (408, 429) or status >= 500 or (status == 403 and reason in RATE):
+                self.pause()
+                offset = None
+                continue
+            if status in (401, 403):
+                raise End("refused", "Google refused the upload.", reason)
+            raise End("failed", "Google answered HTTP %d." % status, reason)
+
+
+def run(job):
+    """Send job["file"]; returns the final state name. The state file says how it went. No text here comes from an
+    exception: one could hold the address."""
+    sender = Sender(job)
+    try:
+        if not address_allowed(job["address"]):
+            raise End("failed", "That address is not Google Drive's.")
+        sender.write(force=True)
+        sender.open()
+        sender.send()
+        state, error, reason = "done", None, ""
+    except End as e:
+        state, error, reason = e.state, e.text, e.reason
+    except Exception as e:
+        state, error, reason = "failed", "The upload program failed (%s)." % type(e).__name__, ""
+    finally:
+        sender.close()
+        if sender.file is not None:
+            sender.file.close()
+    sender.write(state, error, reason, force=True)
+    return state
+
+
+def main():
+    for name in ("SIGHUP", "SIGPIPE"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+    job = json.loads(sys.stdin.readline())
+    return 0 if run(job) == "done" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+DRIVE_LOCK = FETCH_DIR / "drive.lock"  # held while a drive-put starts its child, a moment
+DRIVE_LOCK_WAIT = 15.0  # seconds
+DRIVE_STATE_KEPT = 3600.0  # seconds the state of a finished upload stays: the PC then has Google's own answer
+DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{8,200}")  # a Google Drive file id
+
+
+def drive_job(command: str) -> dict:
+    """The JSON object a drive command gets in the sent config. No value of it is repeated in a refusal: one is the
+    upload session's address."""
+    try:
+        job = json.loads(base64.b64decode(SENT_CONFIG).decode("utf-8")) if SENT_CONFIG else None
+    except (ValueError, UnicodeError, RecursionError):
+        job = None
+    if not isinstance(job, dict):
+        raise Refused(f"{command} needs its job in the sent config.")
+    return job
+
+
+def drive_rel(d: Path, rel) -> tuple[str, ...]:
+    """The parts below job folder d of a path as `files` gives it (<job>/<path>), or a refusal."""
+    parts = tuple(rel.split("/")) if isinstance(rel, str) else ()
+    if (len(parts) < 2 or parts[0] != d.name or any(p in ("", ".", "..") for p in parts)
+            or any(c in rel for c in "\\\0\n\r") or (os.name == "nt" and ":" in rel)):
+        raise Refused(f"Not a file of {d.name}: {str(rel)[:200]!r}")
+    return parts[1:]
+
+
+def drive_file(d: Path, rel) -> Path | None:
+    """The file at rel (<job>/<path>) in job folder d; None when it is not there. Refused: a path that leaves the
+    folder, and a symbolic link anywhere below it."""
+    parts = drive_rel(d, rel)
+    root = d.resolve()
+    full = root.joinpath(*parts)
+    if not no_links_below(root, parts) or not full.resolve().is_relative_to(root):
+        raise Refused(f"Not a file of {d.name} (a link): {rel[:200]!r}")
+    return full if full.is_file() else None
+
+
+def drive_hash(path: Path) -> dict | None:
+    """{"size", "mtime", "sha256"} read from one open handle; None when the file changed under it."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    h, count = hashlib.sha256(), 0
+    with os.fdopen(os.open(path, flags), "rb", buffering=0) as f:
+        first = os.fstat(f.fileno())
+        while True:
+            data = f.read(HASH_BLOCK)
+            if not data:
+                break
+            h.update(data)
+            count += len(data)
+        last = os.fstat(f.fileno())
+    if (first.st_size, first.st_mtime_ns) != (last.st_size, last.st_mtime_ns) or count != first.st_size:
+        return None
+    return {"size": first.st_size, "mtime": int(first.st_mtime), "sha256": h.hexdigest()}
+
+
+def cmd_drive_hash(args) -> int:
+    """Hash files of a job. In the sent config: {"paths": [<job>/<path>, as `files` gives them]}. Answers {"files":
+    [{"path", "size", "mtime", "sha256"}], "missing": [paths not there any more], "changed": [paths written while they
+    were read]}: every path asked for is in exactly one of the three."""
+    d = job_dir(args.name)
+    paths = drive_job("drive-hash").get("paths")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise Refused("drive-hash needs {paths} in the sent config.")
+    out = {"files": [], "missing": [], "changed": []}
+    for rel in dict.fromkeys(paths):
+        path = drive_file(d, rel)
+        try:
+            row = drive_hash(path) if path is not None else None
+        except FileNotFoundError:
+            path = None
+        except OSError as e:
+            raise Refused(f"{rel[:200]} cannot be read ({type(e).__name__}).") from None
+        if path is None:
+            out["missing"].append(rel)
+        elif row is None:
+            out["changed"].append(rel)
+        else:
+            out["files"].append({"path": rel, **row})
+    show(out)
+    return 0
+
+
+def drive_state_path(rel: str) -> Path:
+    # in _fetch, like the unzip's: the watchdog counts an upload that is going as arriving, so it never stops the
+    # instance in the middle of one
+    return FETCH_DIR / f"drive-{hashlib.sha1(('drive:' + rel).encode('utf-8', 'surrogatepass')).hexdigest()[:16]}.json"
+
+
+def drive_alive(data) -> bool:
+    """An upload's state file says it is starting or running, and its program is there."""
+    if not isinstance(data, dict) or data.get("state") not in ("starting", "running"):
+        return False
+    if data.get("pid") is None:
+        return time.time() - (data.get("updated") or 0) <= 30
+    return pid_running(data["pid"], data.get("created"))
+
+
+def drive_status(rel: str, again: bool = True) -> dict:
+    """{"path", "id" (the Google file the upload is for), "state": none | starting | running | done | expired | refused
+    | changed | stalled | failed | interrupted, "done", "size", "error", "reason", "speed"}. "done" says only that
+    Google took the last byte: what it holds is for the PC to ask."""
+    data = read_json(drive_state_path(rel))
+    if not isinstance(data, dict) or data.get("path") != rel:
+        return {"path": rel, "id": None, "state": "none", "done": 0, "size": None}
+    state = data.get("state")
+    if state in ("starting", "running") and not drive_alive(data):
+        if again:  # it may have written its last state and ended between the read above and the look for it
+            return drive_status(rel, again=False)
+        state = "interrupted"
+    out = {"path": rel, "id": data.get("id"), "state": state, "done": data.get("done") or 0, "size": data.get("size")}
+    for key in ("error", "reason", "speed"):
+        if data.get(key):
+            out[key] = data[key]
+    return out
+
+
+def drive_running_count() -> int:
+    """How many uploads to Google Drive go on now."""
+    return sum(drive_alive(read_json(f)) for f in FETCH_DIR.glob("drive-*.json"))
+
+
+def drive_tidy() -> None:
+    """Remove the states of uploads that ended a while ago: a run has thousands of samples, and the watchdog reads every
+    file of the folder at each look."""
+    for f in FETCH_DIR.glob("drive-*.json"):
+        try:
+            if time.time() - f.stat().st_mtime > DRIVE_STATE_KEPT and not drive_alive(read_json(f)):
+                f.unlink()
+        except OSError:
+            pass
+
+
+def cmd_drive_put(args) -> int:
+    """Start (or find already going) a detached upload of one file of a job to Google Drive. In the sent config: {"path"
+    (<job>/<path>), "size", "mtime", "sha256" (all as drive-hash gave them), "id" (the Google file it becomes),
+    "address" (its upload session)}; the child gets the address through a pipe. One upload per file at a time: while
+    another one goes, its state is the answer (its "id" is another). The same id and address again go on where Google
+    has got to. Answers drive-state's shape."""
+    d = job_dir(args.name)
+    job = drive_job("drive-put")
+    rel, size, mtime, sha, fid, address = (job.get(k) for k in ("path", "size", "mtime", "sha256", "id", "address"))
+    if (type(size) is not int or size < 0 or type(mtime) is not int or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(fid, str) or not DRIVE_ID.fullmatch(fid)):
+        raise Refused("drive-put needs {path, size, mtime, sha256, id, address} in the sent config.")
+    if not embedded(DRIVE_PROGRAM, "rulz_drive_put").address_allowed(address):
+        raise Refused("That address is not an upload session of Google Drive (https://www.googleapis.com"
+                      "/upload/drive/v3/files).")
+    path = drive_file(d, rel)
+    end = time.monotonic() + DRIVE_LOCK_WAIT
+    lock = hold_lock(DRIVE_LOCK)
+    while lock is None and time.monotonic() < end:
+        time.sleep(0.1)
+        lock = hold_lock(DRIVE_LOCK)
+    if lock is None:
+        raise Refused("Another upload is being started right now: try again.")
+    with lock:
+        now = drive_status(rel)
+        if now["state"] in ("starting", "running") or (now["state"] == "done" and now["id"] == fid):
+            show(now)
+            return 0
+        drive_tidy()
+        state_path = drive_state_path(rel)
+        begun = {"path": rel, "id": fid, "state": "starting", "done": 0, "size": size, "pid": None,
+                 "updated": time.time()}
+        if path is None:
+            write_json(state_path, dict(begun, state="changed", error="The file is not there any more."))
+            show(drive_status(rel))
+            return 0
+        write_json(state_path, begun)
+        child = {"path": rel, "file": str(path), "size": size, "mtime": mtime, "id": fid, "address": address,
+                 "state": str(state_path)}
+        flags = {"start_new_session": True} if sys.platform != "win32" else {
+            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        proc = subprocess.Popen([sys.executable, "-c", DRIVE_PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, close_fds=True, **flags)
+        proc.stdin.write((json.dumps(child) + "\n").encode("utf-8"))
+        proc.stdin.close()
+        child = address = None
+    time.sleep(0.5)
+    now = drive_status(rel)
+    end = time.monotonic() + SMALL_FETCH_WAIT
+    while size <= SMALL_FETCH and now["state"] in ("starting", "running") and time.monotonic() < end:
+        time.sleep(0.1)  # a sample is there in a moment: said in this answer, not in another connection's
+        now = drive_status(rel)
+    show(now)
+    return 0
+
+
+def cmd_drive_state(args) -> int:
+    """How an upload of drive-put stands. In the sent config: {"path": <job>/<path>}. See drive_status."""
+    d = job_dir(args.name)
+    rel = drive_job("drive-state").get("path")
+    drive_rel(d, rel)
+    show(drive_status(rel))
     return 0
 
 
@@ -4425,6 +4893,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("path", help="where the file goes; {url, size, sha256} come in the sent config")
     p = command("fetch-state", cmd_fetch_state)
     p.add_argument("path")
+    p = command("drive-hash", cmd_drive_hash)
+    p.add_argument("name", help="the job; {paths} come in the sent config")
+    p = command("drive-put", cmd_drive_put)
+    p.add_argument("name", help="the job; {path, size, mtime, sha256, id, address} come in the sent config")
+    p = command("drive-state", cmd_drive_state)
+    p.add_argument("name", help="the job; {path} comes in the sent config")
     p = command("dataset-unzip", cmd_dataset_unzip)
     p.add_argument("--zip", required=True, help="the zip below models/sent/<12 hex>/; {password, mark} in the sent config")
     p.add_argument("--name", required=True, help="the dataset folder it becomes: datasets/<name>")
