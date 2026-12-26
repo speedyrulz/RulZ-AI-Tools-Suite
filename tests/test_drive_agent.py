@@ -635,6 +635,20 @@ def test_an_upload_that_gets_on_by_a_byte_at_a_time_is_given_up(google, drive):
     assert e.value.kind == "instance" and rd.QUIET < sum(waited) < rd.QUIET + 10 ** 9 / rd.SLOWEST + 60
 
 
+def test_slow_answers_count_as_time_too(google, drive):
+    now = [0.0]
+
+    def answer(args, config, n):
+        now[0] += 100  # each answer takes this long
+        answer.fid = config.get("id") or answer.fid
+        return {"path": row()["path"], "id": answer.fid, "state": "running", "done": 0, "size": 1}
+    remote = Scripted(answer)
+    with pytest.raises(rd.DriveError, match="stands still"):
+        rd.send_file(drive, remote, "job1", row(), "inst/" + row()["path"], pending=lambda e: None,
+                     sleep=lambda s: None, clock=lambda: now[0])
+    assert len(remote.calls) < 30
+
+
 # ---------------------------------------------------------------- end to end
 
 
