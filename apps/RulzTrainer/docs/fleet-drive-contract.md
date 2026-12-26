@@ -133,3 +133,19 @@ user decides again.
 
 Not in this version: getting files back from Drive inside the app, the classic UI, and removing Drive files when a run is
 removed.
+
+Result, 2026-12-26, a real account: all six passed (4 at the first look; 6 after 5 seconds).
+
+## 9. What the Fleet offers the routes (`rulz_fleet.py`)
+
+- `DRIVE_KINDS` (tuple of kinds), `DESTINATIONS = {"pc": "This PC", "drive": "Google Drive", "both": "Both"}`.
+- `Fleet.drive`: the one `rulz_drive.Drive` of this Fleet, made when first used.
+- `Fleet.set_download(modes, every=None, run=None, to=None)`: `to` is `{kind: destination}`; `modes` may be `{}`.
+  Raises `Refused` for a kind that stays on this PC, an unknown destination, and Drive while it is not connected. The
+  answer gains `download_to`.
+- `Fleet.pull_now(key, kinds, to="pc")`: `drive` and `both` only for `DRIVE_KINDS`, else `Refused`. A Drive result is
+  `{"to": "drive", "sent", "mb", "error"?}`; `both` answers the PC's keys and `"drive": <that>`.
+- `Fleet.drive_uses()`: `[{"run": key or None, "job", "kinds"}]`, the rules that name Drive (None: the general ones).
+- `Fleet.drive_reset()`: sets all of those to `pc`.
+- `downloads()` entries carry `to` (`"pc"` when missing) and, for Drive, `of`: the run's key.
+- Events: `drive_waiting`, `drive_failed`, `drive_fell_back`, each with instance, job, run and a safe text.
