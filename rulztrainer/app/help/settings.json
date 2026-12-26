@@ -284,7 +284,7 @@
   ]
  },
  "caption_dropout_keep_trigger": {
-  "long": "**Dropped captions keep the trigger word** (`caption_dropout_keep_trigger`) makes a dropped caption the run's **Trigger word** (`trigger_word`) alone instead of the empty prompt; with no run trigger word set, the empty prompt is used. Default on.\n\nWith it on, the trigger by itself summons the subject, the way the LoRA is prompted. Off gives the empty prompt (for FIBO, its null caption). It matters only when **Caption dropout** is above 0.",
+  "long": "**Dropped captions keep the trigger word** (`caption_dropout_keep_trigger`) makes a dropped caption the picture's trigger word alone instead of the empty prompt: its dataset's own trigger, else the run's **Trigger word** (`trigger_word`). With neither set, the empty prompt is used. With LoRA Isolation it is the joined word, and the side-by-side pictures keep their caption. Default on.\n\nWith it on, the trigger by itself summons the subject, the way the LoRA is prompted. Off gives the empty prompt (for FIBO, its null caption). It matters only when **Caption dropout** is above 0.",
   "topics": [
    "datasets",
    "identity-training"
@@ -387,7 +387,7 @@
   ]
  },
  "crop_bust_caption": {
-  "long": "**Bust crop caption** (`crop_bust_caption`) is the caption given to bust crops. Default `head and shoulders photo of {caption}`.\n\nIt uses the same placeholders as **Face crop caption**: `{caption}` is the picture's caption, `{raw}` the same without the run's trigger word (removed only when the caption starts with it), and `{trigger}` the run's trigger word. It applies only with **Auto crops** set to `face+bust`.",
+  "long": "**Bust crop caption** (`crop_bust_caption`) is the caption given to bust crops. Default `head and shoulders photo of {caption}`.\n\nIt uses the same placeholders as **Face crop caption**: `{caption}` is the picture's caption, `{raw}` the same without its trigger word (removed only when the caption starts with it), and `{trigger}` its trigger word: the dataset's own, else the run's. It applies only with **Auto crops** set to `face+bust`.",
   "topics": [
    "datasets"
   ]
@@ -399,7 +399,7 @@
   ]
  },
  "crop_face_caption": {
-  "long": "**Face crop caption** (`crop_face_caption`) is the caption given to face crops. Default `close-up portrait photo of {caption}`.\n\nPlaceholders: `{caption}` is the picture's caption, `{raw}` the same without the run's trigger word (removed only when the caption starts with it), and `{trigger}` the run's trigger word. It applies only with **Auto crops** on.",
+  "long": "**Face crop caption** (`crop_face_caption`) is the caption given to face crops. Default `close-up portrait photo of {caption}`.\n\nPlaceholders: `{caption}` is the picture's caption, `{raw}` the same without its trigger word (removed only when the caption starts with it), and `{trigger}` its trigger word: the dataset's own, else the run's. It applies only with **Auto crops** on.",
   "topics": [
    "datasets"
   ]
@@ -2266,7 +2266,7 @@
   ]
  },
  "reward_prompts": {
-  "long": "The prompts the reward stage renders, one per line. Empty (the default) builds varied close-up, upper-body and full-body prompts from the trigger word. Each picture's face and body scores are kept within a range (a score far below a stranger's is raised to a floor), so a body that differs from your body references only in clothing swamps the face less; prompts like your body references, or a body weight of 0, let the body count. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "long": "The prompts the reward stage renders, one per line. Empty (the default) builds varied close-up, upper-body and full-body prompts from the run's trigger word, else the first dataset's. Each picture's face and body scores are kept within a range (a score far below a stranger's is raised to a floor), so a body that differs from your body references only in clothing swamps the face less; prompts like your body references, or a body weight of 0, let the body count. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
   "topics": [
    "reward-fine-tuning"
   ]
@@ -2587,7 +2587,7 @@
   ]
  },
  "selftrain_prompts": {
-  "long": "The prompts self-training renders, one per line. Empty (the default) uses the reward stage's varied close-up, upper-body and full-body prompts. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "long": "The prompts self-training renders, one per line. Empty (the default) uses the reward stage's varied close-up, upper-body and full-body prompts, with the run's trigger word, else the first dataset's. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
   "topics": [
    "likeness-probes"
   ]

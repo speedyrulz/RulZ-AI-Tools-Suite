@@ -3217,6 +3217,10 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 - With none of them it is taken out together with the comma beside it (`{trigger}, a photo of a woman` renders as
   `a photo of a woman`).
 - The log says which word it read, and the saved config keeps the placeholder, so one prompt list serves every run.
+- The other prompts the app writes for a run read the same word (the run's, else the first dataset's): the automatic
+  test, the preset prompts, the default prompts of self-training and of the reward stage, and a workflow's test and
+  training. Up to 5.27.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
+  With several datasets that each have a trigger, write self-training and reward prompts of your own to name them all.
 
 </details>
 
@@ -4814,7 +4818,8 @@ These levers change the training objective and data for likeness, all off by def
   `content` (sigma = u^`content_power`, low-noise heavy) or `style` (mirror), plus `sigma_min` / `sigma_max`.
 - **Automatic crops** (`crop_augment: face | face+bust`): a square face crop (`crop_face_scale` x face size) and a bust
   crop (`crop_bust_scale`) per image with a face.
-  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`).
+  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`: the trigger
+    word of the picture, its dataset's own if it has one).
   - They are skipped when the image is already a close-up or the crop would be tiny.
   - Crops are ordinary items (own latents, captions, region maps, loss-watch verdicts) and count as face-heavy for the
     curriculum; `crop_augment_weight` scales how often they are drawn.
@@ -5462,7 +5467,8 @@ from the good pictures, not away from the bad ones. At each step of `selftrain_a
 <details><summary>The four steps of a round</summary>
 
 1. it renders `selftrain_images` (32) pictures with the weight average, cycling through `selftrain_prompts` (empty:
-   the reward stage's close-up, upper-body and full-body prompts from the trigger word), with the Previews' steps and
+   the reward stage's close-up, upper-body and full-body prompts from the trigger word, the run's or else the first
+   dataset's), with the Previews' steps and
    guidance (`sample_steps`, `sample_cfg`) at the largest training resolution, on new seeds each round;
 2. leaves out the pictures with several faces, no face (when the face counts), a face the detector is unsure of (below
    0.7) or the frame cuts off, and the ones far blurrier than the round's other pictures (variance of the Laplacian
@@ -7703,6 +7709,12 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
+
+The word is the picture's own: its dataset's trigger, else the run's, and with LoRA Isolation the joined word
+(`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Up to 5.27.0
+only the run's trigger word was read: a trigger set on a dataset gave the empty prompt (or, beside a run's trigger, no
+dropout for that dataset), and Isolation the word before joining. The change was tested on a CPU with small stand-ins;
+its effect on a LoRA was not measured.
 
 Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption

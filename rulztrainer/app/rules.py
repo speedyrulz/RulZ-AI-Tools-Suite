@@ -35,6 +35,7 @@ from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAM
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
+from rulztrainer.triggers import run_trigger
 
 # ---------------------------------------------------------------- controls
 
@@ -1324,7 +1325,8 @@ def identity_recipe(values: dict) -> dict:
     """The form values the Identity preset sets over `values` (a form snapshot): the recipe's settings (PRESETS
     ["identity"], each one a control of the same name) and the probe prompts apply_preset fills in while they are
     empty. Nothing else: the preset never touches a value it does not set."""
-    prompts = {k: str(values.get(k) or "").strip() for k in ("trigger_word", "probe_face_prompt", "probe_body_prompt")}
+    prompts = {k: str(values.get(k) or "").strip() for k in ("probe_face_prompt", "probe_body_prompt")}
+    prompts["trigger_word"] = run_trigger(values)
     out = apply_preset(prompts, "identity")
     for key in ("trigger_word", "preset"):
         out.pop(key, None)

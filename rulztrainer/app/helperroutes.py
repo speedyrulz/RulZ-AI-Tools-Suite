@@ -32,6 +32,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from rulztrainer import promptcheck
+from rulztrainer.triggers import run_trigger
 
 from .answers import JSONResponse
 from . import configfiles
@@ -646,7 +647,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             raise ApiError(400, "bad_request", 'The body is {"kind": "face" | "body", "key": <a preset>}.')
         kind, key = kind_of(body), body["key"]
         form = draft_form()
-        trigger, subject = str(form.get("trigger_word") or ""), str(form.get("probe_subject") or "")
+        trigger, subject = run_trigger(form), str(form.get("probe_subject") or "")
         if key.startswith(MY):
             mine = next((p for p in preset_file_load() if f"{MY}{p['kind']}:{p['name']}" == key and p["kind"] == kind),
                         None)
@@ -677,7 +678,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         prompt = " ".join(str(form.get(f"probe_{kind}_prompt") or "").split())
         if not prompt:
             raise ApiError(409, "empty", f"Write a {kind} probe prompt first, then save it.")
-        trigger, subject = str(form.get("trigger_word") or ""), str(form.get("probe_subject") or "")
+        trigger, subject = run_trigger(form), str(form.get("probe_subject") or "")
         template = promptcheck.templatize(prompt, trigger, subject)
         save = need("save_probe_presets", "The probe presets")
         with PRESET_LOCK:  # (load, change and write as one step: two saves at once keep both)

@@ -36,6 +36,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .triggers import run_trigger
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / "output" / "_checkrun"
 DEFAULT_STEPS = 30
@@ -629,7 +631,7 @@ def plain_settings(base: dict, steps: int) -> dict:
     again with more block swap by the WebUI and pass on settings the case never planned."""
     prompts = [p for p in (base.get("sample_prompts") or []) if str(p).strip()][:1]
     if not prompts:
-        prompts = [f"a photo of {str(base.get('trigger_word') or '').strip() or 'a person'}"]
+        prompts = [f"a photo of {run_trigger(base) or 'a person'}"]
     return {
         "steps": int(steps), "warmup_steps": min(int(base.get("warmup_steps") or 0), max(0, int(steps) // 5)),
         "save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
@@ -652,7 +654,7 @@ def probe_settings(data: dict, steps: int, which: str) -> dict:
     from .config import PRESET_PROBE_PROMPTS
 
     face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-    subject = str(data.get("trigger_word") or "").strip() or "the character"
+    subject = run_trigger(data) or "the character"
     face = which == "face" or (which == "both" and bool(data.get("face_refs")))
     body = which == "body" or (which == "both" and bool(data.get("body_refs")))
     return {

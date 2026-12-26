@@ -339,7 +339,7 @@ def checks(cfg) -> list[Check]:
         prompt = getattr(cfg, f"probe_{kind}_prompt", "") or ""
         if prompt.strip():
             out.append(Check(kind, label, kind, prompt, resolve_expect(getattr(cfg, f"probe_{kind}_expect", ""), prompt)))
-    for row in normalize_checks(getattr(cfg, "probe_checks", None), getattr(cfg, "trigger_word", ""), subject_of(cfg)):
+    for row in normalize_checks(getattr(cfg, "probe_checks", None), run_trigger(cfg), subject_of(cfg)):
         out.append(Check(row["name"], row["label"], row["kind"], row["prompt"],
                          "" if row["expect"] == "none" else row["expect"], extra=True))
     return out

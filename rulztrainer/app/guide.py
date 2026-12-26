@@ -18,6 +18,7 @@ from rulztrainer.app.rules import LTX_ARCHS, anima_29b, is_wan22_14b_arch
 from rulztrainer.archs import get_arch
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
                                 PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig)
+from rulztrainer.triggers import form_trigger, run_trigger
 
 
 def config_blocks(cfg: TrainConfig) -> int:
@@ -1327,7 +1328,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["probe_steps"] = (r["sample_steps"][0], "without a turbo LoRA a probe needs the full sampler steps")
             r["probe_cfg"] = (r["sample_cfg"][0], "without a turbo LoRA a probe needs normal guidance")
         face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-        subject = cfg.trigger_word or "the character"
+        subject = run_trigger(cfg) or "the character"
         r["probe_face_prompt"] = (("", "body only: nothing scores the face") if body_only else
                                   (face_p.format(trigger=subject), "a plain headshot scores the face reliably"))
         r["probe_body_prompt"] = (("", "face only: each probe renders the headshot alone, in half the time")
@@ -2242,7 +2243,7 @@ class Guide:
             self.apply_kind()
             if not (self.w["sample_prompts"].value or "").strip():
                 self.put("sample_prompts", "\n".join(suggested_prompts(
-                    self.goal, (self.w["trigger_word"].value or "").strip(), self.focus)))
+                    self.goal, form_trigger(self.w), self.focus)))
         finally:
             self.holding_family = False
         self.refresh()
@@ -2338,7 +2339,7 @@ class Guide:
         if goal not in WIZARD_GOALS or goal == self.goal:
             self.mark_goal()
             return
-        trigger = (self.w["trigger_word"].value or "").strip()
+        trigger = form_trigger(self.w)
         was_suggested = (self.w["sample_prompts"].value or "").strip() == "\n".join(
             suggested_prompts(self.goal, trigger, self.focus))
         self.goal = goal
@@ -2361,7 +2362,7 @@ class Guide:
         self.refresh()
 
     def apply_focus(self):
-        values = focus_settings(self.focus, (self.w["trigger_word"].value or "").strip())
+        values = focus_settings(self.focus, form_trigger(self.w))
         for key, needed in (("face_refs", self.focus != "body_only"), ("body_refs", self.focus != "face_only"),
                             ("probe_face_prompt", self.focus != "body_only"),
                             ("probe_body_prompt", self.focus != "face_only")):
