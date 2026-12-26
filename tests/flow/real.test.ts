@@ -84,6 +84,19 @@ describe.runIf(win)('a real command', () => {
     expect(Math.max(...said.map((l) => l.length))).toBe(64 * 1024)
   })
 
+  it('is busy while another one works in its folder, and no longer once that one was ended hard', async () => {
+    const args = runArgs({})
+    writeFileSync(join(dir, 'pretend.json'), JSON.stringify({ 'run crawl': [{ items: 1000 }, {}] }))
+    const first = start(...args)
+    await until(() => first.events.includes('item'))
+    expect(await start(...args).c.ended).toMatchObject({ code: 2, last: { event: 'error', code: 'busy', retry: true } })
+    process.kill(first.c.pid!)
+    await first.c.ended
+    // (Windows may give the id of the ended one to a program that goes on, here this one: that keeps nobody out)
+    writeFileSync(join(dir, 'out', 'job.lock'), String(process.pid))
+    expect(await start(...args).c.ended).toMatchObject({ code: 0, last: { event: 'done' } })
+  }, 30_000)
+
   it('has ended when its program has, also while something it left holds its output open', async () => {
     const { c, said, events } = start(...runArgs({ crash: 'start', child: true }))
     const end = await Promise.race([c.ended, sleep(15_000)])
