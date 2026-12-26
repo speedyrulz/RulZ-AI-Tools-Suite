@@ -273,9 +273,9 @@ class Cap(Timer):
         self.mono = time.monotonic()
         self.next = self.mono
         self.end = 60 * self.cap
+        self.lost = 1e9
         # (no line break in state.json's text: a shell's echo, on the way to the PC, may write it out)
-        known = isinstance(self.key, str)
-        if known:
+        if isinstance(self.key, str):
             self.key = self.key.strip()
         # the higher count of the two files; a file that is there but cannot be read, and no other: the limit is reached
         kept = load(self.folder + "ran")
@@ -298,15 +298,28 @@ class Cap(Timer):
             if whole:
                 add = 0
         self.ran += add
-        # (a key that is only a time cannot tell a new start from a new program: no more time then)
-        if same:
+        # (only a key with the host's boot id in it can tell a new start from a new program: no more time without one,
+        # and none for the first good key after it)
+        if same or "-" not in str(self.key) or "-" not in str(kept.get("key", "-")):
             self.end = max(self.end, number(kept, "end"))
-        elif self.ran >= self.end and known:
+        elif self.ran >= self.end:
             self.end = self.ran + 1800
 
     def save(self, phase, **more):
-        more.update(cap=self.cap, ran=int(self.ran), end=int(self.end), key=self.key, mono=self.mono, proof=self.proof)
-        Timer.save(self, phase, **more)
+        more.update(cap=self.cap, ran=int(self.ran), end=int(min(self.end, self.lost)), key=self.key, mono=self.mono)
+        Timer.save(self, phase, proof=self.proof, **more)
+        if load(self.folder + "state.json") != self.state:
+            self.over("state.json", json.dumps(self.state))
+
+    def over(self, name, data):
+        # a full disk still takes the bytes in the place of the old ones
+        try:
+            with open(self.folder + name, "r+") as f:
+                f.write(data)
+                f.truncate()
+            return True
+        except Exception:
+            pass
 
     def count(self):
         now = time.monotonic()
@@ -321,16 +334,15 @@ class Cap(Timer):
                 os.fsync(f.fileno())
             os.replace(path + ".tmp", path)
         except Exception:
-            # a full disk still takes the same bytes in the same place
-            try:
-                with open(path, "r+") as f:
-                    f.write(data)
-            except Exception:
-                pass
+            if not self.over("ran", data):
+                # a new start would not know of this time: half an hour of it at most, unless it can be saved again
+                self.lost = min(self.lost, self.ran + 1800)
+                return
+        self.lost = 1e9
 
     def tick(self):
         self.count()
-        if self.ran < self.end:
+        if self.ran < min(self.end, self.lost):
             if self.proof != "ok":
                 self.proof = self.stop(None, "GET")[13:] or "ok"
             return Timer.tick(self)

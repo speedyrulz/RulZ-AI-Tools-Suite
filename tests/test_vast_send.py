@@ -267,7 +267,7 @@ class FakeMarket:
         self.calls.append(("start", iid))
         if self.start_error is not None:
             raise self.start_error
-        self.rows[iid].update(status="loading", actual_status="loading", billing=True)
+        self.rows[iid].update(status="loading", actual_status="loading", intended_status="running", billing=True)
         return {"id": iid, "started": True}
 
     def stop(self, *args, **kwargs):
@@ -278,7 +278,8 @@ class FakeMarket:
         if iid not in self.rows:
             raise MarketError("gone", "gone", True)
         if self.stop_works:
-            self.rows[iid].update(status="exited", actual_status="exited", billing=False, per_hour=0.1)
+            self.rows[iid].update(status="exited", actual_status="exited", intended_status="stopped", billing=False,
+                                  per_hour=0.1)
         return {"id": iid, "ok": True}
 
     def destroy(self, *args, **kwargs):
@@ -1400,7 +1401,7 @@ def test_a_stop_that_keeps_failing_to_work_is_followed_without_blocking_and_ends
     assert "still billing" in events(world, "send_alert")[0]["error"]
     assert world.sleeps == []
     world.market.stop_works = True
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped", billing=False)
     world.tick(130)
     assert events(world, "instance_stopped_after_run")
 
@@ -1802,7 +1803,7 @@ def test_a_stop_somebody_else_sent_can_be_followed(world):
     assert not events(world, "send_alert")
     world.tick(130)
     assert world.mgr._read_stops() == [x for x in world.mgr._read_stops() if x["instance"] == 1]
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped", billing=False)
     world.tick(130)
     assert world.mgr._read_stops() == []
 
@@ -2046,10 +2047,54 @@ def test_an_instance_stopped_before_the_last_download_ends_the_send(world):
     world.until(lambda: world.view(send["id"])["run"])
     world.finish_runs()
     world.tick()  # the run is seen to end
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)  # outbid, or the watchdog
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped", billing=False)  # the watchdog
     done = world.run_to_end(send["id"])
     assert done["state"] == "done" and "stopped before the last download" in done["result"]
     assert not world.market.of("stop")
+
+
+@pytest.mark.parametrize("after", ["stop", "leave"])
+def test_an_instance_that_is_down_and_waits_to_start_again_is_not_taken_for_stopped(world, after):
+    """Outbid, or a start that waits for a GPU: vast.ai starts it later, and then it bills."""
+    send = world.create(after=after)
+    world.until(lambda: world.view(send["id"])["run"])
+    world.finish_runs()
+    world.tick()
+    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.machines["1"].down = True
+    if after == "leave":
+        assert "stopped before the last download" in world.run_to_end(send["id"])["result"] and not world.market.of("stop")
+        return
+    world.until(lambda: world.market.of("stop"), limit=80)
+    assert "waiting to start" in str(events(world, "send_alert"))
+    assert world.market.rows[1]["intended_status"] == "stopped" and world.run_to_end(send["id"])["state"] == "done"
+
+
+def test_an_instance_vast_says_nothing_about_for_a_moment_does_not_interrupt_a_send(world):
+    send = world.create(after="stop")
+    to_files_step(world, send)
+    good = dict(world.market.rows[1])
+    world.market.rows[1].update(status="unknown", actual_status="", intended_status="", billing=False)
+    world.tick()
+    assert world.view(send["id"])["state"] != "interrupted"
+    world.market.rows[1].update(good)
+    assert world.run_to_end(send["id"])["run"]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_a_stop_is_sent_again_for_one_that_waits_to_start_and_not_for_one_vast_says_nothing_about(world, silent):
+    world.market.stop_works = False
+    row = {"actual_status": "", "intended_status": "", "status": "unknown"} if silent else \
+        {"actual_status": "exited", "intended_status": "running", "status": "exited"}
+    world.market.rows[1].update(billing=False, **row)
+    assert world.mgr._request_stop(1, [], after_run=False) == "requested"
+    for _ in range(25):
+        world.tick(60)
+    assert len(world.market.of("stop")) == (1 if silent else 3) and world.mgr._stopping(1)
+    assert len(events(world, "send_alert")) == 1 and "still billing" not in str(events(world, "send_alert"))
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped")
+    world.tick(130)
+    assert not world.mgr._stopping(1)
 
 
 def test_an_instance_gone_in_the_download_or_after_step_ends_the_send(world):
@@ -2066,7 +2111,7 @@ def test_an_instance_gone_in_the_download_or_after_step_ends_the_send(world):
 def test_an_instance_that_stopped_during_the_after_step_is_already_stopped(world):
     send = world.create(after="stop")
     finish_run_and_reach_after(world, send["id"])
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped", billing=False)
     world.tick()
     done = world.view(send["id"])
     assert done["state"] == "done" and "already stopped" in done["steps"][-1]["text"] and not world.market.of("stop")

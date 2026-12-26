@@ -226,6 +226,24 @@ def test_a_machine_that_cannot_tell_its_starts_apart_gets_none(box):
     assert len(box.vast.stops) == 1
 
 
+def test_a_start_that_cannot_be_told_for_a_moment_gives_no_new_time_and_takes_none(box):
+    """The host's boot id is not there for one read: that says nothing about a new start, nor does the next one."""
+    limit_reached(box)
+    box.restart(off_for=HOUR)
+    began, boot_id = box.t, box.proc / "sys" / "kernel" / "random" / "boot_id"
+    text = boot_id.read_text()
+    for there in (False, True):
+        box.run(5 * MINUTE)
+        boot_id.write_text(text) if there else boot_id.unlink()
+        box.start_program()
+        assert box.vast.stops == [] and boot.cap_ends_at(dict(box.state), box.t) <= began + WINDOW
+    window(box)
+    assert WINDOW - 2 * tc.LOST - LOOK <= box.t - began <= WINDOW + LOOK
+    box.vast.asked.clear()
+    box.restart(off_for=HOUR)  # (a start that can be told again)
+    assert WINDOW <= window(box) <= WINDOW + LOOK
+
+
 def test_the_state_goes_through_any_shells_echo(box):
     """dash's echo writes a backslash-n out as a line break: the PC would read half an answer, and no limit in it."""
     text = (box.folder / "state.json").read_text()
@@ -335,6 +353,8 @@ def test_a_machine_started_on_vast_ais_own_site_is_not_shown_as_held(real):
 
 
 def test_nothing_starts_it_but_the_user(real):
+    """This app saw that the limit is used up, so it refuses a send there too. When it could not know, it only warns:
+    test_a_limit_that_was_reached_while_the_app_was_closed_is_only_warned_of (test_vast_ending_doubts.py)."""
     used_up(real)
     before = starts(real)
     with real.fleet.edit() as st:  # (a run that waits for any machine)

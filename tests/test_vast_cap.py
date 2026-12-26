@@ -123,7 +123,7 @@ def test_a_machine_without_a_limit_gets_the_command_it_always_got():
 
 def test_the_command_with_a_limit_fits_and_differs_only_in_the_program_and_its_argument():
     whole = boot.start_command(1440, rulz_market.BUILTIN_ONSTART, cap=boot.cap_minutes(168))
-    assert len(whole.encode()) <= 3700 < boot.ONSTART_LIMIT and whole.endswith("\n" + rulz_market.BUILTIN_ONSTART)
+    assert len(whole.encode()) <= 3850 < boot.ONSTART_LIMIT and whole.endswith("\n" + rulz_market.BUILTIN_ONSTART)
     packed = boot.packed_source(True)
     assert "'" not in packed and packed in whole and "boot.py 1440 10110;" in whole
     source = gzip.decompress(base64.b64decode(packed)).decode()
@@ -310,6 +310,47 @@ def test_a_full_disk_keeps_the_count_in_the_old_place_and_the_limit_holds(box):
     box.module.open = lambda path, mode="r", **kw: (_ for _ in ()).throw(OSError(28, "full")) if mode != "r" \
         else open(path, mode, **kw)
     assert abs(ends(box) - (CAP * 60 - 2 * HOUR)) <= LOOK  # nothing can be written: the program still knows
+
+
+def nothing(path, mode="r", **kw):
+    if mode != "r":
+        raise OSError(28, "No space left on device")
+    return open(path, mode, **kw)
+
+
+def in_place(path, mode="r", **kw):
+    return nothing(path, mode, **kw) if mode == "w" else open(path, mode, **kw)
+
+
+def test_on_a_full_disk_this_pc_still_reads_how_much_is_left(box):
+    box.arm()
+    box.run(HOUR)
+    box.module.open = in_place
+    box.run(CAP * 60 - HOUR - LOOK)
+    assert box.state["ran"] >= CAP * 60 - 2 * LOOK and boot.cap_ends_at(dict(box.state), box.t) <= box.t + 2 * LOOK
+    ends(box)
+    said = json.loads((box.folder / "state.json").read_text())
+    assert said["phase"] == "stopping" and boot.cap_reached(boot.timer_state(dict(said, alive=True)))
+    for last in ("Stop failed: " + "x" * 60, ""):  # (a shorter answer leaves no rest of the one before)
+        box.timer.save("stopping", last=last)
+        assert json.loads((box.folder / "state.json").read_text())["last"] == last
+
+
+def test_a_count_that_can_not_be_saved_ends_it_after_half_an_hour(box):
+    """After a restart the machine would not know of that time."""
+    box.arm()
+    box.run(HOUR)
+    box.module.open = nothing
+    assert 60 * 30 - LOOK <= ends(box) <= 60 * 30 + 2 * LOOK
+
+
+def test_a_count_that_can_not_be_saved_for_a_moment_ends_nothing(box):
+    box.arm()
+    box.run(HOUR)
+    box.module.open = nothing
+    box.run(10 * 60)
+    box.module.open = open
+    assert abs(ends(box) - (CAP * 60 - HOUR - 600)) <= LOOK
 
 
 # ---------------------------------------------------------------- the proof, and the first contact

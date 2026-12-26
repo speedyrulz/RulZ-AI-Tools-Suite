@@ -1264,6 +1264,14 @@ def parse_instance(raw) -> dict | None:
     }
 
 
+def at_rest(inst: dict) -> bool | None:
+    """Whether vast.ai reports an instance (parse_instance) as stopped: a known resting status, and it is not meant to run.
+    One that is meant to run waits for its GPU and bills once it has it. None: no actual status, so nobody can tell."""
+    if not inst["actual_status"]:
+        return None
+    return inst["actual_status"] in STOPPED_STATUSES and inst["intended_status"] != "running"
+
+
 def account(api: Api, now=time.time) -> dict:
     """{"credit", "instances": [parsed], "burn": {"per_hour", "running", "stopped", "gpus", "disks",
     "running_per_hour", "stopped_per_hour"}, "hours_left", "empty_at"}.
@@ -2054,18 +2062,18 @@ class Market:
 
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
-        known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
-        instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        known resting status (exited, stopped, offline, inactive) and the intended status is not running (at_rest), or
+        the instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
         try:
             inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
             return {"stopped": True, "status": "gone", "known": True}
-        actual, intended = inst["actual_status"], inst["intended_status"]
-        if not actual:
-            return {"stopped": False, "status": intended or "unknown", "known": False}
-        return {"stopped": actual in STOPPED_STATUSES and intended != "running", "status": actual, "known": True}
+        rests = at_rest(inst)
+        if rests is None:
+            return {"stopped": False, "status": inst["intended_status"] or "unknown", "known": False}
+        return {"stopped": rests, "status": inst["actual_status"], "known": True}
 
     def watch_stop(self, instance_id: int, every: float = STOP_EVERY, limit: float = STOP_LIMIT) -> dict:
         """Follow a stop until vast.ai no longer reports the instance running (a look every `every` seconds, for
