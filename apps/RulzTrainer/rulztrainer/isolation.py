@@ -132,12 +132,82 @@ def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = 
         phrase = ("an " if phrase[:1].lower() in "aeiou" else "a ") + phrase
     noun = phrase.split()[-1]
     fused = re.sub(r"\s+", "", trigger) + noun.lower()
-    rules = [(f"{trigger}, {phrase}", fused), (f"{trigger} {phrase}", fused), (trigger, fused)]
-    return Subject(dataset, trigger, phrase, fused, _kind(kind, noun), rules)
+    return Subject(dataset, trigger, phrase, fused, _kind(kind, noun), _rules(trigger, phrase, fused))
+
+
+def _rules(trigger: str, phrase: str, fused: str) -> list:
+    return [(f"{trigger}, {phrase}", fused), (f"{trigger} {phrase}", fused), (trigger, fused)]
 
 
 def _kind(kind: str, noun: str) -> str:
     return kind if kind in ("person", "thing") else ("person" if noun.lower() in PEOPLE_WORDS else "thing")
+
+
+# ---------------------------------------------------------------- what the settings say a subject is
+
+
+def class_and_kind(cfg, spec) -> tuple[str, str]:
+    """(class, kind) the settings give a dataset's subject: its row's own; in a run of one dataset also the boxes of the
+    page (isolation_class, isolation_kind) for what the row leaves open. The page writes a `datasets` list for one
+    folder too, so the list alone does not say that there are several. Several datasets: their rows alone."""
+    cls, kind = spec.subject_class, spec.subject_kind or "auto"
+    if len(cfg.dataset_specs()) == 1:
+        cls = cls or str(cfg.isolation_class or "").strip()
+        kind = kind if kind != "auto" else cfg.isolation_kind or "auto"
+    return cls, kind
+
+
+def _class_and_kind_before(cfg, spec) -> tuple[str, str]:
+    """class_and_kind as the versions up to 5.27.0 read it: the boxes counted only without a `datasets` list, which is
+    in no run started from the page."""
+    return (spec.subject_class, spec.subject_kind) if cfg.datasets else (cfg.isolation_class, cfg.isolation_kind)
+
+
+def settings_subject(cfg, spec, trigger: str, captions: list[str]) -> Subject:
+    """A dataset's subject from the run's settings and its captions. A trigger that ends in the box's class word already
+    ("gweltman" and man) is used as written, as it is with the box empty."""
+    cls, kind = class_and_kind(cfg, spec)
+    noun = (cls.split() or [""])[-1].lower()
+    if not spec.subject_class and noun in CLASS_WORDS and len(trigger) > len(noun) and trigger.lower().endswith(noun):
+        cls = ""
+    return resolve_subject(spec.path, trigger, captions, cls, kind)
+
+
+def saved_subjects(subjects) -> list[dict]:
+    """The subjects as a training state keeps them (resumed_subject reads them)."""
+    return [{"dataset": s.dataset, "trigger": s.trigger, "phrase": s.phrase, "fused": s.fused, "kind": s.kind}
+            for s in subjects or ()]
+
+
+def resumed_subject(state, spec, trigger: str, captions: list[str]) -> Subject | None:
+    """The subject a resumed run was trained as, from its training state: the joined word must not change in the middle
+    of a run, whatever the boxes, the captions or a newer version would make of it now. None when the state knows no
+    such subject (it trained without Isolation, or on another trigger word). A state from before the subjects were kept
+    in it: worked out from its settings as those versions did."""
+    trigger = str(trigger or "").strip()
+    if not isinstance(state, dict):
+        return None
+    if state.get("isolation_subjects") is not None:
+        rows = [r for r in state["isolation_subjects"] if isinstance(r, dict) and r.get("trigger") == trigger]
+        row = next((r for r in rows if r.get("dataset") == spec.path), rows[0] if rows else None)
+        if row is None or not row.get("fused"):
+            return None
+        phrase, fused = str(row.get("phrase") or ""), str(row["fused"])
+        return Subject(spec.path, trigger, phrase, fused, str(row.get("kind") or "person"),
+                       _rules(trigger, phrase, fused) if fused != trigger else [])
+    from .runplan import _resume_config
+
+    saved = _resume_config(state.get("config")) if isinstance(state.get("config"), dict) else None
+    if saved is None or not saved.isolation:
+        return None
+    specs = [sp for sp in saved.dataset_specs() if str(sp.trigger or saved.trigger_word or "").strip() == trigger]
+    was = next((sp for sp in specs if sp.path == spec.path), specs[0] if specs else None)
+    if was is None:
+        return None
+    try:
+        return resolve_subject(spec.path, trigger, captions, *_class_and_kind_before(saved, was))
+    except ValueError:  # (the captions have changed since: they no longer say it)
+        return None
 
 
 NO_TRIGGER = ("LoRA Isolation joins the trigger word to a class word it read from the captions, so no trigger word is "
@@ -148,19 +218,23 @@ def prompt_triggers(cfg) -> tuple[list[str], str]:
     """(the words a run's LoRA is prompted with, "") from its saved settings, one per subject; ([], why) when they
     cannot be told for certain. A saved config holds the plain trigger: with LoRA Isolation on the run trained on the
     fused word, which the settings alone give only when the class is set, the trigger already ends in it, or the
-    subject is a style (else it was read from the captions, which may have changed since)."""
+    subject is a style (else it was read from the captions, which may have changed since). The boxes for one dataset
+    did nothing in runs started from the page up to 5.27.0, and the settings do not say which version ran: a word that
+    only the boxes give is not certain either."""
     words: list[str] = []
     for spec in cfg.dataset_specs():
         trigger = " ".join(str(spec.trigger or cfg.trigger_word or "").split())
         if not trigger:
             continue
         if cfg.isolation:
-            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
-            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
             try:
-                trigger = resolve_subject(spec.path, trigger, [], cls, kind).fused
+                fused = {settings_subject(cfg, spec, trigger, []).fused,
+                         resolve_subject(spec.path, trigger, [], *_class_and_kind_before(cfg, spec)).fused}
             except ValueError:
                 return [], NO_TRIGGER
+            if len(fused) > 1:
+                return [], NO_TRIGGER
+            trigger = fused.pop()
         if trigger not in words:
             words.append(trigger)
     return words, ""

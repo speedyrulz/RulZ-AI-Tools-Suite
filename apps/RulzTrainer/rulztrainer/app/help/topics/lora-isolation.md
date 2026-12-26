@@ -27,7 +27,7 @@ summary: LoRA Isolation keeps your subject off everyone else in a picture, after
 
 ## Is a and Kind
 
-*Is a* sets what a subject is when its captions do not say. *Kind* sets how it is trained:
+*Is a* on a dataset row sets what a subject is when its captions do not say. With one dataset, *Subject is a* and *Kind* beside the switch do the same where the row says nothing. *Kind* sets how it is trained:
 
 - **person**: fused trigger and pairs;
 - **animal or thing**: fused trigger;

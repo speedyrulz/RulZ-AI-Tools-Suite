@@ -817,7 +817,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `flip_augment` | off | Flips pictures left to right. Hull's body regions refuse it. |
 | `caption_ext` | `.txt` | The caption file's extension. |
 | `trigger_word` | empty | The trigger word. A dataset entry can set its own. |
-| `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption. |
+| `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption: the dataset's own, else the run's, and with LoRA Isolation the joined word. |
 | `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
@@ -1205,7 +1205,7 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `sample_prompts` | empty | The prompts rendered at each sample round. `{trigger}` in a prompt (4.154.0) is filled in when the run starts: with `trigger_word`, else the first dataset's own trigger, else the first word of the first caption. With none of these it is taken out with the comma beside it. The saved config keeps `{trigger}`. |
+| `sample_prompts` | empty | The prompts rendered at each sample round. `{trigger}` in a prompt (4.154.0) is filled in when the run starts: with `trigger_word`, else the first dataset's own trigger, else the first word of the first caption. With none of these it is taken out with the comma beside it. The saved config keeps `{trigger}`. The automatic test, the preset prompts and the default prompts of self-training and the reward stage read the same word. |
 | `sample_every` | 250 | Steps between sample rounds. `sample_before_training` (off) also renders at step 0. |
 | `sample_width`, `sample_height` | 1024, 1024 | Sample size. |
 | `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's values; each model family has its own defaults. Only MOSS-Image reads the shift. |
@@ -2357,8 +2357,11 @@ Set it in the Train tab's *Regularisation dataset* section.
 <details><summary>When ticking another dataset clears it</summary>
 
 - Since 4.61.0, ticking a dataset on the Train tab that replaces the last one (none ticked, and not one of the last
-  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, and face and body
-  references outside the new folder, with a note saying what was cleared.
+  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, the subject description of
+  the preset prompts (`probe_subject`), and face and body references outside the new folder, with a note saying what was
+  cleared.
+  - The trigger word stays, because you may have typed the new one first. The note names it, so change it if it is the
+    last subject's.
   - Adding a second folder beside a ticked one, ticking the same folder again, Reset, the Wizard, a loaded config, a
     queue entry and the settings restored when the page opens change nothing.
   - Ticking the new folder before unticking the old one counts as adding a subject, so nothing is cleared then.
@@ -2749,7 +2752,7 @@ All off unless noted.
 | --- | --- | --- |
 | `region_weights` | off | Weights the loss by region: `face_loss_weight` 3.0, `body_loss_weight` 1.5, `background_loss_weight` 0.3; `face_margin` 0.25 (face box growth), `region_feather_cells` 1 (0 = hard edges), `region_prior_weight` 0 (background pulled toward the base model; a fine-tune refuses it). Needs InsightFace. |
 | `background_kept` | `all` | *Reduce the background sent through the model*, with `region_weights`: `half` or `quarter` sends only the person, a ring around it and that share of the rest. 21 to 36% faster steps with a quarter. Details below. |
-| `crop_augment` | `none` | `face` or `face+bust` adds close-up crops of each picture as extra items: `crop_face_scale` 2.5, `crop_bust_scale` 5.0 (times the face size), `crop_augment_min_px` 0 (0 = the training size, never upscaled), `crop_skip_face_frac` 0.15 (already a close-up: no face crop), `crop_skip_cover` 0.70, `crop_augment_weight` 1.0, and the captions `crop_face_caption` ("close-up portrait photo of {caption}") and `crop_bust_caption` ("head and shoulders photo of {caption}"). |
+| `crop_augment` | `none` | `face` or `face+bust` adds close-up crops of each picture as extra items: `crop_face_scale` 2.5, `crop_bust_scale` 5.0 (times the face size), `crop_augment_min_px` 0 (0 = the training size, never upscaled), `crop_skip_face_frac` 0.15 (already a close-up: no face crop), `crop_skip_cover` 0.70, `crop_augment_weight` 1.0, and the captions `crop_face_caption` ("close-up portrait photo of {caption}") and `crop_bust_caption` ("head and shoulders photo of {caption}"). `{trigger}` there is the picture's trigger word: its dataset's own, else the run's. |
 | `id_loss_weight` | 0 | The direct identity loss (needs face references; the applied weight is capped at 0.5). `id_loss_sigma_max` 0.35 (only low-noise steps), `id_loss_every` 1, `id_loss_backend` `arcface` or `facenet`, `id_loss_margin_cells` 2, `id_loss_min_face_cells` 4, `id_loss_random_ref` on. |
 | `look_warmup` | off | Pictures the Dataset tab's look filter flags start at loss weight `look_warmup_start` (0.4) and rise to 1 over `look_warmup_epochs` (4). |
 
@@ -2796,7 +2799,7 @@ All off unless noted.
 | `dop_weight`, `dop_every` | 2.0, 2 | The trigger-free pass that holds the LoRA to the model without it. |
 | `isolation_pairs`, `isolation_pair_weight` | 16, 2.0 | Side-by-side pictures per person, and their weight. |
 | `isolation_balance` | on | Smaller subject datasets repeat so each trains about as often as the largest. |
-| `isolation_class`, `isolation_kind` | empty, `auto` | The kind is `auto`, `person`, `thing` or `style`; a dataset entry has its own `class` and `kind`. |
+| `isolation_class`, `isolation_kind` | empty, `auto` | What the subject of a run with one dataset is, where its row does not say (`class`, `kind`). With several datasets only the rows count. The kind is `auto`, `person`, `thing` or `style`. Up to 5.27.0 the two boxes did nothing in a run started from the page. |
 | `likeness_per_person` | `auto` | `auto` or `off`. |
 
 Not with a full fine-tune, a parallel race, clips or Wan 2.2 A14B.

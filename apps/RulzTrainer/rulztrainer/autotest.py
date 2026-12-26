@@ -17,6 +17,7 @@ from pathlib import Path
 
 from rulztrainer import ckptnames, notify, sampleprompts
 from rulztrainer.train_queue import QueueLock, write_whole
+from rulztrainer.triggers import run_trigger
 
 KEY = "auto_test"  # in .rulz_settings.json: {"on": bool}
 SAVES = 2  # the newest step saves, beside the best and the final one
@@ -244,8 +245,10 @@ def prompts(cfg, preset) -> list[dict]:
     full body preset (preset: webui.lt_preset_prompt). [{"text", "kind"}]."""
     from rulztrainer import promptcheck
 
+    trigger = run_trigger(cfg)  # (as the run's own samples read it: a dataset's when the run has none)
+
     def text(line) -> str:
-        return " ".join(sampleprompts.prompt_text(sampleprompts.fill_trigger(line, cfg.trigger_word)).split())
+        return " ".join(sampleprompts.prompt_text(sampleprompts.fill_trigger(line, trigger)).split())
 
     out = [{"text": text(p), "kind": kind} for kind, p in (("face", cfg.probe_face_prompt),
                                                            ("body", cfg.probe_body_prompt)) if text(p)]
@@ -254,7 +257,7 @@ def prompts(cfg, preset) -> list[dict]:
         out = [{"text": t, "kind": "both"} for t in list(samples)[:2]]
     if not out:
         for key in PRESETS:
-            found = preset(key, cfg.trigger_word, promptcheck.subject_of(cfg))
+            found = preset(key, trigger, promptcheck.subject_of(cfg))
             if found:
                 out.append({"text": found[0], "kind": found[1]})
     return out

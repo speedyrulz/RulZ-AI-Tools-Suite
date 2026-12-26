@@ -3303,6 +3303,10 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 - With none of them it is taken out together with the comma beside it (`{trigger}, a photo of a woman` renders as
   `a photo of a woman`).
 - The log says which word it read, and the saved config keeps the placeholder, so one prompt list serves every run.
+- The other prompts the app writes for a run read the same word (the run's, else the first dataset's): the automatic
+  test, the preset prompts, the default prompts of self-training and of the reward stage, and a workflow's test and
+  training. Up to 5.27.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
+  With several datasets that each have a trigger, write self-training and reward prompts of your own to name them all.
 
 </details>
 
@@ -4906,7 +4910,8 @@ These levers change the training objective and data for likeness, all off by def
   `content` (sigma = u^`content_power`, low-noise heavy) or `style` (mirror), plus `sigma_min` / `sigma_max`.
 - **Automatic crops** (`crop_augment: face | face+bust`): a square face crop (`crop_face_scale` x face size) and a bust
   crop (`crop_bust_scale`) per image with a face.
-  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`).
+  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`: the trigger
+    word of the picture, its dataset's own if it has one).
   - They are skipped when the image is already a close-up or the crop would be tiny.
   - Crops are ordinary items (own latents, captions, region maps, loss-watch verdicts) and count as face-heavy for the
     curriculum; `crop_augment_weight` scales how often they are drawn.
@@ -5555,7 +5560,8 @@ from the good pictures, not away from the bad ones. At each step of `selftrain_a
 <details><summary>The four steps of a round</summary>
 
 1. it renders `selftrain_images` (32) pictures with the weight average, cycling through `selftrain_prompts` (empty:
-   the reward stage's close-up, upper-body and full-body prompts from the trigger word), with the Previews' steps and
+   the reward stage's close-up, upper-body and full-body prompts from the trigger word, the run's or else the first
+   dataset's), with the Previews' steps and
    guidance (`sample_steps`, `sample_cfg`) at the largest training resolution, on new seeds each round;
 2. leaves out the pictures with several faces, no face (when the face counts), a face the detector is unsure of (below
    0.7) or the frame cuts off, and the ones far blurrier than the round's other pictures (variance of the Laplacian
@@ -7343,9 +7349,10 @@ Unmeasured here. Its parts:
    token is shared by every other man; joined to the trigger it becomes a different token, so the subject's look does
    not attach to it.
    - **Prompt with the joined word** (`gweltman at a cafe`); the sample and probe prompts are rewritten for you, and
-     the log names the word. The class comes from the dataset's *Is a* (`class:`), else from the captions' "<trigger>,
-     a [young] man". When the tokenizer splits the joined word so the class word is no longer a whole token
-     (`zk | re | ab | oy`), the log warns: a trigger ending in a consonant cluster joins better.
+     the log names the word. The class comes from the dataset's *Is a* (`class:`), else (with one dataset) from
+     **Subject is a** (`isolation_class`), else from the captions' "<trigger>, a [young] man". When the tokenizer splits
+     the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
+     in a consonant cluster joins better.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
@@ -7375,10 +7382,14 @@ Unmeasured here. Its parts:
 
 </details>
 
-A single `dataset_dir` uses `trigger_word`, `isolation_class` and `isolation_kind`. A dataset without any trigger
-trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a DOP pass took about twice as
-long as one without (an extra forward without gradients and one with); Fizgig reports about 1.5x over a run. Not with
-a fine-tune or a `race_parallel` race.
+With one dataset, `isolation_class` (**Subject is a**) and `isolation_kind` (**Kind**) say what the subject is, unless
+its row has a class or a kind of its own. With several datasets only the rows count. Up to 5.27.0 the two boxes did
+nothing in a run started from the page. A resumed run keeps the joined word it was trained on, whatever the boxes say
+now: the log names both, and a new run takes the new one.
+
+A dataset without any trigger trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a
+DOP pass took about twice as long as one without (an extra forward without gradients and one with); Fizgig reports
+about 1.5x over a run. Not with a fine-tune or a `race_parallel` race.
 
 ### Per-person likeness checks
 
@@ -7440,8 +7451,12 @@ here has compared a LoRA with and without one, so treat it as something to try, 
 
 **A new dataset clears the last run's subject settings (since 4.61.0).** On the Train tab, ticking a dataset when none
 is ticked and it was not among the last picks (you replaced the folder) sets the regularisation folder and its
-settings, LoRA Isolation and its settings back to their defaults and drops face and body reference lines that are not
-inside a picked folder, with a note saying what was cleared.
+settings, LoRA Isolation and its settings back to their defaults, empties the subject description of the preset prompts
+(`probe_subject`) and drops face and body reference lines that are not inside a picked folder, with a note saying what
+was cleared.
+
+The trigger word is not cleared, because you may have typed the new one before ticking the folder. The note names the
+one that is set ("The trigger word is still 'anna1'"), so change it if it is the last subject's.
 
 Adding a second folder beside a ticked one, ticking the same folder again, Reset, the wizard, a loaded config, a queue
 entry and the settings restored when the page opens change nothing. Ticking the new folder before unticking the old
@@ -7799,6 +7814,12 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
+
+The word is the picture's own: its dataset's trigger, else the run's, and with LoRA Isolation the joined word
+(`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Up to 5.27.0
+only the run's trigger word was read: a trigger set on a dataset gave the empty prompt (or, beside a run's trigger, no
+dropout for that dataset), and Isolation the word before joining. The change was tested on a CPU with small stand-ins;
+its effect on a LoRA was not measured.
 
 Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
