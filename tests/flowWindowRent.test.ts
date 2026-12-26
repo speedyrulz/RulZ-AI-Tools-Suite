@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement, type ComponentType, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { approveRent, rentalAsk } from '@shared/flow/approval'
 import { requestOk } from '@shared/flow/contract'
 import { NO_ANSWER, usd } from '@shared/flow/rentals'
@@ -23,6 +23,9 @@ import {
 
 const NOW = new Date(2026, 11, 25, 15, 11).getTime()
 const HOUR = 3_600_000
+// The screens ask the clock themselves, and a time of another day is written with its date.
+beforeAll(() => void vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
+afterAll(() => void vi.useRealTimers())
 const saved = (name: string): { name: string; value: unknown } => ({ name, value: { name } })
 const RENT = defaultAnswers().rent
 function answers(rent: Partial<RentAnswers> = {}, over: Partial<Answers> = {}): Answers {
