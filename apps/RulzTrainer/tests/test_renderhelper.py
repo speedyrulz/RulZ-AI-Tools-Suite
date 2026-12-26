@@ -549,6 +549,38 @@ def test_missing_picture_fails_the_round(world):
     drive(h, lambda: (w.base / "failed/000001_probe_5").exists())
 
 
+def test_a_failed_round_is_gone_before_the_gpu_memory_is_given_back(world, monkeypatch):
+    """The error's traceback holds the failed render's tensors while its except block runs: a clean-up in there would
+    hand nothing back."""
+    import gc
+    import weakref
+
+    w = world
+    h = ready_state(w)
+    held, at_clean_up = [], []
+
+    class Activations:
+        pass
+
+    def render(jobs, payload, negative_kind="probe"):
+        activations = Activations()
+        held.append(weakref.ref(activations))
+        raise RuntimeError("CUDA out of memory")
+
+    w.renderer.render = render
+    monkeypatch.setattr(rh, "log", SimpleNamespace(**{k: lambda *a, **kw: None for k in ("info", "warning", "error")}))
+    monkeypatch.setattr(rh, "release_gpu", lambda: at_clean_up.append([r() is not None for r in held]))
+    w.add_round("000001_probe_5", "probe", 5)
+    h.wb = w.connect()
+    gc.disable()
+    try:
+        h._render({"job": "job", "run": {"run_token": TOKEN}}, "000001_probe_5")
+    finally:
+        gc.enable()
+    assert (w.base / "failed/000001_probe_5/error.json").is_file()
+    assert at_clean_up == [[False]]
+
+
 def test_round_taken_back_before_the_claim_is_skipped(world):
     w = world
     h = ready_state(w)

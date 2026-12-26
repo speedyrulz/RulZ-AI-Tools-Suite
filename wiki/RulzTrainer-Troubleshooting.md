@@ -89,6 +89,12 @@ from: put it in *Resume from training state folder*.
 
 A failed sample, probe or self-training round does not stop the run: the log shows why, and training goes on without it.
 
+- **Samples:** when one sample prompt fails, only its picture is missing. The other pictures of the round are saved and
+  scored as usual, and the log names the prompt that failed.
+- **Out of GPU memory in a sample:** the pictures of that size and larger are left out of that round, smaller ones still
+  render. The next round tries all of them again. To make them fit, lower the sample size or *Frames per sample*.
+- **Probes** still count as a whole: a likeness score compares a fixed set of pictures, so a set with a gap is not used.
+
 </details>
 
 ## "terminate called without an active exception" after a finished run (4.129.1)

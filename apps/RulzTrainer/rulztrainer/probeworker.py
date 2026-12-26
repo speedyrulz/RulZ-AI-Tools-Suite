@@ -269,7 +269,8 @@ class ProbeProcess:
             raise RuntimeError(f"the {kind} of step {self.pending_of(kind).step} is still queued")
         job_id = self._next_id
         self._next_id += 1
-        self._send(("probe", job_id, jobs, self._payload(state), "sample" if kind == "sample" else "probe"))
+        # (a sample round's last entry: a picture that fails does not cost the others, see Renderer.render)
+        self._send(("probe", job_id, jobs, self._payload(state), *(("sample", True) if kind == "sample" else ("probe",))))
         self.queue.append(Pending(step, jobs, state, kind=kind, job_id=job_id))
 
     def submit_analysis(self, kind: str, step: int, state: dict, keys: list | None = None,
@@ -545,7 +546,12 @@ class Renderer:
         self.model.eval()
 
     @torch.no_grad()
-    def render(self, jobs: list, payload: bytes, negative_kind: str = "probe") -> tuple[list[str], float]:
+    def render(self, jobs: list, payload: bytes, negative_kind: str = "probe",
+               keep_rest: bool = False) -> tuple[list[str], float]:
+        """The round's pictures at the LoRA state sent, and the seconds. keep_rest (the trainer's own sample rounds): a
+        picture that fails is left out and the others render (Trainer._render_samples), but running out of memory
+        still fails the process, which moves the renders to the training GPU. A remote helper's rounds come without
+        it: a round it cannot do whole goes back to the trainer."""
         from . import lora as lora_mod
         from .trainer import _Board, load_text_embeds
 
@@ -559,7 +565,9 @@ class Renderer:
         # prepare_cache), the samples' for a remote-render sample round
         neg_e, neg_m = tr.arch.pad_embeds([load_text_embeds(tr.cfg, tr.negative_prompt(negative_kind))])
         with lora_mod.frozen_adapters():
-            images = tr._render_round([self.slot], jobs, neg_e, neg_m, _Board(tr.status, ""))
+            board = _Board(tr.status, "")
+            images = tr._render_samples([self.slot], jobs, neg_e, neg_m, board, oom_ends=True) if keep_rest \
+                else tr._render_round([self.slot], jobs, neg_e, neg_m, board)
         return images, time.time() - t0
 
     @torch.no_grad()
@@ -674,10 +682,10 @@ def _serve(conn, r) -> None:
                     return
                 (urgent if msg[0] == "probe" else analysis).append(msg)
             if urgent:
-                _, job_id, jobs, payload, kind = urgent.popleft()
+                _, job_id, jobs, payload, kind, *keep_rest = urgent.popleft()
                 if sweep is not None:
                     torch.cuda.empty_cache()
-                reply = ("done", *r.render(jobs, payload, kind))
+                reply = ("done", *r.render(jobs, payload, kind, *keep_rest))
                 outbound.put(("reply", job_id, reply))
                 if sweep is not None and getattr(r, "shared", True):
                     sweep["disturbed"] = True  # (one model for both: the render left its LoRA and switches on it)
