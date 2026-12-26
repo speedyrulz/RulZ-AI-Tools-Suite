@@ -7,9 +7,11 @@ import { runHref } from './route'
 import { toast } from './toast'
 import { whenText } from './format'
 import {
-  downloadRows, errorText, eventText, hoursText, modesFor, parseBound, parseMoneyInput, perHour, pressNote, spendNotes, usd, watchText
+  downloadRows, errorText, eventText, goingLine, hoursText, modesFor, parseBound, parseMoneyInput, perHour, pressNote, saveTo, spendNotes, usd, watchText,
+  STATES_DRIVE_ONLY, STAYS_REASON
 } from './gpusModel'
 import type { AccountAnswer, Alert, DownloadsAnswer, SpendAnswer } from './gpusModel'
+import { DriveBlock, useDrive } from './DriveBlock'
 import {
   addWatch, dismissAlert, putDownloads, readSpend, refreshAccount, removeWatch, saveSpendSettings, useCreditTopic, useDownloads, useEvents, useSpend, useWatches
 } from './useGpus'
@@ -149,12 +151,19 @@ function SpendTables({ d }: { d: SpendAnswer }) {
 
 // ---------------------------------------------------------------- automation
 
-function Downloads({ d, onDone }: { d: DownloadsAnswer; onDone: () => void }) {
+export function Downloads({ d, onDone }: { d: DownloadsAnswer; onDone: () => void }) {
   const [every, setEvery] = useState(d.every != null ? String(d.every) : '')
   const [busy, setBusy] = useState(false)
   useEffect(() => setEvery(d.every != null ? String(d.every) : ''), [d.every])
   const rows = downloadRows(d)
-  const set = async (body: { modes?: Record<string, string>; every?: number }) => {
+  const drive = useDrive()
+  const connected = drive.data?.connected ?? false
+  const toDrive = () => {
+    const block = document.getElementById('gp-drive')
+    block?.scrollIntoView({ block: 'nearest' })
+    block?.focus()
+  }
+  const set = async (body: { modes?: Record<string, string>; every?: number; to?: Record<string, string> }) => {
     setBusy(true)
     try {
       await putDownloads(body)
@@ -172,15 +181,37 @@ function Downloads({ d, onDone }: { d: DownloadsAnswer; onDone: () => void }) {
   return (
     <section className="rp-card gp-sec" aria-label="Automatic downloads">
       <div className="rp-card__h"><h2>Automatic downloads</h2></div>
-      <p className="gp-small rz-muted">What the Fleet copies from an instance to this PC, and when. Saved to {d.folder || 'the Fleet downloads folder'}.</p>
-      <div className="gp-grid2">
-        {rows.map((r) => (
-          <label key={r.kind} className="gp-f"><span>{r.label}</span>
-            <select className="rz-select" value={r.mode} disabled={busy} onChange={(e) => void set({ modes: { [r.kind]: e.target.value } })}>
-              {modesFor(d, r.kind).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </label>
-        ))}
+      <p className="gp-small rz-muted gp-wrap">What the Fleet copies from an instance, when, and where to. On this PC the files go to {d.folder || 'the Fleet downloads folder'}.</p>
+      {d.drive_kinds && drive.data && !connected && (
+        <p className="gp-note"><I.Info className="rz-icon" aria-hidden /><span>Google Drive cannot be picked under Save to until it is connected.</span>
+          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={toDrive}>Go to Google Drive</button></p>
+      )}
+      <div className="gp-kinds">
+        {rows.map((r) => {
+          const where = saveTo(d, r.kind, connected)
+          return (
+            <div key={r.kind} className="gp-kind" role="group" aria-label={r.label}>
+              <p className="gp-kind__name">{r.label}</p>
+              <div className="gp-kind__pair">
+                <label className="gp-f"><span>When</span>
+                  <select className="rz-select" aria-label={`${r.label}: when`} value={r.mode} disabled={busy} onChange={(e) => void set({ modes: { [r.kind]: e.target.value } })}>
+                    {modesFor(d, r.kind).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </label>
+                {d.drive_kinds && (
+                  <label className="gp-f"><span>Save to</span>
+                    <select className="rz-select" aria-label={`${r.label}: save to`} value={where?.value ?? 'pc'} disabled={busy || !where || where.disabled}
+                      onChange={(e) => void set({ to: { [r.kind]: e.target.value } })}>
+                      {where ? where.options.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>) : <option value="pc">This PC</option>}
+                    </select>
+                  </label>
+                )}
+              </div>
+              {d.drive_kinds && !where && <p className="gp-small rz-muted">{STAYS_REASON}</p>}
+              {r.kind === 'states' && where?.value === 'drive' && <p className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden /><span>{STATES_DRIVE_ONLY}</span></p>}
+            </div>
+          )
+        })}
       </div>
       <div className="gp-row">
         <label className="gp-f"><span>Look every (seconds, 30 or more)</span><input className="rz-input gp-num" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} /></label>
@@ -188,11 +219,10 @@ function Downloads({ d, onDone }: { d: DownloadsAnswer; onDone: () => void }) {
       </div>
       {d.going.length > 0 && (
         <ul className="gp-list" aria-label="Downloads going">
-          {d.going.map((g) => (
-            <li key={`${g.run}-${g.kinds.join()}`}>{g.job || g.run}: {g.state}{g.files_total ? `, ${g.files_done ?? 0} of ${g.files_total} files` : ''}{g.error ? ` (${g.error})` : ''}</li>
-          ))}
+          {d.going.map((g) => <li key={`${g.run}-${g.kinds.join()}`}>{goingLine(g)}</li>)}
         </ul>
       )}
+      {d.drive_kinds && <DriveBlock drive={drive} kinds={d.kinds} onChanged={onDone} />}
     </section>
   )
 }

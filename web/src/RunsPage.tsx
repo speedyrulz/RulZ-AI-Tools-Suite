@@ -512,9 +512,9 @@ export function RunsPage() {
         <DownloadKindsDialog
           title={`Download ${fleetDlg.name}`}
           onClose={() => setFleetDlg(null)}
-          send={async (kinds) => {
-            await fleetCalls.download(holderFor(`download:${fleetDlg.key}:${kinds.join(',')}`), fleetDlg.key, kinds)
-            return 'The download started. Open the run to see its progress.'
+          send={async (kinds, to) => {
+            await fleetCalls.download(holderFor(`download:${fleetDlg.key}:${to}:${kinds.join(',')}`), fleetDlg.key, kinds, to)
+            return to === 'drive' ? 'The upload to Google Drive started. Open the run to see its progress.' : 'The download started. Open the run to see its progress.'
           }}
         />
       )}

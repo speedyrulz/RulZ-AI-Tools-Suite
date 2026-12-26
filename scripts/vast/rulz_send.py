@@ -42,6 +42,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
         sys.path.insert(0, _path)
 
 import rulz_boot  # noqa: E402
+import rulz_drive  # noqa: E402
 import rulz_files  # noqa: E402
 import rulz_fleet  # noqa: E402
 import rulz_market  # noqa: E402
@@ -85,6 +86,7 @@ KEPT_NAMES = 200  # file names of a proof kept on the send (the counts are alway
 DEADLINES = {"boot": 25 * 60.0, "reach": 10 * 60.0, "setup": 45 * 60.0, "queue": 30 * 60.0, "run": 20 * 60.0}
 RACY_NS = 200_000_000  # a sends.json newer than this (ns) is read again next time (see _shared)
 DCHECK_LIMIT = 600.0  # a check before a destroy that has not answered in this long counts as failed
+DRIVE_DCHECK_LIMIT = 2 * 3600.0  # the same when files are in Google Drive: the instance hashes every one of them
 COUNTDOWN = 180.0  # seconds from "every condition holds" to the after-run action
 LOOK_EVERY = 15.0  # seconds between this manager's own looks at an instance (the Fleet's last look is used when newer)
 LIST_EVERY = 20.0  # seconds between looks at vast.ai's list
@@ -145,6 +147,9 @@ class _Retry(Exception):
 
 class _Fatal(Exception):
     """A worker step that can't go on; its message ends the send."""
+
+
+ALL_HERE = dict.fromkeys(rulz_fleet.DRIVE_KINDS, "pc")  # a run whose files all go to this PC (`download_to`)
 
 
 def clean(text) -> str:
@@ -798,7 +803,7 @@ class SendManager:
 
     def _stop_verdict(self, iid) -> tuple[str, str]:
         """("stop", ""), ("leave", why) or ("unknown", ""): a fresh look that shows no job, an empty instance queue, no
-        LoRA test and no download going says stop; a look that fails decides nothing."""
+        LoRA test, no upload to Google Drive and no download going says stop; a look that fails decides nothing."""
         snap = self._look(iid, fresh=True)
         if not snap.get("ok"):
             return "unknown", ""
@@ -808,6 +813,8 @@ class SendManager:
             return "leave", "The instance's own queue is not empty"
         if snap.get("tests_running"):
             return "leave", "A LoRA test is running there"
+        if snap.get("drive_running"):
+            return "leave", "A file of the instance is being saved to Google Drive"
         if self._downloading(iid):
             return "leave", "A download of the instance is going"
         return "stop", ""
@@ -2574,10 +2581,13 @@ class SendManager:
         if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
             config = dict(config, job_name=s["job"])
         try:
-            return self.fleet.plan(s["job"], config, instance=s["instance"], push=[], download=modes, overwrite=False,
-                                   label=f"send {s['job']}", entry_id=s["id"], send=s["id"])[0]
+            entry = self.fleet.plan(s["job"], config, instance=s["instance"], push=[], download=modes, overwrite=False,
+                                    label=f"send {s['job']}", entry_id=s["id"], send=s["id"])[0]
         except Refused as e:
             raise _Fatal(f"The run cannot be queued: {e}") from None
+        if s.get("flow"):  # a workflow goes on with the files on this PC, whatever the Fleet's rules say
+            entry["download_to"] = dict(ALL_HERE)
+        return entry
 
     def _w_check(self, s: dict) -> None:
         sid = s["id"]
@@ -2710,6 +2720,8 @@ class SendManager:
             self._mut(sid, lambda x: x.update(started_event=True))
             self._event("send_started", send=sid, job=s["job"], instance=iid, run=rec["key"])
         self._mut(sid, lambda x: x.update(run=rec["key"]))
+        if s.get("flow") and rec.get("download_to") != ALL_HERE:  # (an older program that queued it dropped the rule)
+            self.fleet.update_run(rec["key"], lambda r: r.update(download_to=dict(ALL_HERE)))
         if not s.get("flow"):  # (a workflow's machine takes no other run of the queue: its hours are counted)
             self._release_reserved(s)
         state = rec.get("state")
@@ -2748,20 +2760,45 @@ class SendManager:
                 takes_all(s) and self._states_due(rec, self.fleet.read()["settings"])):
             self._note(sid, "downloading the run's files", waiting=True)
             return
+        if self._drive_due(rec):
+            why = clean(rec["drive_error"]) if rec.get("drive_wait") and rec.get("drive_error") else ""
+            self._note(sid, "saving the run's files to Google Drive" + (f" (waiting: {why})" if why else ""),
+                       waiting=True)
+            return
+        if self.fleet.drive_stuck(rec):  # an hour is what Google gets, not one here and one more before a destroy
+            self._mut(sid, lambda x: x.setdefault("drive_since", rec["drive_wait"]["since"]))
         if rec.get("pulled_final"):
             text = f"{rec.get('downloaded_files', 0)} file(s) here"
         elif rec.get("pull_error"):
             text = f"the download failed ({clean(rec['pull_error'])}); the files are still on the instance"
         else:
             text = "nothing to download"
+        if rec.get("drive_files") or rec.get("drive_error"):
+            text += f"; {len(rec.get('drive_files') or {})} file(s) in Google Drive"
+            if rec.get("drive_error"):
+                text += f", not all of them ({clean(rec['drive_error'])})"
         self._advance(sid, "download", text)
 
+    def _drive_due(self, rec: dict) -> bool:
+        """Whether a run's last files are still to be saved in Google Drive, and Google has not kept it waiting for an
+        hour."""
+        return bool(rec.get("drive_final")) and not self.fleet.drive_stuck(rec)
+
     def _states_due(self, rec: dict, settings: dict) -> bool:
-        return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
-                not rec.get("states_final") and rec.get("state_pull_fails", 0) < rulz_fleet.PULL_RETRIES and
-                not rec.get("state_pull_unsupported"))
+        """Whether the newest training state is still to be saved, at any place the run's rules name."""
+        here, drive = self.fleet.state_parts(rec, settings)
+        return (here and rec.get("state_pull_fails", 0) < rulz_fleet.PULL_RETRIES) or (
+            drive and rec.get("drive_state_fails", 0) < rulz_fleet.PULL_RETRIES and not self.fleet.drive_stuck(rec))
 
     def _states_failed(self, rec: dict, settings: dict) -> bool:
+        """Whether the newest training state was given up. In Google Drive only: a copy fetched to this PC instead makes
+        up for it."""
+        to = rulz_fleet.destinations(rec, settings)["states"]
+        if to == "drive" or (to == "pc" and rec.get("drive_states_final")):
+            return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
+                    not rec.get("states_final") and bool(rec.get("state_pull_unsupported") or (
+                        not rec.get("drive_states_final")
+                        and rec.get("drive_state_fails", 0) >= rulz_fleet.PULL_RETRIES)))
         return (not rec.get("imported") and self.fleet.states_mode(rec, settings) != "off" and
                 not rec.get("states_final") and (rec.get("state_pull_unsupported") or
                 rec.get("state_pull_fails", 0) >= rulz_fleet.PULL_RETRIES))
@@ -2774,8 +2811,11 @@ class SendManager:
         if not raised:
             return
         self.fleet.update_run(rec["key"], lambda r: r.update(download={**(r.get("download") or {}), **raised}))
-        if rec.get("state") != "running" and not rec.get("final_pull"):
-            self.fleet.update_run(rec["key"], lambda r: r.update(final_pull=True, pull_fails=0))
+        settings = self.fleet.read()["settings"]
+        to = rulz_fleet.destinations(rec, settings)
+        if rec.get("state") != "running" and (not rec.get("final_pull") or (
+                not rec.get("drive_final") and any(to.get(k, "pc") != "pc" for k in raised))):
+            self.fleet.update_run(rec["key"], lambda r: rulz_fleet.want_final(r, settings))
 
     # ---------------------------------------------------------------- after the run
 
@@ -2827,6 +2867,7 @@ class SendManager:
                 if facts.get("check_pending"):
                     decision = {"go": False, "action": action, "wait": ["checking the run's files before the destroy"],
                                 "downgrade": ""}
+                decision = self._drive_decides(decision, facts)
                 if not decision["go"]:
                     for s in group:
                         self._mut(s["id"], lambda x: x.update(countdown_at=None, action=action))
@@ -2844,13 +2885,24 @@ class SendManager:
                                       now_action, need=due)
             if facts.get("check_pending"):
                 continue  # the worker's fresh checks are not in yet: the countdown stays
-            decision = after_decision(now_action, facts)
+            decision = self._drive_decides(after_decision(now_action, facts), facts)
             if not decision["go"]:
                 for s in group:
                     self._mut(s["id"], lambda x: x.update(countdown_at=None))
                     self._note(s["id"], "waiting: " + "; ".join(decision["wait"]), waiting=True)
                 continue
             self._execute(iid, group, decision)
+
+    @staticmethod
+    def _drive_decides(decision: dict, facts: dict) -> dict:
+        """What a check of files in Google Drive adds: a destroy waits for a Google that cannot be asked, and one that
+        became a stop says why."""
+        if decision["go"] and facts.get("drive_waits") and all(
+                facts.get(key) for key, _ in DESTROY_CONDITIONS if key != "tree_ok"):
+            return dict(decision, go=False, wait=[facts["drive_waits"]], downgrade="")
+        if decision["downgrade"] and facts.get("drive_why"):
+            return dict(decision, downgrade=facts["drive_why"])
+        return decision
 
     def _disarm_group(self, group: list[dict]) -> None:
         for s in group:
@@ -2869,8 +2921,8 @@ class SendManager:
         facts = {"sends_over": not others, "reachable": ok, "no_job": ok and not snap.get("job_running"),
                  "queue_empty": ok and not (snap.get("queue") or {}).get("waiting"),
                  "no_tests": ok and not snap.get("tests_running"), "no_entries": not entries_on(st, iid),
-                 "no_download": not self._downloading(iid),
-                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" and
+                 "no_download": not self._downloading(iid) and not snap.get("drive_running"),
+                 "finals_done": all(not r.get("final_pull") and r.get("state") != "running" and not self._drive_due(r) and
                                     (action != "destroy" or not self._states_due(r, st["settings"])) for r in runs),
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}
         if action != "destroy":
@@ -2884,11 +2936,12 @@ class SendManager:
         facts["no_foreign"] = facts["tests_empty"] = facts["tree_ok"] = False
         if not ok or not (ours or flow):
             return facts
+        drive = not flow and any(self.fleet.on_drive(r, st["settings"]) for r in ours)
         gids = [x["id"] for x in group]
         check = (self._raw(gids[0]) or {}).get("dcheck") or {}
         if check.get("state") == "going" and (
                 self._proof_stuck(iid, check.get("started") or 0) if flow else
-                self.now() - (check.get("started") or 0) > DCHECK_LIMIT):
+                self.now() - (check.get("started") or 0) > (DRIVE_DCHECK_LIMIT if drive else DCHECK_LIMIT)):
             check = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "at": self.now()}
             for gid in gids:  # a check that never answered counts as failed: the destroy falls back to a stop
                 self._mut(gid, lambda x: x.update(dcheck=check))
@@ -2896,6 +2949,8 @@ class SendManager:
             facts["check_pending"] = True
             return facts
         if check.get("state") != "done" or (check.get("at") or 0) < need:
+            if drive and not all(facts[key] for key, _ in CONDITIONS):
+                return facts  # (it waits anyway: a file still on its way to Google Drive is not fetched to this PC)
             for gid in gids:
                 self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": self.now()}))
             keys = [r["key"] for r in ours]
@@ -2907,7 +2962,8 @@ class SendManager:
             if check.get("state") != "done" or (check.get("at") or 0) < need:
                 facts["check_pending"] = True
                 return facts
-        facts.update(no_foreign=check["no_foreign"], tests_empty=check["tests_empty"], tree_ok=check["tree_ok"])
+        facts.update(no_foreign=check["no_foreign"], tests_empty=check["tests_empty"], tree_ok=check["tree_ok"],
+                     drive_waits=check.get("drive_waits") or "", drive_why=check.get("drive_why") or "")
         if not flow and any(self._states_failed(r, st["settings"]) for r in ours):
             facts["tree_ok"] = False
         return facts
@@ -2921,14 +2977,20 @@ class SendManager:
 
     def _dcheck(self, iid: int, ids: list[str], keys: list[str]) -> None:
         """The checks before a destroy, in a worker: no job there that this app did not start, output/_tests empty,
-        and every file of every run's tree here (downloaded now when it is not). An answer that is unclear counts as no."""
-        result = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False}
+        and every file of every run's tree here (downloaded now when it is not), or proven to be in Google Drive (see
+        _drive_check). An answer that is unclear counts as no."""
+        result, drive = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False}, []
         try:
             recs = [r for r in (self.fleet.load_run(k) for k in keys) if r]
+            settings = self.fleet.read()["settings"]
+            drive = [r for r in recs if self.fleet.on_drive(r, settings)]
             target = self.fleet.remote_for(self._fleet_inst(iid))
             names = {j.get("job") for j in target.agent_json("jobs", "--all")}
             result["no_foreign"] = names <= {r["job"] for r in recs}
             result["tests_empty"] = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode == 0
+            if drive:
+                recs = [r for r in recs if r not in drive]
+                keys = [r["key"] for r in recs]
             missing = self._missing(target, recs)
             if missing:
                 for key in keys:
@@ -2937,12 +2999,85 @@ class SendManager:
                     except Refused:
                         pass
                 missing = self._missing(target, recs)
-            result["tree_ok"] = not missing
+            result["tree_ok"] = not missing and all([self._drive_check(target, r, settings, result) for r in drive])
+        except rulz_drive.DriveError as e:
+            result.update(self._google_away(ids, e) if e.waits else {"drive_why": clean(e.message)})
         except Exception:  # noqa: BLE001  (whatever went wrong, the answer is "not proven": a stop, not a destroy)
             pass
+        except SystemExit:  # the instance refused or dropped a command (Remote.agent_json)
+            if not drive:  # (left to DCHECK_LIMIT, as it always was; DRIVE_DCHECK_LIMIT would be two hours)
+                raise
         result["at"] = self.now()
         for sid in ids:
             self._mut(sid, lambda x: x.update(dcheck=result))
+
+    def _google_away(self, ids: list[str], error) -> dict:
+        """Google cannot be asked whether it has the files: the destroy waits, one hour at most over all of its checks
+        (and the downloads before them), then the instance is stopped."""
+        now = self.now()
+        for sid in ids:
+            self._mut(sid, lambda x: x.setdefault("drive_since", now))
+        since = min((x.get("drive_since") or now for x in map(self._raw, ids) if x), default=now)
+        if now - since < rulz_fleet.DRIVE_WAIT_LIMIT:
+            return {"drive_waits": f"Google Drive cannot say yet whether it has the files ({clean(error.message)})"}
+        return {"drive_why": f"Google Drive could not say for an hour whether it has the files ({clean(error.message)})"}
+
+    def _drive_check(self, target, rec: dict, settings: dict, result: dict) -> bool:
+        """Whether everything of a run whose files go to Google Drive is safe: each file here at its size, or proven to
+        be in Google Drive just now (Fleet.drive_lacking). Only the files that are neither are fetched, once. Raises
+        DriveError when Google cannot be asked."""
+        fleet, key = self.fleet, rec["key"]
+        dest = fleet.pull_folder(rec).parent
+
+        def away() -> list[dict]:
+            listing = target.agent_json("files", rec["job"], "--what", "tree")
+            names = set(tree_missing(listing, dest))
+            return [f for f in listing["files"] if f["path"] in names]
+        self._say_alive(target)
+        rows = away()
+        lacking = fleet.drive_lacking(target, rec, rows)
+        meant = sorted(fleet.drive_meant(target, rec, settings) & set(lacking)) if lacking else []
+        state = self._drive_state_why(target, rec, settings)
+        left = []
+        if lacking:
+            proven = {f["path"]: f["size"] for f in rows if f["path"] not in lacking}
+            with suppress(Refused):
+                fleet.pull_files(key, set(lacking))
+            left = sorted(f["path"] for f in away() if proven.get(f["path"]) != f["size"])
+        if left:
+            result["drive_why"] = (f"{len(left)} file(s) of {rec['job']} are neither here nor proven to be in Google "
+                                   f"Drive: {', '.join(left[:3])}")
+        fetched = not state or self._state_here(rec)
+        if not fetched:
+            result["drive_why"] = f"the training state of {rec['job']} is neither here nor proven to be in Google Drive"
+        if meant or state:
+            fleet.drive_fell_back(rec, meant + (["the newest training state"] if state else []),
+                                  lacking[meant[0]] if meant else state, not left and fetched)
+        return not left and fetched
+
+    def _drive_state_why(self, target, rec: dict, settings: dict) -> str:
+        """Why the newest training state is not safe, when Google Drive is the only place it went to; "" when it is, or
+        when it is judged as any other run's (_states_due, _states_failed)."""
+        to = rulz_fleet.destinations(rec, settings)["states"]
+        if rec.get("imported") or self.fleet.states_mode(rec, settings) == "off" or rec.get("states_final") \
+                or not (to == "drive" or (to == "pc" and rec.get("drive_states_final"))):
+            return ""
+        if rec.get("state_pull_unsupported"):
+            return "the instance cannot list it"
+        return self.fleet.drive_state_lacking(target, rec)
+
+    def _state_here(self, rec: dict) -> bool:
+        """Fetch the newest training state to this PC (its SHA-256 is compared there); whether that worked, and it is no
+        older one than Google Drive has."""
+        try:
+            got = self.fleet.pull_now(rec["key"], ["states"])
+        except Refused:
+            return False
+        step, known = got.get("step"), max((s["step"] for s in rec.get("drive_states") or []), default=-1)
+        if got.get("error") or not isinstance(step, int) or step < known:
+            return False
+        self.fleet.update_run(rec["key"], lambda r: r.update(states_final=True))
+        return True
 
     def _execute(self, iid: int, group: list[dict], decision: dict) -> None:
         action, ids = decision["action"], [s["id"] for s in group]
@@ -2985,6 +3120,10 @@ class SendManager:
                     result += f" It was not destroyed: {clean(reason)}."
                 if lost_files:
                     result += " The final download failed: the files are still on its disk."
+        away = [text for r in recs if (text := self.fleet.not_on_drive(self.fleet.load_run(r["key"]) or r, settings))]
+        if away:
+            result += f" Not in Google Drive: {clean('; '.join(away))}"
+            result += " (saved on this PC)." if action == "destroy" else "."
         for s in group:
             self._mut(s["id"], lambda x: x.update(countdown_at=None, action=action, result=(x["result"] + " " + result).strip()))
             self._advance(s["id"], "after", result)
