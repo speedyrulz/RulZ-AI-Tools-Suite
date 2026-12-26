@@ -587,7 +587,7 @@ def cache_reference_prompts(cfg, model_dir, text_encoder, tokenizer, jobs, progr
     (the start-up snapshot). The vision tower is loaded only when something is missing, runs over every missing
     prompt's pictures, and is freed before the language model's forwards. Each cache file holds the features, the
     row tags and the pictures' pixels (uint8, what the VAE encodes at render time). Returns how many were encoded."""
-    from ..atomic import save_safetensors
+    from ..dataset import save_cache
 
     todo = [(p, refs, path) for p, refs, path in jobs if cfg.recache or not Path(path).exists()]
     if not todo:
@@ -606,7 +606,7 @@ def cache_reference_prompts(cfg, model_dir, text_encoder, tokenizer, jobs, progr
         for j, (_, _, pic) in enumerate(refs):
             tensors[f"pixels_{j}"] = picture_tensor(pic)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        save_safetensors(tensors, path, metadata={
+        save_cache(tensors, path, f"the prompt {prompt[:200]!r}", metadata={
             "prompt": prompt[:2000], "references": json.dumps([str(r) for r, _, _ in refs]),
             "file_keys": json.dumps([k for _, k, _ in refs]), "sizes": json.dumps([list(p.size) for _, _, p in refs])})
         log.info("Reference pictures: encoded sample prompt %d of %d with %s (%d rows, %d of them vision)",

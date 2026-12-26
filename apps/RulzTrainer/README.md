@@ -2987,10 +2987,14 @@ is named in the log with how many (since 4.47.0).
 
 - **Broken gradients.** A step whose gradients hold a NaN or an infinity is left out, so nothing of it reaches the LoRA
   or the optimizer's moments; before, one such step ruined the LoRA for the rest of the run while training went on.
-  - It still counts as a step, and the log and the status say how many were skipped.
+  - It still counts as a step, and the log and the status say how many were skipped. The log line names the pictures
+    the step trained on (up to four): one picture that is in every such line is the likely cause.
   - 25 in a row end the run with an error (it is diverging; its LoRA is still healthy and gets saved).
   - While a race is undecided it goes on, because that configuration's probes drop it; a race's winner training on alone
     stops like any run.
+- **Broken caches.** A latent or caption cache that holds a NaN or an infinity is not written. The run stops and names
+  the picture; before, the file stayed on disk and every step with that picture was left out, in later runs too. Caches
+  from earlier versions are not checked: **Force re-cache** makes them again.
 - **A run that fails.** After an error the weights are still in memory, so the run saves them first: a normal checkpoint
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.

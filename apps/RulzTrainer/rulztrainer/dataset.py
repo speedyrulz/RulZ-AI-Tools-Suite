@@ -9,6 +9,7 @@ import os
 import random
 import re
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -1333,6 +1334,20 @@ def dropout_text_path(cfg: TrainConfig) -> Path:
 # ---------------------------------------------------------------- caching
 
 
+def save_cache(tensors: dict, path: Path, source, metadata: dict | None = None) -> None:
+    """save_safetensors() for a cache file, refused when a tensor holds a NaN or an infinity (after musubi-tuner). Every
+    step that trained on such a file would be left out, for the whole run and every later one, while the log spoke of
+    the learning rate. source: what the file is made from, for the error (a picture's path, or a function saying it)."""
+    for name, t in tensors.items():
+        if not bool(torch.isfinite(t).all()):
+            made_from = source() if callable(source) else source
+            raise ValueError(f"The {name} cache of {made_from} was not saved: it holds NaN or infinite values, which "
+                             "would spoil every step that trains on it. Start again; if it comes back for this file "
+                             "alone, take it out or replace it, and if it comes back for others too, the VAE or text "
+                             "encoder file (or its precision) is the cause")
+    save_safetensors(tensors, path, metadata=metadata)
+
+
 def condition_path(latent_path: Path) -> Path:
     """Where an image-to-video family (Wan 2.2 I2V-A14B, Arch.i2v) caches a latent's first-frame condition: a file of
     its own beside it, <latent stem>_i2vcond.safetensors (key "condition": [20, T, h, w], a picture [20, h, w]). The
@@ -1465,7 +1480,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
 
     i2v = wants_condition(arch)
 
-    def condition(v, t, path):
+    def condition(v, t, path, source):
         """An I2V family: the first-frame condition of [3, H, W] or a clip's [3, F, H, W] (its first frame; a picture is
         its own start picture), saved beside the latent (condition_path)."""
         first = t[:, 0] if t.ndim == 4 else t
@@ -1473,7 +1488,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         cond = arch.condition_latent(v, first.unsqueeze(0), frames, t.shape[-2], t.shape[-1])[0].float().cpu()
         if t.ndim == 3:
             cond = cond.squeeze(1)  # a picture: [20, h, w], as its latent is [16, h, w]
-        save_safetensors({"condition": cond.contiguous()}, condition_path(path))
+        save_cache({"condition": cond.contiguous()}, condition_path(path), source)
 
     # a family whose loss reads the real picture's features: one extractor per GPU, only for the length of the caching
     feats = wants_features(arch, cfg)
@@ -1481,11 +1496,11 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     if feats and any(cfg.recache or features_missing(it, cfg, arch) for it in todo):
         extractors = {str(d): arch.feature_extractor(cfg, d) for _, d in workers}
 
-    def features(worker, t, path):
+    def features(worker, t, path, source):
         """The picture's features beside its latent (Arch.feature_path), for the loss to compare the decoded guess
         with."""
         got = extractors[str(worker[1])](t.unsqueeze(0))[0]
-        save_safetensors({"features": got.cpu().contiguous()}, arch.feature_path(path))
+        save_cache({"features": got.cpu().contiguous()}, arch.feature_path(path), source)
 
     @torch.no_grad()
     def encode(worker, i):
@@ -1495,7 +1510,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         if t is not None and t.dtype is torch.uint8:
             t = unit_pixels(t)
         if it.audio_only:  # a sound recording: its audio rows alone (no picture, no flip)
-            save_safetensors({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path)
+            save_cache({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path, it.image)
             return
         if t is not None:  # (None: only the clip's sound is missing: the video latents stay as they are)
             wrote = cfg.recache or not it.latent_path.exists()
@@ -1504,37 +1519,37 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
                 tensors = {"latent": lat.contiguous()}
                 if getattr(it, "has_audio", False) and it.audio_path is None:  # LTX: its sound, beside the video
                     tensors["audio"] = encode_clip_audio(it, v, arch).contiguous()  # latents (load_batch reads it here)
-                save_safetensors(tensors, it.latent_path)
+                save_cache(tensors, it.latent_path, it.image)
             # an I2V condition is encoded with its latent every time that one is (a new source must not keep an old
             # start picture), and alone when only it is missing (a T2V cache of the same latents has none)
             if i2v and (wrote or not condition_path(it.latent_path).exists()):
-                condition(v, t, it.latent_path)
+                condition(v, t, it.latent_path, it.image)
             # (a picture's features do not depend on what made its latent: only a missing file is written)
             if feats and (cfg.recache or not arch.feature_path(it.latent_path).exists()):
-                features(worker, t, it.latent_path)
+                features(worker, t, it.latent_path, it.image)
             if it.latent_flip_path:
                 wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not (i2v or feats)
                 if wrote_flip:  # (re-encoded as before for the others)
                     lat_f = enc(v, t.flip(-1))
-                    save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+                    save_cache({"latent": lat_f.contiguous()}, it.latent_flip_path, it.image)
                 if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
-                    condition(v, t.flip(-1), it.latent_flip_path)
+                    condition(v, t.flip(-1), it.latent_flip_path, it.image)
                 if feats and (cfg.recache or not arch.feature_path(it.latent_flip_path).exists()):
-                    features(worker, t.flip(-1), it.latent_flip_path)
+                    features(worker, t.flip(-1), it.latent_flip_path, it.image)
             if it.small_latent_path is not None:  # high_noise_downscale: the picture scaled down in pixel space, encoded
                 from .high_noise import downscale_pixels  # (a missing flipped one alone is made too)
 
                 for path, flip in ((it.small_latent_path, False), (it.small_latent_flip_path, True)):
                     if path is not None and (cfg.recache or not path.exists()):
                         small = downscale_pixels(t.flip(-1) if flip else t, it.small_width, it.small_height)
-                        save_safetensors({"latent": enc(v, small).contiguous()}, path)
+                        save_cache({"latent": enc(v, small).contiguous()}, path, it.image)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
                 img = load_named_fit(it.ref, it.width, it.height)
                 ref_tensor = unit_pixels(torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1))
-                save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
+                save_cache({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path, it.ref)
         if it.audio_path is not None and (cfg.recache or not it.audio_path.exists()):
             # MiniMax H3: the clip's sound beside its video latents (written last: the video side is whole when it is there)
-            save_safetensors({"audio": encode_clip_audio(it, v, arch).contiguous()}, it.audio_path)
+            save_cache({"audio": encode_clip_audio(it, v, arch).contiguous()}, it.audio_path, it.image)
 
     count = [0]
 
@@ -1678,6 +1693,11 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
         log.info("Caching text embeddings: %d of %d prompts need encoding%s", len(todo), total,
                  f" (split across {', '.join(str(w[2]) for w in workers)})" if len(workers) > 1 else "")
 
+    def source(path, text) -> str:
+        """What a text's cache belongs to, for an error: its pictures, else the prompt (a sample's, a probe's)."""
+        names = [it.image for it in items if str(path) in it.all_text_paths() or path == it.dop_text_path]
+        return f"the caption of {names[0]}" if names else f"the prompt {text[:200]!r}"
+
     @torch.no_grad()
     def encode(worker, batch):
         try:
@@ -1698,7 +1718,8 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
             encode(worker, batch[half:])
             return
         for (path, (text, _)), emb in zip(batch, embs):
-            save_safetensors({"embeds": emb.contiguous()}, path, metadata={"prompt": text[:2000]})
+            save_cache({"embeds": emb.contiguous()}, path, partial(source, path, text),
+                       metadata={"prompt": text[:2000]})
 
     count = [0]
 

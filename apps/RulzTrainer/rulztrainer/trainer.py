@@ -807,6 +807,20 @@ def bad_gradients(params, norm: float | None) -> bool:
     return norm is None and any(p.grad is not None for p in params)
 
 
+BAD_STEP_NAMED = 4  # pictures the line about a step left out names before "and N more"
+
+
+def bad_step_pictures(per_copy: list, lists: list) -> str:
+    """The pictures to name in the line about a step left out: those of the batches whose own loss was not finite, or,
+    when every loss was (the backward pass broke), all of the step's. per_copy: each model copy's jobs (job[1] is the
+    batch); lists: their work_list results."""
+    pairs = [(job[1], res[0]) for jobs, done in zip(per_copy, lists) for job, (res, _, _) in zip(jobs, done)]
+    broken = [batch for batch, loss in pairs if not math.isfinite(loss)] or [batch for batch, _ in pairs]
+    names = list(dict.fromkeys(Path(str(it.key)).name for batch in broken for it in batch))
+    more = len(names) - BAD_STEP_NAMED
+    return ", ".join(names[:BAD_STEP_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
 def format_grad_norm(norm: float | None, max_norm: float) -> str:
     """The log line's gradient norm: "0.412", "3.20 (clipped)" above max_grad_norm, "nan" when not finite."""
     if norm is None:
@@ -3379,7 +3393,8 @@ class Trainer(RaceParallelMixin):
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
                 self.bad_steps += 1
-                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None)
+                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None,
+                                    pictures=bad_step_pictures(per_rep, lists))
                 if not math.isfinite(accum_loss):  # (the chart and the running average stay readable)
                     accum_loss = losses[-1] if losses else 0.0
                 phase = "stepped"
@@ -4220,18 +4235,21 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += cur - entry[2]
                 entry[2] = cur
 
-    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None) -> None:
+    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None,
+                       pictures: str = "") -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row
         end the run (its LoRA still healthy, which run() saves), as they do a race's winner training on alone; while
         a race is undecided it goes on, since the configuration's probes then drop it. `partial`: (layers left out,
-        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped."""
+        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped.
+        `pictures`: what the step trained on (bad_step_pictures): one picture in every such line is the cause."""
         self.skipped_steps += 1
+        named = f"; trained on: {pictures}" if pictures else ""
         if partial is not None and partial[1]:
             log.warning("Step %d: %d layer(s) left out, their gradients are not finite; the other %d stepped in the "
-                        "backward pass (%d in a row)", step, partial[0], partial[1], streak)
+                        "backward pass (%d in a row)%s", step, partial[0], partial[1], streak, named)
         else:
-            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step,
-                        streak)
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)%s", step,
+                        streak, named)
         self.status.update(skipped_steps=self.skipped_steps)
         if streak >= BAD_STEP_LIMIT and not self._race_running():
             raise RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. "
