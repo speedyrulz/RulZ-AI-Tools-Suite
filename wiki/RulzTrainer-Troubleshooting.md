@@ -12,7 +12,8 @@ Use a smaller (int8 or nvfp4) model, a lower resolution, or block swap.
 4. Set **Block swap** to stream part of the model from system RAM.
 5. On two GPUs use model split.
 
-The trainer already retries a step that runs out of memory with fewer blocks kept uncheckpointed. See
+The trainer already retries a step that runs out of memory with fewer blocks kept uncheckpointed. It gives back what the
+failed try held first, and the step's pictures count once in the loss and region watch. See
 [Models and memory](RulzTrainer-Models-and-memory).
 
 Since 3.9.0 a run that still ends because memory ran out is started again by the WebUI (*Out-of-memory retries*,
