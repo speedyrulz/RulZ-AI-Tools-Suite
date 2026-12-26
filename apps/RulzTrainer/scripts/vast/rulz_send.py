@@ -49,6 +49,7 @@ import rulz_plan  # noqa: E402
 import rulz_proof  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_fleet import Fleet, Refused  # noqa: E402
+from rulz_ids import VAST  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
 
 from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
@@ -351,12 +352,16 @@ def choice_for(entry: dict, choices: dict) -> dict | None:
 class SendManager:
     """`home` is the state folder (remote.STATE by default); fleet, market and files default to real ones built on it
     (files: a module with rulz_files' functions). now / sleep are replaced by tests; executor(instance, mark, func)
-    runs a worker job (by default on the Fleet's own lane per instance, so uploads never block tick())."""
+    runs a worker job (by default on the Fleet's own lane per instance, so uploads never block tick()). ids: what an
+    instance id is (rulz_ids.py), by default the fleet's."""
 
     def __init__(self, home=None, fleet=None, market=None, files=None, now=time.time, sleep=time.sleep,
-                 executor=None):
+                 executor=None, ids=None):
         self.home = Path(home) if home else remote.STATE
-        self.fleet = fleet or Fleet(home=self.home / "fleet" if home else None)
+        if ids is None:
+            ids = getattr(fleet, "ids", None)
+        self.ids = VAST if ids is None else ids
+        self.fleet = fleet or Fleet(home=self.home / "fleet" if home else None, ids=self.ids)
         self.market = market or rulz_market.Market(home=self.home if home else None)
         self.files = files or rulz_files
         self.now, self.sleep = now, sleep
@@ -458,17 +463,22 @@ class SendManager:
             self.errors.append(clean(e))
 
     def step(self) -> bool:
-        """For a loop: does nothing unless this object holds the lock; settles open rents, then tick()."""
+        """For a loop: does nothing unless this object holds the lock; settles open rents, then tick(), whatever went
+        wrong before it: tick() follows the stops of every machine."""
         if not self.hold():
             return False
         try:
             self.market.settle()
         except MarketError as e:
             self.errors.append(clean(e.message))
+        except Exception as e:  # noqa: BLE001
+            self.errors.append(f"settle: {e!r}")
         try:
             self._check_orphans()
         except (SendError, MarketError) as e:
             self.errors.append(clean(getattr(e, "message", e)))
+        except Exception as e:  # noqa: BLE001
+            self.errors.append(f"_check_orphans: {e!r}")
         self.tick()
         return True
 
@@ -793,7 +803,8 @@ class SendManager:
         return "The instance was stopped, not destroyed: its disk keeps what was sent."
 
     def _downloading(self, iid) -> bool:
-        return any(e.get("instance") == int(iid) and e.get("state") == "going" for e in self.fleet.downloads()) \
+        return any(e.get("instance") == self.ids.parse(iid) and e.get("state") == "going"
+                   for e in self.fleet.downloads()) \
             or any(self.fleet.downloading(r["key"]) for r in self.fleet.runs(instance=iid))
 
     def _stop_verdict(self, iid) -> tuple[str, str]:
@@ -904,6 +915,9 @@ class SendManager:
                         self._gone_seen.pop(seen)
                 except MarketError:
                     self._rows_ok = False
+                except Exception as e:  # noqa: BLE001  (a list nobody can read is no list: the stops are still followed)
+                    self._rows_ok = False
+                    self.errors.append(f"instances: {e!r}")
                 self._rows_at = self.now()
             return dict(self._rows_map)
 
@@ -917,7 +931,7 @@ class SendManager:
         return self.now() - first >= LIST_EVERY
 
     def _fleet_inst(self, iid) -> dict:
-        return dict(self.fleet.read()["instances"].get(str(iid)) or {"id": int(iid)})
+        return dict(self.fleet.read()["instances"].get(str(iid)) or {"id": self.ids.parse(iid)})
 
     def _look(self, iid, fresh: bool = False) -> dict:
         """The instance's snapshot: this manager's own look when it is `fresh` (a decision) or older than LOOK_EVERY,
@@ -1013,7 +1027,7 @@ class SendManager:
             raise SendError(f"Not a job name ({job_name_problem(job)}): {job!r}")
         if after not in (FLOW_AFTER.values() if flow else AFTERS):
             raise SendError("After the run: leave running, stop or destroy.")
-        if after == "destroy" and instance and not any(r["id"] == int(instance) and not r.get("destroyed")
+        if after == "destroy" and instance and not any(r["id"] == self.ids.parse(instance) and not r.get("destroyed")
                                                        for r in self.market.rentals()):
             raise SendError("Destroy is offered only for an instance this app rented.")
         if not isinstance(config, dict) or not config:
@@ -1027,7 +1041,7 @@ class SendManager:
                 rulz_plan.set_at(config, loc, kept)
         row, gpus, per_hour, hours = None, 1, None, ""
         if instance:
-            row = next((r for r in self._rows(fresh=True).values() if r["id"] == int(instance)), None)
+            row = next((r for r in self._rows(fresh=True).values() if r["id"] == self.ids.parse(instance)), None)
             if row is None:
                 raise SendError(f"Instance {instance} is not on your vast.ai account.")
             if row["status"] == "running" and not row["is_rulz"]:
@@ -1089,7 +1103,8 @@ class SendManager:
         if not caches:
             for k in OPTIONAL_STEPS:
                 steps.pop(k)
-        send = {"id": sid, "job": job, "created": now, "instance": int(instance) if instance else None, "label": "",
+        send = {"id": sid, "job": job, "created": now, "instance": self.ids.parse(instance) if instance else None,
+                "label": "",
                 "after": after, "idle_minutes": idle, "update": bool(update), "state": "going", "step": first,
                 "steps": steps, "error": None, "warnings": {}, "per_hour": per_hour, "rented": bool(rent),
                 "started": bool(instance and start), "run": None, "entry": None, "queued": None, "root": str(root),
@@ -1133,19 +1148,19 @@ class SendManager:
         if instance and start:
             self.clear_stop(instance)  # a stop asked for earlier must not stop this start again
             for x in self._all():
-                if x["instance"] == int(instance) and (x.get("flow") or {}).get("released"):
+                if x["instance"] == self.ids.parse(instance) and (x.get("flow") or {}).get("released"):
                     self._release_reserved(x)
         off_added = False
         if instance and after == "leave" and self._timer_there(send):  # "nothing stops this machine by itself"
-            off_added = not any(x["instance"] == int(instance) for x in self._offs())
+            off_added = not any(x["instance"] == self.ids.parse(instance) for x in self._offs())
             self._add_off(send)
         if instance and start:
             try:
-                self.market.start(int(instance))
+                self.market.start(self.ids.parse(instance))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
                     if off_added:  # (one that another send asked for stays)
-                        self._drop_off(int(instance), sid)
+                        self._drop_off(self.ids.parse(instance), sid)
                     self._drop(sid)
                     raise
                 # no clear answer: the start may have been made, so the send stays and boot's deadline stops it
@@ -1186,7 +1201,8 @@ class SendManager:
 
     def _adopt_rental(self, sid: str, rental: dict) -> None:
         def change(s):
-            s["instance"], s["label"], s["renting_since"] = int(rental["id"]), rental.get("label") or "", None
+            s["instance"] = self.ids.parse(rental["id"])
+            s["label"], s["renting_since"] = rental.get("label") or "", None
             s["per_hour"] = rental.get("real_price") or rental.get("price")
             if rental.get("price_over") and rental.get("note"):
                 s["warnings"]["price"] = clean(rental["note"])
@@ -1390,15 +1406,15 @@ class SendManager:
     def clear_stop(self, instance_id: int) -> None:
         """An instance is being started on purpose (a send's start, or the Start button): a stop that was asked for
         earlier, and one waiting for a look, no longer apply."""
-        flows = [x for x in self._peek() if x["instance"] == int(instance_id) and x.get("flow")]
+        flows = [x for x in self._peek() if x["instance"] == self.ids.parse(instance_id) and x.get("flow")]
         # the list may show it running by now, so the start on record counts too: there is none for one that ran already
-        free = bool(flows) and (self._rests(self._rows().get(int(instance_id))) or (
-            self.market.started_at(int(instance_id)) or 0) >= self.now() - START_FRESH)
+        free = bool(flows) and (self._rests(self._rows().get(self.ids.parse(instance_id))) or (
+            self.market.started_at(self.ids.parse(instance_id)) or 0) >= self.now() - START_FRESH)
         with self._edit() as data:
-            data["stops"] = [x for x in data["stops"] if x["instance"] != int(instance_id)]
-            data["pending_stops"] = [x for x in data["pending_stops"] if x["instance"] != int(instance_id)]
+            data["stops"] = [x for x in data["stops"] if x["instance"] != self.ids.parse(instance_id)]
+            data["pending_stops"] = [x for x in data["pending_stops"] if x["instance"] != self.ids.parse(instance_id)]
             for x in data["sends"]:
-                if x["instance"] == int(instance_id):
+                if x["instance"] == self.ids.parse(instance_id):
                     end = (x.get("flow") or {}).get("end") or {}
                     stopping = end.get("state") == "going" and end["stopping"]
                     if x.get("flow") and x["state"] in FINAL and (free or stopping):
@@ -1427,10 +1443,10 @@ class SendManager:
         still-running instance after ten minutes is a loud alert (amendment 6)."""
         now = self.now()
         with self._edit() as data:
-            self._mark_stop(data, int(instance_id))
-            if not any(x["instance"] == int(instance_id) for x in data["stops"]):
-                data["stops"].append({"instance": int(instance_id), "requested": now, "next": now + STOP_EVERY,
-                                      "alerted": False, "after_run": False, "sends": []})
+            self._mark_stop(data, self.ids.parse(instance_id))
+            if not any(x["instance"] == self.ids.parse(instance_id) for x in data["stops"]):
+                data["stops"].append({"instance": self.ids.parse(instance_id), "requested": now,
+                                      "next": now + STOP_EVERY, "alerted": False, "after_run": False, "sends": []})
 
     # ---------------------------------------------------------------- tick
 
@@ -1602,7 +1618,7 @@ class SendManager:
 
     def _stopping(self, iid) -> bool:
         with self._locked():
-            return any(x["instance"] == int(iid) for x in self._shared()["stops"])
+            return any(x["instance"] == self.ids.parse(iid) for x in self._shared()["stops"])
 
     # ---- the watchdog (contract section 6, amendment 1)
 
@@ -1690,7 +1706,8 @@ class SendManager:
 
     def _rental_timer(self, iid) -> dict | None:
         try:
-            rental = next((r for r in self.market.rentals() if r["id"] == int(iid) and not r.get("destroyed")), None)
+            rental = next((r for r in self.market.rentals() if r["id"] == self.ids.parse(iid)
+                           and not r.get("destroyed")), None)
         except MarketError:  # the file cannot be read just now: there may be one, the first contact says so
             rental = {"boot_timer": {"minutes": None, "state": "unknown"}}
         return self._timer_record(rental, self.now())
@@ -1860,7 +1877,7 @@ class SendManager:
     def _drop_off(self, iid, send: str | None = None) -> None:
         """`send`: only when that send asked for it last."""
         with self._edit() as data:
-            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != self.ids.parse(iid)
                                   or (send is not None and x["send"] != send)]
 
     def _pending_offs(self) -> None:
@@ -1981,14 +1998,15 @@ class SendManager:
         with self.fleet.edit() as st:
             st["ignored"] = [x for x in st["ignored"] if x != iid]
             new = iid not in st["instances"]
-            inst = st["instances"].setdefault(iid, {"id": int(iid), "enabled": True, "added": now})
+            inst = st["instances"].setdefault(iid, {"id": self.ids.parse(iid), "enabled": True, "added": now})
             inst.update({k: v for k, v in (("gpu", row.get("gpu_name")), ("dph", row.get("dph_total")),
                                            ("status", "running"), ("label", s.get("label") or None)) if v is not None})
             inst.pop("gone", None)
             if s.get("rented"):
                 inst["reserved"] = s["id"]
             if new:
-                self.fleet.event(st, "instance_added", instance=int(iid), gpu=row.get("gpu_name"), send=s["id"])
+                self.fleet.event(st, "instance_added", instance=self.ids.parse(iid),
+                                 gpu=row.get("gpu_name"), send=s["id"])
         self._mut(s["id"], lambda x: x.update(joined=now))
 
     def _do_setup(self, s: dict) -> None:
@@ -3255,7 +3273,7 @@ class SendManager:
 
             def root(path):  # a run's files beside its other downloads, everything else below <downloads>/<instance>
                 rec = recs.get(path.partition("/")[0])
-                return self.fleet.pull_folder(rec).parent if rec else self.fleet.pulls / str(iid)
+                return self.fleet.pull_folder(rec).parent if rec else self.fleet.pulls / self.ids.path(iid)
 
             def place(path):
                 self._proof_step(iid)
@@ -3308,7 +3326,7 @@ class SendManager:
         stays beside (rulz_proof.put_in_place), and its name there is added to `kept`, which is returned. One that
         arrived whole and cannot be moved (its place is in use, or not writable) stays in that folder, which the error
         names, and the next proof tries again."""
-        stage, errors, stay = dest / f".proof-{iid}", [], {}
+        stage, errors, stay = dest / f".proof-{self.ids.path(iid)}", [], {}
         kept = [] if kept is None else kept
 
         def settle(todo):
@@ -3867,7 +3885,7 @@ class SendManager:
     def _request_stop(self, iid: int, send_ids: list[str], after_run: bool) -> str:
         """Stop an instance and follow the stop (non-blocking: tick() looks again every 2 minutes). "requested",
         "already" (vast.ai says it is stopped and stays so) or "failed" (kept: tick() asks again every 2 minutes)."""
-        iid = int(iid)
+        iid = self.ids.parse(iid)
         row = self._rows(fresh=True).get(iid)
         if self._rests(row):
             return "already"
