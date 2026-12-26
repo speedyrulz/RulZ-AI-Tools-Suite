@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_FB, ON_A5, OPTIMIZERS, REMOVED_KEYS,  # noqa: E402
                                 REMOVED_OPTIMIZERS, TrainConfig)
+from rulztrainer.optimizers.automagic3 import Automagic3  # noqa: E402
 from rulztrainer.optimizers.automagic5 import Automagic5  # noqa: E402
 from rulztrainer.optimizers.keel import Keel5  # noqa: E402
 from rulztrainer.trainer import build_optimizer, reset_lr_at_ceiling  # noqa: E402
@@ -136,6 +137,88 @@ def test_keel5_a_late_parameter_starts_at_its_pools_lr_and_a_new_group_gets_pool
     c = torch.nn.Parameter(torch.randn(4, 4))
     opt.add_param_group({"params": [c]})
     assert len(opt._pools) == 2 and opt._param_pool_index[c] == 1 and len(opt._group_lr) == 2
+
+
+def _adapting(kind, ps, **kw):
+    """An optimizer whose rate climbs from its first steps on (Automagic 3's vote waits for a full sign window)."""
+    more = {"polarity_history": 2} if kind is Automagic3 else {}
+    return kind(ps, lr=1e-4, min_lr=1e-6, max_lr=1e-1, fused=False, **more, **kw)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("kind", [Automagic3, Automagic5])
+def test_a_late_parameter_starts_at_the_rate_the_others_have_reached(kind, batch):
+    """A layer whose first gradient comes late (a mixed photo and video run's video-only layers, the sound layers
+    before the first clip with sound) trains at the pool's rate from its first step, not at the configured start."""
+    late, a, b = _params([(4,), (4,), (4,)], seed=6)  # vectors: one pool, with the late one its first
+    opt = _adapting(kind, [late, a, b], batch=batch)
+    for s in range(6):
+        _step(opt, [a, b], [torch.ones(4), torch.ones(4)], s)
+    adapted = float(opt.state[a]["lr"])
+    assert adapted > 1.05e-4 and len(opt.state[late]) == 0
+    assert reset_lr_at_ceiling(opt, 0.0).item() == 0
+    _step(opt, [late, a, b], [torch.ones(4)] * 3, 9)
+    lrs = {float(opt.state[p]["lr"]) for p in (late, a, b)}
+    assert len(lrs) == 1 and lrs.pop() > adapted  # one rate, which went on from where it was
+    assert opt.get_avg_learning_rate() > adapted  # (what the log and the Monitor show)
+    # the reset and the late taper write the first mirror over the pool: with a late one first they threw the rate away
+    before = float(opt.state[a]["lr"])
+    assert reset_lr_at_ceiling(opt, 0.0).item() == 0 and float(opt.state[a]["lr"]) == before
+
+
+@pytest.mark.parametrize("kind", [Automagic3, Automagic5])
+def test_a_late_parameter_does_not_pull_the_late_tapers_rate_down(kind):
+    from rulztrainer import lrtaper
+
+    cfg = TrainConfig(optimizer="automagic5", steps=100, automagic_taper=0.5, automagic_taper_to=1e-6,
+                      automagic_min_lr=1e-6, automagic_max_lr=1e-1, learning_rate=1e-4)
+    late, a = _params([(4,), (4,)], seed=6)
+    opt = _adapting(kind, [late, a])
+    for s in range(12):
+        _step(opt, [a], [torch.ones(4)], s)
+    rate = float(opt.state[a]["lr"])
+    assert rate > 1.1e-4
+    held = lrtaper.before_step(cfg, opt, 50)
+    _step(opt, [late, a], [torch.ones(4), torch.ones(4)], 50)
+    lrtaper.after_step(cfg, opt, 50, held)
+    assert float(opt.state[a]["lr"]) == float(opt.state[late]["lr"]) == pytest.approx(rate, rel=0.01)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("lr", [1e-4, 3e-3])  # (the second above max_lr: every start is clamped)
+@pytest.mark.parametrize("kind", [Automagic3, Automagic5])
+def test_a_run_whose_parameters_all_train_from_step_1_keeps_its_numbers(kind, lr, batch, monkeypatch):
+    """The late start is the only change: with a gradient on every parameter at step 1, the weights and the state are
+    those of an optimizer that starts every parameter at the configured rate, bit for bit."""
+    def run(rule):
+        with monkeypatch.context() as m:
+            if not rule:
+                m.setattr(Automagic3, "_shared_lr", lambda self, p, group: None)
+            ps = _params([(6, 4)] * 9 + [(5,)] * 3, seed=8)
+            opt = kind(ps, lr=lr, min_lr=2e-5, max_lr=1e-3, fused=False, batch=batch)
+            gen = torch.Generator().manual_seed(3)
+            for s in range(14):
+                _step(opt, ps, [torch.randn(p.shape, generator=gen) + 0.3 for p in ps], s)
+            return ps, opt
+
+    (pa, oa), (pb, ob) = run(True), run(False)
+    assert float(oa.state[pa[0]]["lr"]) != pytest.approx(lr)  # (it adapted, or was clamped)
+    for a, b in zip(pa, pb):
+        assert torch.equal(a, b) and oa.state[a].keys() == ob.state[b].keys()
+        for key, v in oa.state[a].items():
+            w = ob.state[b][key]
+            assert torch.equal(v, w) if isinstance(v, torch.Tensor) else v == w, key
+
+
+def test_a_lowered_max_lr_holds_from_the_first_step_after_a_resume():
+    ps = _params([(4, 4)] * 8, seed=4)
+    opt = Automagic5(ps, lr=1e-3, min_lr=1e-6, max_lr=1e-1, fused=False)
+    for s in range(3):
+        _step(opt, ps, [torch.ones(p.shape) for p in ps], s)
+    for low, high, want in ((1e-6, 5e-4, 5e-4), (5e-3, 1e-1, 5e-3)):
+        again = Automagic5(ps, lr=2e-4, min_lr=low, max_lr=high, fused=False)
+        again.load_state_dict(opt.state_dict())
+        assert all(float(again.state[p]["lr"]) == pytest.approx(want, rel=1e-6) for p in ps)
 
 
 def test_build_optimizer_names_and_settings():

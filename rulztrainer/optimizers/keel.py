@@ -1362,7 +1362,7 @@ class Keel3(_KeelMixin, Automagic3):
 
     Automagic 3 keeps one lr mirror per parameter, all nudged alike; the group lr this class tracks (_group_lr) is
     the first mirror's, re-read at every step, so a state that was loaded, moved by a race or copied by a relay is
-    seen, and a parameter that joins late starts at the group's adapted lr."""
+    seen. (A parameter that joins late starts at the group's adapted lr: Automagic3._shared_lr.)"""
 
     _BASE_NAME = "Automagic 3"
 
@@ -1402,19 +1402,6 @@ class Keel3(_KeelMixin, Automagic3):
         for d, ts in by_dev.items():
             torch._foreach_copy_(ts, [med if med.device == d else med.to(d)] * len(ts))
 
-    def _init_state(self, p: torch.Tensor, group: dict) -> None:
-        super()._init_state(p, group)
-        gi = self._param_group_index.get(p)
-        if gi is None:
-            return
-        if self._group_lr[gi] is None:
-            self._refresh_group_lrs()
-        cur = self._group_lr[gi]
-        if cur is not None:  # a parameter joining late starts at the group's adapted lr, not the configured one
-            st = self.state[p]
-            st["lr"] = cur.detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
-                                                                                max=group["max_lr"])
-
     def step(self, closure=None):
         self._refresh_group_lrs()  # the mirrors may have been replaced since the last step (a race relay)
         return super().step(closure)
@@ -1451,7 +1438,8 @@ class Keel5(_KeelMixin, Automagic5):
     Automagic 5 keeps one lr per vote pool (a param group split into its 1-D tensors and depth chunks of its
     matrices), mirrored on every parameter of the pool. The mixin's group lr (_group_lr) is the group's first mirror,
     used for the bookkeeping only; a pool whose mirrors were replaced since the last step (a load, a race move, a
-    relay) is set to one value again, their median, and a parameter that joins late starts at its pool's lr."""
+    relay) is set to one value again, their median. (A parameter that joins late starts at its pool's lr:
+    Automagic3._shared_lr.)"""
 
     _BASE_NAME = "Automagic 5"
 
@@ -1507,21 +1495,6 @@ class Keel5(_KeelMixin, Automagic5):
             self._pool_first[pi] = cur
         for gi, group in enumerate(self.param_groups):
             self._group_lr[gi] = self._first_lr(group["params"], self.state)
-
-    def _init_state(self, p: torch.Tensor, group: dict) -> None:
-        super()._init_state(p, group)
-        pi = self._param_pool_index.get(p)
-        if pi is None:
-            return
-        cur = None
-        for q in self._pools[pi][1]:  # a parameter joining late starts at its pool's adapted lr
-            st = self.state.get(q)
-            if q is not p and st and "lr" in st:
-                cur = st["lr"]
-                break
-        if cur is not None:
-            self.state[p]["lr"] = cur.detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
-                                                                                            max=group["max_lr"])
 
     def _sign_mask(self, p: torch.Tensor) -> bool:
         # The cautious mask (since 4.160.0) also on Automagic 5's final update: its Householder rotation can flip an

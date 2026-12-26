@@ -4249,6 +4249,10 @@ the end of the run instead).
 `automagic_groups: by_type` gives the text-side, attention, feed-forward and other layers their own rate (see the
 identity levers below).
 
+A layer whose first gradient comes late (sound layers in a set that also has silent clips, for example) starts at the
+rate the layers it shares a rate with have reached (after ai-toolkit). Before, it started at `learning_rate` and stayed
+that far from the others; Keel already did it this way. A run whose layers all train from step 1 keeps its numbers.
+
 **Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
 down.

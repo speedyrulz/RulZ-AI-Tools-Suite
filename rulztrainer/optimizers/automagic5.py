@@ -952,10 +952,15 @@ class Automagic5(Automagic3):
             state["kahan_rem"] = rem
         return rem
 
+    def _lr_sharers(self, p: torch.Tensor, group: dict) -> list:
+        pi = self._param_pool_index.get(p)
+        return self._pools[pi][1] if pi is not None else []
+
     def _init_state(self, p: torch.Tensor, group: dict) -> None:
         state = self.state[p]
         state["step"] = 0
-        state["lr"] = torch.tensor(
+        shared = self._shared_lr(p, group)  # (a late parameter starts at its pool's adapted lr: Automagic3._shared_lr)
+        state["lr"] = shared if shared is not None else torch.tensor(
             min(max(float(group["lr"]), group["min_lr"]), group["max_lr"]),
             dtype=torch.float32,
             device=p.device,
@@ -1867,7 +1872,7 @@ class Automagic5(Automagic3):
 
         # Sync each vote pool to the geometric median of its saved LRs
         pool_med = {}
-        for pi, (_, pool_params, _, _) in enumerate(self._pools):
+        for pi, (group, pool_params, _, _) in enumerate(self._pools):
             lrs = []
             for p in pool_params:
                 orig = param_saved_state.get(p)
@@ -1889,6 +1894,7 @@ class Automagic5(Automagic3):
                     .log_()
                     .median()
                     .exp_()
+                    .clamp_(min=group["min_lr"], max=group["max_lr"])  # (RulzTrainer: a lowered max_lr at once)
                 )
 
         for group in self.param_groups:
