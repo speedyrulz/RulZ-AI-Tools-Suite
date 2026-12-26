@@ -51,6 +51,7 @@ message naming them), and a list loses the values the model refuses.
 - loss types other than mse, and sigma_sqrt weighting
 - fine-tuning, network types other than lora, psoft and hra, DoRA, and the text embedder
 - a sampling LoRA or training adapter
+- your own noise levels for samples (`sample_sigmas`); Ostris MGIT and MiniMax-H3-Image refuse them too
 
 **Anima** refuses a full fine-tune, the text embedder, a quantized text encoder, DoRA and network types other than lora,
 psoft and hra.
@@ -1194,6 +1195,7 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 | `sample_every` | 250 | Steps between sample rounds. `sample_before_training` (off) also renders at step 0. |
 | `sample_width`, `sample_height` | 1024, 1024 | Sample size. |
 | `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's values; each model family has its own defaults. Only MOSS-Image reads the shift. |
+| `sample_sigmas` | empty | The exact noise levels the training samples step through, for example `1.0, 0.75, 0.5, 0.25` for 4 steps (from AI-Toolkit; the final 0 is added). While it is set, `sample_steps` and the shift are not used. A list with a value above 1 is read as timesteps from 0 to 1000. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so scores stay comparable. Wan 2.2 A14B runs the expert each level belongs to. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet. |
 | `sample_seed`, `sample_walk_seed` | 42, on | With the walk on, prompt number i uses seed + i; off, every prompt uses the same seed. |
 | `sample_negative` | empty | A negative prompt. |
 | `sample_skip_layer` | 22 | MOSS-Image's negative-branch skip layer; -1 disables it. |

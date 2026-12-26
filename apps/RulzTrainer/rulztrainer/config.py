@@ -13,6 +13,7 @@ import yaml
 from . import capabilities as _capabilities
 from . import combined as _combined
 from . import promptcheck as _promptcheck
+from . import samplesigmas as _samplesigmas
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 from .caption_text import decode_caption, encode_like, read_caption_text
 
@@ -1757,6 +1758,10 @@ class TrainConfig:
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
     sample_cfg: float = 1.0
     sample_shift: float = 5.0
+    sample_sigmas: str = ""  # the exact noise levels a training sample visits, "1.0, 0.75, 0.5, 0.25" (or timesteps,
+    #                          "1000, 750, 500, 250"; a YAML list too), after ai-toolkit: no shift on top, the final 0
+    #                          is added, sample_steps is not used (samplesigmas.py). "" = the model's own schedule.
+    #                          Samples only: probes, held-out readings, self-training and LoRA tests keep the model's
     sample_seed: int = 42
     sample_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per sample at its fps (PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = a still
     sample_walk_seed: bool = True  # seed + i for the i-th sample prompt; off = same seed for every prompt
@@ -2160,6 +2165,11 @@ class TrainConfig:
         if self.model_arch and self.model_arch != "auto":
             return self.model_arch
         return family_named_in(" ".join([self.model_path or "", self.transformer_file or ""])) or "moss_image"
+
+    def sample_levels(self) -> tuple[float, ...]:
+        """sample_sigmas read: the noise levels of a training sample with the final 0, () when the model's own schedule
+        applies (samplesigmas.parse)."""
+        return _samplesigmas.parse(self.sample_sigmas)
 
     def zimage_variant_resolved(self) -> str:
         """Z-Image: "base" or "turbo" (zimage_variant, or for auto the transformer file's name, else the model_path's)."""
@@ -2760,6 +2770,8 @@ class TrainConfig:
         self.sample_downscale = int(float(self.sample_downscale))
         if not 1 <= self.sample_downscale <= 4:
             raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        self.sample_sigmas = _samplesigmas.text_of(self.sample_sigmas)
+        _samplesigmas.parse(self.sample_sigmas)  # (raises on text that is no list of noise levels)
         if not float(self.timestep_shift) > 0.0:
             raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
         if not 0.0 <= float(self.lora_dropout) < 1.0:
@@ -3916,6 +3928,9 @@ class TrainConfig:
                 continue
             if value is None and kind.startswith(("int", "float", "list", "str")):
                 out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
+                continue
+            if key == "sample_sigmas" and isinstance(value, (list, tuple)):  # (the forms edit it as one line of text)
+                out[key] = _samplesigmas.text_of(value)
                 continue
             if key == "race_configs" and isinstance(value, list):
                 out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r
