@@ -352,6 +352,23 @@ def test_a_machine_started_on_vast_ais_own_site_is_not_shown_as_held(real):
     assert real.mgr._held(555) and rental["state"] == "running" and not rental["held"] and asked(real) == (0, 0)
 
 
+def test_the_start_dialog_can_ask_whether_its_hours_are_used_up(real):
+    used_up(real)
+    assert real.mgr.past_limit(555) and not real.mgr.past_limit(556)  # (at rest: the dialog is shown before the start)
+    press_start(real)
+    real.ticks(3)
+    assert real.mgr.past_limit(555)
+
+
+def test_the_start_dialog_says_nothing_of_it_while_hours_are_left(real):
+    held(real)
+    assert not real.mgr.past_limit(555)
+    real.vast.instances[555].update(actual_status="exited", intended_status="stopped")
+    real.pass_time(5 * MINUTE)
+    real.ticks(3)
+    assert flow_of(real)["left"] and not real.mgr.past_limit(555)
+
+
 def test_nothing_starts_it_but_the_user(real):
     """This app saw that the limit is used up, so it refuses a send there too. When it could not know, it only warns:
     test_a_limit_that_was_reached_while_the_app_was_closed_is_only_warned_of (test_vast_ending_doubts.py)."""

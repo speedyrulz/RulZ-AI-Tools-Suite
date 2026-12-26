@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { withoutCost } from '@shared/flow/approval'
 import { obj, type Obj } from '@shared/flow/contract'
-import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type Workflow } from '@shared/flow/run'
+import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import {
-  FLOW_CHANNELS, type Draft, type Facts, type FlowSettings, type FolderPick, type FolderPurpose, type GpuFact, type ItemView, type Options, type Overview,
+  FLOW_CHANNELS, type Draft, type Facts, type FlowSettings, type FolderPick, type FolderPurpose, type GpuFact, type ItemView, type MoneyView, type Options, type Overview,
   type Result, type RunId, type RunView, type StepReport, type StepResult
 } from '@shared/flow/window'
 import { sendPathOk } from '@shared/sendTo'
@@ -23,7 +24,9 @@ import type { FlowSettingsStore } from './flowSettings'
 export interface FlowPort {
   runs(): Promise<string[]>
   alive(): Promise<RunnerInfo | 'unknown' | null>
-  create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string>
+  create(parent: string, workflow: { name: string; steps: unknown[] }, limit?: number): Promise<string>
+  /** What a workflow with steps on vast.ai costs; null for any other. */
+  money?(folder: string, workflow: Workflow, state: RunState | null, alive: boolean): Promise<MoneyView | null>
   send(folder: string, request: FlowRequest): Promise<string | null>
   jobApp(id: string): Promise<Obj>
   /** Runs work that uses the app outside a workflow, marked so that nothing changes it meanwhile; a sentence when it cannot. */
@@ -173,6 +176,7 @@ export class FlowService {
       const gpu = step.where.gpu
       if (typeof gpu === 'string') gpus[gpu] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
     }
+    const money = await this.d.flow.money?.(folder, run.workflow, run.state, alive)
     return {
       ok: {
         id: runIdOf(folder),
@@ -184,7 +188,8 @@ export class FlowService {
         alive,
         log: await readLog(folder),
         results,
-        gpus
+        gpus,
+        ...(money ? { money } : {})
       }
     }
   }
@@ -329,7 +334,9 @@ export class FlowService {
       throw e
     }
     try {
-      const folder = await this.d.flow.create(await this.d.settings.runsFolder(), w)
+      const { limit } = draft
+      if (limit !== undefined && typeof limit !== 'number') return { error: 'The limit for vast.ai is not a number.' }
+      const folder = await this.d.flow.create(await this.d.settings.runsFolder(), w, ...(limit === undefined ? [] : [limit]))
       return { ok: runIdOf(folder) }
     } catch (e) {
       return { error: message(e) }
@@ -341,7 +348,8 @@ export class FlowService {
     if (!folder) return { error: UNKNOWN_RUN }
     const run = await loadRun(folder)
     if (!run) return { error: 'The files of this workflow cannot be read.' }
-    const workflow: Workflow = structuredClone(run.workflow)
+    // (never with the limit: what may be spent is typed for each workflow)
+    const workflow: Workflow = withoutCost(structuredClone(run.workflow))
     for (const step of workflow.steps) {
       if (step.type !== 'job') continue
       // (a rerun's settings are the step's own from then on)

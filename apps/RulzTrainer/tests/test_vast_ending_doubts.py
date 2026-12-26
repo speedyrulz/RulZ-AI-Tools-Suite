@@ -111,6 +111,20 @@ def test_a_machine_that_was_never_used_had_no_proof_and_is_asked_again(real):
     assert settled(real)["state"] == "done" and asked(real) == (2, 0) and 555 not in real.vast.instances
 
 
+def test_nor_is_a_machine_that_was_never_used_after_a_restart(real):
+    """While the app was closed somebody may have used it: nothing says that it is still empty."""
+    dear(real)
+    sid = real.go("hold")
+    real.vast.deaf = True
+    real.until(lambda: asked(real)[0] == 1, limit=30)
+    real.mgr._mut(sid, lambda x: x["flow"].update(answered=True))
+    rests(real)
+    real.restart()
+    real.vast.deaf = False
+    end = settled(real)
+    assert asked(real)[0] == 1 and 555 in real.vast.instances and end["rental"]["state"] == "stopped", end
+
+
 # ---------------------------------------------------------------- started again after its limit, and no way to stop
 
 

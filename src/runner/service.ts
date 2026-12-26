@@ -1,15 +1,19 @@
 import { statfs } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { appsOf, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
+import { vastSteps } from '@shared/flow/approval'
+import { appsOf, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
 import { actOnProcesses } from '../main/process'
 import { findJobApp } from './apps'
 import { readKeepAwake, startHelper, Waker } from './awake'
 import { startCommand } from './command'
 import { Engine, SaveError, type EngineDeps } from './engine'
-import { hashFile, logFile, namesIn, readJson, realDisk } from './files'
+import { approvalCopy, hashFile, logFile, namesIn, readJson, realDisk } from './files'
 import { readCards } from './gpu'
-import { pipeName, takeLock } from './lock'
+import { stateFrom } from './ledger'
+import { pipeName, takeLock, type RunnerInfo } from './lock'
 import { listAll } from './processes'
+import { realVast } from './vastList'
 
 /** How the runner ends. */
 export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, notSaved: 5 } as const
@@ -17,7 +21,8 @@ export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, 
 /** How long another runner is waited for. */
 export const LOCK_MS = 10_000
 
-export function realDeps(userData: string, log: (line: string) => void): EngineDeps {
+/** `rent`: the launcher said that this run may use vast.ai. Without it nothing here can even ask for the key. */
+export function realDeps(userData: string, log: (line: string) => void, rent = false): EngineDeps {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
   return {
     now: Date.now,
@@ -42,18 +47,26 @@ export function realDeps(userData: string, log: (line: string) => void): EngineD
       act: (items) => actOnProcesses(items, log),
       sleep,
       log
-    })
+    }),
+    ...(rent ? { rent: Object.assign(realVast(userData, realDisk, homedir(), process.env), { approval: (folder: string) => readJson(approvalCopy(userData, folder), 1024 * 1024) }) } : {})
   }
 }
 
-function load(folder: string): { workflow: Workflow; state: RunState | null } | string {
+/** `lost`: why the state cannot be used, of a workflow that may have rented machines all the same. */
+function load(folder: string): { workflow: Workflow; state: RunState | null; lost?: string } | string {
   try {
     const workflow = readWorkflow(readJson(join(folder, 'workflow.json'), 64 * 1024 * 1024))
     if (!workflow) return 'workflow.json is missing, damaged or from a newer version.'
-    const x = readJson(join(folder, 'state.json'))
-    if (x === undefined) return { workflow, state: null }
-    const state = readState(x, workflow)
-    return typeof state === 'string' ? `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.` : { workflow, state }
+    let x: unknown
+    try {
+      x = readJson(join(folder, 'state.json'))
+    } catch (e) {
+      if (!vastSteps(workflow).length) throw e
+      x = null
+    }
+    const { state, lost } = stateFrom(folder, workflow, x)
+    if (lost === undefined) return { workflow, state }
+    return vastSteps(workflow).length ? { workflow, state, lost } : lost
   } catch (e) {
     return `The workflow cannot be read: ${e instanceof Error ? e.message : String(e)}`
   }
@@ -63,6 +76,13 @@ export interface ServeOptions {
   userData: string
   folder: string
   version: string
+  /** It may use vast.ai. */
+  rent?: boolean
+  /**
+   * Only ends rented machines that nobody works on. What the user asks from now on is done after that; an old request that
+   * nobody took is never carried out by it, besides a stop or a close.
+   */
+  endsOnly?: boolean
   lockMs?: number
   /** Tests only. */
   deps?: EngineDeps
@@ -92,7 +112,7 @@ export async function serve(o: ServeOptions): Promise<number> {
   const log = o.log ?? runnerLog(o.folder)
   let deps: EngineDeps | null = null
   try {
-    deps = o.deps ?? realDeps(o.userData, log)
+    deps = o.deps ?? realDeps(o.userData, log, o.rent)
     return await work(o, deps, log)
   } catch (e) {
     log(e instanceof SaveError ? e.message : `Ended by an error: ${whole(e)}`)
@@ -105,14 +125,17 @@ export async function serve(o: ServeOptions): Promise<number> {
 
 async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => void): Promise<number> {
   const dealt = new Set<string>()
-  for (;;) {
+  const waiting = (): string[] => namesIn(join(o.folder, 'requests')).filter((n) => REQUEST_NAME.test(n) && !dealt.has(n))
+  // (the launcher asks nothing before this runner answers, so what is there now is left from another time)
+  const old = new Set(o.endsOnly ? waiting() : [])
+  for (let endsOnly = o.endsOnly === true; ; endsOnly = false) {
     // (before the lock: who asks the pipe is told which apps the workflow uses)
     const first = load(o.folder)
     if (typeof first === 'string') {
       log(first)
       return EXIT.unreadable
     }
-    const info = { pid: process.pid, version: o.version, folder: o.folder, apps: appsOf(first.workflow) }
+    const info: RunnerInfo = { pid: process.pid, version: o.version, folder: o.folder, apps: appsOf(first.workflow), ...(endsOnly ? { endsOnly: true } : {}) }
     const lock = await takeLock(pipeName(o.userData), info, o.lockMs ?? LOCK_MS)
     if (!lock) {
       log('Another workflow is running.')
@@ -125,17 +148,21 @@ async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => vo
         log(now)
         return EXIT.unreadable
       }
-      await new Engine(o.folder, now.workflow, now.state, deps, dealt).run()
+      await new Engine(o.folder, now.workflow, now.state, deps, dealt, { endsOnly, lost: now.lost !== undefined, old }).run()
+      if (now.lost !== undefined) {
+        log(now.lost)
+        return EXIT.unreadable
+      }
     } finally {
       await lock.release()
     }
     // A request written just before the pipe was given back found a runner alive, so nobody else will carry it out.
-    if (!namesIn(join(o.folder, 'requests')).some((n) => REQUEST_NAME.test(n) && !dealt.has(n))) return EXIT.ok
+    if (!waiting().length) return EXIT.ok
   }
 }
 
-/** `--data <userData> --folder <run folder>` */
-export function readArgs(argv: string[]): { userData: string; folder: string } | null {
+/** `--data <userData> --folder <run folder> [--rent] [--ends-only]` */
+export function readArgs(argv: string[]): { userData: string; folder: string; rent?: true; endsOnly?: true } | null {
   const of = (flag: string): string | null => {
     const i = argv.indexOf(flag)
     const v = i < 0 ? undefined : argv[i + 1]
@@ -143,5 +170,6 @@ export function readArgs(argv: string[]): { userData: string; folder: string } |
   }
   const userData = of('--data')
   const folder = of('--folder')
-  return userData && folder ? { userData, folder } : null
+  if (!userData || !folder) return null
+  return { userData, folder, ...(argv.includes('--rent') ? { rent: true } : {}), ...(argv.includes('--ends-only') ? { endsOnly: true } : {}) }
 }

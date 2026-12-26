@@ -54,6 +54,8 @@ able to do without its window. Part 1 is for deciding. Part 2 is for the agents 
 6. **A last look.** At the end the app asks vast.ai about every machine this workflow rented and shows the answer: "No
    rentals left", or which one is and why.
 
+How the runner keeps these rules is in `workflow-runner.md`, "Rented machines".
+
 ## The look
 
 Everything new uses the **new RulZ look** from the design guide: left rail, 16px text, 48px controls, dark first with a

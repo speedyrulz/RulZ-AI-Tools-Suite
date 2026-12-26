@@ -32,6 +32,8 @@ export const name = (v: unknown): v is string => typeof v === 'string' && /^[A-Z
 /** The contract's rule for the id of an item. */
 export const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
 const key = (v: unknown): v is string => typeof v === 'string' && /^rulz-flow-[0-9a-f]{16}$/.test(v)
+/** The contract's rule for a start key, for the runner's own record of the rentals. */
+export const startKey = key
 const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const folder = (v: unknown): v is string => typeof v === 'string' && sendPathOk('folder', v)
 const trigger = (v: unknown): boolean => text(v, 100) && !hasControl(v)
@@ -203,7 +205,8 @@ const EVENTS: Record<string, (e: Obj) => boolean> = {
   done: () => true
 }
 
-function rentalOk(r: Obj): boolean {
+/** One rental, as a line and as `job.json` have it. */
+export function rentalOk(r: Obj): boolean {
   const exists = !one(r.state, ['asked', 'unclear', 'none'])
   return (
     key(r.key) && text(r.label, 100) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&

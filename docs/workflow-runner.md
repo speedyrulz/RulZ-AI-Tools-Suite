@@ -2,7 +2,7 @@
 
 How stage 1 of `workflow-pilot-plan.md` works: a program without a window that runs the steps of one workflow, one after
 the other. It speaks `job-contract.md` with the apps and files with the window. For whoever builds on it: the window
-(stage 3), the apps' commands (stage 2) and the rentals (stage 5).
+(stage 3), the apps' commands (stage 2) and the rentals (stage 5, "Rented machines" below).
 
 ```
 launcher (src/main/flow.ts)  --writes requests/, starts-->  runner (src/runner/)  --starts-->  job commands of the apps
@@ -13,12 +13,15 @@ launcher (src/main/flow.ts)  --writes requests/, starts-->  runner (src/runner/)
 | --- | --- |
 | `src/shared/flow/contract.ts` | The job contract as checks, used by the runner and by the contract's tests |
 | `src/shared/flow/run.ts` | The files of a run folder: types, checks, and the pure rules (what comes next, what a request may do, what to show) |
-| `src/runner/` | The runner: `main.ts` (start, lock), `service.ts` (lock, load, end), `engine.ts` (the steps), `command.ts` (one job command), `processes.ts`, `result.ts`, `gpu.ts`, `files.ts` |
+| `src/shared/flow/rentals.ts`, `approval.ts` | The rules for rented machines: which file counts, what they cost, what was approved. Used by the runner and the launcher |
+| `src/runner/` | The runner: `main.ts` (start, lock), `service.ts` (lock, load, end), `engine.ts` (the steps), `command.ts` (one job command), `processes.ts`, `result.ts`, `gpu.ts`, `files.ts`; for vast.ai `rentals.ts` (ends them), `ledger.ts` (reads their files), `vastList.ts` (vast.ai's list, read only) |
 | `src/main/flow.ts` | The launcher's side: make a run folder, write a request, start the runner, ask whether one is alive |
+| `src/main/flowMoney.ts`, `flowRentals.ts` | What the window shows of the money, and machines that were left behind |
 
 The runner is built as its own file, `out/main/runner.js`, and imports nothing from Electron. The launcher starts it
 detached with its own program and `ELECTRON_RUN_AS_NODE=1`:
-`<launcher.exe> runner.js --data <userData> --folder <run folder>`. Tried on 2026-12-20: the installed program runs a file that
+`<launcher.exe> runner.js --data <userData> --folder <run folder>`, with `--rent` when the workflow may use vast.ai and
+`--ends-only` when it shall only end rented machines. Tried on 2026-12-20: the installed program runs a file that
 lies inside `app.asar`, and the runner lives on when the launcher quits and when it is ended by force.
 
 ## One runner at a time
@@ -44,19 +47,21 @@ Every file has one writer.
 | File | Writer | What |
 | --- | --- | --- |
 | `workflow.json` | launcher, once | The steps as approved. Written last, so a folder without it is not a workflow |
-| `approval.json` | launcher, once | When it was approved, and the version of each app |
+| `approval.json` | launcher, once | When it was approved, the version of each app, and with a step on vast.ai the limit and what may be rented (`rent`) |
 | `requests/<ms>-<8 hex>.json` | launcher | What the user asked. The runner deletes it when it is carried out |
 | `state.json` | runner | Where the run is. The truth |
 | `events.jsonl` | runner | What happened, one plain sentence per line, for the run page |
 | `jobs/<step>.json` | runner | The request a step was started with. Written once for each `--out` folder |
 | `logs/<step>.log` | runner | What the command printed, the newest 20 MB |
 | `steps/<step>/` | the app's command | `--out`. The runner adds and removes only `STOP` |
+| `ends/<n>.json`, `ends/<n>.log`, `ends/<n>/` | runner, runner, the app's command | The same three for the runner's own `rental-end`, a new number each time |
+| `spend.jsonl` | runner | Every change of a rented machine, with what was spent and is committed. Never shortened |
 | `runner.log` | runner | Its own errors |
 
 `<step>` is the step's id, with `-2`, `-3` for a later attempt. JSON files are written to a temporary file, flushed to the
 disk and renamed, with a few repeats when another program has the file open. If `state.json` cannot be saved for a minute (disk
 full, drive gone) the runner ends: short work then ends by itself and a long job is let go, as the contract says. A damaged
-or newer `state.json` is never replaced; the runner says so and ends.
+or newer `state.json` is never replaced (nor is one made anew when it is gone from a workflow that may rent and was begun); the runner says so and ends.
 
 The apps' folders and Python programs are **not** in the run folder, which may come from elsewhere. The launcher writes them
 to `<userData>/flow/apps.json` before every start, from its own list of installed apps and each app's `rulz-jobs.json`.
@@ -90,6 +95,7 @@ those of the contract. The runner knows no workflow by heart: these eight steps 
 | `command` | The command that runs now: process id, start time, program. Saved right after its start, `null` only when it is certain that nothing of it runs any more. Until then `left` lists its known programs |
 | `anyway` | A `close` that ends the workflow also when that is not certain |
 | `handled` | The last 50 requests carried out, so that none is carried out twice |
+| `rentals`, `unread`, `end`, `asked`, `after`, `rentalError`, `look` | Only with a step on vast.ai, see "Rented machines" |
 
 Step states: `waiting`, `checking`, `waiting-for-gpu`, `waiting-for-app`, `running`, `waiting-for-you`, `done`, `failed`,
 `stopped`. **`interrupted` is never written**: it is what the window shows when the status is `checking` or `working` and no
@@ -111,6 +117,7 @@ Every change of a step or of `wanted` is saved **before** it is acted on. Progre
 | `rerun` `{ step, settings }` | Makes this step and all after it again, in new folders. Corrections of those steps are forgotten | Nothing runs, the workflow is not interrupted, and no `job.json` of these steps has an open job |
 | `close` | Stops, then ends the workflow for good. Files stay. Not certain that all has ended: `failed`, as for a stop | Always |
 | `close` `{ anyway: true }` | The same, but the workflow becomes `closed` also when it is not certain, and names what may still run. Nothing more is ended than by a plain close | Always. The window offers it only after a plain one that was not certain |
+| `rental` `{ how, key, label, instance }` | For one rented machine. `end`: ends it as approved, once more. `delete-anyway`: deletes it with the files that are not on this PC. `dismiss`: the user looked, and a rent without an answer did not happen | The workflow rests, and the machine is named exactly as it was shown |
 
 A request that does not fit is dropped with a line in `events.jsonl`. `step` and `attempt` are there so that a second click on
 **Continue** never answers the next question. Corrections add up: a picture left out once stays out.
@@ -171,7 +178,7 @@ added up. Any problem: `failed` at that step, and nothing has run.
 ## Stop
 
 1. `wanted` is saved, then `STOP` is written into `--out`.
-2. Wait 60 seconds, or 10 minutes with an open job.
+2. Wait 60 seconds, 10 minutes with an open job, or 30 minutes when the step has a rented machine (its files are fetched first).
 3. Still there: its process tree is ended, without the programs named in `job.json`.
 4. The command is started once more with `STOP` in place, as the contract says: it starts nothing, ends its long job if there is
    one, and ends with 3. It gets the same time again.
@@ -198,6 +205,111 @@ All processes are listed with parent, start time and program. A child counts onl
 parent, since Windows hands process ids out again. Each is ended by id, start time and program together
 (`actOnProcesses`), and the list is read again until none is left. If it cannot be read, nothing is ended and the stop is
 "not for certain".
+
+## Rented machines
+
+Steps of the kinds `train` and `lora-test` may have `"place": "vast"`; any other is refused. **The runner never rents, stops
+or deletes a machine itself.** The app's command rents for its step, and the runner starts the same app once more as
+`rental-end` to end it. The runner's own client for vast.ai (`vastList.ts`) knows `GET` and two addresses: the list of the
+machines, and one machine. A test of the built program holds it to that.
+
+### The limit
+
+- The user types **one limit for the whole workflow**. `Flow.create` checks it together with the numbers of every rental and
+  writes both to `approval.json` (`rent: { limit, rentals }`), and a copy to `<userData>/flow/approvals/<run id>.json`. Before
+  every start that may rent, the runner compares the two with each other and with `workflow.json`. One missing, or any
+  difference: nothing is rented. The run folder may come from elsewhere; the copy cannot. The request file of the step is
+  compared too, right before the start: it must be what `workflow.json` and the state give now, in everything but `mostCost`.
+- The most a machine can cost is **price x (hours + 30 minutes) + `mostTraffic`**. Before there is an offer the price is the
+  highest that was approved; after that the numbers of the rental count, with the highest price that was ever told. vast.ai's
+  price per hour has the disk in it. What a *stopped* machine costs for its disk is shown per day and is not part of the limit.
+- `mostCost` is the limit, less what was spent and what is committed, over **every** rental of the workflow, deleted ones too.
+  It is worked out before every start of the command, also after a crash, and written into its request: the one number there that changes.
+  In `workflow.json` it is 0. What is not known never counts as 0: then nothing is rented.
+- What was counted as spent for a machine never becomes less (`last` in its note). When the clock was set back by more than 5
+  minutes, or the times of a machine contradict each other, it counts with the most it can cost.
+- `spend.jsonl` that is **not there**, **empty** and **unreadable** are three things. One that is larger than 32 MiB or has a
+  line that cannot be read is unreadable: the cost is not known, and nothing is rented. Only a last line that was cut off is no
+  damage; the next runner writes `{"cut":true}` behind it. One that is not there counts the same when `state.json` is lost too
+  and the folder shows that something was rented.
+- The limit is in no draft made from an earlier workflow.
+
+### Which machines there are
+
+At every start, after every command and at every `rental` line the runner reads **every** `steps/*/job.json` and
+`ends/*/job.json`, old attempts too, and joins them with `rentals` in the state and with `spend.jsonl`. So a machine is
+forgotten only when all three are gone. Of the notes in the state and in `spend.jsonl` the newer one counts for each start
+key, with the higher price of both; of two equally new ones the state's, which alone has the list of missing files. Then, for each start key:
+
+1. `deleted` or `none` in any file is final.
+2. Else the file written last counts. Of two written at the same moment, the one that leaves something to end.
+3. A machine is **open** until it is `stopped`, `deleted` or `none`.
+
+A `job.json` that cannot be read settles nothing (`unread`), and neither does `steps`, `ends` or `jobs` when that folder is there
+and cannot be listed: nothing is rented, and the workflow becomes `failed` and says so.
+A step's job counts as over when all its rentals are settled, also when its own `job.json` could not learn of that.
+
+### When a machine is ended
+
+| When | What |
+| --- | --- |
+| Before the workflow comes to rest in any way: done, failed, stopped, paused, closed | Every open machine, as approved: `then` of the step that uses it last. One that was stopped only because files were missing is asked to be deleted once more |
+| Before a step begins | Every open machine that does not belong to this step. So there is never a second one |
+| At the start of the launcher, 10 seconds in, then every half hour | See below |
+
+- A machine that is **held** goes only to the very next step, the test, which gets its start key in `use`. A pause waits until
+  that test is done. The first check of the test has `"later"` there.
+- One `rental-end` gets at most 20 machines; more of them are ended one group after the other.
+- What a `rental-end` cannot do is tried once more as a plain `stop`. `busy` with `retry` is tried every 30 seconds, for 30
+  minutes. One that prints nothing for 30 minutes, or takes 3 hours, is stopped and then ended like any other command.
+- `after` is saved first, so a runner that is cut off here goes on here. The next one first makes sure that the old
+  `rental-end` is over (`end`), then starts another. One that was started but whose process id was not saved yet is found by its
+  command line (the request file, the result folder, `--watch-stdin`) and by its `job.json`.
+- If a machine is still open after that, the workflow is `failed` whatever it did before, and `rentalError` names the machine
+  and its price per day. **Close anyway** closes it all the same. Resume tries again first.
+- `rerun` is refused while this step or a later one has an open machine. A test that used the training's machine cannot be made
+  again alone, since that machine is gone: the training is made again.
+- No other workflow with a step on vast.ai starts while one still has an open machine, closed ones too, or may have one: also
+  when its `workflow.json` cannot be read and `spend.jsonl` or `ends/` speak of a machine. The refusal names the machine and the
+  way out: end it on the Rentals page, then move that folder somewhere else or delete it.
+- `delete-anyway` and `dismiss` are only ever started for a `rental` request.
+
+### The last look
+
+`look` is taken away as soon as a command that may rent is started, so "nothing left" never stands beside a new machine.
+
+After the last end the runner asks vast.ai for its list and saves in `look` when it was, what is left of this workflow, and
+whether that is `sure`. It is sure only when the list was whole and each machine is in it or known to be gone, and when its
+status tells whether it bills: `exited`, `stopped`, `offline` and `inactive` that is not meant to run cost only the disk,
+`running` or on its way to it costs the full price, and anything else is unknown (`billing: null`). "No rentals of this workflow are left"
+is said only then. A machine that vanished without this workflow counts as deleted only when two whole lists at least 60
+seconds apart are without it, vast.ai answers 404 for it (or 200 with `instances` null or empty), and this very key saw it before
+(`<userData>/flow/vast-seen.json`, which holds a salted hash of the key). Without that it may be another account's key.
+
+The key is read as the launcher reads it, only by a runner with `--rent`. It is in no log, event or file of the run, and an
+error of vast.ai is never quoted.
+
+### When the PC was off
+
+A machine ends itself by its own timer. When the launcher starts it looks through all run folders, tells the user of each machine
+that is left, by name and price per day, and starts a runner with `--ends-only`. That one never rents. It carries out a stop or a
+close; what the user asks while it works is done after it. Any other request that was there before it began is dropped, with a
+line in the log of the run. While it works, a Resume must still be allowed as if no runner were there (`endsOnly` in what the pipe says).
+
+What could not be ended is tried again every half hour until it is ended, and the user is told that ending it failed. When
+vast.ai could not be reached the next try comes after 2 minutes, then after twice as long each time. A workflow that was resumed
+and cut off again is looked after again.
+
+| The workflow | Then |
+| --- | --- |
+| At rest, or cut off while it ended its machines | They are ended |
+| Interrupted, the machine works for its step | Only told: Resume, Stop or Close decide |
+| Interrupted, the machine is held and the test has not begun | Ended, since it costs money for nobody |
+| `state.json` damaged, newer, or gone although the workflow was begun | Ended by what the other files say, also by Stop, Close or any other request. The state is not written |
+| `state.json` gone, and nothing says what was rented | Only told: look at the Rentals page |
+| `workflow.json` damaged | Only told, from `spend.jsonl` |
+
+Only the installed launcher on its normal profile gives `--rent`, never a copy for development or tests.
 
 ## Keeping the PC awake
 
@@ -240,10 +352,10 @@ next one.
   is done or failed: once for each such change. A click opens the Workflows window. Nothing that was so before the launcher
   started is announced.
 
-## Not in stage 1
+## Not yet
 
-- **vast.ai.** A step with `"place": "vast"` is refused at the start. `rental-end`, the spending limit and `spend.jsonl` are
-  stage 5. A test makes sure that nothing in `src/runner/` can rent, stop or delete a machine.
+- **Captions on vast.ai.** A `caption` step with `"place": "vast"` is refused at the start.
+- **`rental-end` in the Trainer.** Until its `rulz-jobs.json` names that kind, a step on vast.ai is refused with "Update RulZ AI Trainer first."
 
 ## Tests
 
@@ -252,3 +364,7 @@ leaves a child running, or starts a long job that outlives it. It watches its st
 not test the runner's end. The engine is ended at every save and every start of a command,
 then started again, also while it checks a result: no finished item is made twice, no second long job starts, and the run ends the same. A command that crashes with an open job leaves that job running. The process and
 lock tests use real processes on Windows.
+
+For rented machines there is a pretend vast.ai (`tests/flow/vast.ts`) and a pretend app that rents there; no test can reach a
+network. The runner is ended at every save, start, request to vast.ai and pause, with its command ending or living on, and carried on by
+the next runner or by one with `--ends-only` first, also when that one cannot end a machine or reach vast.ai, or `state.json` is gone: no machine is forgotten, and there are never two at once.

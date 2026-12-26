@@ -82,6 +82,10 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.25.0 | An outbid rental is no longer taken for a stopped one, and groundwork for workflows on rented machines. |
+| 5.24.4 | The SaladCloud trial script's exit and disk tests run in a real shell. |
+| 5.24.3 | The SaladCloud trial script no longer ends over the form of a host key's fingerprint. |
+| 5.24.2 | The SaladCloud trial script works with SaladCloud's rules for names and start commands. |
 | 5.24.1 | A finished workflow step no longer shows its copying one short. |
 | 5.24.0 | Held-out identity has its own tile on a run's page. |
 | 5.23.0 | RulZ AI Trainer can now test your LoRAs by itself when a run ends. |
@@ -113,6 +117,10 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.25.0: An outbid rental is no longer taken for a stopped one.** A vast.ai instance that waits for its GPU to come back (outbid, or its host restarts) starts again and bills by itself. The Trainer counted it as stopped. Now a send with *stop* or *destroy* keeps watching it, gives an alert after 30 minutes without an answer and asks vast.ai to stop it. Retry on such an instance says to wait until it runs. The rest is groundwork for training on a rented machine from a workflow in RulZ AI Studio, which cannot be chosen yet: a machine with an hour limit that it keeps by itself, and a delete only after every file is proven to be on your PC. Tested against a pretend vast.ai, not on a real machine yet.
+- **5.24.4: The SaladCloud trial script's last tests work.** SaladCloud's own ssh does not start a shell, so the tests of a container's exit and of the disk got no answer. The script (`scripts/salad_trial.py`, for developers) now runs them over its own ssh server in the container, which passed every check, and it takes another machine when one cannot install that server. The plan has the answers so far. Nothing changes in the app.
+- **5.24.3: The SaladCloud trial script goes on after a host key difference.** SaladCloud does not document how it writes the fingerprint of a machine's ssh key. The script (`scripts/salad_trial.py`, for developers) now knows the usual forms and compares every key the machine offers. If none matches, the report shows both sides and the trial goes on: it sends nothing secret. Nothing changes in the app.
+- **5.24.2: The SaladCloud trial script is fixed.** Its first real run was refused before anything started. The script (`scripts/salad_trial.py`, for developers) now sends a start command that SaladCloud accepts, checks the project name and the ssh key before it creates anything, says why a request was refused, and is stricter about when it calls the machine stopped. Nothing changes in the app.
 - **5.24.1: A finished workflow step no longer shows its copying one short.** In a workflow, the training step ended on "Copying the saves: 0 of 1" and the LoRA test on "Copying the test pictures: 39 of 40", though every file had been copied. Both now end on the full count. Nothing else changes.
 - **5.24.0: Held-out identity has its own tile on a run's page.** When a run holds photos out of training (*Hold out N photos*), the Overview in the new UI shows a **Held-out identity** tile beside Likeness and Clarity: how much of the person the LoRA has learned on photos it never trains on, with the best score and its step. It updates after every region sweep. In a race it shows the highest configuration still in it.
 - **5.23.0: RulZ AI Trainer can now test your LoRAs by itself when a run ends.** Switch on *Test the LoRAs when a run ends* (*Settings > This PC*, or the classic Queue section; off by default). The best, final and 2 newest saves are tested at strengths 0.8, 1.0 and 1.2, and once without a LoRA, before the next queued run starts. Your notification names the winner, or says no save beat the base model. Sleep or shutdown waits. Stopped and failed runs, video, races, fine-tunes, and block swap runs without a Sampling model are among those not tested; the app shows why. On existing notification channels, tick the two new events. This PC only, not vast.ai. Not yet tried on a real GPU or phone.
