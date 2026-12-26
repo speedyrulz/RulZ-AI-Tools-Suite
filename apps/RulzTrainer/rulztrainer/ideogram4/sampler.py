@@ -86,14 +86,16 @@ def sample_sigmas(model, steps: int, height: int, width: int) -> torch.Tensor:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=20, cfg=7.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
     """Returns normalized latents [1, 128, H/16, W/16] (fp32), the trainer's layout. `shift` and `skip_layer` are
     accepted for the shared sampler signature and ignored (the schedule comes from the step count and image size).
-    The negative embeds of the empty prompt have no tokens: the text-free pass."""
+    The negative embeds of the empty prompt have no tokens: the text-free pass. sigmas: a whole schedule
+    (ending in 0) instead of sample_sigmas(steps); the last steps polish at a lower guidance as for any step count."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = height // 16, width // 16
     latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
-    sigmas = sample_sigmas(model, steps, h * 16, w * 16).to(device)
+    sigmas = (sample_sigmas(model, steps, h * 16, w * 16) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float32)).to(device)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:
         neg_embeds, neg_mask = neg_embeds.to(device), neg_mask.to(device)

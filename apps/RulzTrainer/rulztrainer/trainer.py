@@ -144,6 +144,9 @@ class RenderJob:
     # MiniMax-H3-Image training samples only (sample_speed_boost): the first steps render at half size (h3/speed_boost.py).
     # Probes, self-training pictures and LoRA tests never set it
     boost: bool = False
+    # a training sample's own noise levels, the final 0 included (sample_sigmas): the sampler steps through these instead
+    # of the family's schedule, and `steps` is their count. Only training samples set it, as `boost`
+    sigmas: tuple = ()
 
     @property
     def shape_key(self):
@@ -6313,8 +6316,12 @@ class Trainer(RaceParallelMixin):
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
         steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
         grid = getattr(self.arch, "distilled_sample_steps", None)
-        for what, steps, guidance, on in (("Samples", cfg.sample_steps, cfg.sample_cfg,
-                                           bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))),
+        sampling = bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
+        levels = cfg.sample_levels()
+        if sampling and levels:
+            self._log_sample_levels(levels)
+        for what, steps, guidance, on in (("Samples", len(levels) - 1 if levels else cfg.sample_steps, cfg.sample_cfg,
+                                           sampling),
                                           ("Probes", cfg.probe_steps, cfg.probe_cfg, cfg.probe_every > 0)):
             if not on:
                 continue
@@ -6327,6 +6334,23 @@ class Trainer(RaceParallelMixin):
                 log.warning("%s render %d steps at CFG %g without a turbo LoRA or turbo sampling model, so they come "
                             "out unfinished; %s samples at %d steps, CFG %g", what, steps, guidance, self.arch.label,
                             steps0, cfg0)
+
+    def _log_sample_levels(self, levels) -> None:
+        """One line at the start: the noise levels sample_sigmas gives the samples, what they replace and what keeps
+        the model's own schedule; a warning when they do not start at the noise the picture starts from."""
+        from . import samplesigmas
+
+        experts = ""
+        if getattr(self.arch, "expert_pair", False):  # Wan 2.2 A14B: each step runs the expert its level belongs to
+            from .wan22.pair import lightning_steps_note
+
+            experts = f"; experts by step: {lightning_steps_note(levels, self.arch.boundary)}"
+        log.info("sample_sigmas: samples render %d steps at the noise levels %s, with no shift on top; sample_steps (%d) "
+                 "is not used%s. Likeness probes, self-training pictures and LoRA tests keep the model's own schedule",
+                 len(levels) - 1, samplesigmas.shown(levels), self.cfg.sample_steps, experts)
+        if levels[0] < samplesigmas.START:
+            log.warning("sample_sigmas starts at %g, but a sample starts from pure noise (level 1), so the model is told "
+                        "less noise than there is and samples come out wrong: start the list at 1 (or 1000)", levels[0])
 
     def _get_sample_model(self):
         """Lazily load the separate sampling model (kept on CPU between samplings) with matching LoRA slots."""
@@ -6434,6 +6458,8 @@ class Trainer(RaceParallelMixin):
                 edit = {**edit, **self._pair_render_kwargs(slot, job)}
                 if "sigmas" in edit:  # the Lightning pair: its 4 steps at CFG 1, whatever sample_steps / sample_cfg
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
+            if job.sigmas:  # (sample_sigmas; the Lightning pair keeps its CFG 1, only its 4 levels make way)
+                steps, edit = len(job.sigmas) - 1, {**edit, "sigmas": torch.tensor(job.sigmas, dtype=torch.float32)}
             edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
             edit = {**edit, **self._reference_render_kwargs(slot, job)}  # (MiniMax H3 Ref2VA: on its pictures)
             options = getattr(self.arch, "sample_options", None)  # (Ostris MGIT's temperatures; a stand-in has none)
@@ -10881,27 +10907,30 @@ class Trainer(RaceParallelMixin):
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
         boost = self._speed_boost_samples()
+        sigmas = cfg.sample_levels()  # (sample_sigmas; () = the family's own schedule at sample_steps)
+        steps = len(sigmas) - 1 if sigmas else cfg.sample_steps
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
         ends = []
         if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
             starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
-                          cfg.sample_steps, cfg.sample_cfg, seed,
+                          steps, cfg.sample_cfg, seed,
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
                           start_image=starts[i % len(starts)] if starts else "",
-                          end_image=ends[i % len(ends)] if ends else "", boost=boost,
+                          end_image=ends[i % len(ends)] if ends else "", boost=boost, sigmas=sigmas,
                           **self._reference_job_fields(cfg, i, prompt, frames))
                 for i, (prompt, seed) in enumerate(self._sample_prompts_seeds())]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
             i = n_prompts + k  # (numbered after the prompts: the Monitor reads step<NNNNNN>_<i>.png)
-            jobs.append(RenderJob(it.caption, it.width, it.height, cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed,
+            jobs.append(RenderJob(it.caption, it.width, it.height, steps, cfg.sample_cfg, cfg.sample_seed,
                                   out_dir / edit_sample_name(self._image_prefix(), step, i, it.image),
                                   f"edit sample {k + 1}/{len(pairs)} at step {step}", shown=f"edit: {it.caption}",
-                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost))
+                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost,
+                                  sigmas=sigmas))
         return jobs
 
     def _speed_boost_samples(self) -> bool:

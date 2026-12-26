@@ -276,6 +276,7 @@
   {"key": "sample_steps", "in": "w", "kind": "number", "ui_kind": "number", "label": "Sample steps", "value": 12},
   {"key": "sample_cfg", "in": "w", "kind": "number", "ui_kind": "number", "label": "Sample CFG", "value": 1.0},
   {"key": "sample_shift", "in": "w", "kind": "number", "ui_kind": "number", "label": "Shift", "value": 5.0},
+  {"key": "sample_sigmas", "in": "w", "kind": "input", "ui_kind": "text", "label": "Sample noise levels (empty = the model's own)", "placeholder": "1.0, 0.75, 0.5, 0.25", "value": ""},
   {"key": "sample_skip_layer", "in": "w", "kind": "number", "ui_kind": "number", "label": "Skip layer", "value": 22},
   {"key": "sample_seed", "in": "w", "kind": "number", "ui_kind": "number", "label": "Sample seed", "value": 42},
   {"key": "sample_walk_seed", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Walk seed (+1 per prompt)", "value": true},

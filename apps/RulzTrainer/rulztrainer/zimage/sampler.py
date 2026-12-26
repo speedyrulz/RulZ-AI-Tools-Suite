@@ -25,13 +25,15 @@ def model_shift(model) -> float:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=30, cfg=4.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
     """Returns normalized, patchified latents [1, 64, H/16, W/16] (fp32), the trainer's layout. `shift` and
-    `skip_layer` are accepted for the shared sampler signature and ignored (the shift is the checkpoint's)."""
+    `skip_layer` are accepted for the shared sampler signature and ignored (the shift is the checkpoint's).
+    sigmas: a whole schedule (ending in 0) instead of zimage_sigmas(steps)."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(1, height // 16), max(1, width // 16)
     latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
-    sigmas = zimage_sigmas(steps, model_shift(model)).to(device)
+    sigmas = (zimage_sigmas(steps, model_shift(model)) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float32)).to(device)
     guided = cfg != 1.0 and neg_embeds is not None and not getattr(model, "is_distilled", False)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if guided:
