@@ -17,7 +17,8 @@ from rulztrainer import combined as CB
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b, is_wan22_14b_arch
 from rulztrainer.archs import get_arch
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
-                                PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig)
+                                PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig,
+                                is_undistill_adapter)
 
 
 def config_blocks(cfg: TrainConfig) -> int:
@@ -1408,6 +1409,14 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
     r["adapter_mode"] = ("auto", "Fizgig's MiniMax-H3-Image training adapter: the model is step- and "
                                  "guidance-distilled, and without it Fizgig's LoRAs drew people as caricatures"
                          + ("; a fine-tune keeps it on too, as Fizgig fine-tunes this model" if cfg.finetune else ""))
+    if is_undistill_adapter(cfg.training_adapter):  # set by path: followed, with the noise levels it is made for
+        r["adapter_mode"] = ("file", "your file is circlestone-labs' undistill adapter: with it the model trains at "
+                                     "any noise level (not yet compared with Fizgig's adapter, the default, in RulZ "
+                                     "AI Trainer)")
+        r["timestep_sampling"] = ("logit_normal", "what diffusion-pipe trains the undistill adapter with (mean 0, "
+                                                  "std 1), each noise level through the output head whose interval "
+                                                  "holds it")
+        r["timestep_shift"] = (1.0, "leave it at 1, as diffusion-pipe trains with the undistill adapter")
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
     # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP

@@ -2500,23 +2500,9 @@ class Trainer(RaceParallelMixin):
         else:
             for level, text in resolution_shift_note(cfg, self.arch):
                 (log.warning if level == "warning" else log.info)("%s", text)
-        if self.arch.reference_sigmas_exact and self.arch.reference_exact_curriculum:
-            for level, text in self.arch.reference_exact_note(cfg):  # SDXL: its own wording (Arch.reference_exact_note)
+        if self.arch.reference_sigmas_exact:  # (each family's own wording: Arch.reference_exact_note)
+            for level, text in self.arch.reference_exact_note(cfg):
                 (log.warning if level == "warning" else log.info)("%s", text)
-        elif self.arch.reference_sigmas_exact:
-            if cfg.timestep_sampling != "reference":
-                log.warning("%s has one output head per sampling step, each distilled at its one noise level. "
-                            "timestep_sampling: %s trains at noise levels between them, which sampling never uses; "
-                            "timestep_sampling: reference trains on the sampling steps themselves (ai-toolkit's "
-                            "rule)", self.arch.label, cfg.timestep_sampling)
-            else:
-                if cfg.timestep_shift != 1.0 or cfg.sigma_min > 0.0 or cfg.sigma_max < 1.0:
-                    log.warning("timestep_sampling: reference trains %s on its own sampling noise levels only: "
-                                "timestep_shift and sigma_min / sigma_max do not move them", self.arch.label)
-                if cfg.clean_share:
-                    log.info("clean_share on %s: the share is the steps at its last noise level (0.232, where skin, "
-                             "eyes and fine detail are made), the rest split evenly over the other five; "
-                             "even is 16.7%%", self.arch.label)
         self.replicas = [(model, injected, self.devices[0])]
         if cfg.multi_gpu == "data_parallel":
             from .multigpu import DataParallelLoRA

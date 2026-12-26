@@ -9532,7 +9532,7 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
     their grid points and train the head before.
   - Before v3.7.0 `reference` drew a position anywhere along the grid, so a head also trained on sigmas between its
     step and the next. The other samplers (logit-normal and so on) still work as for any model and still do that; the
-    log warns when one is set.
+    log warns when one is set, unless the undistill adapter is on (see *Training adapter* below).
 - **Clean-end share** (v3.11.0, `clean_share`, off by default; Fizgig's MiniMax-H3-Image presets use `40`). On this
   model it is the share of steps at the last level, 0.232 (the only one below 0.5: the nearly finished picture, where
   skin, eyes and fine detail are made); the other five levels share the rest evenly.
@@ -9586,6 +9586,20 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
   - Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes this model. circlestone-labs'
     *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version in the name) is
     an image adapter for H3 itself, despite its name, and is refused here.
+- **Undistill adapter** (optional, by path; `auto` stays Fizgig's). circlestone-labs'
+  [MiniMax-H3-Image-Undistill-Lora](https://huggingface.co/circlestone-labs/MiniMax-H3-Image-Undistill-Lora)
+  (`minimax_h3_image_undistill_lora.safetensors`, rank 64, 0.62 GB) was trained with continuous noise levels, so that
+  the model's 6 heads take any noise level and not only their own. diffusion-pipe trains MiniMax-H3-Image with it.
+  - To use it, download the file, set `training_adapter` to its path, and train with `timestep_sampling: logit_normal`
+    (mean 0, std 1: the defaults), `timestep_shift: 1` and `resolutions` of 1 MP or more, which are diffusion-pipe's
+    values. The wizard suggests these once the file is set.
+  - A step trains through the head whose interval holds its noise level, between one sampling step and the next. This is
+    how the trainer always picked the head; it is ComfyUI's rule, and diffusion-pipe's.
+  - The log tells the adapter by "undistill" in the file name: it drops the warning about noise levels between the
+    steps, and warns when `timestep_sampling` is still `reference`, which trains the 6 levels only.
+  - Checked without a GPU: its 208 layers are the ones ostris' adapter has, with this model's shapes and no alpha (from
+    the file's header, 26 December 2026), and the training pass is tested on a tiny model. It has not been loaded on the
+    real model here, nor compared with Fizgig's adapter. Its model card gives no numbers.
 
 </details>
 
@@ -9728,8 +9742,8 @@ Tests: `tests/test_h3image.py` (weight-free) checks:
 - a single file and both folder layouts loading the same model
 - the VAE decoder and its tiling
 - the sampler
-- the training sigmas and the head each one uses
-- the released training adapter's header against the port
+- the training sigmas and the head each one uses, also between the sampling steps
+- the headers of the released training adapters and the undistill adapter against the port
 - detection, downloads, caches and the wizard
 
 </details>
