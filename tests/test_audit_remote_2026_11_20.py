@@ -76,8 +76,9 @@ def test_the_command_line_stop_is_never_retried(monkeypatch, capsys):
             return subprocess.CompletedProcess([], 0, b"{}", b"")
 
     monkeypatch.setattr(remote, "Remote", Fake)
-    for words in (["stop"], ["stop", "--kill"], ["start", "--job", "x"], ["status"]):
+    for words in (["stop"], ["stop", "--kill"], ["start", "--job", "x"], ["ask", "save"], ["status"]):
         remote.main(words)
+    assert seen["ask"] is False
     assert seen["stop"] is False and seen["start"] is False and seen["status"] is True
 
 

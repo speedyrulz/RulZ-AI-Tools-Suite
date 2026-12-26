@@ -106,6 +106,8 @@ class Machine:
             return 0, {"base": "/out", "files": [{"path": f"{args[1]}/{kind}.bin", "size": 5} for kind in kinds]}, b""
         if command == "stop":
             return 0, {"job": self.running, "state": "stopping"}, b""
+        if command == "ask":
+            return 0, {"job": self.running, "asked": args[1]}, b""
         if command == "config":
             return 0, {"steps": 50, "optimizer": "adamw"}, b""
         raise AssertionError(f"unexpected {args}")
@@ -1239,6 +1241,19 @@ def test_stop_reaches_the_instance_that_runs_the_job(world):
     assert world.fleet.stop_run("2", kill=True)["instance"] == 2 and world.machines["2"].calls[-1] == ("stop", "--kill")
     with pytest.raises(Refused, match="No running job"):
         world.fleet.stop_run("nothing")
+
+
+def test_save_now_reaches_the_instance_that_runs_the_job(world):
+    world.machines["2"].run("b")
+    world.tick()
+    assert world.fleet.ask_run("b", "save") == {"job": "b", "asked": "save", "instance": 2}
+    assert world.machines["2"].calls[-1] == ("ask", "save", "--job", "b")
+    assert world.fleet.ask_run("2", "sample", "b")["instance"] == 2  # (the Fleet tab)
+    assert world.machines["2"].calls[-1] == ("ask", "sample", "--job", "b")
+    assert world.fleet.remote_for(world.fleet.instance(2)).retry is False  # (one that came through is not sent again)
+    assert not world.fleet.runs()[0].get("stopped_by_user")
+    with pytest.raises(Refused, match="No running job"):
+        world.fleet.ask_run("nothing", "save")
 
 
 # ---------------------------------------------------------------- the command line
