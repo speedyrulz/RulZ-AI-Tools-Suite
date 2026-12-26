@@ -60,6 +60,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
 import rulz_boot  # noqa: E402
 import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
+from rulz_ids import VAST  # noqa: E402
 
 from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
@@ -802,8 +803,9 @@ class _EventIndex:
 class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
-                 vast=None, now=time.time, skip_discovery=None, files=None):
+                 vast=None, now=time.time, skip_discovery=None, files=None, ids=None):
         self.home = Path(home) if home else remote.STATE / "fleet"
+        self.ids = VAST if ids is None else ids  # what an instance id is for this fleet's provider (rulz_ids.py)
         self._pulls_arg = Path(pulls) if pulls else None
         self._home_given = home is not None
         self._pull_cache: tuple | None = None
@@ -916,7 +918,7 @@ class Fleet:
         if folder and Path(folder).name == str(rec.get("job")) and self.root_of(folder) is not None \
                 and Path(folder).is_dir():
             return Path(folder)
-        return self.pulls / str(rec["instance"]) / str(rec["job"])
+        return self.pulls / self.ids.path(rec["instance"]) / str(rec["job"])
 
     def pulls_missing(self) -> Path | None:
         """The chosen downloads folder when it is not there (an unplugged drive); None otherwise or when none chosen."""
@@ -1194,7 +1196,11 @@ class Fleet:
             try:
                 out[iid] = read_snapshot(snap)
             except Unreadable as e:
-                out[iid] = {"ok": False, "error": str(e), "instance": int(iid) if iid.isdigit() else None}
+                try:
+                    known = self.ids.parse(iid)
+                except ValueError:  # (a key that is no id of this provider: the look is unreadable all the same)
+                    known = None
+                out[iid] = {"ok": False, "error": str(e), "instance": known}
         return out
 
     # ---- runs (the history): one file per run
@@ -1382,7 +1388,7 @@ class Fleet:
     # ---------------------------------------------------------------- instances
 
     def _connect(self, inst: dict):
-        return remote.Remote(int(inst["id"]), self.key, self.folder, conn=inst.get("conn"), remember=False)
+        return remote.Remote(self.ids.parse(inst["id"]), self.key, self.folder, conn=inst.get("conn"), remember=False)
 
     def remote_for(self, inst: dict):
         iid = str(inst["id"])
@@ -1408,7 +1414,7 @@ class Fleet:
 
     def add_instance(self, iid, label: str = "") -> dict:
         """Take an instance into the fleet by its vast.ai id."""
-        iid = str(int(iid))
+        iid = str(self.ids.parse(iid))
         try:
             listed = {str(i.get("id")): i for i in self.list_instances()}
         except remote.Unreachable:
@@ -1416,7 +1422,7 @@ class Fleet:
         raw = listed.get(iid) or {}
         with self.edit() as st:
             st["ignored"] = [x for x in st["ignored"] if x != iid]
-            inst = st["instances"].setdefault(iid, {"id": int(iid), "enabled": True, "added": self.now()})
+            inst = st["instances"].setdefault(iid, {"id": self.ids.parse(iid), "enabled": True, "added": self.now()})
             inst.update({k: v for k, v in (("gpu", raw.get("gpu_name")), ("dph", raw.get("dph_total")),
                                            ("status", raw.get("actual_status")), ("label", label or None))
                          if v is not None})
@@ -1489,8 +1495,8 @@ class Fleet:
             st["discovered"] = self.now()
             st.pop("discover_error", None)
             for iid in sorted(joining - set(st["instances"]) - set(st["ignored"])):
-                st["instances"][iid] = {"id": int(iid), "enabled": True, "added": self.now(), "auto": True}
-                self.event(st, "instance_added", instance=int(iid), gpu=listed[iid].get("gpu_name"))
+                st["instances"][iid] = {"id": self.ids.parse(iid), "enabled": True, "added": self.now(), "auto": True}
+                self.event(st, "instance_added", instance=self.ids.parse(iid), gpu=listed[iid].get("gpu_name"))
             for iid, inst in st["instances"].items():
                 raw = listed.get(iid)
                 status = raw.get("actual_status") if raw else "destroyed"
@@ -1504,7 +1510,7 @@ class Fleet:
                     pass  # stopping and starting again: not gone
                 elif not inst.get("gone"):
                     inst["gone"] = self.now()
-                    self.event(st, "instance_gone", instance=int(iid), status=status)
+                    self.event(st, "instance_gone", instance=self.ids.parse(iid), status=status)
                     self._lose_runs(st, iid, status, raw.get("intended_status") if raw else None)
                     with self.guard:
                         self.remotes.pop(iid, None)
@@ -1545,7 +1551,8 @@ class Fleet:
             rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=intended, final_pull=False,
                        error=rec.get("error") or f"the instance is {status}")
             self.save_run(rec)
-            self.event(st, "run_lost", instance=int(iid), job=rec["job"], run=rec["key"], step=rec.get("step"))
+            self.event(st, "run_lost", instance=self.ids.parse(iid), job=rec["job"], run=rec["key"],
+                       step=rec.get("step"))
 
     # ---------------------------------------------------------------- looking
 
@@ -1565,7 +1572,7 @@ class Fleet:
             snap = {"ok": False, "error": str(e)[:300] or type(e).__name__}
             with self.guard:
                 self.remotes.pop(str(inst["id"]), None)  # the next look finds the route again
-        snap.update(instance=int(inst["id"]), polled=started)
+        snap.update(instance=self.ids.parse(inst["id"]), polled=started)
         return snap
 
     def poll_all(self, instances: list[dict]) -> dict[str, dict]:
@@ -1583,8 +1590,8 @@ class Fleet:
         for t in threads:
             t.join(max(0.0, deadline - time.monotonic()))
         for inst in instances:
-            snaps.setdefault(str(inst["id"]), {"ok": False, "instance": int(inst["id"]), "polled": self.now(),
-                                               "error": f"no answer within {POLL_DEADLINE:g} s"})
+            snaps.setdefault(str(inst["id"]), {"ok": False, "instance": self.ids.parse(inst["id"]),
+                                               "polled": self.now(), "error": f"no answer within {POLL_DEADLINE:g} s"})
         return dict(snaps)
 
     def observe(self, st: dict, inst: dict, snap: dict) -> None:
@@ -1602,7 +1609,7 @@ class Fleet:
             if not inst.get("down"):
                 inst["down"] = now
                 inst["error"] = snap.get("error")
-                self.event(st, "instance_down", instance=int(iid), error=snap.get("error"))
+                self.event(st, "instance_down", instance=self.ids.parse(iid), error=snap.get("error"))
             return
         rebooted = False
         if reboot:  # back: its container started anew, or (when that can't be told) it was seen out of reach since
@@ -1611,11 +1618,11 @@ class Fleet:
             if anew:
                 inst.pop("rebooting", None)
                 rebooted = True
-                self.event(st, "instance_rebooted", instance=int(iid))
+                self.event(st, "instance_rebooted", instance=self.ids.parse(iid))
         if inst.pop("down", None):
             inst.pop("error", None)
             if not rebooted:
-                self.event(st, "instance_up", instance=int(iid))
+                self.event(st, "instance_up", instance=self.ids.parse(iid))
         first_look = not inst.get("last_seen")
         update = snap.get("update") or {}
         self._note_update(st, inst, update, quiet=first_look)
@@ -1650,7 +1657,8 @@ class Fleet:
                 # a finished run nobody saw running: there before this instance was first looked at (taken into the
                 # history as it is), or started and ended between two looks (a run like any other: it is closed)
                 ours = first_look is False or line.get("job") in (inst.get("pending") or {})
-                rec = {"key": key, "instance": int(iid), "job": line.get("job"), "run_id": line.get("run_id"),
+                rec = {"key": key, "instance": self.ids.parse(iid), "job": line.get("job"),
+                       "run_id": line.get("run_id"),
                        "gpu": inst.get("gpu"), "dph": inst.get("dph"), "first_seen": now, "state": state, "fill": True,
                        "imported": state != "running" and not ours}
                 if rec["imported"] and state != "lost":
@@ -1659,7 +1667,8 @@ class Fleet:
                 if state == "running" or ours:
                     rec["started"] = now - min(max(line.get("elapsed") or 0.0, 0.0), now)
                     rec.update((inst.get("pending") or {}).pop(line.get("job"), {}))
-                    self.event(st, "run_started", instance=int(iid), job=rec["job"], run=key, group=rec.get("group"))
+                    self.event(st, "run_started", instance=self.ids.parse(iid), job=rec["job"], run=key,
+                               group=rec.get("group"))
                 if state != "running" and ours:
                     self._close(st, rec, state, line)
             elif rec.get("state") in ("running", "lost") and state != "running":
@@ -1720,8 +1729,8 @@ class Fleet:
         if op not in ("above", "below"):
             raise Refused("A watch is 'above' or 'below' a value.")
         watch = {"id": uuid.uuid4().hex[:8], "metric": metric, "op": op, "value": float(value), "job": job or None,
-                 "instance": int(instance) if instance else None, "repeat": bool(repeat), "note": note or None,
-                 "by": by or None, "created": self.now(), "fired": 0, "seen": {}}
+                 "instance": self.ids.parse(instance) if instance else None, "repeat": bool(repeat),
+                 "note": note or None, "by": by or None, "created": self.now(), "fired": 0, "seen": {}}
         with self.edit() as st:
             st["watches"].append(watch)
         return watch
@@ -1737,7 +1746,7 @@ class Fleet:
 
     def check_watches(self, st: dict, inst: dict, job: str | None, metrics: dict, run: str | None = None) -> list[dict]:
         fired = []
-        iid = int(inst["id"])
+        iid = self.ids.parse(inst["id"])
         for watch in st["watches"]:
             if watch.get("instance") and watch["instance"] != iid:
                 continue
@@ -1856,7 +1865,7 @@ class Fleet:
             entries[0]["auto_continue"] = rec["auto_continue"]
         self.enqueue(entries=entries)
         with self.edit() as st:
-            self.event(st, "run_continued", instance=int(iid), job=rec["job"], run=key, **{"from": key})
+            self.event(st, "run_continued", instance=self.ids.parse(iid), job=rec["job"], run=key, **{"from": key})
         return entries
 
     # ---------------------------------------------------------------- model files of this computer
@@ -2182,7 +2191,8 @@ class Fleet:
             except ValueError as e:  # (a text no path call can take, an embedded NUL: never an uncaught error)
                 raise Refused(f"A path in the settings cannot be read: {e}") from e
         base = {"config": pointed, "set": sets, "preset": preset or "", "push": [str(Path(p)) for p in push],
-                "instance": int(instance) if instance else None, "download": modes, "overwrite": bool(overwrite),
+                "instance": self.ids.parse(instance) if instance else None, "download": modes,
+                "overwrite": bool(overwrite),
                 "label": label or "", "added": self.now(), **({"send": send} if send else {}),
                 **({"hf_zip": hf_names} if hf_names else {}), **({"files": files} if files else {})}
         if split:
@@ -2316,27 +2326,28 @@ class Fleet:
                                       ("continues", entry.get("continues")),
                                       ("auto_continue", entry.get("auto_continue"))) if v or k == "auto_continue" and v is not None}
             note = "the connection dropped after it was sent"
-            q["recent"] = ([{"id": entry["id"], "job": entry["job"], "instance": int(held), "group": entry.get("group"),
+            q["recent"] = ([{"id": entry["id"], "job": entry["job"], "instance": self.ids.parse(held),
+                             "group": entry.get("group"),
                              "time": now, "state": state, "note": note}] + q["recent"])[:RECENT_KEPT]
-            self.event(st, "dispatched", instance=int(held), job=entry["job"], entry=entry["id"],
+            self.event(st, "dispatched", instance=self.ids.parse(held), job=entry["job"], entry=entry["id"],
                        group=entry.get("group"), state=state, note=note)
 
     def schedule(self, st: dict, snaps: dict[str, dict]) -> None:
         """After a look: hand each idle instance the first run it may take, and ask for the files that are due."""
         q, now = st["queue"], self.now()
         if not q["paused"]:
-            for iid in sorted(st["instances"], key=int):
+            for iid in sorted(st["instances"], key=self.ids.sort):
                 inst = st["instances"][iid]
                 if not self.idle(inst, snaps.get(iid)):
                     continue
                 # a reserved instance (rulz_send.py is setting a run up on it) takes only that send's entry
-                entry = next((e for e in q["waiting"] if e.get("instance") in (None, int(iid))
+                entry = next((e for e in q["waiting"] if e.get("instance") in (None, self.ids.parse(iid))
                               and inst.get("reserved") in (None, e.get("send"))
                               and iid not in (e.get("refused_by") or []) and self._may_take(st, e, iid)), None)
                 if entry is None:
                     continue
                 q["waiting"].remove(entry)
-                entry["sent_to"] = int(iid)
+                entry["sent_to"] = self.ids.parse(iid)
                 q["active"].append(entry)
                 inst["dispatching"] = {"entry": entry["id"], "job": entry["job"], "since": now}
                 self.submit(iid, "dispatch", ("dispatch", entry["id"]),
@@ -2559,8 +2570,8 @@ class Fleet:
             if live is not None:
                 live.pop("dispatching", None)
                 live["settled"] = self.now()
-            done_line = {"id": entry["id"], "job": entry["job"], "instance": int(iid), "group": entry.get("group"),
-                         "time": self.now()}
+            done_line = {"id": entry["id"], "job": entry["job"], "instance": self.ids.parse(iid),
+                         "group": entry.get("group"), "time": self.now()}
             if outcome == "sent":
                 if live is not None:
                     live.setdefault("pending", {})[entry["job"]] = {
@@ -2572,7 +2583,7 @@ class Fleet:
                                           ("auto_continue", entry.get("auto_continue"))) if v or k == "auto_continue" and v is not None}
                 q["recent"] = ([dict(done_line, state=reply.get("state"), note=message or None)]
                                + q["recent"])[:RECENT_KEPT]
-                self.event(st, "dispatched", instance=int(iid), job=entry["job"], entry=entry["id"],
+                self.event(st, "dispatched", instance=self.ids.parse(iid), job=entry["job"], entry=entry["id"],
                            group=entry.get("group"), state=reply.get("state"), note=message or None)
                 if not q["waiting"] and not q["active"]:
                     self.event(st, "queue_empty")
@@ -2591,7 +2602,7 @@ class Fleet:
                           and not other.get("gone") and i not in entry["refused_by"]]
                 if entry.get("instance") or not others:
                     q["recent"] = ([dict(done_line, error=message or "refused")] + q["recent"])[:RECENT_KEPT]
-                    self.event(st, "dispatch_failed", instance=int(iid), job=entry["job"], entry=entry["id"],
+                    self.event(st, "dispatch_failed", instance=self.ids.parse(iid), job=entry["job"], entry=entry["id"],
                                group=entry.get("group"), error=message or "refused")
                     return
             q["waiting"].insert(0, entry)  # out of reach, or another instance may take it
@@ -2715,7 +2726,7 @@ class Fleet:
         if not rec or rec.get("state_pull_unsupported"):
             return {}
         folder = self.pull_folder(rec)
-        entry = {"run": key, "job": str(rec["job"]), "instance": int(rec["instance"]), "kinds": ["states"],
+        entry = {"run": key, "job": str(rec["job"]), "instance": self.ids.parse(rec["instance"]), "kinds": ["states"],
                  "state": "going", "started": self.now(), "updated": self.now(), "pid": os.getpid(),
                  "files_done": 0, "files_total": 0, "bytes_done": 0, "bytes_total": 0, "speed": 0.0}
         if not self._download_begin(entry, exclusive_run=True):
@@ -2723,7 +2734,7 @@ class Fleet:
         failure, unsupported, soft = None, False, False
         result = {}
         try:
-            if folder.parent == self.pulls / str(rec["instance"]) and self.pulls_missing() is not None:
+            if folder.parent == self.pulls / self.ids.path(rec["instance"]) and self.pulls_missing() is not None:
                 raise OSError("the downloads folder was not found")
             target = self.remote_for(inst)
             try:
@@ -2794,7 +2805,8 @@ class Fleet:
                     raise ValueError("unsafe local training state folder")
                 state_folder.mkdir(parents=True, exist_ok=True)
                 now = self.now()
-                metadata = {"v": 1, "run": key, "instance": int(rec["instance"]), "job": rec["job"], "step": step,
+                metadata = {"v": 1, "run": key, "instance": self.ids.parse(rec["instance"]),
+                            "job": rec["job"], "step": step,
                             "sha256": {p[-1]: f["sha256"] for f, p in zip(files, parts)}, "at": now}
                 marker_tmp = stage / "pulled.json"
                 marker_tmp.write_text(json.dumps(metadata), encoding="utf-8")
@@ -2835,7 +2847,8 @@ class Fleet:
                     r["states_final"] = True
             self.update_run(key, success)
             with self.edit() as st:
-                self.event(st, "state_pulled", instance=int(rec["instance"]), job=rec["job"], run=key, step=step)
+                self.event(st, "state_pulled", instance=self.ids.parse(rec["instance"]), job=rec["job"], run=key,
+                           step=step)
             result = {"folder": str(state_folder), "step": step}
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:
@@ -2861,7 +2874,7 @@ class Fleet:
         if rec is None:
             return {}
         started = self.now()
-        entry = {"run": key, "job": str(rec["job"]), "instance": int(rec["instance"]), "kinds": list(kinds),
+        entry = {"run": key, "job": str(rec["job"]), "instance": self.ids.parse(rec["instance"]), "kinds": list(kinds),
                  "manual": manual, "state": "going", "files_done": 0, "files_total": 0, "bytes_done": 0,
                  "bytes_total": 0, "started": started, "updated": started, "speed": 0.0,
                  "fetched": 0, "mb": 0.0, "pid": os.getpid()}
@@ -2884,7 +2897,7 @@ class Fleet:
                 self._download_write(entry)
 
         try:
-            if folder.parent == root / str(rec["instance"]) and self.pulls_missing() is not None:  # an unplugged drive or an offline share: never made up again
+            if folder.parent == root / self.ids.path(rec["instance"]) and self.pulls_missing() is not None:  # an unplugged drive or an offline share: never made up again
                 raise OSError(f"the downloads folder {root} was not found (is the drive connected?)")
             target = self.remote_for(inst)
             listing = target.agent_json("files", rec["job"], *[a for kind in kinds for a in ("--what", kind)])
@@ -3160,10 +3173,11 @@ class Fleet:
         if quiet:  # one that ended before the fleet first looked at this instance
             return
         if update["state"] == "done":
-            self.event(st, "instance_updated", instance=int(inst["id"]), version=(update.get("to") or {}).get("version"),
+            self.event(st, "instance_updated", instance=self.ids.parse(inst["id"]),
+                       version=(update.get("to") or {}).get("version"),
                        was=(update.get("from") or {}).get("version"), note=update.get("note"))
         else:
-            self.event(st, "update_failed", instance=int(inst["id"]),
+            self.event(st, "update_failed", instance=self.ids.parse(inst["id"]),
                        error=str(update.get("error") or "it was interrupted before it ended")[-400:])
 
     @staticmethod
@@ -3229,10 +3243,10 @@ class Fleet:
             live = st["instances"].get(iid)
             if live is not None:
                 live["settled"] = self.now()
-            self.event(st, "instance_rebooting", instance=int(iid), job=job)
+            self.event(st, "instance_rebooting", instance=self.ids.parse(iid), job=job)
         with self.guard:
             self.remotes.pop(iid, None)  # vast.ai may give it another port when it comes back
-        return {"instance": int(iid), "state": "rebooting", "killed": job, "said": said.strip()}
+        return {"instance": self.ids.parse(iid), "state": "rebooting", "killed": job, "said": said.strip()}
 
     def check_update(self, iid) -> dict:
         """What an update to the newest RulzTrainer would change on an instance (it fetches the code; nothing on it
@@ -3310,7 +3324,7 @@ class Fleet:
                     live["latest"] = {"version": now_on.get("version"), "commit": now_on.get("commit"), "behind": 0,
                                       "of": now_on.get("commit"), "checked": self.now()}
         if code == 0 and reply.get("state") in ("done", "current"):
-            return dict(reply, instance=int(iid))
+            return dict(reply, instance=self.ids.parse(iid))
         if code == remote.SSH_FAILED:
             raise Refused(f"Instance {iid} dropped out of reach during the update ({message or 'no answer'}). An "
                           "update that had started goes on there; its card says when it is done.")
@@ -3338,8 +3352,8 @@ class Fleet:
         if not ip or not host_port:
             raise Refused(f"vast.ai maps no public port to instance {iid}'s WebUI (port {port} in the container): "
                           "open it from the instance's Open button on vast.ai instead.")
-        return {"instance": int(iid), "url": portal_url(info.get("scheme"), ip, host_port, info.get("path"),
-                                                        info.get("token")),
+        return {"instance": self.ids.parse(iid), "url": portal_url(info.get("scheme"), ip, host_port, info.get("path"),
+                                                                   info.get("token")),
                 "signed_in": bool(info.get("token")), "https": info.get("scheme") == "https",
                 "webui_running": info.get("webui_running")}
 
@@ -3406,7 +3420,7 @@ class Fleet:
                     LOG.warning("instance %s: its answer could not be read: %r", iid, e)
                     st["instances"][iid] = before
                     snaps[iid] = {"ok": False, "error": f"its answer could not be read ({type(e).__name__})",
-                                  "instance": int(iid), "polled": snap.get("polled")}
+                                  "instance": self.ids.parse(iid), "polled": snap.get("polled")}
                     self.observe(st, before, snaps[iid])
             st["ticked"] = self.now()
             if act:
@@ -3519,7 +3533,7 @@ class Fleet:
         """Every instance with its run, the queue, the watches: what `status` prints and the Fleet tab draws."""
         st, snaps, now = self.read(), self.snapshots(), self.now()
         instances = []
-        for iid in sorted(st["instances"], key=int):
+        for iid in sorted(st["instances"], key=self.ids.sort):
             inst, snap = st["instances"][iid], snaps.get(iid) or {}
             job = snap.get("job") or {}
             if inst.get("gone"):
@@ -3540,8 +3554,8 @@ class Fleet:
                 state = "starting"
             else:
                 state = "idle"
-            line = {"id": int(iid), "label": inst.get("label"), "gpu": inst.get("gpu"), "dph": inst.get("dph"),
-                    "state": state, "status": inst.get("status"), "error": inst.get("error"),
+            line = {"id": self.ids.parse(iid), "label": inst.get("label"), "gpu": inst.get("gpu"),
+                    "dph": inst.get("dph"), "state": state, "status": inst.get("status"), "error": inst.get("error"),
                     "accept": inst.get("accept", True), "reserved": inst.get("reserved"),
                     "added": inst.get("added"), "webui_running": snap.get("webui_running"),
                     "disk_free_gb": snap.get("disk_free_gb"), "disk_total_gb": snap.get("disk_total_gb"),
@@ -3794,7 +3808,7 @@ def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: s
         rename_entry(entry, next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken | more))
     taken = taken | more  # (from here on only new names are picked)
     pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
-            and not i.get("down") and entry.get("instance") in (None, int(iid))]
+            and not i.get("down") and entry.get("instance") in (None, fleet.ids.parse(iid))]
 
     def said(plan: dict) -> dict:
         """The plan with what happened to the name."""
@@ -3872,7 +3886,7 @@ def cmd_instances(fleet: Fleet, args) -> int:
     note = fleet.discover() if args.refresh else ""
     st = fleet.read()
     show({"instances": [{k: v for k, v in inst.items() if k not in ("conn", "pending")}
-                        for _, inst in sorted(st["instances"].items(), key=lambda kv: int(kv[0]))],
+                        for _, inst in sorted(st["instances"].items(), key=lambda kv: fleet.ids.sort(kv[0]))],
           "ignored": st["ignored"], **({"note": note} if note else {})})
     return 3 if note else 0
 
