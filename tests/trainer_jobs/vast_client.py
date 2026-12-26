@@ -140,6 +140,10 @@ def install(cfg: dict, die) -> None:
         raise AssertionError("a test tried to run the vastai program")
 
     def market(v):
+        if cfg.get("no_key_saved"):
+            def locked(self, key, used):
+                raise PermissionError("the file of the start keys is locked")
+            v.market.Market._keep_key = locked
         v.market.api_key = lambda *a, **kw: None  # (never this PC's own key)
         api = v.market.Api(opener=opener, key=cfg.get("vast_key", vast["key"]) or None, sleep=lambda s: None)
         return v.market.Market(home=Path(vast["home"]), api=api, now=now, sleep=lambda s: None, which=lambda n: "ssh",
@@ -165,6 +169,7 @@ def install(cfg: dict, die) -> None:
     rental, ended = rj.Job.rental, rj.Long.ended
 
     def told(self, key, **changes):
+        point(f"writing-{changes.get('state')}", self)
         got = rental(self, key, **changes)
         point("held" if changes.get("held") else f"rental-{got['state']}", self)
         return got

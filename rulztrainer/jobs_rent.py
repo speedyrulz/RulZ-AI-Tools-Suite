@@ -11,11 +11,14 @@ that runs the sends moves its ending on.
 Light: the standard library and the app's light modules; scripts/vast is imported in modules()."""
 from __future__ import annotations
 
+import json
 import sys
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import jobs_common as jc
 from . import rulz_job as rj
 
 BEAT = 3.0  # seconds between two looks
@@ -25,11 +28,17 @@ HOLDER_WAIT = 300.0  # seconds the program that runs the sends may leave a stop 
 PROOF_WAIT = 3000.0  # the same for a delete: comparing the files says nothing new for up to 40 minutes
 STOP_AGAIN = 120.0  # seconds between two stops this command sends itself
 OVER_WAIT = 180.0  # seconds vast.ai's list may lag behind an ending that is over
+GONE_AFTER = 60.0  # seconds between two whole lists of vast.ai without a machine, before it counts as deleted
+UNREADABLE = 120.0  # seconds the app's record of its sends may be unreadable, before a machine is ended without it
 RESERVE = 1800.0  # seconds between the end of the approved hours and the machine's own timer (rulz_boot.cap_minutes)
+STOP_NOTE = "stop.json"  # in .work: {"key", "at"}, when this job was first stopped (wall clock)
+DELETE_BY = 1140.0  # seconds after that until a delete is given up for a stop (9 minutes): the runner waits 30 in all
 SETTLED = ("stopped", "deleted", "none")
 FIELDS = ("label", "state", "instance", "gpu", "pricePerHour", "diskPerDay", "mostTraffic", "startedAt", "timerEndsAt")
 OLD_HOLDER = ("An older version of the Trainer runs the rented machines on this PC. Update it or close it, then try "
               "again.")
+HUNG = ("Another program on this PC runs the rented machines, and it does nothing for this one. Close it (an open Trainer or "
+        "Fleet window), then try again.")
 
 now = time.time  # the wall clock, for what a machine's timer says
 clock = time.monotonic  # for waits
@@ -76,6 +85,41 @@ def some(names: list[str], most: int = 5) -> str:
     return ", ".join(names[:most]) + (f" and {more} more" if more > 0 else "")
 
 
+class Unreadable(Exception):
+    """The app's record of its sends cannot be read just now."""
+
+
+def runner_here(job: rj.Job) -> bool:
+    """Whether the runner still listens: its end of stdin is open (or was never watched)."""
+    watch = getattr(job, "_watch", None)
+    return watch is None or not watch.gone.is_set()
+
+
+def stopped_at(job: rj.Job) -> float:
+    """When this job was first stopped. Written down: a command that was killed and started again does not begin anew."""
+    if getattr(job, "_stopped_at", None) is not None:
+        return job._stopped_at
+    t, data = now(), jc.read_json(job.out / ".work" / STOP_NOTE) or {}
+    at = data.get("at")
+    if data.get("key") == job.long.key and type(at) in (int, float) and at <= t:
+        job._stopped_at = at
+        return at
+    job._stopped_at = t
+    try:
+        jc.write_json(job.work / STOP_NOTE, {"key": job.long.key, "at": t})
+    except OSError as e:
+        log(f"the time of the Stop could not be written: {e}")
+    return t
+
+
+def resumed(job: rj.Job) -> None:
+    """The step goes on: an earlier Stop does not count for the next one."""
+    try:
+        (job.out / ".work" / STOP_NOTE).unlink(missing_ok=True)
+    except OSError as e:
+        log(f"the time of an earlier Stop could not be removed: {e}")
+
+
 def rentals(job: rj.Job) -> "Rentals":
     """The one Rentals of this command: run() and end() share it. A second SendManager would find the locks taken by the
     first one, which nobody moves on any more, and only watch."""
@@ -93,6 +137,10 @@ class Rentals:
         self._search: dict[str, float] = {}
         self._asked: dict[str, float] = {}
         self._stopped_here: dict[str, float] = {}
+        self._waited: dict[str, float] = {}
+        self._absent: dict[int, float] = {}  # machines the last whole list did not show, and since when
+        self._listed_at: dict[int, float] = {}
+        self._unread: float | None = None
 
     # -- the programs
 
@@ -109,13 +157,6 @@ class Rentals:
         while self.m.errors:
             log(self.m.errors.pop(0))
 
-    def push(self, key: str) -> None:
-        """beat() for an ending that must not wait for an older program: then this command stops the machine itself."""
-        try:
-            self.beat()
-        except rj.JobError:
-            self.stop_here(key)
-
     # -- what is known
 
     def known(self, key: str) -> dict | None:
@@ -126,8 +167,29 @@ class Rentals:
         """A rent of this key that vast.ai has not answered."""
         return next((i for i in self.market.intents() if (i.get("limits") or {}).get("key") == key), None)
 
-    def send(self, key: str) -> dict | None:
-        return next((v for v in self.m.sends() if (v.get("flow") or {}).get("key") == key), None)
+    def send(self, key: str, patience: float = UNREADABLE) -> dict | None:
+        """The app's send of a key. None: it has none, or its record could not be read for `patience` seconds, which comes
+        to the same (nobody can follow it any more). Unreadable until then."""
+        try:
+            views = self.m.sends()
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            log(f"{type(e).__name__}: {e}")
+            t = clock()
+            self._unread = t if self._unread is None else self._unread
+            if t - self._unread >= patience:
+                return None
+            raise Unreadable(str(e)) from None
+        self._unread = None
+        return next((v for v in views if (v.get("flow") or {}).get("key") == key), None)
+
+    def surely(self, key: str) -> dict | None:
+        """send(), waited for while the record cannot be read."""
+        while True:
+            try:
+                return self.send(key)
+            except Unreadable:
+                self.job.progress("The Trainer's record of the rented machines cannot be read just now")
+                pause(self.job, BEAT)
 
     def run(self, view: dict | None) -> dict | None:
         """The Fleet's record of the training a send started."""
@@ -173,17 +235,75 @@ class Rentals:
                 return old
         return self.job.rental(key, **new)
 
+    def held(self, key: str) -> bool:
+        """The app still holds this machine for the next step. Not once its own hour limit is used up, also while it runs
+        after a new start to save its files. (True as well when the app's record cannot be read just now.)"""
+        try:
+            return bool((self.m.rental(key) or {}).get("held"))
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            log(f"{type(e).__name__}: {e}")
+            return True
+
+    def still(self, key: str) -> bool:
+        """Whether a rental that was settled a while ago still is, asked anew: vast.ai can list a machine again that it
+        had left out for long enough to count as deleted, and the app then takes up its ending again."""
+        r = self.known(key)
+        if key in self._stopped_here:  # (the app's record did not say it, vast.ai did)
+            try:
+                state = self.market.stop_state(r["instance"])
+            except self.v.market.MarketError as e:
+                log(e.message)
+                return True
+            if state["status"] == "gone" or state["stopped"]:
+                return True
+            del self._stopped_here[key]
+            self.job.rental(key, state="running")
+            return False
+        r = self.sync(key)
+        e = self.ending(key) if self.m.holder is not None else None  # (a program that hangs never says that it is over)
+        return r["state"] in SETTLED and (e is None or e["state"] != "going" or bool(e.get("unread")))
+
     def ending(self, key: str) -> dict | None:
         try:
             return self.m.ending(key)
         except (Exception, SystemExit) as e:  # noqa: BLE001
             log(f"{type(e).__name__}: {e}")
-            return {"then": "", "state": "going", "text": "", "error": None}
+            return {"then": "", "state": "going", "text": "", "error": None, "unread": True}
 
     def seconds_left(self, rental: dict) -> float | None:
         """Until the approved hours are over (the machine's own timer ends it RESERVE seconds later)."""
         ends = rental.get("timerEndsAt")
         return None if ends is None else ends / 1000 - RESERVE - now()
+
+    # -- its run, asked on the machine itself
+
+    def target(self, instance: int):
+        """The ssh connection to a machine, also to one the Fleet does not list yet."""
+        return self.fleet.remote_for(self.fleet.read()["instances"].get(str(instance)) or {"id": instance})
+
+    def stop_run(self, rec: dict) -> None:
+        """The Trainer's Stop for this run on its own machine. (Fleet.stop_run looks for the name on every machine, and by
+        a machine's number it stops whatever runs there.) It needs no lock."""
+        done = self.target(rec["instance"]).agent("stop", "--job", rec["job"], retry=False)
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or b"").decode("utf-8", "replace").strip() or "the machine did not take the stop")
+        self.fleet.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))
+
+    def run_over(self, rec: dict) -> bool:
+        """The machine says that this run is over. For when no program moves the Fleet's record of it on."""
+        snap = self.fleet.poll(self.fleet.read()["instances"].get(str(rec["instance"])) or {"id": rec["instance"]})
+        return bool(snap.get("ok")) and not (snap.get("job_running") and (snap.get("job") or {}).get("job") == rec["job"])
+
+    def listing(self, rec: dict) -> dict[str, int]:
+        """{name in the run's folder: size} of every file of a run on its machine but the training states."""
+        done = self.target(rec["instance"]).agent("files", rec["job"], "--what", "tree")
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or b"").decode("utf-8", "replace").strip() or "no answer")
+        files = json.loads(done.stdout)["files"]
+        problem = self.v.remote.listing_problem(files, under=rec["job"])
+        if problem:
+            raise ValueError(problem)
+        return {f["path"].partition("/")[2]: f["size"] for f in files}
 
     # -- not known whether it was rented
 
@@ -198,13 +318,20 @@ class Rentals:
     def searching(self, key: str) -> bool:
         """True while the rent of this key is looked for on vast.ai's list. The app does that for ten minutes after a
         lost answer; a command that comes later looks for ten minutes again. Then rental-unclear."""
-        i = self.intent(key)
+        t = clock()
+        try:
+            i = self.intent(key)
+        except self.v.market.MarketError as e:  # (the app's record of its rents cannot be read)
+            log(e.message)
+            i = {"state": "unreadable"}
         if i is None:
             return False
         if i["state"] != "unresolved":
+            # (whoever runs the sends is through in ten minutes: a program that hangs is not waited for)
+            if t - self._waited.setdefault(key, t) >= 2 * SEARCH:
+                self.unclear(key)
             self._under_way.add(key)
             return True
-        t = clock()
         if key in self._under_way or t - self._search.setdefault(key, t) >= SEARCH:
             self.unclear(key)
         if t - self._asked.get(key, -1e18) >= SEARCH_EVERY:
@@ -223,6 +350,85 @@ class Rentals:
         except self.v.send.SendBusy:
             raise rj.JobError("busy", OLD_HOLDER, retry=True) from None
 
+    def finish(self, key: str, then: str, most: float, text: str, stopping: bool = False) -> dict:
+        """Ends this command's machine and follows it to the end; answers the ending as settle() does."""
+        return self.alone(key, self.finishing(key, then, most, text, stopping), stopping, first=True)
+
+    def finishing(self, key: str, then: str, most: float, text: str, stopping: bool = False, confirm: int | None = None):
+        """An ending that holds whatever the app's own record is worth: when that cannot be read or written, or has no such
+        send, the machine is stopped through vast.ai's list and never deleted. `stopping`: also under an older program."""
+        since = clock()
+        while True:
+            try:
+                self.ask_end(key, then, confirm)
+                break
+            except rj.JobError:  # (an older program runs the sends)
+                if not stopping:
+                    raise
+                self.stop_here(key)
+                break
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                log(f"{type(e).__name__}: {e}")
+                try:
+                    known = self.send(key) is not None
+                except Unreadable:
+                    known = True
+                if not known or clock() - since >= UNREADABLE:
+                    return (yield from self.drifting(key, most))
+            yield text
+        return (yield from self.settling(key, most, text))
+
+    def finish_stop(self, key: str, then: str, fetched: bool, most: float) -> None:
+        """The end of a machine after a Stop. `delete`: this command proves the files and deletes the machine itself, since
+        nobody can once it is stopped: when the work there is over and was `fetched`, or when a delete is under way already
+        (nothing is asked twice). DELETE_BY after the Stop, or when that fails, it is stopped instead."""
+        since = stopped_at(self.job)
+        if then != "delete":
+            self.finish(key, "stop", most, "Stopping the rented machine", stopping=True)
+            return
+        self.surely(key)
+        e, got = self.ending(key), None
+        under_way = e is not None and e["then"] == "delete"
+        left = since + DELETE_BY - now()
+        if left > 0 and (under_way or fetched):
+            try:
+                if not under_way:
+                    self.ask_end(key, "delete")
+                got = self.alone(key, self.settling(key, left, "Deleting the rented machine"), stopping=True, first=True)
+            except rj.JobError as x:
+                if x.code == "rental-unclear":
+                    raise
+                log(x)
+            except (Exception, SystemExit) as x:  # noqa: BLE001 - (the app's record cannot be written: a stop needs none)
+                log(f"{type(x).__name__}: {x}")
+        if got is None:
+            got = self.finish(key, "stop", most, "Stopping the rented machine", stopping=True)
+        self.tell(got, key)
+        if self.known(key)["state"] == "stopped" and not self.missing(got):
+            why = got["text"] if got.get("error") else "The rented machine was stopped, not deleted: its files were not proven " \
+                                                       "to be on this PC in time."
+            self.job.note(f"{why} {self.price_text(key)}", "warning")
+
+    def gone(self, r: dict, rows: list[dict] | None = None) -> bool:
+        """vast.ai has this machine no more. `deleted` is final, so it takes what the app's own sender asks for: not on two
+        whole lists a while apart, and for a machine nobody has reached yet not for ten minutes after the rent either.
+        Asked at every look; a list that could not be read says nothing."""
+        iid, t = r["instance"], clock()
+        if rows is None:
+            if t - self._listed_at.get(iid, -1e18) < SEARCH_EVERY:
+                return False
+            self._listed_at[iid] = t
+            try:
+                rows = self.market.instances()
+            except self.v.market.MarketError as e:
+                log(e.message)
+                return False
+        if any(x["id"] == iid for x in rows):
+            self._absent.pop(iid, None)
+            return False
+        first = self._absent.setdefault(iid, t)
+        return t - first >= GONE_AFTER and (r["timerEndsAt"] is not None or now() - (r["startedAt"] or 0) / 1000 >= SEARCH)
+
     def left(self, key: str):
         r = self.known(key) or {}
         raise rj.JobError("rental-left", f"The rented machine {r.get('instance') or r.get('label') or ''} may still be "
@@ -237,23 +443,30 @@ class Rentals:
             return
         try:
             state = self.market.stop_state(r["instance"])
-            if state["stopped"]:
+            if state["status"] == "gone":
+                if self.gone(r):
+                    self._stopped_here.setdefault(key, clock())
+                    self.job.rental(key, state="deleted")
+            elif state["stopped"]:
                 self._stopped_here.setdefault(key, clock())
-                self.job.rental(key, state="deleted" if state["status"] == "gone" else "stopped")
+                self.job.rental(key, state="stopped")
             elif clock() - self._stopped_here.get(key, -1e18) >= STOP_AGAIN:
                 self._stopped_here[key] = clock()
                 self.market.stop(r["instance"])
         except self.v.market.MarketError as e:
             log(e.message)
 
-    def drive(self, work: dict, stopping: bool = False) -> dict:
+    def drive(self, work: dict, stopping: bool = False, first: bool = False) -> dict:
         """Runs one waiting (a generator: it yields what to show and returns its answer) for each key side by side, one
         look every BEAT seconds. Answers {key: its answer, or its rental-left or rental-unclear}. `stopping`: a Stop,
-        which goes on under an older program as well."""
+        which goes on under an older program as well. `first`: what the waitings ask for is asked before the sends move on
+        (else a delete that is under way could be through before the stop that takes its place)."""
         work, out, many = dict(work), {}, len(work)
         while True:
             try:
-                self.beat()
+                if not first:
+                    self.beat()
+                first = False
             except rj.JobError:
                 if not stopping:
                     raise
@@ -272,13 +485,37 @@ class Rentals:
                         raise
                     out[key] = e
                     del work[key]
+                except (Exception, SystemExit) as e:  # noqa: BLE001 - (nor does an error with one keep the others running)
+                    if many == 1:
+                        raise
+                    log("".join(traceback.format_exception(e)))
+                    out[key] = rj.JobError("rental-left", "A rented machine could not be ended; the log says why. Look at your "
+                                                          "instances on vast.ai.")
+                    del work[key]
             if not work:
                 return out
             self.job.progress(f"{text} (machine {len(out) + 1} of {many})" if many > 1 else text)
             pause(self.job, BEAT)
 
-    def alone(self, key: str, waiting, stopping: bool = False) -> dict:
-        got = self.drive({key: waiting}, stopping)[key]
+    def drive_all(self, keys: list[str], waiting, most: float, stopping: bool = False, first: bool = False) -> dict:
+        """drive() for several machines, each with waiting(key, its seconds). One that ended early is looked at again when
+        the last one is through, and ended again when it is there after all."""
+        began, out, todo = clock(), {}, list(keys)
+        while todo:
+            left = most - (clock() - began)
+            out.update(self.drive({key: waiting(key, left) for key in todo}, stopping, first))
+            todo = [key for key in keys if not isinstance(out[key], rj.JobError) and not self.still(key)]
+            if todo and clock() - began >= most:
+                for key in todo:
+                    out[key] = rj.JobError("rental-left", f"The rented machine {self.known(key)['instance']} is listed again by "
+                                                          "vast.ai and may be running. Look at your instances on vast.ai.")
+                break
+            if todo:
+                pause(self.job, BEAT)
+        return out
+
+    def alone(self, key: str, waiting, stopping: bool = False, first: bool = False) -> dict:
+        got = self.drive({key: waiting}, stopping, first)[key]
         if isinstance(got, rj.JobError):
             raise got
         return got
@@ -293,10 +530,15 @@ class Rentals:
         seen, over = None, None
         while True:
             rental, e = self.sync(key), self.ending(key)
-            state = rental["state"] if rental else "none"
-            if state in SETTLED and (e is None or e["state"] != "going" or key in self._stopped_here):
+            state, t = rental["state"] if rental else "none", clock()
+            says = e and (e["state"], e["text"])
+            if says != seen:
+                seen, moved = says, t
+            idle = t - moved if e and e["state"] == "going" else 0.0
+            # (at rest is all a stop wants, also when the program that runs the sends does not say so)
+            if state in SETTLED and (e is None or e["state"] != "going" or key in self._stopped_here or (
+                    self.m.holder is None and (e["then"] == "stop" or idle >= PROOF_WAIT))):
                 return e or {}
-            t = clock()
             if state in ("asked", "unclear"):
                 self.searching(key)
                 if e and e["error"] == "unclear" and e["state"] != "going":
@@ -307,23 +549,24 @@ class Rentals:
                     self.left(key)
                 if t - over >= OVER_WAIT:  # (the app's own record does not say so: vast.ai is asked, and told to stop it)
                     self.stop_here(key)
-            says = e and (e["state"], e["text"])
-            if says != seen:
-                seen, moved = says, t
-            if key in self._stopped_here or (self.m.holder is None and e and e["state"] == "going" and
-                                             t - moved >= (HOLDER_WAIT if e["then"] == "stop" else PROOF_WAIT)):
-                self.stop_here(key)  # (another program runs the sends and does nothing for this one)
+            if key in self._stopped_here or (idle >= OVER_WAIT and e.get("unread")) or (
+                    idle and self.m.holder is None and idle >= (HOLDER_WAIT if e["then"] == "stop" else PROOF_WAIT)):
+                self.stop_here(key)  # (another program runs the sends and does nothing for this one, or nobody can)
             if t - began >= most:
+                if state in ("asked", "unclear"):
+                    self.unclear(key)
                 self.left(key)
             yield f"{text}: {e['text']}" if e and e["text"] else text
 
     def adrift(self, key: str, most: float = 1500.0) -> None:
         """A rental the app's own records do not know any more (they were cleared): only vast.ai's list tells. The
-        machine is found by its label, stopped, and never deleted: nobody can say what is on it."""
+        machine is stopped and never deleted: nobody can say what is on it. Its number decides when it is known: vast.ai
+        gives each contract its own, and it came from vast.ai's answer to this rent, or from the row with the label of this
+        rent, which nobody else has. A label can be changed on vast.ai's site. Without a number the label finds it."""
         self.alone(key, self.drifting(key, most), True)
 
     def drifting(self, key: str, most: float):
-        began, gone, asked, looked, row = clock(), None, None, -1e18, None
+        began, asked, looked, row = clock(), None, -1e18, None
         while True:
             r, t = self.known(key), clock()
             if r["state"] == "none":
@@ -337,26 +580,24 @@ class Rentals:
             except self.v.market.MarketError as e:
                 log(e.message)
                 rows = None
-            row = next((x for x in rows or [] if x["label"] == r["label"] and r["instance"] in (None, x["id"])), None)
+            row = next((x for x in rows or [] if (x["label"] == r["label"] if r["instance"] is None else
+                                                  x["id"] == r["instance"])), None)
             if row is not None:
-                gone = None
                 rest = not row["billing"] and row["status"] != "running"
+                if not rest and (asked is None or t - asked >= STOP_AGAIN):
+                    asked = t
+                    try:  # (first: a job.json that cannot be written must not keep the machine running)
+                        self.market.stop(row["id"])
+                    except self.v.market.MarketError as e:
+                        log(e.message)
                 state = "stopped" if rest else "running" if r["timerEndsAt"] else "starting"
                 if r["instance"] is None or r["state"] != state:
                     self.job.rental(key, state=state, instance=row["id"])
                 if rest:
                     return {}
-                if asked is None or t - asked >= STOP_AGAIN:
-                    asked = t
-                    try:
-                        self.market.stop(row["id"])
-                    except self.v.market.MarketError as e:
-                        log(e.message)
-            elif rows is not None:
-                gone = t if gone is None else gone
-                if r["instance"] is not None and t - gone >= 60:  # (not on two lists a while apart)
-                    self.job.rental(key, state="deleted")
-                    return {}
+            if rows is not None and r["instance"] is not None and self.gone(r, rows):
+                self.job.rental(key, state="deleted")
+                return {}
             if r["instance"] is None and row is None and t - began >= SEARCH:
                 self.unclear(key)
             if t - began >= most:
@@ -365,7 +606,7 @@ class Rentals:
 
     # -- what became of its files, for a person
 
-    def tell(self, e: dict) -> None:
+    def tell(self, e: dict, key: str | None = None) -> None:
         """Notes for what an ending left out, did not get or kept beside."""
         for x in (e.get("left_out") or [])[:5]:
             files = x.get("files") or 0
@@ -376,7 +617,8 @@ class Rentals:
                           f"them: {some(e['kept'])}.", "warning")
         names = self.missing(e)
         if names:
-            self.job.note(f"Not on this PC, only on the stopped machine: {some(names)}.", "warning")
+            self.job.note(f"Not on this PC, only on the stopped machine: {some(names)}."
+                          f"{' ' + self.price_text(key) if key else ''}", "warning")
 
     @staticmethod
     def paths(e: dict) -> list[str]:
@@ -395,6 +637,9 @@ class Rentals:
     def files_missing(self, key: str, e: dict):
         names = self.missing(e)
         what = f": {some(names)}." if names else ". " + (e.get("text") or "They could not be compared with this PC.")
+        if (self.known(key) or {}).get("state") == "deleted":
+            raise rj.JobError("files-missing", f"Not every file of the rented machine came to this PC{what} The machine does "
+                                               "not exist any more.")
         raise rj.JobError("files-missing", f"Not every file on the rented machine is on this PC{what} The machine is "
                                            f"stopped, not deleted. {self.price_text(key)}")
 

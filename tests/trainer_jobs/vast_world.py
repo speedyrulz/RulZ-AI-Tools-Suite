@@ -59,7 +59,9 @@ class Machine(tf.FlowMachine):
             return 0, {"base": f"/out/{top}".rstrip("/"), "files": self.listed(top, top)}, b""
         if name == "files" and "tree" not in args:
             kinds = {args[i + 1] for i, a in enumerate(args) if a == "--what"} or {"logs"}
-            return 0, {"base": "/out", "files": [f for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) in kinds]}, b""
+            return 0, {"base": "/out", "files": [
+                {**f, "sha256": hashlib.sha256(self.out[f["path"]]).hexdigest()} if kinds == {"states"} else f
+                for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) in kinds]}, b""
         if name == "files":
             return 0, {"base": "/out", "files": [f for f in self.listed(f"{args[1]}/") if self.kind(f["path"]) != "states"]}, b""
         if name == "stop":
@@ -227,6 +229,7 @@ class World:
         self.slow_from = None  # a run gets no further than this step
         self.slow_test = False  # a test gets nowhere
         self.no_stop = False  # vast.ai takes a stop and does nothing
+        self.no_delete = False  # the same for a delete
         self.hidden = False  # vast.ai's list does not show the machines
         self.offers_at = None  # (time, offers): what vast.ai offers from then on
         self.broken: list[str] = []
@@ -234,6 +237,8 @@ class World:
         self.lose_start = 0  # so many answers of a test's start do not come
         self.busy_start = 0  # so many starts of a test are refused: another one is in progress
         self.painted = 0
+        self.keys: list[str | None] = []  # the start key of every rent that was sent, as the app's own record had it then
+        self.before = None  # before(what, q) sees every request first; what it answers is the answer
         self.server = Server(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -268,10 +273,24 @@ class World:
         return [i for i, r in self.vast.instances.items() if r["actual_status"] == "running"]
 
     def checks(self):
-        """What holds after every scenario: each rent that was sent had a key of its own."""
+        """What holds after every scenario: each rent that was sent had a start key, and no key was sent twice. (The label
+        proves nothing: every rent gets a new one.)"""
         assert not self.broken, self.broken
-        labels = [c[2]["label"] for c in self.vast.of("PUT", "asks")]
-        assert len(labels) == self.puts == len(set(labels)), labels
+        assert len(self.keys) == self.puts, (self.keys, self.puts)
+        assert None not in self.keys and len(set(self.keys)) == len(self.keys), self.keys
+
+    def key_of(self, label) -> str | None:
+        """The start key the app wrote down for this label before it sent the rent."""
+        data = json.loads((self.home / "rentals.json").read_text(encoding="utf-8"))
+        return next(((i.get("limits") or {}).get("key") for i in data["intents"] if i["label"] == label), None)
+
+    def damage_sends(self) -> bytes:
+        """sends.json cannot be read, and there is no good copy. Answers what was in it."""
+        path = self.home / "sends.json"
+        good = path.read_bytes()
+        (self.home / "sends.json.bak").unlink(missing_ok=True)
+        path.write_text("{", encoding="utf-8")
+        return good
 
     # -- what a test does to it
     def old_holder(self):
@@ -304,8 +323,29 @@ class World:
         """A machine of the user's own."""
         self.vast.instances[iid] = tm.inst_row(iid, label="mine", start_date=self.clock.t)
 
+    def app(self):
+        """The Trainer's own SendManager over this account, as its window has it."""
+        import rulz_fleet
+        import rulz_market
+        import rulz_send
+
+        api = rulz_market.Api(opener=lambda *a: self.vast(*a), key=tm.KEY, sleep=lambda s: None)
+        return rulz_send.SendManager(home=self.home, fleet=rulz_fleet.Fleet(home=self.home / "fleet", now=lambda: self.clock.t),
+                                     market=rulz_market.Market(home=self.home, api=api, now=lambda: self.clock.t),
+                                     now=lambda: self.clock.t)
+
+    def press_start(self, iid):
+        """The user starts a stopped machine in the Trainer's window."""
+        app = self.app()
+        assert app.market.start(iid)["started"]
+        self.machines[iid].box.start_container()
+        self.look()
+        app.clear_stop(iid)
+        assert self.running() == [iid]
+
     # -- vast.ai
     def rented(self, body):
+        self.keys.append(self.key_of(body["label"]))
         if self.refuse_rents:
             self.refuse_rents -= 1
             self.vast.rent_answer = (400, json.dumps({"success": False, "error": "no_such_ask", "msg": "no such ask"}))
@@ -356,12 +396,17 @@ class World:
 
     # -- the server
     def do(self, what: str, q: dict) -> dict:
+        got = self.before(what, q) if self.before else None
+        if got is not None:
+            return got
         if what == "tick":
             self.tick(q["seconds"])
         elif what == "web":
             if q["headers"].get("Authorization") != f"Bearer {tm.KEY}":
                 return {"code": 401, "text": json.dumps({"success": False, "error": "auth_error", "msg": "no"})}
             if self.no_stop and q["method"] == "PUT" and "/instances/" in q["url"]:
+                return {"code": 200, "text": json.dumps({"success": True})}
+            if self.no_delete and q["method"] == "DELETE":
                 return {"code": 200, "text": json.dumps({"success": True})}
             shown = self.vast.instances
             if self.hidden and q["method"] == "GET":
@@ -374,7 +419,9 @@ class World:
             self.look()
             return {"code": code, "text": text}
         elif what in ("agent", "run", "fetch", "send"):
-            m = self.machines[int(q["iid"])]
+            m = self.machines.get(int(q["iid"]))
+            if m is None:  # (a machine of the user's own, which does not answer)
+                return {"down": True, "code": 255, "out": "", "err": ""}
             shell = Shell(m)
             if what == "send":
                 if m.down:

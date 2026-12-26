@@ -50,8 +50,7 @@ class End:
         job, r = self.job, self.r
         unknown = self.write_down()
         # side by side: comparing the files of one machine may take 40 minutes, and the runner waits three hours for all
-        got = r.drive({w["key"]: self.one(w["key"]) for w in self.wanted if w["key"] not in unknown}) if \
-            len(unknown) < len(self.wanted) else {}
+        got = r.drive_all([w["key"] for w in self.wanted if w["key"] not in unknown], self.one, MOST)
         out, errors = [], []
         for key, e in got.items():
             if isinstance(e, rj.JobError):
@@ -92,16 +91,22 @@ class End:
         job.long.started()
         return unknown
 
-    def one(self, key: str):
-        """Ends one rental as asked (a generator for Rentals.drive); returns the ending ({} when there was none)."""
+    def one(self, key: str, most: float):
+        """Ends one rental as asked (a generator for Rentals.drive_all); returns the ending ({} when there was none)."""
         r, then, text = self.r, self.then, TEXT[self.then]
         rental = r.sync(key)
         if rental["state"] in ("deleted", "none"):
             return {}
         if then == "dismiss":
             return (yield from self.dismiss(key, text))
-        if r.send(key) is None:
-            yield from r.drifting(key, MOST)
+        while True:
+            try:
+                known = r.send(key) is not None
+                break
+            except jr.Unreadable:
+                yield text
+        if not known:
+            yield from r.drifting(key, most)
             if then != "stop" and r.known(key)["state"] == "stopped":
                 self.job.note("The Trainer has no record of what is on this machine any more, so it was stopped and not "
                               f"deleted. {r.price_text(key)}", "warning")
@@ -115,8 +120,7 @@ class End:
             return {}
         if then == "delete-anyway" and rental["instance"] is None:
             r.unclear(key)
-        r.ask_end(key, then, rental["instance"] if then == "delete-anyway" else None)
-        return (yield from r.settling(key, MOST, text))
+        return (yield from r.finishing(key, then, most, text, confirm=rental["instance"] if then == "delete-anyway" else None))
 
     def dismiss(self, key: str, text: str):
         """Closes a rent nobody knows the answer of, after one more look. A machine that is there after all is not
@@ -124,11 +128,16 @@ class End:
         r = self.r
         began = jr.clock()
         while jr.clock() - began < 2 * jr.SEARCH:  # (the app's own ten minutes of looking may still go on)
-            rental, i = r.sync(key), r.intent(key)
+            try:
+                rental, i, known = r.sync(key), r.intent(key), r.send(key, float("inf")) is not None
+            except (jr.Unreadable, r.v.market.MarketError) as e:  # (closing a rent for good takes the app's whole record)
+                jr.log(e)
+                yield text
+                continue
             if rental["instance"] is not None or rental["state"] == "none":
                 break
             if i is None:
-                if r.send(key) is None and not self.listed(rental["label"]):
+                if not known and not self.listed(rental["label"]):
                     self.job.rental(key, state="none")
                 break
             if i["state"] == "unresolved":
@@ -159,23 +168,11 @@ class End:
         """Stop: a machine that still runs is stopped, also when it was to be deleted: the runner asks again for the
         delete. Exit 3 only when none may still run."""
         job, r = self.job, self.r
-        work = {}
-        for rental in job.long.rentals:
-            key = rental["key"]
-            if (r.sync(key) or rental)["state"] in jr.SETTLED:
-                continue
-            if r.send(key) is None:
-                work[key] = r.drifting(key, STOP_MOST)
-                continue
-            try:
-                r.ask_end(key, "stop")
-            except rj.JobError:
-                r.stop_here(key)
-            work[key] = r.settling(key, STOP_MOST, "Stopping the rented machine")
-        if work:
-            for e in sorted((e for e in r.drive(work, stopping=True).values() if isinstance(e, rj.JobError)),
-                            key=lambda e: e.code != "rental-left"):
-                raise e
+        keys = [x["key"] for x in job.long.rentals if (r.sync(x["key"]) or x)["state"] not in jr.SETTLED]
+        got = r.drive_all(keys, lambda key, most: r.finishing(key, "stop", most, "Stopping the rented machine", stopping=True),
+                          STOP_MOST, stopping=True, first=True)
+        for e in sorted((e for e in got.values() if isinstance(e, rj.JobError)), key=lambda e: e.code != "rental-left"):
+            raise e
         job.long.ended()
 
 

@@ -9,8 +9,10 @@ rents under it again. What a key's job.json says decides how a command that come
 | --- | --- | --- |
 | open | none | Killed before the rent was recorded, so it was not sent: called off, and a new job |
 | open | any | The send of the key is followed to its end |
-| ended | held | The training is over: its saves again, then done |
-| ended | settled, and the run had finished | The same. Files that are not here: files-missing |
+| ended | held | First what became of the machine since (the runner's rental-end), without `held`. Then, by the run: |
+| | the run had finished | Its saves again, then done; a machine that still runs stays held |
+| | a Stop cut it short | No result. A machine that still runs is stopped first; then a new job, as in the last line |
+| ended | settled, and the run had finished | Its saves again, then done. Files that are not here: files-missing |
 | ended | settled, and the run failed or was stopped | A new job with a new key, from the newest state on this PC |
 
 The training ends when the approved hours are over (Rentals.seconds_left), half an hour before the machine's own timer:
@@ -28,6 +30,7 @@ from . import rulz_job as rj
 
 RUNS = "rented.json"  # in .work: {"runs": [{"key", "folder", "from"}]}, the runs of this step's rentals, oldest first
 CONFIG = "config.yaml"  # in .work: the settings with this PC's paths, as the test on either place needs them
+FILES = "files.json"  # in .work: {"key", "files": {name: size}}, what the run had made on the machine when it was over
 HOURS = "hours.json"  # in .work: {"key"}, the approved hours ended this key's training
 LOOK = 60.0  # seconds between two searches for an offer
 STOP_AGAIN = 120.0  # seconds between two Stops sent to a run
@@ -36,9 +39,14 @@ FETCH_WAIT = 420.0  # and then its files to arrive
 END_WAIT = 540.0  # and then the machine to stop: together under the runner's half hour
 AFTER_WAIT = 5400.0  # seconds an ending the approval asked for may take: the proof alone may take 40 minutes
 PULL_TRIES = 3
+CALL_OFF = 1200.0  # seconds calling off a rent may take: the app itself looks for the machine for ten minutes
+CLOSE_WAIT = 300.0  # seconds the app may take to close its send of a rent that was not sent
+UNREAD_WAIT = 600.0  # seconds its record of the sends may be unreadable before a training is given up
+REST_WAIT = 1800.0  # seconds a machine may be at rest with nobody moving its send on
 SLOW = 10.0  # seconds the first question to vast.ai may take in `check` before the second is left out
 SETUP_GB = 5.0  # what the machine downloads to install the Trainer itself
 NO_FOLDER = "The folder the Trainer downloads runs to is not there. Connect its drive, or choose another one in the Fleet tab."
+NOT_HELD = "The machine of the training is not running any more, so it cannot be used for the next step."
 NO_KEY = "There is no vast.ai key on this PC. Add it in the Trainer's Rent GPUs tab."
 NO_SSH = "This PC has no ssh key to reach a rented machine with. Add one in the Trainer's Rent GPUs tab."
 
@@ -256,6 +264,7 @@ class Rented(jt.Train):
     def run(self) -> dict:
         long = self.job.long
         key = long.key
+        jr.resumed(self.job)
         if long.open:
             if self.r.known(key) is None:
                 self.call_off(key)
@@ -274,27 +283,66 @@ class Rented(jt.Train):
         """A command that was killed between asking and recording the rental: the rent goes out after the record, so it was
         not sent. What the app still has of it is closed, and a machine that is there all the same is stopped."""
         r = self.r
-        if r.send(key) is None:
+        if r.surely(key) is None:
             return
         r.ask_end(key, "stop")
+        began = jr.clock()
         while True:
-            r.push(key)
-            i = r.intent(key)
-            if i is not None and i["state"] == "unresolved":
-                try:
+            r.beat()
+            try:
+                i = r.intent(key)
+                if i is not None and i["state"] == "unresolved":
                     r.market.dismiss_intent(i["label"])
-                except r.v.market.MarketError as e:
-                    jr.log(e.message)
-            elif i is None:
-                got = r.record(key)
-                if got is None or got["state"] == "none":
-                    return
-                if got["instance"] is not None:
-                    r.sync(key)
-                    r.settle(key, END_WAIT, "Stopping the rented machine", stopping=True)
-                    return
+                elif i is None:
+                    got = r.record(key)
+                    if got is not None and got["instance"] is not None:
+                        r.sync(key)
+                        r.settle(key, END_WAIT, "Stopping the rented machine", stopping=True)
+                        return
+                    view = r.surely(key)
+                    if (got is None or got["state"] == "none") and (view is None or view["state"] in r.v.send.FINAL):
+                        return
+            except (rj.JobError, rj.Stopped):
+                raise
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - (a file of the app could not be read or written just now)
+                jr.log(f"{type(e).__name__}: {e}")
+            if jr.clock() - began >= CALL_OFF:
+                if r.m.holder is None:
+                    raise rj.JobError("busy", jr.HUNG, retry=True)
+                r.unclear(key)
             self.job.progress("Making sure that no machine was rented")
             jr.pause(self.job, jr.BEAT)
+
+    def not_sent(self, key: str) -> None:
+        """Nothing was rented under this key, for certain: the key is closed, and so is the send the app may still have of it
+        (it would refuse the next one of the same name)."""
+        job, r, asked, began = self.job, self.r, False, jr.clock()
+        if r.known(key) is not None:
+            job.rental(key, state="none")
+        while True:
+            try:
+                view = r.send(key)
+                if view is None or view["state"] in r.v.send.FINAL:
+                    break
+                if not asked:
+                    r.m.end_rental(key, "stop")
+                    asked = True
+                r.beat()
+            except (jr.Unreadable, rj.JobError):
+                pass
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                jr.log(f"{type(e).__name__}: {e}")
+            if jr.clock() - began >= CLOSE_WAIT:
+                break  # (the next send of this name is `busy` then)
+            jr.pause(job, jr.BEAT)
+        job.long.ended()
+
+    def wind_up(self, key: str) -> dict:
+        """Stops the machine of a training that is over, unless it is being ended already: a delete that is under way goes on
+        (once it is stopped, nobody can delete it any more). Answers the ending."""
+        if self.r.ending(key) is not None:
+            return self.r.settle(key, AFTER_WAIT, "Ending the rented machine")
+        return self.r.finish(key, "stop", AFTER_WAIT, "Stopping the rented machine")
 
     def again(self, key: str) -> dict | None:
         """An ended job of this step: its result when its run finished, None when a new job goes on."""
@@ -302,28 +350,85 @@ class Rented(jt.Train):
         rental = r.known(key)
         if rental is None or rental["state"] == "none":
             return None
+        if rental.get("held"):  # (the runner may have ended the machine since)
+            r.beat()
+            rental = r.sync(key)
+        dropped = bool(rental.get("held")) and not r.held(key)
+        if dropped:  # (its hours are used up, or the app has begun to end it: no test can use it)
+            self.wind_up(key)
+            rental = r.known(key)
         config = self.job.out / "config.yaml"
         if not self.runs() and self.job.finished and config.is_file():
             # .work is removed only once result.json was written: this step was done, and its files are all here
+            if dropped:
+                self.job.note(NOT_HELD, "warning")
             return {"best": "best" if "best" in self.job.finished else None,
                     "config": {"file": "config.yaml", "sha256": rj._hash(config)}}
         folder = self.folder(key)
         st = jt.read_status(folder) if folder is not None else {}
-        rec = r.run(r.send(key))
-        finished = jt.finished(st) or bool(rec and rec.get("state") == "done")
+        rec = r.run(r.send(key, 0))
+        finished = (jt.finished(st) or bool(rec and rec.get("state") == "done")) and not (
+            folder is not None and self.cut_short(folder, st))
         found = self.found(key)
         if rental.get("held"):
-            if not found:
-                raise rj.JobError("failed", "The training is over and its machine is held, but its saves are not on this PC.")
-            return self.take(key, folder, st, found)
-        if not finished or (folder is not None and self.cut_short(folder, st)):
+            if finished and found:
+                return self.take(key, folder, st, found)
+            # a Stop cut the training short and nobody ended its machine: never a result, and never two machines at a time
+            self.wind_up(key)
+        if not finished:
             return None
         e = r.ending(key) or {}
-        lost = [m["path"] for m in e.get("missing") or [] if m["path"].endswith(".safetensors") and "/state_" not in m["path"]]
-        if not found or lost:
-            self.r.files_missing(key, e)
-        r.tell(e)
+        self.all_here(key, e, rec, found)
+        if dropped:
+            self.job.note(NOT_HELD, "warning")
         return self.take(key, folder, st, found)
+
+    # -- did everything arrive
+
+    def note_files(self, key: str, rec: dict | None) -> None:
+        """Writes down what the run made on the machine, once it is over: a stopped machine cannot be asked any more."""
+        if rec is None or rec.get("state") in ("running", "lost") or self.files(key) is not None:
+            return
+        try:
+            jc.write_json(self.job.work / FILES, {"key": key, "files": self.r.listing(rec)})
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - (asked again at the next look)
+            jr.log(f"the machine's files could not be listed: {type(e).__name__}: {e}")
+
+    def files(self, key: str) -> dict | None:
+        data = jc.read_json(self.job.out / ".work" / FILES) or {}
+        return data.get("files") if data.get("key") == key and isinstance(data.get("files"), dict) else None
+
+    def lost(self, key: str) -> tuple[list[str], list[str]]:
+        """(saves, other files) of the run that are not on this PC. Without the machine's list only the last save is known to
+        have been made. A log may have grown since, so only a save has to have its size."""
+        folder, files = self.folder(key), self.files(key)
+        if folder is None:
+            return [], []
+        if files is None:
+            last = f"{folder.name}.safetensors"
+            return ([] if (folder / last).is_file() else [last]), []
+        saves, others = [], []
+        for name, size in files.items():
+            path, save = folder.joinpath(*name.split("/")), name.endswith(".safetensors")
+            if not path.is_file() or (save and path.stat().st_size != size):
+                (saves if save else others).append(name)
+        return saves, others
+
+    def all_here(self, key: str, e: dict, rec: dict | None, found: list) -> None:
+        """After a finished training whose machine has been ended: files-missing when a save is not here, a warning for
+        another file."""
+        r, name = self.r, f"{(rec or {}).get('job') or ''}/"
+        saves, others = self.lost(key)
+        told = {m["path"].removeprefix(name) for m in e.get("missing") or []}
+        more = [{"path": n} for n in saves + others if n not in told]
+        e = {**e, "missing": [*(e.get("missing") or []), *more], "missing_count": (e.get("missing_count") or 0) + len(more)}
+        gone = [m["path"] for m in e["missing"] if m["path"].endswith(".safetensors") and "/state_" not in m["path"]]
+        if gone or not found or (rec and rec.get("pull_error") and self.files(key) is None):
+            r.files_missing(key, e)
+        r.tell(e, key)
+        if self.files(key) is None and r.known(key)["state"] == "stopped" and e.get("then") != "delete":
+            self.job.note("It could not be compared whether every other file of the training came to this PC before its machine "
+                          "stopped.", "warning")
 
     # -- a machine
 
@@ -424,38 +529,35 @@ class Rented(jt.Train):
         SendError, MarketError = r.v.send.SendError, r.v.market.MarketError
         key = long.ask(job=cfg.job_name, **({} if self.came_from is None else {"from": self.came_from}))
 
+        told = []
+
         def asked(record: dict) -> None:
             job.check_stop()
             job.rental(key, **{**{k: record[k] for k in jr.FIELDS}, "gpu": (str(record["gpu"]).strip() or "GPU")[:60]})
-
-        def not_rented() -> None:
-            if r.known(key) is not None:
-                job.rental(key, state="none")
-            long.ended()
+            told.append(key)
         job.progress("Renting a machine")
         try:
             r.m.rent_and_send(cfg.job_name, config, jc.ROOT, offer=offer, limits=self.limits(need, key),
                               then=self.approval["then"], on_asked=asked, choices=choices(plan), links=plan.links)
-        except MarketError as e:
-            jr.log(f"{e.kind}: {e.message}")
-            if not e.definite:
-                return key  # (it may have been rented: the follower finds out)
-            not_rented()
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            jr.log(f"{getattr(e, 'kind', type(e).__name__)}: {getattr(e, 'message', e)}")
+            # The rent is sent right after the rental was recorded. So nothing was rented for certain only when that was not
+            # reached, or when vast.ai or the app says a definite no. After anything else (a file of the app that could not be
+            # written once the answer was there) the machine may run: the follower finds out.
+            if told and not (isinstance(e, MarketError) and e.definite):
+                return key
+            self.not_sent(key)
             job.check_stop()
-            if e.kind == "aborted":
-                raise rj.JobError("failed", "The rental could not be written down, so nothing was rented.") from None
-            self.why = self.refused(e)
-            job.note(f"Nothing was rented: {self.why}", "info")
-            return None
-        except SendError as e:  # (before anything was rented)
-            not_rented()
-            busy = isinstance(e, r.v.send.SendBusy) or "already being sent" in str(e)
-            raise rj.JobError("busy" if busy else "failed", str(e), retry=busy) from None
-        except Exception as e:
-            if r.known(key) is None:  # (the rent goes out after the record: nothing was sent)
-                long.ended()
-                raise
-            jr.log(f"{type(e).__name__}: {e}")  # (the follower finds out what became of it)
+            if isinstance(e, MarketError):
+                if e.kind == "aborted":
+                    raise rj.JobError("failed", "The rental could not be written down, so nothing was rented.") from None
+                self.why = self.refused(e)
+                job.note(f"Nothing was rented: {self.why}", "info")
+                return None
+            if isinstance(e, SendError):
+                busy = isinstance(e, r.v.send.SendBusy) or "already being sent" in str(e)
+                raise rj.JobError("busy" if busy else "failed", str(e), retry=busy) from None
+            raise
         return key
 
     # -- following it
@@ -463,11 +565,17 @@ class Rented(jt.Train):
     def follow(self, key: str) -> dict | None:
         """Follows the send of a key to its end; answers the summary, or None when no machine was rented under it (the job
         is ended then). Stopped passes."""
-        job, r = self.job, self.r
+        job, r, rested = self.job, self.r, None
         while True:
             job.check_stop()
             r.beat()
-            rental, view = r.sync(key), r.send(key)
+            rental = r.sync(key)
+            try:
+                view = r.send(key, UNREAD_WAIT)
+            except jr.Unreadable:
+                job.progress("The Trainer's record of the rented machines cannot be read just now")
+                jr.pause(job, jr.BEAT)
+                continue
             if view is None:
                 r.adrift(key)
                 job.long.ended()
@@ -486,8 +594,15 @@ class Rented(jt.Train):
             else:
                 rec = r.run(view)
                 self.remember(key, rec)
+                self.note_files(key, rec)
                 if view["state"] in r.v.send.FINAL:
                     return self.over(key, view, rec)
+                if rental["state"] in jr.SETTLED and r.m.holder is None:
+                    rested = jr.clock() if rested is None else rested
+                    if jr.clock() - rested >= REST_WAIT:
+                        raise rj.JobError("busy", f"The rented machine is stopped. {jr.HUNG}", retry=True)
+                else:
+                    rested = None
                 self.hours(key, rental, view, rec)
                 self.say(view, rec)
             jr.pause(job, jr.BEAT)
@@ -516,7 +631,7 @@ class Rented(jt.Train):
             return
         self._stop_sent = t
         try:
-            self.r.fleet.stop_run(rec["job"])
+            self.r.stop_run(rec)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - (out of reach just now, or it has just ended)
             jr.log(f"the run could not be stopped yet: {type(e).__name__}: {e}")
 
@@ -532,59 +647,84 @@ class Rented(jt.Train):
                     self.job.note("The approved hours are over: the training is ended and its saves are used.", "warning")
                 self.stop_run(rec)
             return
-        self.r.ask_end(key, "stop")
-        self.r.settle(key, END_WAIT, "Stopping the rented machine")
+        self.r.finish(key, "stop", END_WAIT, "Stopping the rented machine")
         self.job.long.ended()
         raise rj.JobError("over-limit", "The approved hours were over before the training had started on the rented machine.")
 
-    def over(self, key: str, view: dict, rec: dict | None) -> dict:
-        """The send has ended: its saves, then what the approval says about the machine."""
+    def may_hold(self, key: str, view: dict, rec: dict | None) -> bool:
+        """The machine can be left running for the runner: that was approved, its run is over, everything was fetched, and
+        nothing ends it."""
+        r = self.r
+        return self.approval["then"] == "hold" and view["state"] == "done" and rec is not None and \
+            rec.get("state") in ("done", "ended") and not rec.get("pull_error") and \
+            (r.sync(key) or {}).get("state") == "running" and r.ending(key) is None and r.held(key)
+
+    def over(self, key: str, view: dict, rec: dict | None) -> dict | None:
+        """The send has ended: its saves, then what the approval says about the machine. While a training runs, an error of
+        this command leaves it running: it goes on and a Resume follows it. Now it is over, and a machine that nothing
+        uses any more must not outlive an error."""
+        try:
+            return self.result(key, view, rec)
+        except rj.Stopped:
+            raise
+        except (Exception, SystemExit) as e:
+            rental = self.r.sync(key)
+            if rental["state"] in jr.SETTLED or rental.get("held") or (
+                    isinstance(e, rj.JobError) and e.code in ("rental-left", "rental-unclear", "busy")):
+                raise
+            jr.log(f"{type(e).__name__}: {e}")
+            self.r.finish(key, "stop", AFTER_WAIT, "Stopping the rented machine")
+            self.job.long.ended()
+            raise
+
+    def result(self, key: str, view: dict, rec: dict | None) -> dict | None:
         job, r, then = self.job, self.r, self.approval["then"]
         folder = self.folder(key)
-        rec = self.fetch_rest(view, rec)
+        if folder is not None and self.cut_short(folder, jt.read_status(folder)):
+            # (a Stop that was itself ended by force: a training that was cut short is no result)
+            self.wind_up(key)
+            job.long.ended()
+            return None
+        rec = self.fetch_rest(key, view, rec)
         st = jt.read_status(folder) if folder is not None else {}
         found = self.found(key)
-        good = view["state"] == "done" and bool(found) and (
+        # (the send may have failed after a run that finished, when the machine reached its limit: what is here counts)
+        good = bool(found) and (view["state"] == "done" or not self.lost(key)[0]) and (
             jt.finished(st) or bool(rec and rec.get("state") == "done" and not st.get("error")))
-        if good and then == "hold" and not (rec and rec.get("pull_error")):
-            summary = self.take(key, folder, st, found)
-            if (r.sync(key) or {}).get("state") == "running" and r.ending(key) is None:
-                job.rental(key, held=True)
-            else:
-                r.settle(key, AFTER_WAIT, "The rented machine is ending")
-                job.note("The machine of the training is not running any more, so it cannot be used for the next step.",
-                         "warning")
+        summary = self.take(key, folder, st, found) if good else None  # (first here, whatever becomes of the machine)
+        if good and not self.lost(key)[0] and self.may_hold(key, view, rec):
+            job.rental(key, held=True)
             job.long.ended()
             return summary
-        summary = self.take(key, folder, st, found) if good else None  # (first here, whatever becomes of the machine)
-        if then == "hold" and r.ending(key) is None:
-            r.ask_end(key, "stop")
-        e = r.settle(key, AFTER_WAIT, "Ending the rented machine")
-        r.tell(e)
+        e = self.wind_up(key) if then == "hold" else r.settle(key, AFTER_WAIT, "Ending the rented machine")
         job.long.ended()
         if not good:
+            r.tell(e, key)
             error = st.get("error") or (rec or {}).get("error")
             if error:
                 raise rj.JobError("failed", jt.failed_because(error))
             if view["state"] == "done" and rec and rec.get("state") == "done":
-                self.r.files_missing(key, e)
+                self.all_here(key, e, rec, [])
             why = str(view["error"] or view["result"] or "it ended without saying why").replace(" Its machine is being ended.", "")
             if rec and rec.get("state") in ("running", "lost") and r.known(key)["state"] == "stopped":
                 # it was last seen training: this PC was off, or the machine out of reach, until it had stopped itself
                 raise rj.JobError("files-missing", f"{why.rstrip('.')}. What the training saved there after this PC last saw it "
                                                    f"is only on the stopped machine. {r.price_text(key)}")
             raise rj.JobError("failed", f"The training on the rented machine failed: {why}", retry=True)
-        if e.get("error") == "files-missing" or (then == "hold" and rec and rec.get("pull_error")):
+        self.all_here(key, e, rec, found)
+        if e.get("error") == "files-missing":
             self.r.files_missing(key, e)
         if e.get("error"):
             job.note(f"{e['text']} {r.price_text(key)}", "warning")
+        if then == "hold":
+            job.note(NOT_HELD, "warning")
         return summary
 
-    def fetch_rest(self, view: dict, rec: dict | None) -> dict | None:
-        """A held machine still runs: a last download that failed is tried again."""
+    def fetch_rest(self, key: str, view: dict, rec: dict | None) -> dict | None:
+        """A held machine still runs: a last download that failed or left a save out is tried again."""
         r = self.r
         for _ in range(PULL_TRIES if view["state"] == "done" and self.approval["then"] == "hold" else 0):
-            if rec is None or not rec.get("pull_error"):
+            if rec is None or not (rec.get("pull_error") or self.lost(key)[0]):
                 break
             self.job.progress("Fetching the files of the training again")
             try:
@@ -615,46 +755,62 @@ class Rented(jt.Train):
     # -- the end
 
     def end(self) -> None:
-        """Stop: the run saves and ends, its files come here, the machine is stopped. job.json is `ended` only once
-        vast.ai says so; else rental-left or rental-unclear."""
+        """Stop: the run saves and ends, its files come here, the machine is stopped, deleted when that was approved, or left
+        running as held for the runner's rental-end. job.json is `ended` only once that is certain; else rental-left or rental-unclear."""
         job, r = self.job, self.r
         key = job.long.key
-        rental = r.known(key)
+        rental = r.known(key) and r.sync(key)
+        jr.stopped_at(job)
         if rental is None:
             self.call_off(key)
         elif rental["state"] not in jr.SETTLED:
-            if r.send(key) is None:
+            if r.surely(key) is None:
                 r.adrift(key)
             else:
                 self.end_send(key)
         job.long.ended()
 
     def end_send(self, key: str) -> None:
-        r, began, saved = self.r, jr.clock(), None
+        """The run first: it is stopped over ssh, which needs no lock, so it saves also while another program runs the sends.
+        Then the machine. A stopped machine can never be compared with this PC, so it could never be deleted: when a `hold`
+        was approved and everything of the run came here, it stays on, held, and the runner's rental-end follows at once; a
+        `delete` is done here (Rentals.finish_stop)."""
+        job, r, began, saved, waited = self.job, self.r, jr.clock(), None, True
         while True:
-            r.push(key)
-            r.sync(key)
-            view = r.send(key)
+            try:
+                r.beat()
+            except rj.JobError as e:  # (an older program runs the sends)
+                jr.log(e)
+            rental, view = r.sync(key), r.surely(key)
             rec = r.run(view)
-            self.remember(key, rec)
+            try:
+                self.remember(key, rec)
+            except OSError as e:
+                jr.log(f"{type(e).__name__}: {e}")
             t = jr.clock()
-            if view is None or view["state"] in r.v.send.FINAL or rec is None or r.ending(key) is not None:
+            if view is None or view["state"] in r.v.send.FINAL or rec is None or r.ending(key) is not None or \
+                    rental["state"] in jr.SETTLED:
                 break  # (nothing of it trains there, or everything of it is here)
-            if rec.get("state") == "running":
+            if rec.get("state") == "running" and not (r.m.holder is None and r.run_over(rec)):
                 if t - began >= SAVE_WAIT:
+                    waited = False
                     break
                 if self.stopped_marker(key) is None:
                     self.mark_stop(int(rec.get("step") or 0) if jt.training({"stage": rec.get("stage")}) else 0)
                 self.stop_run(rec)
-                self.job.progress("Stopping the training on the rented machine")
+                job.progress("Stopping the training on the rented machine")
             else:
                 saved = t if saved is None else saved
                 if t - saved >= FETCH_WAIT:
+                    waited = False
                     break
-                self.job.progress("Fetching the files of the training")
-            jr.pause(self.job, jr.BEAT)
-        try:
-            r.ask_end(key, "stop")
-        except rj.JobError:  # (an older program runs the sends: settle stops the machine itself)
-            r.stop_here(key)
-        r.settle(key, END_WAIT, "Stopping the rented machine", stopping=True)
+                job.progress("Fetching the files of the training")
+            jr.pause(job, jr.BEAT)
+        left = r.seconds_left(rental)
+        if view is not None and job.stopping and jr.runner_here(job) and left is not None and left > 0 and \
+                self.may_hold(key, view, rec):
+            job.rental(key, held=True)
+            return
+        # (no run was started yet: the app's own proof says whether anything is there)
+        fetched = waited and (rec is None or rec.get("state") not in ("running", "lost") and not rec.get("pull_error"))
+        r.finish_stop(key, self.approval["then"], fetched, END_WAIT)
