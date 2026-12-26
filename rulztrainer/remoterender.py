@@ -127,6 +127,8 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
     if arch == "ostris_mgit" or (arch in (None, "", "auto") and family_named_in(
             f"{cfg_dict.get('model_path') or ''} {cfg_dict.get('transformer_file') or ''}") == "ostris_mgit"):
         cfg.update({k: cfg_dict.get(k) for k in MGIT_RECIPE_FIELDS})
+    if cfg_dict.get("sample_sigmas"):  # the samples' own noise levels (counted only when set, for the same reason)
+        cfg["sample_sigmas"] = cfg_dict.get("sample_sigmas")
     if cfg_dict.get("nvfp4_stabilizer_rank"):  # it changes the nvfp4 base; counted only when set, so that every
         cfg["nvfp4_stabilizer_rank"] = cfg_dict.get("nvfp4_stabilizer_rank")  # other recipe keeps the hash it had
     blob = {"cfg": cfg, "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
@@ -161,7 +163,7 @@ def job_from_dict(d: dict, base_dir):
     d = dict(d)
     rel = safe_relative(d.pop("out_path"))
     known = {f.name for f in dataclasses.fields(RenderJob)}
-    for k in ("ref_images", "ref_sizes"):  # back to the tuples RenderJob hashes in shape_key
+    for k in ("ref_images", "ref_sizes", "sigmas"):  # back to tuples (RenderJob hashes the first two in shape_key)
         if isinstance(d.get(k), list):
             d[k] = tuple(tuple(x) if isinstance(x, list) else x for x in d[k])
     return RenderJob(out_path=Path(base_dir) / rel, **{k: v for k, v in d.items() if k in known})

@@ -239,6 +239,7 @@
   "sample_steps": ["sample_steps"],
   "sample_cfg": ["sample_cfg"],
   "sample_shift": ["sample_shift"],
+  "sample_sigmas": ["sample_sigmas"],
   "sample_seed": ["sample_seed"],
   "sample_frames": ["sample_frames"],
   "sample_walk_seed": ["sample_walk_seed"],

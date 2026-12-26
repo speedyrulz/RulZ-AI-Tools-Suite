@@ -2763,6 +2763,37 @@ stays, and picking another model moves them back the same way.
 These defaults are community reports and have not been measured here: a 16 MP render is also about 16 times the tokens
 of a 1 MP one, so check the time and memory of a sample on your card.
 
+### Your own noise levels for samples (`sample_sigmas`)
+
+`sample_sigmas: "1.0, 0.75, 0.5, 0.25"` (Train tab, Samples: "Sample noise levels"; empty = off, the default) sets the
+exact noise levels every training sample steps through, 1 being pure noise. This one makes a 4-step sample: one model
+call at each level, then the step to 0, which is added for you.
+
+Use it to preview a LoRA on the levels a step-distilled LoRA or a ComfyUI workflow uses (its ManualSigmas node takes the
+same numbers). The setting and its rules come from AI-Toolkit:
+
+- Text with commas or spaces, or a YAML list. A list with a value above 1 is read as timesteps from 0 to 1000:
+  `1000, 750, 500, 250` is the same list.
+- Values are held to 0..1, sorted from high to low, and duplicates and zeros are dropped. Text that is no list of
+  numbers is refused before the run starts, in both UIs.
+- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used. The log says so
+  when the run starts, and warns about a list that starts below 0.9 (a sample starts from pure noise).
+
+**Training samples only.** Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own
+schedule, so their scores stay comparable between runs.
+
+| Model | With `sample_sigmas` |
+| --- | --- |
+| MOSS-Image, Krea 2, Qwen-Image 2.1, FLUX.2 Klein (9B and 4B), FLUX 3 Klein, FIBO 2.0, Z-Image, Anima, Ideogram 4 and 4.6, MiniMax H3, PAN 2, Wan 2.2 TI2V-5B, LTX-2.3 and 2.5 | Samples step through your levels, stills and clips. |
+| P-H3-Image | Works too: its one output head reads any level. It is distilled for its own 8. |
+| Wan 2.2 A14B (T2V and I2V) | Each level runs the expert it belongs to (high noise from 0.875 up, 0.9 for I2V) at that expert's CFG; the log names the expert of every step. With the Lightning LoRAs the list replaces their 4 levels, still at CFG 1. |
+| SDXL | Refused: its noise levels are its 1000 training timesteps, not a scale from 0 to 1. |
+| Ostris MGIT | Refused: it has no noise levels. |
+| MiniMax-H3-Image | Refused: it has one output head for each of its own 6 levels. |
+
+Checked with stand-in models on the CPU (every supported model is called at exactly the given levels and ends at 0). Not
+run on real weights or a GPU yet.
+
 ### Step count of a distilled model
 
 MiniMax-H3-Image is distilled for 6 steps (the checkpoint's own 6 noise levels, one output head each). At any other step
@@ -2818,6 +2849,7 @@ and a run cannot disagree. There are two kinds:
     noise reading or on the step's regions are refused).
   - Keel's timestep switches (`keel_lookahead_switch1` / `2`) on MiniMax-H3-Image, which trains on its 6 sampling noise
     levels as drawn.
+  - Your own noise levels for samples (`sample_sigmas`) on SDXL, Ostris MGIT and MiniMax-H3-Image.
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing.
 

@@ -4921,7 +4921,8 @@ class Form:
             sample_height=aspect_size(v("sample_aspect"), v("sample_mp"))[1],
             sample_downscale=int(v("sample_downscale") or 1),
             sample_steps=int(v("sample_steps")), sample_cfg=float(v("sample_cfg")),
-            sample_shift=float(v("sample_shift")), sample_negative=v("sample_negative") or "",
+            sample_shift=float(v("sample_shift")), sample_sigmas=s("sample_sigmas"),
+            sample_negative=v("sample_negative") or "",
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
             turbo_lora_2={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora_2")),
             turbo_lora_strength=float(v("turbo_lora_strength")),
@@ -12932,7 +12933,12 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
         turbo += " + the SFT LoRA (Base previews with SFT's look)"
     elif cfg.sample_lora and cfg.sample_lora != "auto":
         turbo += f" + {Path(cfg.sample_lora).name}"
-    rows.append(("Previews", f"{cfg.sample_steps} steps, CFG {cfg.sample_cfg:g}{turbo}"))
+    try:
+        levels = cfg.sample_levels()
+    except ValueError:  # (sample_sigmas is no list of noise levels: the issues above the rows say so)
+        levels = ()
+    steps = f"{len(levels) - 1} steps at your own noise levels" if levels else f"{cfg.sample_steps} steps"
+    rows.append(("Previews", f"{steps}, CFG {cfg.sample_cfg:g}{turbo}"))
     options = []
     if cfg.timestep_sampling != "logit_normal":
         options.append(f"{cfg.timestep_sampling} timesteps")
@@ -25767,6 +25773,16 @@ def build_page(local: bool = True):
                             w["sample_shift"] = ui.number("Shift", value=d.sample_shift).classes("w-28") \
                                 .tooltip("Read by MOSS-Image only (default 5). Other models set their own: FLUX 3 "
                                          "Klein 6.93 and Z-Image 3, fixed; Krea 2 and FIBO 2.0 follow the image size.")
+                            w["sample_sigmas"] = ui.input("Sample noise levels (empty = the model's own)",
+                                                          value=d.sample_sigmas, placeholder="1.0, 0.75, 0.5, 0.25") \
+                                .classes("w-80") \
+                                .tooltip("The exact noise levels your training samples step through, from 1 (pure noise) "
+                                         "down, separated by commas; the final 0 is added. The four numbers in the "
+                                         "example make a 4-step sample. A list with a number above 1 is read as "
+                                         "timesteps from 0 to 1000. While it is filled in, Sample steps and the shift are "
+                                         "not used. Likeness probes, held-out photos and LoRA tests keep the model's own "
+                                         "schedule, so their scores stay comparable. Not for SDXL, Ostris MGIT and "
+                                         "MiniMax-H3-Image.")
                             w["sample_skip_layer"] = ui.number("Skip layer", value=d.sample_skip_layer, precision=0) \
                                 .classes("w-28") \
                                 .tooltip("MOSS-Image only: the layer skipped in the negative branch of the guided "
