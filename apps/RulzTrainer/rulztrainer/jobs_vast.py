@@ -32,7 +32,8 @@ from . import rulz_job as rj
 RUNS = "rented.json"  # in .work: {"runs": [{"key", "folder", "from"}]}, the runs of this step's rentals, oldest first
 CONFIG = "config.yaml"  # in .work: the settings with this PC's paths, as the test on either place needs them
 FILES = "files.json"  # in .work: {"key", "files": {name: size}}, what the run had made on the machine when it was over
-STATE = "state.json"  # in .work: {"key", "step"}, the newest training state on the machine when the run was over (None: none)
+STATE = "state.json"  # in .work: {"key", "step", "early"}, the newest training state on the machine when the run was over (None: none)
+SETTLED_STATE = 15.0  # seconds after the end of a run until its machine lists its last state (it leaves out what is younger than 10)
 HOURS = "hours.json"  # in .work: {"key"}, the approved hours ended this key's training
 LOOK = 60.0  # seconds between two searches for an offer
 STOP_AGAIN = 120.0  # seconds between two Stops sent to a run
@@ -283,23 +284,29 @@ class Rented(jt.Train):
         """Writes down which state is the newest on the machine, once the run is over: a stopped machine cannot be asked."""
         if rec is None or rec.get("state") in ("running", "lost") or not self.goes_on(key) or self.state_there(key) is not None:
             return
+        early = not rec.get("states_final") and self.r.fleet.now() - (rec.get("seen_ended_at") or self.r.fleet.now()) < SETTLED_STATE
         try:
             if rec.get("states_final"):  # (the Fleet has fetched it, or was told that there is none)
                 step = max((s["step"] for s in rec.get("states_pulled") or [] if isinstance(s.get("step"), int)), default=None)
             else:
                 step = self.r.newest_state(rec)
-            jc.write_json(self.job.work / STATE, {"key": key, "step": step})
+            jc.write_json(self.job.work / STATE, {"key": key, "step": step, "early": early})
         except (Exception, SystemExit) as e:  # noqa: BLE001 - (asked again at the next look)
             jr.log(f"the machine's training states could not be listed: {type(e).__name__}: {e}")
 
     def state_there(self, key: str) -> dict | None:
-        """note_state()'s answer. None: the machine could not say it."""
+        """note_state()'s answer. None: the machine could not say it, or only so early that its last state may be missing."""
+        there = self.state_seen(key)
+        return there if there is not None and not there.get("early") else None
+
+    def state_seen(self, key: str) -> dict | None:
+        """The same, an early answer too: at least that state is there."""
         data = jc.read_json(self.job.out / ".work" / STATE) or {}
         return data if data.get("key") == key and "step" in data else None
 
     def lacks_state(self, key: str) -> bool:
         """The machine has a newer state than this PC, for certain."""
-        there, folder = self.state_there(key), self.folder(key)
+        there, folder = self.state_seen(key), self.folder(key)
         if there is None or there["step"] is None:
             return False
         here = jt.newest_state(folder) if folder else None
@@ -320,7 +327,7 @@ class Rented(jt.Train):
         if rental is None:
             return
         if self.lacks_state(key):
-            what = f"The newest saved state of the training (step {self.state_there(key)['step']}) is not on this PC"
+            what = f"The newest saved state of the training (step {self.state_seen(key)['step']}) is not on this PC"
             if rental["state"] == "stopped":
                 raise rj.JobError("files-missing", f"{what}, only on the stopped machine. {r.price_text(key)} {r.how(RUN_AGAIN, 'it')} "
                                                    "To go on without it, delete the machine there.")
