@@ -1690,6 +1690,7 @@ The settings of this section and their defaults:
 |---|---|---|
 | `folder_repeats` | off | Repeats from folder names such as `10_portraits` |
 | `caption_lines` | off | One caption per line of the `.txt` file |
+| `skip_unreadable_images` | off | Trains without pictures that are cut off; off stops and names them |
 | `lr_scheduler`, `warmup_steps` | `constant`, 50 | How the learning rate changes over the run |
 | `adam_beta1`, `adam_beta2`, `adam_eps` | 0.9, 0.99, 1e-8 | AdamW's own numbers |
 | `timestep_sampling`, `timestep_shift` | `logit_normal`, 1 | Which noise levels are trained most |
@@ -1745,6 +1746,27 @@ The settings of this section and their defaults:
     Face and bust crops get every line too.
   - JSON captions, video clips and the regularisation set keep one caption; where one caption is needed (Isolation's
     pull-back caption, the loss watch, probes) the first line is used.
+
+</details>
+
+<details><summary>Pictures that cannot be read</summary>
+
+An interrupted copy or upload leaves a picture cut off halfway. Its header is whole, so the folder scan takes it.
+
+- Before a run loads the model, it decodes every picture whose latents are not cached yet, on the CPU. Control pictures
+  and the regularisation set are checked too. A picture that is already cached is not read again (with **Force
+  re-cache** all of them are).
+- By default the run then stops and names all of the pictures that cannot be read, not one per start.
+- With **Skip unreadable pictures** (`skip_unreadable_images`, off by default; after OneTrainer's Skip Corrupt Images)
+  it leaves them out and lists them in the log. This happens before the face analysis, the held-out photos, the buckets
+  and the loss watch are made, so all of those only count what trains.
+  - A pair goes when either of its two pictures cannot be read.
+  - Likeness references that cannot be read are left out as well. One of them would else turn the score off.
+  - A dataset (or regularisation folder) with no readable picture left still stops the run.
+- The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
+  JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
+- Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
+- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting.
 
 </details>
 

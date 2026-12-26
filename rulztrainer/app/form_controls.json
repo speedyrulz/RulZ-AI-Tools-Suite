@@ -83,6 +83,7 @@
   {"key": "caption_lines", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "One caption per line", "value": false},
   {"key": "max_token_length", "in": "w", "kind": "number", "ui_kind": "number", "label": "Max caption tokens", "min": 64, "max": 4096, "step": 64, "value": 1024},
   {"key": "recache", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Force re-cache", "value": false},
+  {"key": "skip_unreadable_images", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Skip unreadable pictures", "value": false},
   {"key": "crop_augment", "in": "w", "kind": "select", "ui_kind": "select", "label": "Auto crops", "value": "none", "options": ["none", "face", "face+bust"]},
   {"key": "crop_augment_min_px", "in": "w", "kind": "number", "ui_kind": "number", "label": "Min crop px (0 = resolution)", "value": 0},
   {"key": "crop_face_scale", "in": "w", "kind": "number", "ui_kind": "number", "label": "Face crop x face size", "step": 0.5, "value": 2.5},

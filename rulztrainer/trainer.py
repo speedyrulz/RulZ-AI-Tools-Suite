@@ -57,9 +57,9 @@ from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
-                      dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
+                      drop_unreadable, dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask, ignore_cells, train_batch, trained_parts,
-                      scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
+                      readable_refs, scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
@@ -1901,6 +1901,20 @@ class Trainer(RaceParallelMixin):
             self.race_region_dirs[name] = folders[key]
         return jobs
 
+    def _check_pictures(self, cfg, items: list, broken: dict) -> list:
+        """Every picture of the run that is not cached yet is decoded once, before anything is made from the items or
+        loaded: drop_unreadable stops the run naming all that are cut off, or leaves them out (skip_unreadable_images),
+        the regularisation pictures (self.reg_items) too. broken: scan_dataset's."""
+        every = items + self.reg_items
+        stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
+        stamp = stamp(cfg, self.model_dir) if stamp is not None else None
+        if stamp is not None:  # latents another encoder made go now: their pictures are encoded again, so read again
+            drop_other_latents(every, self.arch.latent_tag, stamp)
+        every = drop_unreadable(every, cfg, broken,
+                                progress=lambda i, n: self._stage_progress("checking the pictures", i / n))
+        self.reg_items = [it for it in every if it.reg]
+        return [it for it in every if not it.reg]
+
     def prepare_cache(self, items):
         cfg = self.cfg
         prompts = [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)] \
@@ -2372,13 +2386,15 @@ class Trainer(RaceParallelMixin):
             self.race_base = cfg
             cfg = self.cfg = self._race_prep_config(cfg)
         self._h3_sound_resume(cfg)  # (MiniMax H3: a state saved before sound training resumes without sound)
-        items = scan_dataset(cfg)
+        broken: dict = {}  # (control pictures without a readable header: named below with the files that are cut off)
+        items = scan_dataset(cfg, broken)
         id4_note = ideogram4_caption_warning(items, cfg)
         if id4_note:
             log.warning(id4_note)
         # the regularisation dataset (reg_dir): read now, so a folder without captions stops the run before the
         # analysis and the caching. Kept out of `items`: nothing below that reads the subject sees its pictures
         self.reg_items = scan_reg(cfg)
+        items = self._check_pictures(cfg, items, broken)
         if self.reg_items:
             log.info("Regularisation dataset: %d pictures in %s at a loss weight of x%g; they train whole and plain "
                      "(their own captions, no trigger word, no caption dropout, crops, region weights, loss watch or "
@@ -10901,7 +10917,7 @@ class Trainer(RaceParallelMixin):
             else:  # its own pack: the analysis cache and identity alignment keep buffalo_l's embeddings
                 scorer = facesim.FaceScorer(cfg.face_provider, cfg.face_det_size, model_name=cfg.face_model,
                                             progress=self._stage_progress)
-            scorer.set_references(cfg.face_refs)
+            scorer.set_references(readable_refs(cfg.face_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
             why, download = self._notice_why(e)
@@ -11052,9 +11068,9 @@ class Trainer(RaceParallelMixin):
                                             progress=self._stage_progress)
             if hasattr(scorer, "hold"):  # SMPL-X: keep NLF on the GPU for the whole reference batch
                 with scorer.hold():
-                    scorer.set_references(cfg.body_refs)
+                    scorer.set_references(readable_refs(cfg.body_refs, cfg))
             else:
-                scorer.set_references(cfg.body_refs)
+                scorer.set_references(readable_refs(cfg.body_refs, cfg))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise body scoring (%s); disabled", e)
             why, download = self._notice_why(e)
