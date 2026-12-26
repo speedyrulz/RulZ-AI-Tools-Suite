@@ -1,10 +1,15 @@
+import dataclasses
+import random
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rulztrainer.config import TrainConfig  # noqa: E402
-from rulztrainer.dataset import Item  # noqa: E402
+from rulztrainer.dataset import BucketBatcher, Item  # noqa: E402
 from rulztrainer.losswatch import STUCK_LADDER, LossWatch, outlier_fence, read_verdicts  # noqa: E402
 
 
@@ -118,3 +123,97 @@ def test_long_stuck_image_recovers_a_rung_an_epoch(tmp_path):
     assert mults.count(0.25) > len(STUCK_LADDER) + 1  # held at the lowest rung for longer than the ladder is long
     assert mults[last_low + 1:last_low + 3] == [0.5, 1.0], mults
     assert all(m == 1.0 for m in mults[last_low + 2:]), mults
+
+
+# ---------------------------------------------------------------- an epoch: the pictures it holds and those it judges
+
+
+def _at_sides(items, sides, repeats=1):
+    """Every picture once per training resolution, as scan_dataset makes them."""
+    return [dataclasses.replace(it, width=side, height=side, side=side, repeats=repeats)
+            for it in items for side in sides]
+
+
+def test_a_picture_an_epoch_did_not_show_keeps_its_verdict(tmp_path):
+    """Before, it was judged on its last two numbers again: a rung lower each time, and in the end left out for good,
+    without one new measurement."""
+    cfg = TrainConfig(loss_watch=True, per_image_lr=True, loss_watch_exclude_after=1)
+    items = _items(tmp_path, 6)
+    watch = LossWatch(cfg, items, tmp_path, tmp_path / "excluded.json")
+    hard = watch.stats[items[0].key]
+    step = 0
+
+    def epoch(shown):
+        nonlocal step
+        for it in shown:
+            step += 1
+            watch.observe(step, it.key, 4.0 if it is items[0] else 1.0, 0.5)
+        watch.end_epoch(step)
+        return hard.verdict, hard.multiplier, hard.stuck_epochs, len(hard.history)
+
+    while hard.verdict != "stuck":
+        first = epoch(items)
+    assert first[:3] == ("stuck", 0.5, 1)
+    others = [len(watch.stats[it.key].history) for it in items[1:]]
+    for _ in range(5):
+        assert epoch(items[1:]) == first  # as it was: x0.5, one epoch stuck, no new number
+    assert [len(watch.stats[it.key].history) for it in items[1:]] == [n + 5 for n in others]  # (they go on)
+    assert epoch(items) == ("stuck", 0.25, 2, first[3] + 1)  # shown again: judged again
+    assert epoch(items)[0] == "excluded"
+
+
+@pytest.mark.parametrize("sides, repeats", [((512,), 1), ((512, 768, 1024), 1), ((512,), 3), ((512, 768), 2)])
+def test_an_epoch_is_one_pass_through_every_resolution_and_repeat(tmp_path, sides, repeats):
+    items = _at_sides(_items(tmp_path, 20), sides, repeats)
+    watch = LossWatch(TrainConfig(loss_watch=True), items, tmp_path)
+    batches = iter(BucketBatcher(items, 1, 3))
+    for epoch in range(1, 5):
+        for n in range(20 * len(sides) * repeats):
+            assert not watch.epoch_complete()
+            watch.observe(n, next(batches)[0].key, 1.0, 0.5)
+        assert watch.epoch_complete()
+        seen = [st.epoch_n + (epoch == 1 and st.resid_ema is None) for st in watch.stats.values()]
+        assert min(seen) >= len(sides) * repeats - 1 and all(seen)  # (the very first loss has nothing to compare with)
+        watch.end_epoch(n)
+
+
+def test_a_picture_left_out_is_not_waited_for(tmp_path):
+    items = _at_sides(_items(tmp_path, 4), (512, 768), 2)
+    watch = LossWatch(TrainConfig(loss_watch=True), items, tmp_path)
+    watch.stats[items[0].key].excluded = True
+    for n in range(3 * 2 * 2):
+        assert not watch.epoch_complete()
+        watch.observe(n, items[-1].key, 1.0, 0.5)
+    assert watch.epoch_complete()
+
+
+def test_an_epoch_follows_the_image_queue_that_trains(tmp_path):
+    """The region watch's too. A resolution step-up trains one resolution at a time, a dataset can have a cap per
+    epoch, and neither watch hears of a recording."""
+    from rulztrainer.trainer import Trainer
+
+    big = str(tmp_path / "big")
+    pictures = _items(tmp_path, 10) + [dataclasses.replace(it, dataset=big) for it in _items(tmp_path / "big", 30)]
+    voice = dataclasses.replace(pictures[0], image=tmp_path / "voice.wav", category="audio", audio_only=True)
+    t = Trainer.__new__(Trainer)
+    t.job_dir, t.sides, t.status = tmp_path, [512, 768], SimpleNamespace(update=lambda **kw: None)
+    t.race_rows, t.region_watch_off, t.balancer, t.curriculum_w = None, "", None, None
+    t.all_items = items = _at_sides(pictures, t.sides) + [voice]
+
+    def epochs(stage=0, start=True, samples=0, **kw):
+        t.cfg = TrainConfig(loss_watch=True, region_watch=True, cache_dir=str(tmp_path / "cache"),
+                            datasets=[{"path": str(tmp_path / "small")}, {"path": big, "samples": samples}], **kw)
+        if start:
+            t.loss_watch = t.region_watch = None
+        t._enter_stage(stage, 0, initial=start)
+        if start:
+            t.loss_watch, t.region_watch = t._make_loss_watch(items, None), t._make_region_watch(items, 0)
+        return t.loss_watch.epoch_samples(), t.region_watch.per_epoch
+
+    assert epochs() == (80, 80)
+    assert epochs(resolution_step_up=True) == (40, 40)
+    assert epochs(stage=1, start=False) == (80, 80)  # (a queue built during the run)
+    assert epochs(samples=7) == (27, 27)
+    for st in t.loss_watch.stats.values():
+        st.excluded = Path(st.key).parent.name != "big"
+    assert t.loss_watch.epoch_samples() == 7
