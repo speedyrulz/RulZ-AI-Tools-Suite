@@ -48,6 +48,114 @@ def test_trigger_free_captions():
     assert ISO.dop_caption(pair, pairs).startswith("an Indian man in his 30s on the left, and a man on the right")
 
 
+MAN, WOMAN = ("gweltman", "a man"), ("zwxwoman", "a woman")
+DOG, CAR = ("rexodog", "a dog"), ("zxcar", "a sports car")
+
+
+@pytest.mark.parametrize("caption, pairs, want", [
+    # the caption says what the subject is right after the word: the word goes, the description stays
+    ("gweltman, a young man walking in a park", [MAN], "a young man walking in a park"),
+    ("gweltman, a man walking", [MAN], "a man walking"),  # (a trigger typed as "gweltman" has no joining rules)
+    ("gweltman a man walking", [MAN], "a man walking"),
+    ("gweltman, the old man", [MAN], "the old man"),
+    ("gweltman, A tall dark-haired 30-year-old man stands in a hall.", [MAN],
+     "A tall dark-haired 30-year-old man stands in a hall."),
+    ("photo of zwxwoman, a smiling young woman with red hair", [WOMAN],
+     "photo of a smiling young woman with red hair"),
+    ("a close-up of gweltman, an elderly man", [MAN], "a close-up of an elderly man"),
+    ("a cafe with gweltman , an old man", [MAN], "a cafe with an old man"),
+    ("GWELTMAN, A YOUNG MAN WALKING", [MAN], "A YOUNG MAN WALKING"),
+    ("rexodog, a small brown dog on grass", [DOG], "a small brown dog on grass"),
+    ("zxcar, a red sports car on a road", [CAR], "a red sports car on a road"),
+    ("zxcar, an old car", [CAR], "an old car"),
+    # each time the word stands, on its own
+    ("gweltman, a young man, and gweltman again in a mirror", [MAN], "a young man, and a man again in a mirror"),
+    ("a mirror shows gweltman, a young man, twice: gweltman, an old man", [MAN],
+     "a mirror shows a young man, twice: an old man"),
+    # two subjects, each with its own class; two of the same class stay two
+    ("gweltman, a young man, and zwxwoman, a tall woman, at a cafe", [MAN, WOMAN],
+     "a young man, and a tall woman, at a cafe"),
+    ("On the left is gweltman, a young man in a suit, on the right zwxwoman in red", [MAN, WOMAN],
+     "On the left is a young man in a suit, on the right a woman in red"),
+    ("gweltman, bobman, a young man, at a cafe", [MAN, ("bobman", "a man")], "a man, a young man, at a cafe"),
+    ("gweltman, bobman, a young man, at a cafe", [("bobman", "a man"), MAN], "a man, a young man, at a cafe"),
+])
+def test_a_trigger_free_caption_names_its_subject_once(caption, pairs, want):
+    assert ISO.dop_caption(caption, pairs) == want
+    typed = [(w.removesuffix(p.split()[-1]), p) for w, p in pairs]  # the trigger as typed reads the same
+    as_typed = caption
+    for (word, _), (short, _) in zip(pairs, typed):
+        as_typed = as_typed.replace(word, short).replace(word.upper(), short.upper())
+    assert as_typed != caption and ISO.dop_caption(as_typed, pairs + typed) == want
+
+
+@pytest.mark.parametrize("caption, pairs, want", [
+    ("a cafe with gweltman", [MAN], "a cafe with a man"),
+    ("gweltman, smiling", [MAN], "a man, smiling"),
+    ("gweltman is a young man with red hair", [MAN], "a man is a young man with red hair"),
+    # the noun after the word is somebody else, or something else
+    ("gweltman and a man at a cafe", [MAN], "a man and a man at a cafe"),
+    ("gweltman beside a man", [MAN], "a man beside a man"),
+    ("gweltman, a woman", [MAN], "a man, a woman"),
+    ("gweltman, a woman beside a man", [MAN], "a man, a woman beside a man"),
+    ("gweltman, a woman hugging a young man", [MAN], "a man, a woman hugging a young man"),
+    ("gweltman, a woman and her man", [MAN], "a man, a woman and her man"),
+    ("gweltman, a second man behind them", [MAN], "a man, a second man behind them"),
+    ("gweltman, an old man behind him, at a market", [MAN], "a man, an old man behind him, at a market"),
+    ("gweltman, a man's jacket", [MAN], "a man, a man's jacket"),
+    ("gweltman, a young man\u2019s face", [MAN], "a man, a young man\u2019s face"),
+    ("gweltman, a man-made lake", [MAN], "a man, a man-made lake"),
+    ("rexodog, a big dog bed in the corner", [DOG], "a dog, a big dog bed in the corner"),
+    ("gweltman, an iron man poster", [MAN], "a man, an iron man poster"),
+    ("rexodog, a man walking his dog", [DOG], "a dog, a man walking his dog"),
+    ("Beside gweltman, a young man laughs", [MAN], "Beside a man, a young man laughs"),
+    ("a bar. Standing next to gweltman, a tall man reads", [MAN], "a bar. Standing next to a man, a tall man reads"),
+    ("In this photo of gweltman, a young man smiles", [MAN], "In this photo of a man, a young man smiles"),
+    ("gweltman, bobman at a cafe", [("bobman", "a man"), MAN], "a man, a man at a cafe"),
+    ("gweltman, bobman at a cafe", [MAN, ("bobman", "a man")], "a man, a man at a cafe"),
+])
+def test_a_trigger_free_caption_keeps_its_subject(caption, pairs, want):
+    assert ISO.dop_caption(caption, pairs) == want  # (as it was before the double naming was fixed)
+
+
+def test_trigger_free_captions_from_the_caption_as_typed():
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a young man smiling"])
+    pairs = [s.dop_pair, (s.trigger, s.phrase)]
+    for caption, want in (("gwelt, a man walking", "a man walking"), ("gwelt, a young man walks", "a young man walks"),
+                          ("gwelt, A young man walks.", "A young man walks."), ("GWELT, AN OLD MAN", "AN OLD MAN"),
+                          ("gwelt, a man's jacket", "a man's jacket"), ("gwelt, a woman", "a man, a woman")):
+        assert ISO.dop_caption(ISO.fuse(caption, s.rules), pairs) == want
+    s = ISO.resolve_subject("ds", "mug", ["a mug"], "coffee mug")  # a trigger that is a word of its own class phrase
+    assert ISO.dop_caption(ISO.fuse("mug on a desk", s.rules), [s.dop_pair, (s.trigger, s.phrase)]) == \
+        "a coffee mug on a desk"
+    s = ISO.resolve_subject("ds", "ohwx woman", ["a cafe"])  # a trigger that ends in its class word: used as written
+    assert ISO.dop_caption("ohwx woman, A young woman stands.", [s.dop_pair]) == "A young woman stands."
+
+
+def test_trigger_free_json_captions_name_the_subject_once():
+    import json
+
+    from rulztrainer.fibo import prompts as fibo
+    from rulztrainer.ideogram4 import prompts as ideogram
+
+    s = ISO.resolve_subject("ds", "gwelt", ["a young man in a hall"])
+    pairs = [s.dop_pair, (s.trigger, s.phrase)]
+
+    def dop(add_trigger, caption):
+        return json.loads(ISO.dop_caption(ISO.fuse(add_trigger(json.dumps(caption), "gwelt"), s.rules), pairs))
+
+    objects = [{"description": "A young man in a coat"}, {"description": "a man, seated"}]
+    out = dop(fibo.add_trigger, {"short_description": "A young man stands in a hall.", "objects": objects})
+    assert out == {"short_description": "A young man stands in a hall.", "objects": objects}
+    # the word alone in its field stays the subject: the next field is no description of it
+    out = dop(fibo.add_trigger, {"short_description": "", "background_setting": "a young man passes by"})
+    assert out == {"short_description": "a man", "background_setting": "a young man passes by"}
+    elements = [{"type": "obj", "desc": "A tall young man, smiling"}, {"type": "obj", "desc": "a red chair"}]
+    scene = {"high_level_description": "a hall",
+             "compositional_deconstruction": {"background": "", "elements": elements}}
+    assert dop(ideogram.add_trigger, scene) == scene
+
+
 def test_balance():
     assert ISO.balance_repeats({"a": 36, "b": 53, "c": 8}, {"a": 1, "b": 1, "c": 1}) == {"a": 1, "b": 1, "c": 7}
     assert ISO.balance_repeats({"a": 10, "b": 20}, {"a": 3, "b": 1}) == {"a": 3, "b": 2}  # 30 a epoch: b to 40
