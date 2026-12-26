@@ -3,8 +3,9 @@
 // with a plan for each kind: one entry for each run, the last one for all that follow.
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const sha = (x) => createHash('sha256').update(x).digest('hex')
@@ -56,7 +57,7 @@ export async function pretend(argv, host) {
     if (plan.child) host.child()
     for (;;) await host.sleep(1000)
   }
-  for (let n = 0; !host.lock(out); n++) {
+  for (let n = 0; !(await host.lock(out)); n++) {
     if (n >= 60) return error('busy', 'Another command still works in this folder.', true)
     await host.sleep(1000)
   }
@@ -199,6 +200,21 @@ function startOwn(args, options) {
   return program
 }
 
+/**
+ * Takes the folder for this program: null when another one has it. A pipe, as the runner's own lock, because the system
+ * frees it when its program ends in any way. Not a file with the program's id: Windows soon gives the id of an ended
+ * program to another one, and then the folder would stay busy for as long as that one runs.
+ */
+function takeFolder(out) {
+  const name = `rulz-pretend-${sha(resolve(out).toLowerCase()).slice(0, 24)}`
+  return new Promise((done, fail) => {
+    const server = createServer((socket) => socket.destroy())
+    server.once('error', (e) => (e.code === 'EADDRINUSE' || e.code === 'EACCES' ? done(null) : fail(e)))
+    // (elsewhere than on Windows: an abstract socket of Linux, which leaves no file behind)
+    server.listen(process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : `\0${name}`, () => done(server))
+  })
+}
+
 function realHost() {
   let closed = false
   process.stdin.on('end', () => (closed = true)).on('close', () => (closed = true)).on('error', () => (closed = true))
@@ -220,14 +236,12 @@ function realHost() {
     made: (out, id) => appendFileSync('made.txt', `${out} ${id}\n`),
     // (detached: else Windows would end it with this program)
     child: () => startOwn(['talk'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }),
-    lock(out) {
-      const file = join(out, 'job.lock')
-      if (existsSync(file) && alive(Number(readFileSync(file, 'utf8')))) return false
-      writeFileSync(file, String(process.pid))
-      held.push(file)
-      return true
+    async lock(out) {
+      const server = await takeFolder(out)
+      if (server) held.push(server)
+      return !!server
     },
-    unlock: () => held.forEach((f) => rmSync(f, { force: true })),
+    unlock: () => held.forEach((s) => s.close()),
     long: {
       start: (key, ms) => writeFileSync(queue(key), JSON.stringify(startOwn(['long', queue(key), String(ms)], { detached: true, stdio: 'ignore' }))),
       program: (key) => {
