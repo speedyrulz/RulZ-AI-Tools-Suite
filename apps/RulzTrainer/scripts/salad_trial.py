@@ -19,6 +19,7 @@ the billing is one of the questions. The report never holds the API key or an ad
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import ctypes
 import hashlib
@@ -60,8 +61,10 @@ PYTHON = "PATH=/venv/main/bin:/opt/conda/bin:$PATH:/usr/lib/wsl/lib python3 -"  
 TEXT_LIMIT = 1000
 BOOT = "; ".join((
     "rm -f /tmp/rulz-ready /tmp/rulz-exit",
-    "for try in 1 2 3; do [ -x /usr/sbin/sshd ] && break; "
-    "(apt-get update && apt-get install -y openssh-server) > /tmp/rulz-boot.log 2>&1; done",
+    # apt without pipelining (a proxy on the way may answer it with 400), and only what sshd needs
+    "a='apt-get -o Acquire::Retries=3 -o Acquire::http::Pipeline-Depth=0'",
+    "for try in 1 2 3 4; do [ -x /usr/sbin/sshd ] && break; [ $try = 1 ] || sleep 5; "
+    "($a update && $a install -y --no-install-recommends openssh-server) > /tmp/rulz-boot.log 2>&1; done",
     "mkdir -p /run/sshd /root/.ssh", "chmod 700 /root/.ssh",
     "echo \"$RULZ_PUBKEY\" > /root/.ssh/authorized_keys", "chmod 600 /root/.ssh/authorized_keys",
     "ssh-keygen -A >> /tmp/rulz-boot.log 2>&1",
@@ -314,6 +317,35 @@ def load_state() -> dict | None:
 # ---------------------------------------------------------------- the trial
 
 
+class NodeError(TrialError):
+    """This machine is no good: another one may be."""
+
+
+def host_prints(known: str) -> dict[str, list[str]]:
+    """Every usual way to write the fingerprint of each key in a known_hosts text: {key type: forms}, SHA256 first."""
+    found = {}
+    for line in known.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or line.startswith("#"):
+            continue
+        try:
+            blob = base64.b64decode(parts[2], validate=True)
+        except ValueError:
+            continue
+        sha, md5 = hashlib.sha256(blob), hashlib.md5(blob, usedforsecurity=False)
+        found[parts[1]] = ["SHA256:" + base64.b64encode(sha.digest()).decode(), sha.hexdigest(), md5.hexdigest(),
+                           parts[2]]
+    return found
+
+
+def plain_print(text: str) -> str:
+    """A fingerprint without its label, padding and colons. Only hex ignores upper and lower case."""
+    words = [w for w in text.split() if not w.isdigit() and not w.startswith(("ssh-", "ecdsa-", "("))]
+    text = re.sub(r"^(SHA256|MD5):", "", words[0] if words else "", flags=re.I).rstrip("=")
+    bare = text.replace(":", "")
+    return bare.lower() if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", bare) else text
+
+
 class Trial:
     def __init__(self, api: Api, name: str, key: Path, minutes: int, now=time.monotonic, sleep=time.sleep,
                  run=subprocess.run, say=print):
@@ -324,6 +356,7 @@ class Trial:
         self.report: dict = {"group": name, "results": {}, "timeline": []}
         self.seen = self.last = None
         self.folder = Path(tempfile.mkdtemp(prefix="rulz-salad-"))
+        self.way = self.outer  # the nested ssh, once it is known to work
         self.ssh = shutil.which("ssh") or "ssh"
         self.conn: dict = {}
         self.hosts: set[str] = set()  # taken out of the report
@@ -413,7 +446,7 @@ class Trial:
             done = self.ssh_run(self.outer("cat /tmp/rulz-ready"))
             if NO_SSHD.encode() in done.stdout:
                 text = done.stdout.decode("utf-8", "replace").replace(NO_SSHD, "").strip()
-                raise TrialError("This node could not install the ssh server (not a verdict on SaladCloud): "
+                raise NodeError("This node could not install the ssh server (not a verdict on SaladCloud): "
                                  + text[-300:])
             denied += b"Permission denied" in done.stderr + done.stdout
             if denied >= 20:
@@ -424,13 +457,24 @@ class Trial:
         return row
 
     def host_key(self, expected) -> str:
-        shown = self.ssh_run(["ssh-keygen", "-l", "-f", (self.folder / "known_outer").as_posix()]).stdout.decode(
-            "utf-8", "replace")
+        """Compare the host key with the API's fingerprint. A difference is a result, not the end: the API does not
+        document the fingerprint's format or which key it is for, and the trial sends nothing secret."""
+        known = self.folder / "known_outer"
+        used = host_prints(known.read_text("utf-8", "replace") if known.is_file() else "")
         if not expected:
             return "the API gives no fingerprint"
-        if expected not in shown:
-            raise TrialError("The ssh host key is not the one SaladCloud's API names. Stopping.")
-        return "matches the API's fingerprint"
+        try:  # every key the machine offers, not only the one ssh chose
+            scan = self.ssh_run(["ssh-keyscan", "-T", "10", "-p", str(self.conn["port"]), self.conn["host"]], timeout=40)
+            offered = host_prints(scan.stdout.decode("utf-8", "replace"))
+        except OSError:
+            offered = {}
+        want = plain_print(str(expected))
+        for where, prints in (("the one ssh used", used), ("offered, not the one ssh used", offered)):
+            for kind, forms in prints.items():
+                if want in map(plain_print, forms):
+                    return f"matches the API's fingerprint ({kind}, {where})"
+        shown = {kind: forms[0] for kind, forms in {**offered, **used}.items()}
+        return f"DOES NOT MATCH: the API says {str(expected)[:200]!r}, ssh shows {shown or 'no key'}"
 
     # -------- tests
 
@@ -453,7 +497,7 @@ class Trial:
         data = bytes(range(256)) * 16 + os.urandom(OUTER_BYTES)
         up = self.ssh_run(way("sha256sum"), data, 120)
         back = self.ssh_run(way("cat"), data, 180)
-        return {"exit_code_kept": plain.returncode == 7, "exit_code": plain.returncode,
+        return {"answer": (plain.stdout + plain.stderr)[:80].decode("utf-8", "replace"), "exit_code_kept": plain.returncode == 7, "exit_code": plain.returncode,
                 "stderr_separate": plain.stdout.strip() == b"out" and b"err" in plain.stderr,
                 "upload_unchanged": hashlib.sha256(data).hexdigest().encode() in up.stdout,
                 "round_trip_unchanged": back.stdout == data, "stdin_ends": 124 not in (up.returncode, back.returncode)}
@@ -489,21 +533,21 @@ class Trial:
 
     def marker(self) -> bool:
         """Is the marker file of this trial there? The answer is asked for in words: the exit code cannot be trusted."""
-        done = self.ssh_run(self.outer("if [ -e /root/rulz-marker ]; then echo MARK-YES; else echo MARK-NO; fi"))
+        done = self.ssh_run(self.way("if [ -e /root/rulz-marker ]; then echo MARK-YES; else echo MARK-NO; fi"))
         if b"MARK-YES" in done.stdout:
             return True
         if b"MARK-NO" in done.stdout:
             return False
-        raise TrialError("The disk check gave no answer.")
+        raise ValueError(f"the disk check gave no answer: {(done.stdout + done.stderr)[:200]!r}")
 
     def mark(self) -> None:
-        self.ssh_run(self.outer("echo x > /root/rulz-marker"))
+        self.ssh_run(self.way("echo x > /root/rulz-marker"))
         if not self.marker():
-            raise TrialError("The disk check could not write its file.")
+            raise ValueError("the disk check could not write its file")
 
     def restart(self, before: dict) -> dict:
         self.mark()
-        if b"RM-DONE" not in self.ssh_run(self.outer("rm -f /tmp/rulz-ready && echo RM-DONE")).stdout:
+        if b"RM-DONE" not in self.ssh_run(self.way("rm -f /tmp/rulz-ready && echo RM-DONE")).stdout:
             raise ValueError("the restart test could not be set up")  # (the old file would pass for a new boot)
         self.api.do(self.name, f"instances/{before['id']}/restart")
         self.sleep(10)
@@ -531,8 +575,10 @@ class Trial:
                 "same_machine": row.get("machine_id") == before.get("machine_id")}
 
     def watch_exit(self, before: dict) -> dict:
-        """End the container and see whether Salad starts it again (each start would bill)."""
-        if b"EXIT-SENT" not in self.ssh_run(self.outer("touch /tmp/rulz-exit && echo EXIT-SENT")).stdout:
+        """End the container and see whether Salad starts it again (each start would bill). The file comes a little
+        later, so that the answer is out before the connection ends."""
+        if b"EXIT-SENT" not in self.ssh_run(self.way(
+                "(sleep 3; touch /tmp/rulz-exit) > /dev/null 2>&1 & echo EXIT-SENT")).stdout:
             raise ValueError("the container could not be told to exit")
         started, seen_at, statuses, rows, again = self.now(), 0.0, [], [], False
         until = started + min(EXIT_WATCH, self.left())
@@ -556,7 +602,7 @@ class Trial:
         elif not rows:
             verdict = f"not started again within {round(seen_at - started)} s (check the Portal's usage too)"
         else:  # the same instance is still listed: did its container begin anew (that removes the exit file)?
-            seen = self.ssh_run(self.outer("if [ -e /tmp/rulz-exit ]; then echo EXIT-THERE; else echo EXIT-GONE; fi"))
+            seen = self.ssh_run(self.way("if [ -e /tmp/rulz-exit ]; then echo EXIT-THERE; else echo EXIT-GONE; fi"))
             verdict = ("SaladCloud restarted it in place: an exit does not end the billing" if b"EXIT-GONE" in seen.stdout
                        else f"unclear: the instance is still shown as {rows[0].get('state')}")
         return {"verdict": verdict, "group_states": statuses, "instances_at_end": [r.get("state") for r in rows]}
@@ -611,13 +657,27 @@ class Trial:
         self.deadline = self.now() + self.limit
         self.started, began = True, self.now()
         self.api.do(self.name, "start")
-        row = self.reach()
+        for more in (True, True, False):
+            try:
+                row = self.reach()
+                break
+            except NodeError as e:
+                if not more:
+                    raise
+                self.note(f"  {e}\n  Trying another machine")
+                if not self.stop():
+                    raise TrialError("The group did not stop.") from None
+                save_state(self.name, False, self.api.place)
+                began = self.now()
+                self.api.do(self.name, "start")
         self.result("start_to_ready_s", round(self.now() - began))
         self.attempt("salad_ssh", lambda: self.channel(self.outer))
         self.attempt("nested_ssh", lambda: self.channel(self.nested))
         works = self.report["results"]["nested_ssh"]
         works = isinstance(works, dict) and works["exit_code_kept"] and works["round_trip_unchanged"]
-        way = self.nested if works else self.outer
+        # From here on a real shell: Salad's own ssh seems to hand the words of a command to one program, without a shell
+        # (the second trial: "a && b" and "if" did nothing).
+        way = self.way = self.nested if works else self.outer
         if works:
             self.attempt("speed_with_this_pc", self.speed)
         self.attempt("speed_from_hugging_face", lambda: self.web_speed(way))

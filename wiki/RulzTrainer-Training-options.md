@@ -917,7 +917,13 @@ fill in Fizgig's values:
     paper it comes from (arXiv 2608.04448) reports about 15% less training time on Anima LoRAs with 0.875, at the same
     quality.
   - Steps that need the full size stay full size: audio, reference pictures, likeness losses and alignment, attention
-    localising, element boost, LoRA isolation, background thinning and region or face weighting.
+    localising, element boost, LoRA isolation, background thinning (`background_kept`), region watch and steering,
+    region class weights, and Keel's face gain above 0. Since 5.24.5 the region sweeps, held-out photos and Keel with
+    its face gain at 0 no longer hold a step back.
+  - `high_noise_from` is a share of the *planned* steps: planned at 50,000 and stopped at 4,000, a run never gets
+    there. Set *Steps* to what you expect to run, or lower the share.
+  - Since 5.24.5 the log names the step they start after, then says why the other batches stayed at full size, and
+    warns at the start when a setting blocks them for the whole run.
   - Stills only (not image-to-video or clips), and race lanes run in parallel stay at full size. Not raced here yet:
     compare it with a run without it before relying on it.
 

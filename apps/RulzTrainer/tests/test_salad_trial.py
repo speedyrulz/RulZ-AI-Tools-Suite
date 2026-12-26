@@ -1,4 +1,5 @@
 """scripts/salad_trial.py with a fake SaladCloud, ssh and clock: nothing here can reach the network or spend."""
+import base64
 import hashlib
 import http.client as http_client
 import io
@@ -17,6 +18,9 @@ import salad_trial as st  # noqa: E402
 GPU = {"id": "g-1", "name": "RTX 3090 (24 GB)", "gpu_class_type": "community",
        "prices": [{"priority": "high", "price": "0.25"}]}
 KEY = "secret-key"
+HOST_KEY = base64.b64encode(b"a host key").decode()
+SHA, MD5 = hashlib.sha256(b"a host key"), hashlib.md5(b"a host key").hexdigest()
+HOST_PRINT = "SHA256:" + base64.b64encode(SHA.digest()).decode().rstrip("=")
 
 
 class Cloud:
@@ -66,7 +70,7 @@ class Cloud:
 
     def row(self):
         return {"id": f"i{self.node}", "machine_id": f"m{self.node}", "state": "running", "ssh_ip": "203.0.113.9",
-                "ssh_port": 2222, "ssh_host_key_fingerprint": "SHA256:good"}
+                "ssh_port": 2222, "ssh_host_key_fingerprint": HOST_PRINT}
 
     def run(self, command, stdin, stdout, stderr, timeout):
         done = self.answer(command, stdin.read())
@@ -77,10 +81,12 @@ class Cloud:
     def answer(self, command, input):
         nested, line = any("ProxyCommand" in c for c in command), command[-1]
         out, err, code = b"", b"", 0
-        if command[0] == "ssh-keygen":
-            return subprocess.CompletedProcess(command, 0, b"256 SHA256:good host", b"")
+        if command[0] == "ssh-keyscan":
+            return subprocess.CompletedProcess(command, 0, f"# note\n[1.2.3.4]:2222 ssh-ed25519 {HOST_KEY}\n".encode(), b"")
         if self.interrupt and "sha256sum" in line:
             raise KeyboardInterrupt
+        if not nested and any(w in line for w in ("&&", ";", ">", "if [")):  # Salad's ssh starts no shell
+            return subprocess.CompletedProcess(command, 0, line[5:].encode() if line.startswith("echo ") else b"", b"")
         if "rulz-ready" in line and line.startswith("cat"):
             out = st.READY.encode()
         elif "exit 7" in line:
@@ -140,6 +146,7 @@ def test_whole_trial_answers_the_questions_and_stops():
     got = report["results"]
     assert report["ended"] == "complete" and report["stopped"] and not cloud.running
     assert got["salad_ssh"]["exit_code_kept"] is False and got["nested_ssh"]["exit_code_kept"] is True
+    assert got["salad_ssh"]["answer"] == "out; echo err >&2; exit 7"
     assert got["nested_ssh"]["round_trip_unchanged"] and got["container_exit"]["verdict"].startswith("not started again")
     assert got["stop_and_start"] == {"disk_kept": False, "same_instance": False, "same_machine": False}
     assert got["restart"]["disk_kept"] is True
@@ -365,3 +372,51 @@ def test_a_restart_that_cannot_be_set_up_is_no_result():
     answer = cloud.answer
     cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 124, b"", b"") if "RM-DONE" in c[-1] else answer(c, i))
     assert trial(cloud)["results"]["restart"].startswith("FAILED")
+
+
+@pytest.mark.parametrize("said", [HOST_PRINT, HOST_PRINT + "=", HOST_PRINT[7:], f"256 {HOST_PRINT} host (ED25519)",
+                                  SHA.hexdigest(), SHA.hexdigest().upper(), f"ssh-ed25519 {HOST_KEY}", "MD5:" + MD5,
+                                  ":".join(MD5[i:i + 2] for i in range(0, 32, 2))])
+def test_every_usual_fingerprint_form_matches(said):
+    cloud = Cloud()
+    row = cloud.row
+    cloud.row = lambda: {**row(), "ssh_host_key_fingerprint": said}
+    assert trial(cloud, False)["results"]["host_key"].startswith("matches")
+
+
+def test_another_fingerprint_is_shown_and_the_trial_goes_on():
+    cloud = Cloud()
+    row = cloud.row
+    other = "SHA256:" + HOST_PRINT[7:].swapcase()  # (base64: the case counts)
+    cloud.row = lambda: {**row(), "ssh_host_key_fingerprint": other}
+    report = trial(cloud, False)
+    assert report["ended"] == "complete" and report["results"]["host_key"].startswith("DOES NOT MATCH")
+    assert other in report["results"]["host_key"] and HOST_PRINT in report["results"]["host_key"]
+
+
+def test_a_disk_check_without_an_answer_is_a_failed_test_not_the_end():
+    cloud = Cloud()
+    answer = cloud.answer
+    cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 0, b"huh", b"") if "MARK-YES" in c[-1] else answer(c, i))
+    report = trial(cloud)
+    assert report["ended"] == "complete" and "huh" in report["results"]["restart"]
+    assert report["results"]["stop_and_start"].startswith("FAILED") and report["stopped"]
+
+
+def test_a_machine_without_sshd_is_left_for_another_within_the_time_limit():
+    cloud = Cloud()
+    answer, asked = cloud.answer, []
+
+    def first_is_bad(c, i):
+        if c[-1].startswith("cat /tmp/rulz-ready"):
+            asked.append(1)
+            if len(asked) == 1:
+                return subprocess.CompletedProcess(c, 0, b"RULZ-NO-SSHD\nE: 400", b"")
+        return answer(c, i)
+    cloud.answer = first_is_bad
+    report = trial(cloud, False)
+    assert report["ended"] == "complete" and report["stopped"] and cloud.calls.count("POST start") == 2
+    cloud = Cloud()
+    cloud.answer = lambda c, i: subprocess.CompletedProcess(c, 0, b"RULZ-NO-SSHD\nE: 400", b"")
+    report = trial(cloud)
+    assert "E: 400" in report["ended"] and report["stopped"] and cloud.calls.count("POST start") == 3

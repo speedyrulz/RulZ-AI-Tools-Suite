@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.62.0 | **[Workflows (preview)](Workflows#training-on-a-rented-machine)** can train and test on a rented vast.ai machine. You choose the GPU, the highest price and the hours, and type a spending limit before it starts. The machine is deleted once every file is on your PC; when that is not possible, the run page shows what it costs and asks you. It needs RulZ AI Trainer 5.26.0, and has not been tried on a real machine yet. |
 | 1.61.3 | **[Workflows (preview)](Workflows)**: groundwork for training and testing on a rented vast.ai machine. The part that runs workflows can now keep to one spending limit for the whole workflow and see to it that every machine it rented is ended, also after a crash. It cannot be chosen in the window yet, and workflows on this PC work as before. |
 | 1.61.2 | **[Workflows (preview)](Workflows)**: a program of a step that Windows lists without its start time no longer counts as ended; the launcher looks again. When PowerShell fails while the launcher ends a step's programs, the run's log now says why. Everything else works as before. |
 | 1.61.1 | The [Workflows](Workflows) window could, rarely, keep showing a run as it was, when the run was saved twice within a few milliseconds and its file kept the same size. A run that changed in the last 3 seconds is now always read again. |
