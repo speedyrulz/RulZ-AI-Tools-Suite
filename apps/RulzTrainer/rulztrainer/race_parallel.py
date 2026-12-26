@@ -33,6 +33,7 @@ from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .multigpu import SpeedMeter, job_order, split_batches, step_seconds
+from .steptry import StepTry
 
 log = logging.getLogger("rulztrainer")
 SPLIT_MIN_GAIN = 0.05  # a split must be this much faster than the first GPU alone to be used
@@ -318,52 +319,53 @@ class RaceParallelMixin:
         if parking is not None:  # (the last probe's or samples' body scoring brought its models to the GPU)
             parking.park()
         t_step = time.perf_counter()
-        while True:
-            entries, owners, step_images = [], [], {}
-            watch_notes: list = []  # what this attempt's batches tell the lanes' loss watches (Trainer._watch_notes)
-            sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
-            sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
-            for v, reps in lanes:
-                st, cfg = v.state, v.cfg
-                counts = self._rp_counts(reps)
-                n_total = sum(counts)
-                look = None
-                if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
-                    look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
-                        batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
-                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), watch_notes=watch_notes, look=look,
-                                      arch=self.arch,
-                                      module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
-                                      copy_of={r: i for i, r in enumerate(reps)})
-                per_rep: list[list] = [[] for _ in reps]
-                step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
-                for k in job_order(counts):
-                    batch = next(st["batch_iter"])
-                    step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
-                    loaded = load_batch(batch, cfg, st["rng"])
-                    batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
-                    latents, embeds, mask, regions = loaded
-                    tok = latents.shape[-2] * latents.shape[-1]
-                    shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
-                        cfg, st["step"], tok, st.get("batcher"), cfg.batch_size * cfg.gradient_accumulation)
-                        if cfg.clean_share else 0.0)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift,
-                                                    sigma_tokens(self.arch, latents), self.arch, step_sigma,
-                                                    st.get("ts_strata"))
-                    sigmas.setdefault(v.idx, []).append(sigma)
-                    noise = torch.randn(latents.shape, generator=st["gen"])
-                    audio = getattr(loaded, "audio", None)
-                    job = (self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
-                           st["step"] + 1, n_total, ctx)
-                    if audio is not None:  # (its noise drawn at any weight: the lane's later noise stays the same)
-                        sound = (audio, torch.randn(audio.shape, generator=st["gen"]))
-                        if audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch
-                            job += (sound,)
-                            sounding.add(v.idx)
-                    per_rep[k].append(job)
-                for k, r in enumerate(reps):
-                    entries.append((r, per_rep[k]))
-                    owners.append(v.idx)
+        entries, owners, step_images = [], [], {}
+        watch_notes: list = []  # what the step's batches tell the lanes' loss watches (Trainer._watch_notes)
+        sigmas: dict[int, list] = {}  # lane -> its micro-batches' sigmas (Keel's observe)
+        sounding: set[int] = set()  # the lanes whose step has a batch with sound (its audio layers train)
+        for v, reps in lanes:
+            st, cfg = v.state, v.cfg
+            counts = self._rp_counts(reps)
+            n_total = sum(counts)
+            look = None
+            if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
+                look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
+                    batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
+            ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), watch_notes=watch_notes, look=look,
+                                  arch=self.arch,
+                                  module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
+                                  copy_of={r: i for i, r in enumerate(reps)})
+            per_rep: list[list] = [[] for _ in reps]
+            step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
+            for k in job_order(counts):
+                batch = next(st["batch_iter"])
+                step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
+                loaded = load_batch(batch, cfg, st["rng"])
+                batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
+                latents, embeds, mask, regions = loaded
+                tok = latents.shape[-2] * latents.shape[-1]
+                shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
+                    cfg, st["step"], tok, st.get("batcher"), cfg.batch_size * cfg.gradient_accumulation)
+                    if cfg.clean_share else 0.0)
+                sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], st["gen"], shift,
+                                                sigma_tokens(self.arch, latents), self.arch, step_sigma,
+                                                st.get("ts_strata"))
+                sigmas.setdefault(v.idx, []).append(sigma)
+                noise = torch.randn(latents.shape, generator=st["gen"])
+                audio = getattr(loaded, "audio", None)
+                job = (self.replicas[reps[k]], batch, latents, embeds, mask, sigma, noise, regions,
+                       st["step"] + 1, n_total, ctx)
+                if audio is not None:  # (its noise drawn at any weight: the lane's later noise stays the same)
+                    sound = (audio, torch.randn(audio.shape, generator=st["gen"]))
+                    if audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch
+                        job += (sound,)
+                        sounding.add(v.idx)
+                per_rep[k].append(job)
+            for k, r in enumerate(reps):
+                entries.append((r, per_rep[k]))
+                owners.append(v.idx)
+        tried = StepTry(self)
+        while True:  # an out-of-memory error trains the same batches again, with the same noise levels and noise
             try:
                 lists = self.dp.run(work_list, entries) if len(entries) > 1 else [work_list(entries[0])]
                 break
@@ -376,7 +378,10 @@ class RaceParallelMixin:
                 drop = getattr(self, "_drop_nvfp4_backward_caches", None)  # the kept W^T copies first
                 if not ((drop is not None and drop("in a parallel race step")) or self._shrink_kept_blocks()):
                     raise
-            free_cuda()  # after the except block, whose traceback held the failed step's tensors
+            # after the except block, whose traceback held the failed step's tensors
+            watch_notes.clear()  # (the jobs hold this list: the next try tells the watches about its batches)
+            tried.undo()
+            free_cuda()
         for note in watch_notes:  # (a step trained again would have counted the failed attempt's pictures too)
             note()
         wall = time.perf_counter() - t_step
