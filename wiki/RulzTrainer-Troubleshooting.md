@@ -120,6 +120,7 @@ That step held broken numbers, so it was skipped and the LoRA is unchanged. An o
 - 25 in a row stop the run, because it is diverging: try a lower learning rate or another quantized backward.
 - An undecided race goes on, because its probes drop that configuration; a race's winner training on alone stops like
   any run.
+- The identity loss line of the loss chart has no point for that step.
 
 ## A model download stopped partway
 

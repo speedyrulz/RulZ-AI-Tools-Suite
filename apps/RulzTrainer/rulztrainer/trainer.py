@@ -299,6 +299,12 @@ def prune_checkpoints(job_dir: Path, stem: str, keep: int, up_to: int | None = N
     return gone
 
 
+def readable_loss(value: float, series: list) -> float:
+    """A step's value for a chart with one value per step: the series' last one again when it is not finite (the step
+    itself is left out), 0 before there is any."""
+    return value if math.isfinite(value) else (series[-1] if series else 0.0)
+
+
 def free_cuda():
     """Collect garbage and give every GPU's cached blocks back. One empty_cache covers every GPU the allocator has
     used; switching to each device first (as this did) made a CUDA context, about 0.3-0.5 GB, on cards the run never
@@ -3442,11 +3448,13 @@ class Trainer(RaceParallelMixin):
                 compiling.report("after 5 steps")
                 self._save_compile_cache()
             losses.append(accum_loss)
-            step_audio = sum(self._audio_seen) if self._audio_seen else None  # (the sound's part of accum_loss)
+            # (the sound's part of accum_loss)
+            step_audio = readable_loss(sum(self._audio_seen), self.audio_losses) if self._audio_seen else None
             self.audio_losses.append(0.0 if step_audio is None else step_audio)
             if len(self.audio_losses) > 4000:
                 del self.audio_losses[:-2000]
-            step_feature = sum(self._feature_seen) if self._feature_seen else None  # (not part of accum_loss)
+            # (not part of accum_loss)
+            step_feature = readable_loss(sum(self._feature_seen), self.feature_losses) if self._feature_seen else None
             self.feature_losses.append(0.0 if step_feature is None else step_feature)
             if len(self.feature_losses) > 4000:
                 del self.feature_losses[:-2000]
@@ -3477,10 +3485,11 @@ class Trainer(RaceParallelMixin):
             if step_id:
                 n_id = sum(r[1] for r in step_id)
                 id_now = sum(r[0] * r[1] for r in step_id) / n_id
-                id_losses.append([step, id_now])
                 self.id_time += sum(r[2] for r in step_id)
                 self.id_count += n_id
-                id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
+                if math.isfinite(id_now):  # (one broken step made the log's average, and the chart's from there on, nan)
+                    id_losses.append([step, id_now])
+                    id_extra = {"id_losses": id_losses[-2000:], "id_loss": id_now}
             if step % 5 == 0 or compute_done == 1:
                 id_s = ""
                 if self.id_loss is not None and id_losses:
