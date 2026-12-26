@@ -30,6 +30,7 @@ class Cloud:
         self.t, self.group, self.running, self.calls = 0.0, None, False, []
         self.fail, self.lost_create, self.change = fail or {}, lost_create, change or {}
         self.stop_works, self.interrupt, self.node, self.disk = stop_works, interrupt, 0, set()
+        self.boot, self.deaf = 0, False  # deaf: the container never sees the exit file
 
     def sleep(self, s):
         self.t += s
@@ -57,6 +58,7 @@ class Cloud:
             out = {"instances": [self.row()] if self.running else []}
         elif path.endswith("/start"):
             self.running, self.node, self.disk, out = True, self.node + 1, set(), {}
+            self.boot += 1
         elif path.endswith("/stop"):
             self.running, out = self.running and not self.stop_works, {}
         elif path.endswith("/restart"):
@@ -103,12 +105,12 @@ class Cloud:
             self.disk.add("m")
         elif "RM-DONE" in line:
             out = b"RM-DONE"
-        elif "EXIT-GONE" in line:
-            out = b"EXIT-GONE"
+        elif line == "cat /tmp/rulz-id":
+            out = f"{self.boot:08x}-0000-0000-0000-000000000000\n".encode() if self.running else b""
         elif "MARK-YES" in line:
             out = b"MARK-YES" if self.disk else b"MARK-NO"
-        elif "rulz-exit" in line:
-            self.running, out = False, b"EXIT-SENT"
+        elif line == "touch /tmp/rulz-exit" and self.running and not self.deaf:
+            self.running = False
             self.after_exit()
         if not nested:
             out, err, code = out + err, b"", 1  # Salad's ssh
@@ -186,7 +188,7 @@ def test_time_limit_ends_the_trial():
     cloud = Cloud()
     cloud.row = lambda: {"id": "i", "machine_id": "m", "state": "downloading"}
     report = trial(cloud)
-    assert "Time ran out" in report["ended"] and report["stopped"] and cloud.t < 75 * 60
+    assert "Time ran out" in report["ended"] and report["stopped"] and cloud.t < 105 * 60
 
 
 def run_cli(monkeypatch, tmp_path, extra, answer="yes"):
@@ -281,14 +283,141 @@ def exit_verdict(after_exit):
 
 def test_an_exit_is_read_right():
     def moves(cloud):
-        cloud.running = True
+        cloud.running, cloud.boot = True, cloud.boot + 1
         cloud.row = lambda: {"id": "other", "machine_id": "m", "state": "downloading"}
     assert "starts it again" in exit_verdict(moves)["verdict"]
-    assert "restarted it in place" in exit_verdict(lambda c: setattr(c, "running", True))["verdict"]
+
+    def in_place(cloud):  # with a new disk and port too: the ssh address is read again
+        cloud.running, cloud.boot, row = True, cloud.boot + 1, cloud.row()
+        cloud.row = lambda: {**row, "ssh_port": 3333}
+    assert "restarted it in place" in exit_verdict(in_place)["verdict"]
+
+
+def test_an_exit_that_never_happened_is_no_verdict():
+    cloud = Cloud()
+    cloud.deaf = True
+    got = trial(cloud, False)["results"]["container_exit"]
+    assert got["verdict"].startswith("unclear: the container never ended")
+
+
+def test_lost_connections_and_an_exit_that_never_happened_are_no_verdict():
+    cloud = Cloud()
+    cloud.deaf, answer, reads = True, cloud.answer, []
+
+    def flaky(command, data):
+        if command[-1] == "cat /tmp/rulz-id":
+            reads.append(1)
+            if 2 <= len(reads) <= 6:  # long enough to pass for an exit
+                return subprocess.CompletedProcess(command, 255, b"", b"")
+        return answer(command, data)
+    cloud.answer = flaky
+    assert trial(cloud, False)["results"]["container_exit"]["verdict"].startswith("unclear: the container never ended")
+
+
+def test_an_instance_still_listed_after_the_exit_is_unclear():
+    def lingers(cloud):
+        cloud.running, answer = True, cloud.answer
+        cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 255, b"", b"Connection refused")
+                                     if "rulz-id" in c[-1] else answer(c, i))
+    got = exit_verdict(lingers)
+    assert got["verdict"].startswith("unclear: the container is gone") and got["ssh_said"] == "Connection refused"
+
+
+@pytest.mark.parametrize("lost", ["touch /tmp/rulz-exit", "cat", "cat /tmp/rulz-id"])
+def test_one_lost_connection_does_not_cost_the_exit_test(lost):
+    cloud = Cloud()
+    answer, dropped = cloud.answer, []
+
+    def once(command, data):
+        nested = any("ProxyCommand" in c for c in command)
+        if command[-1] == lost and (nested or "rulz-id" in lost) and not dropped:
+            dropped.append(1)
+            return subprocess.CompletedProcess(command, 255, b"", b"")
+        return answer(command, data)
+    cloud.answer = once
+    assert trial(cloud, False)["results"]["container_exit"]["verdict"].startswith("not started again") and dropped
+
+
+def test_a_short_look_after_the_exit_is_no_verdict():
+    def offline(cloud):
+        opened, end = cloud.open, cloud.t + 60
+
+        def open_(request, timeout):
+            if end < cloud.t < end + 1200 and request.get_method() == "GET":
+                raise http(500)
+            return opened(request, timeout)
+        cloud.open = open_
+    cloud = Cloud()
+    cloud.after_exit = lambda: offline(cloud)
+    args = st.parser().parse_args(["run", "--gpu", "RTX 3090"])
+    api = st.Api(KEY, "org", "proj", opener=lambda r, timeout: cloud.open(r, timeout), sleep=cloud.sleep)
+    t = st.Trial(api, "rulz-trial-00000000", Path("key"), 90, now=lambda: cloud.t, sleep=cloud.sleep, run=cloud.run,
+                 say=lambda *_: None)
+    report = t.go(st.group_body(t.name, GPU, args, "ssh-ed25519 AAAA"), False)
+    assert "watched for only" in report["results"]["container_exit"]["verdict"] and report["stopped"]
+
+
+def test_a_gap_in_the_watch_is_no_verdict():
+    cloud = Cloud()
+    opened, ended = cloud.open, []
+    cloud.after_exit = lambda: ended.append(cloud.t)
+
+    def open_(request, timeout):
+        if ended and ended[0] + 100 < cloud.t < ended[0] + 500:
+            raise http(500)
+        return opened(request, timeout)
+    cloud.open = open_
+    assert "with a gap of" in trial(cloud, False)["results"]["container_exit"]["verdict"]
+
+
+def test_a_machine_that_never_gets_ready_is_swapped():
+    cloud = Cloud()
+    row = cloud.row
+    cloud.row = lambda: {**row(), "state": "downloading"} if cloud.node == 1 else row()
+    assert trial(cloud, False)["results"]["container_exit"]["verdict"].startswith("not started again")
+
+
+def test_a_new_port_during_the_setup_is_followed():
+    cloud = Cloud()
+    answer, row = cloud.answer, cloud.row
+    cloud.row = lambda: {**row(), "ssh_port": 2222 if cloud.t < 20 else 3333}
+    cloud.answer = lambda c, i: (answer(c, i) if "3333" in " ".join(c) else subprocess.CompletedProcess(c, 255, b"", b""))
+    assert trial(cloud, False)["results"]["container_exit"]["verdict"].startswith("not started again")
+    assert cloud.t < 1800
+
+
+@pytest.mark.parametrize("bad, said", [(1, b""), (2, b"RULZ-NO-SSHD")])
+def test_another_machine_is_tried_at_every_start(bad, said):
     cloud = Cloud()
     answer = cloud.answer
-    cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 255, b"", b"") if "EXIT-SENT" in c[-1] else answer(c, i))
-    assert trial(cloud, False)["results"]["container_exit"].startswith("FAILED")
+    cloud.answer = lambda c, i: (subprocess.CompletedProcess(c, 0, said, b"")
+                                 if cloud.node == bad and "rulz-ready" in c[-1] else answer(c, i))
+    report = trial(cloud)
+    assert report["ended"] == "complete" and report["results"]["stop_and_start"]["disk_kept"] is False
+
+
+def test_a_long_outage_at_the_end_still_ends_in_a_stop():
+    cloud = Cloud()
+    opened, down = cloud.open, []
+
+    def open_(request, timeout):
+        if request.full_url.endswith("/stop") and not down:
+            down.append(cloud.t + 3000)
+        if down and cloud.t < down[0]:
+            raise urllib.error.URLError("offline")
+        return opened(request, timeout)
+    cloud.open = open_
+    assert trial(cloud, False)["stopped"] and not cloud.running
+
+
+def test_the_bill_with_and_without_an_exit_that_ends_it():
+    report = trial(Cloud(), False)
+    exit_ = report["results"]["container_exit"]
+    assert exit_["watched_s"] >= st.EXIT_WATCH - 60 and exit_["shown_running_s"] <= 60
+    assert report["running_s"] < 600  # nothing is counted after the exit
+    text = st.bill({"running_s": 1800, "results": {"container_exit": {**exit_, "watched_s": 900, "shown_running_s": 0}}},
+                   Decimal("0.2"))
+    assert "$0.100" in text and "$0.150" in text
 
 
 def test_the_disk_tests_do_not_measure_the_exit_and_need_a_start():
