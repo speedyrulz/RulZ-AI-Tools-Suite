@@ -138,7 +138,7 @@ export class FlowNotices {
     seen.restUntil = seen.settled ? now + SETTLED_EVERY_MS : 0
     if (!changed || !TOLD.includes(state.status)) return
     const step = workflow.steps.find((x) => x.id === state.step) ?? null
-    const notice = noticeOf(workflow.name, state.status, step && { type: step.type, ...(step.type === 'job' ? { kind: step.kind } : {}) }, at?.error?.message ?? null)
+    const notice = noticeOf(workflow.name, state.status, step && { type: step.type, ...(step.type === 'job' ? { kind: step.kind } : {}) }, state.rentalError ?? at?.error?.message ?? null)
     if (notice) this.d.notify(notice)
   }
 }

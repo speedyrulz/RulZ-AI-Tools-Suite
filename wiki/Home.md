@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.61.2**, which makes Workflows (preview) more careful about whether a step's programs have ended. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.61.3**, which prepares Workflows (preview) for training on a rented machine; that cannot be chosen yet. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.61.3**: groundwork for training on a rented vast.ai machine in Workflows (preview): a spending limit, and every rented machine is ended. It cannot be chosen yet.
 - **1.61.2**: Workflows (preview) no longer takes a program for ended when Windows does not say when it started.
 - **1.61.1**: the **Workflows** window no longer keeps showing a run as it was when it changed twice within a moment.
 - **1.61.0**: updates an open app and opens it again, installs apps from a settings backup, warns about vast.ai credit, and keeps the PC awake while an app works.

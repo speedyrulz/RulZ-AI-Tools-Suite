@@ -289,5 +289,8 @@ describe('requests', () => {
     expect(go(s, { ...again, step: '5-review', settings: {} })).toMatch(/settings do not fit/)
     expect(go(s, { ...again, step: 'x' })).toMatch(/no such step/)
     expect(go(at('3-prepare', 'failed', 'failed'), again)).toMatch(/not done yet/)
+    // (a machine of this step or a later one is not ended yet)
+    expect(go(s, again, { openRental: (id) => id === '8-test' })).toMatch(/is not ended yet\. End it first/)
+    expect(go(s, again, { openRental: (id) => id === '4-caption' })).toMatchObject({ status: 'working' })
   })
 })

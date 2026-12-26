@@ -1,6 +1,7 @@
 // The files of a run folder (docs/workflow-runner.md) and the rules that need nothing but them: what is a valid file,
 // which step comes next, what a request may do, and what to show. Pure: the runner and the launcher read the same.
-import { id as itemId, KINDS, name as nameOk, obj, takesInput, type Corrections, type JobRequest, type Obj, type Problem } from './contract'
+import { id as itemId, KINDS, name as nameOk, obj, startKey, takesInput, type Corrections, type JobRequest, type Obj, type Problem } from './contract'
+import { END_HOW, keysOk, lookOk, noteOk, type EndHow, type LastLook, type RentalNote } from './rentals'
 import type { Unsure } from './window'
 
 // ---------- workflow.json ----------
@@ -175,6 +176,29 @@ export interface RunState {
   corrections: Record<string, Corrections>
   command: CommandId | null
   handled: string[]
+  // (all below: only for a workflow with a step on vast.ai)
+  /** Every machine this workflow ever rented, stopped and deleted ones too. */
+  rentals?: RentalNote[]
+  /** Folders of steps on vast.ai whose `job.json` cannot be read: a machine may be named there. */
+  unread?: string[]
+  /** The rental-end that runs now, or ran when the runner was cut off. */
+  end?: RentalEnd
+  /** What the user asked for one rental, and has not been carried out yet. */
+  asked?: { key: string; how: 'end' | 'delete-anyway' | 'dismiss' }
+  /** What the workflow comes to once its rentals are ended. Kept when that failed. */
+  after?: Status
+  /** Why the workflow is `failed`, or closed with something left: a rental that could not be ended. */
+  rentalError?: string
+  /** What vast.ai's list said last about the machines of this workflow. */
+  look?: LastLook
+}
+
+/** The runner's own command that ends rentals, in `ends/<n>/`. */
+export interface RentalEnd {
+  n: number
+  keys: string[]
+  how: EndHow
+  command: CommandId | null
 }
 
 export const HANDLED_MAX = 50
@@ -228,6 +252,17 @@ function stepOk(v: unknown): boolean {
   )
 }
 
+const maybe = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v)
+const command = (c: unknown): boolean => program(c) && maybe((c as Obj).left, left)
+const endOk = (e: unknown): boolean =>
+  obj(e) && Number.isInteger(e.n) && (e.n as number) > 0 && keysOk(e.keys) && (END_HOW as readonly unknown[]).includes(e.how) && orNull(e.command, command)
+const askedOk = (a: unknown): boolean => obj(a) && startKey(a.key) && ['end', 'delete-anyway', 'dismiss'].includes(a.how as string)
+
+/** What the state says of the rentals. */
+const rentalsOk = (x: Obj): boolean =>
+  maybe(x.rentals, (v) => Array.isArray(v) && v.every(noteOk)) && maybe(x.unread, texts) && maybe(x.end, endOk) && maybe(x.asked, askedOk) &&
+  maybe(x.after, (v) => (STATUSES as readonly unknown[]).includes(v)) && maybe(x.rentalError, text) && maybe(x.look, lookOk)
+
 /** The state in a `state.json`, or why it cannot be used. One that cannot be used is never written over. */
 export function readState(x: unknown, w: Workflow): RunState | 'newer' | 'damaged' {
   if (!obj(x)) return 'damaged'
@@ -239,8 +274,7 @@ export function readState(x: unknown, w: Workflow): RunState | 'newer' | 'damage
     w.steps.some((s) => s.id === x.step) && obj(steps) && Object.keys(steps).length === w.steps.length &&
     w.steps.every((s) => Object.hasOwn(steps, s.id) && stepOk(steps[s.id])) && obj(corrections) &&
     Object.entries(corrections).every(([k, c]) => w.steps.some((s) => s.id === k && s.type === 'job') && correctionsOk(c)) &&
-    orNull(x.command, (c) => program(c) && ((c as Obj).left === undefined || left((c as Obj).left))) && texts(x.handled) &&
-    (x.anyway === undefined || x.anyway === true)
+    orNull(x.command, command) && texts(x.handled) && (x.anyway === undefined || x.anyway === true) && rentalsOk(x)
   return ok ? (x as unknown as RunState) : 'damaged'
 }
 
@@ -262,8 +296,24 @@ export function pausesAtOnce(step: JobStep): boolean {
   return ['crawl', 'prepare', 'caption'].includes(step.kind) && step.where.place === 'this-pc'
 }
 
+/** Of a step on vast.ai, what `workflow.json` cannot know. */
+export interface RentNow {
+  /** The start key of the training whose machine the step uses. */
+  use?: string
+  /** What is still free of the user's limit. */
+  mostCost?: number
+}
+
+function whereNow(step: JobStep, later: boolean, now: RentNow): Obj {
+  const rental = rentalOf(step)
+  if (!rental) return step.where
+  // (without a key the "step:<id>" stays, which no app accepts; without a number nothing can be rented)
+  const said = 'use' in rental ? { ...rental, use: later ? 'later' : (now.use ?? rental.use) } : { ...rental, mostCost: now.mostCost ?? 0 }
+  return { ...step.where, rental: said }
+}
+
 /** The request a step is checked or started with. `later`: the pictures do not exist yet. */
-export function jobRequest(w: Workflow, s: RunState, step: JobStep, folder: string, later = false): JobRequest {
+export function jobRequest(w: Workflow, s: RunState, step: JobStep, folder: string, later = false, now: RentNow = {}): JobRequest {
   let input: JobRequest['input'] = null
   if (step.input !== null) {
     const fix = s.corrections[step.input]
@@ -271,7 +321,7 @@ export function jobRequest(w: Workflow, s: RunState, step: JobStep, folder: stri
     const captions = Object.fromEntries(Object.entries(fix?.captions ?? {}).filter(([k]) => !leaveOut.includes(k)))
     input = later ? 'later' : { folder: `${folder}\\${(s.steps[step.input].out ?? '').replaceAll('/', '\\')}`, leaveOut, captions }
   }
-  return { contract: 1, kind: step.kind, workflow: w.name, input, where: step.where, settings: s.steps[step.id].settings ?? step.settings }
+  return { contract: 1, kind: step.kind, workflow: w.name, input, where: whereNow(step, later, now), settings: s.steps[step.id].settings ?? step.settings }
 }
 
 // ---------- requests ----------
@@ -281,6 +331,21 @@ export type FlowRequest =
   | { request: 'close'; anyway?: true }
   | ({ request: 'continue'; step: string; attempt: number; goOn?: boolean } & Corrections)
   | { request: 'rerun'; step: string; settings: Obj | null }
+  | RentalRequest
+
+/**
+ * What the user wants with one rented machine, named as the window showed it. `end`: ends it as approved, once more.
+ * `delete-anyway`: deletes it with the files that are not on this PC. `dismiss`: the user looked at vast.ai, and a rent
+ * that was never answered did not happen.
+ */
+export interface RentalRequest {
+  request: 'rental'
+  how: 'end' | 'delete-anyway' | 'dismiss'
+  key: string
+  label: string
+  /** Null for `dismiss` only. */
+  instance: number | null
+}
 
 /** `<ms>-<8 hex>.json` */
 export const REQUEST_NAME = /^\d{13}-[0-9a-f]{8}\.json$/
@@ -306,6 +371,12 @@ export function readRequest(x: unknown): FlowRequest | null {
     }
     case 'rerun':
       return text(x.step) && (x.settings === null || obj(x.settings)) ? { request: 'rerun', step: x.step, settings: x.settings } : null
+    case 'rental': {
+      const { how, key, label, instance } = x
+      if ((how !== 'end' && how !== 'delete-anyway' && how !== 'dismiss') || !startKey(key) || !text(label)) return null
+      if (!(instance === null ? how !== 'delete-anyway' : how !== 'dismiss' && Number.isInteger(instance))) return null
+      return { request: 'rental', how, key, label, instance: instance as number | null }
+    }
     default:
       return null
   }
@@ -321,6 +392,8 @@ export interface Around {
   items(step: string): Map<string, string | null> | null
   /** The settings fit the step. */
   settingsOk(step: JobStep, settings: Obj): boolean
+  /** The step rented or used a machine that is not ended yet, in whatever attempt, or that cannot be told. */
+  openRental?(step: string): boolean
 }
 
 /** `go`: the runner works on from the new state. `no`: why nothing is done. */
@@ -333,6 +406,11 @@ export function answerRequest(w: Workflow, old: RunState | null, r: FlowRequest,
   const s = old ? structuredClone(old) : newState(w)
   const over = s.status === 'done' || s.status === 'closed'
   const here = nextStep(w, s)
+  // (whatever it was coming to before: the user goes on. What is still to be ended stays in `rentals`.)
+  if (['start', 'resume', 'continue', 'rerun'].includes(r.request)) {
+    delete s.after
+    delete s.rentalError
+  }
   switch (r.request) {
     case 'start':
       if (over) return { no: ENDED }
@@ -407,6 +485,10 @@ export function answerRequest(w: Workflow, old: RunState | null, r: FlowRequest,
       if (a.live || s.command || s.status === 'checking' || s.status === 'working' || later.some((x) => a.openJob(x.id))) {
         return { no: 'Something of it may still be running. Stop it first, then make the step again.' }
       }
+      if (later.some((x) => a.openRental?.(x.id))) {
+        return { no: 'A machine that this step or a later one rented is not ended yet. End it first, then make the step again.' }
+      }
+      if (usedStep(step) !== null) return { no: 'This test needs the machine of the training, which was ended after it. Make the training again.' }
       if (w.steps.slice(0, n).some((x) => s.steps[x.id].state !== 'done')) return { no: 'The steps before it are not done yet.' }
       if (r.settings && (step.type !== 'job' || !a.settingsOk(step, r.settings))) return { no: 'The new settings do not fit that step.' }
       for (const x of later) {
@@ -416,6 +498,16 @@ export function answerRequest(w: Workflow, old: RunState | null, r: FlowRequest,
         delete s.corrections[x.id]
       }
       return { state: { ...s, wanted: null, status: 'working', step: step.id }, go: true }
+    }
+    case 'rental': {
+      if (a.live) return { no: 'The workflow is at work. Stop it first, or wait until it has ended the machine.' }
+      if (s.status === 'checking' || s.status === 'working') return { no: 'The workflow was interrupted. Resume, stop or close it first.' }
+      const n = s.rentals?.find((x) => x.rental.key === r.key)?.rental
+      if (!n || n.label !== r.label || n.instance !== r.instance || n.state === 'deleted' || n.state === 'none') {
+        return { no: 'That machine is not the one that was shown, so nothing was done with it.' }
+      }
+      if (r.how === 'dismiss' && n.state !== 'asked' && n.state !== 'unclear') return { no: 'That machine was rented, so it cannot be dismissed.' }
+      return { state: { ...s, asked: { key: r.key, how: r.how } }, go: false }
     }
   }
 }
