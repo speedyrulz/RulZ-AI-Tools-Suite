@@ -651,6 +651,7 @@ Then pick **This PC**, **Google Drive** or **Both** under *Save to* beside each 
   tested against a pretend vast.ai and Google.
 - Runs of a workflow always save to this PC, because the next steps read the files there.
 - Disconnecting, or removing a run in the app, leaves its files in Drive.
+- What the app does with your Google account: the [privacy policy](RulzTrainer-Google-Drive-Privacy).
 - Command line: `rulz_fleet.py download --to loras=drive`, or `rulz_fleet.py pull <run> --what best --to both`.
 
 </details>

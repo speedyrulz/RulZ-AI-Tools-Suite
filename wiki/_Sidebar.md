@@ -21,6 +21,7 @@
 - [Training options](RulzTrainer-Training-options)
 - [ComfyUI](RulzTrainer-ComfyUI)
 - [Cloud and remote](RulzTrainer-Cloud-and-remote)
+- [Google Drive privacy](RulzTrainer-Google-Drive-Privacy)
 - [Troubleshooting](RulzTrainer-Troubleshooting)
 
 [README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/README.md#readme)
