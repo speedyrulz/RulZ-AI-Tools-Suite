@@ -808,7 +808,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
-| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents and text embeddings are cached. `recache` rebuilds them. |
+| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents, text embeddings and the face and body analysis are cached. A run stopped on the way goes on from what is there (the analysis is saved about once a minute). `recache` rebuilds them. |
 
 **`step_up_holdout` in detail.** The held-out photos' score comes from the region sweeps. It says what the model learns of
 the person on photos it never trained on.

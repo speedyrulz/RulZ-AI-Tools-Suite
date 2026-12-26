@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,6 +115,39 @@ def _upright_size(path: Path) -> tuple[int, int]:
         return (h, w) if exif_orientation(im, path) in (5, 6, 7, 8) else (w, h)
 
 
+SAVE_EVERY = 60.0  # seconds between two saves of a face or body analysis while it runs
+
+
+def _save_analysis(cache: dict, cache_path: Path) -> None:
+    from .atomic import writing
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with writing(cache_path) as tmp:  # a run killed while it writes must not leave a torn cache
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+
+
+def _autosave(cache: dict, cache_path: Path):
+    """A function to call after each analysed picture: it saves what `cache` holds by then every SAVE_EVERY seconds,
+    so that a run stopped or killed on the way goes on from there instead of looking at every picture again. By time,
+    not by count: the whole file is written each time, and with 20,000 embeddings that takes seconds (never more than
+    about a twentieth of the pass). A save that fails here is no reason to stop; the one at the end still is."""
+    due = time.monotonic() + SAVE_EVERY
+
+    def save() -> None:
+        nonlocal due
+        start = time.monotonic()
+        if start < due:
+            return
+        try:
+            _save_analysis(cache, cache_path)
+        except OSError as e:
+            log.warning("Could not save %s on the way (%s); it is saved again later", cache_path, e)
+        end = time.monotonic()
+        due = end + max(SAVE_EVERY, 20 * (end - start))
+
+    return save
+
+
 def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: bool = False,
                   embeddings: bool = False) -> dict[str, dict]:
     """Largest face per *source image* in source pixels: {str(resolved path): {bbox, kps, det, W, H}} (bbox None if
@@ -143,6 +177,7 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
 
     todo = [(p, key) for p, key in sources.values() if wanted(cache.get(key))]
     passing: dict[str, dict] = {}  # this run's records of images no detector looked at: never cached
+    autosave = _autosave(cache, cache_path)
     for i, (p, key) in enumerate(todo):
         rec: dict = {"bbox": None, "kps": None, "det": 0.0, "W": 0, "H": 0}
         try:
@@ -166,6 +201,8 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
         if rec.get("detected"):
             cache[key] = rec
             changed = True
+            if i + 1 < len(todo):  # (after the last one the file is written anyway)
+                autosave()
         elif old is not None and old.get("bbox"):
             pass  # a face found before stays (only its embedding was wanted, and that failed)
         else:
@@ -175,11 +212,7 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
         if progress:
             progress(i + 1, len(todo))
     if changed:
-        from .atomic import writing
-
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with writing(cache_path) as tmp:  # a run killed while it writes must not leave a torn cache
-            tmp.write_text(json.dumps(cache), encoding="utf-8")
+        _save_analysis(cache, cache_path)
     return {k: cache.get(key) or passing[key] for k, (_, key) in sources.items()}
 
 
@@ -195,6 +228,7 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
             cache = {}
     sources = _source_files(items)
     todo = [(p, key) for p, key in sources.values() if key not in cache]
+    autosave = _autosave(cache, cache_path)
     for i, (p, key) in enumerate(todo):
         try:
             v = embed(p)
@@ -202,14 +236,13 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
             cache[key] = {"emb": emb}
         except Exception as e:  # noqa: BLE001  (not cached, as analyze_faces: the next run looks at it again)
             log.warning("body analysis failed for %s: %s", p, e)
+        else:
+            if i + 1 < len(todo):
+                autosave()
         if progress:
             progress(i + 1, len(todo))
     if todo:
-        from .atomic import writing
-
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with writing(cache_path) as tmp:  # as analyze_faces: a run killed while it writes must not leave a torn cache
-            tmp.write_text(json.dumps(cache), encoding="utf-8")
+        _save_analysis(cache, cache_path)
     return {k: (cache.get(key) or {}).get("emb") for k, (_, key) in sources.items()}
 
 

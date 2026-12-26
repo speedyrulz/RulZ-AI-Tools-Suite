@@ -4848,7 +4848,8 @@ These levers change the training objective and data for likeness, all off by def
 - **Keel on Automagic 3** (`optimizer: keel3`, `keel3_fb`): the same on Automagic 3's step and lr controller; not raced yet; see *Keel* above.
 
 The face analysis cache is `<dataset>/.rulz_cache/faces.json`; the Train tab has preview buttons for region
-maps and crops.
+maps and crops. It and the body analysis (`bodies.json`) are saved about once a minute while they run, so a run stopped
+on the way goes on from there.
 
 The **Identity training preset** (a switch in the Train tab's Job section, `--preset identity` on the CLI, or
 `preset: identity` recorded in the YAML) applies the whole recommendation in one go and restores your previous settings
