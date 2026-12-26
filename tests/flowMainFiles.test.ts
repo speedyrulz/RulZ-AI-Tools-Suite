@@ -69,6 +69,18 @@ describe('the state the window is given', () => {
     const row = rowOf((await loadRun(run.folder))!, false)
     expect(row).toMatchObject({ id: runIdOf(run.folder), name: 'mira', shown: 'done', step: '4-caption', stepNumber: 4, steps: 4, startedAt: 1000, endedAt: 2000 })
   })
+
+  it('says in it that every step is done, also when the workflow did not come to a good end', async () => {
+    const row = async (): Promise<unknown> => rowOf((await loadRun(run.folder))!, false)
+    run.state.status = 'failed'
+    run.save()
+    expect(await row()).toMatchObject({ shown: 'failed', allDone: true })
+    run.state.steps['4-caption'].state = 'failed'
+    run.save()
+    expect(await row()).not.toHaveProperty('allDone')
+    writeFileSync(join(run.folder, 'state.json'), '{')
+    expect(await row()).not.toHaveProperty('allDone')
+  })
 })
 
 describe('the log', () => {

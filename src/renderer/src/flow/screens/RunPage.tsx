@@ -192,7 +192,7 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
   const frac = fracOf(hereState.progress)
   const stepsFrac = w.steps.length ? done / (w.steps.length + 1) : 0
   const ringKind = view.shown === 'failed' || view.shown === 'interrupted' || offers.closeAnyway ? 'failed' : finished ? 'finished' : view.shown === 'working' || view.shown === 'checking' ? 'running' : 'neutral'
-  const ringBar = rented.phase === 'ending' ? 'busy' : frac ?? (offers.closeAnyway || ringKind === 'failed' ? stepsFrac : finished ? 1 : 'busy')
+  const ringBar = rented.phase === 'ending' ? 'busy' : allDone ? 1 : frac ?? (offers.closeAnyway || ringKind === 'failed' ? stepsFrac : finished ? 1 : 'busy')
 
   const send = async (r: FlowRequest): Promise<void> => {
     setBusy(true)
@@ -239,7 +239,8 @@ export function Run({ view, onDraft }: { view: RunView; onDraft: SetDraft }): Re
     text = 'The LoRA and its test are ready on the result page.'
   } else if (allDone && view.shown !== 'closed') {
     heading = 'All steps are done'
-    text = `The result is ready. ${view.money?.error ?? 'It is not known whether its machine is ended. Resume or Stop looks again.'}`
+    // (a workflow of this PC has no machine, and one whose machine is gone needs nothing more of it)
+    text = view.money?.error ?? (rented.phase === 'left' ? 'Its machine may still be there. Resume or Stop looks again.' : 'Resume finishes the workflow.')
   } else if (view.shown === 'interrupted') {
     heading = 'Not working right now'
     text = `Nothing was working on it. Resume it to carry on at step ${n}, ${name.toLowerCase()}.`

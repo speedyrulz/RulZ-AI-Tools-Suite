@@ -249,6 +249,15 @@ export function oddRuns(make: (name: string) => Workflow, now: number): FakeRun[
     s.look = { at: now - 55 * MIN, sure: true, left: [{ key: key(11), instance: 31_415_926, label: 'rulz-trainer-00000011', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 17.76 }], why: null }
     runs.push({ n: 20, w, s, limit: 8, results: RESULTS })
   }
+  // stopped by its files, and running by vast.ai
+  {
+    const { w, s, began } = trained('wake_v1', { state: 'failed', endedAt: now - 30 * MIN, error: { code: 'files-missing', message: 'One of its files is not on this PC, so the machine was not deleted.' } })
+    s.after = 'failed'
+    s.rentals = [machine(13, { state: 'stopped', startedAt: began, settledAt: now - 30 * MIN, missing: files })]
+    s.rentalError = 'vast.ai still lists the RTX 4090 (instance 31415926) as running, for $17.76 per day.'
+    s.look = { at: now - 28 * MIN, sure: true, left: [{ key: key(13), instance: 31_415_926, label: 'rulz-trainer-00000013', gpu: 'RTX 4090', status: 'running', billing: true, perDay: 17.76 }], why: null }
+    runs.push({ n: 21, w, s, limit: 8, results: RESULTS })
+  }
   return runs
 }
 

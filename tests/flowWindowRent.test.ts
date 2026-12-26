@@ -440,6 +440,11 @@ describe('more than one machine, and what is settled since', () => {
     expect(both).toMatch(/^2 machines are being ended: RTX 4090, number 111 and RTX 4090, number 222\. Those that still run cost \$1\.48 per hour together\./)
     expect(both).toMatch(/You can close this window/)
     expect(await ending(['one', 'two'], 'delete', [{}, { timerEndsAt: null }])).toMatch(/Keep this PC on/)
+    // one of them may not be there at all: it is not one that still runs
+    const maybe = await ending(['one', 'two'], 'delete', [{}, { state: 'unclear', instance: null, timerEndsAt: null }])
+    expect(maybe).toMatch(/Those that still run cost \$0\.74 per hour together\. It is not known whether the one with the label rulz-trainer-00000001 was rented\. If it is there, it costs \$0\.74 per hour\. Keep this PC on/)
+    const asked = { state: 'asked' as const, instance: null, timerEndsAt: null }
+    expect(await ending(['one', 'two'], 'delete', [asked, asked])).not.toMatch(/still run/)
     // the state was lost, so nobody knows which
     const none = await ending([])
     expect(none).toBe('Its rented machines are being ended. You can close this window.')
@@ -480,6 +485,38 @@ describe('more than one machine, and what is settled since', () => {
     // an older one is still there: the band does not repeat the old error about the newer one
     const older = { ...gone.v, money: { ...m, rentals: [rental({ key: 'old', step: 'other', instance: 7 }), ...m.rentals] } }
     expect(rentedBand(older, rentedNow(older), NOW)!.text).toBe('It is not deleted.')
+  })
+  it('files say stopped, vast.ai says that it costs its full price: that is what counts', async () => {
+    const flow = fake({ odd: true })
+    const v = await view(flow, 'wake_v1')
+    const r = rentedNow(v)
+    const line = machineLine(v, r, NOW)!.text
+    expect(line).toMatch(/^vast\.ai lists it as running, for \$17\.76 per day\. It costs money until it is ended\./)
+    expect(line).not.toMatch(/stopped|0\.50/)
+    expect(r.machine!.state).toBe('running')
+    // it runs, so its files can be fetched without a start, and what was counted is too low
+    expect(boxFor({ ask: 'end' }, askedOf(v.money)[0].machine)).toBeNull()
+    expect(deleteWords(askedOf(v.money)[0]).desc).toMatch(/\$17\.76 per day/)
+    expect(spentTile(v.money!).value).toMatch(/^At least/)
+    expect(leftMachines(v.money).map((x) => [x.detail, x.perDay])).toEqual([['vast.ai lists it as running, for $17.76 per day.', 17.76]])
+    // the result page
+    expect(leftLine(v.money!, NOW).text).toBe('RTX 4090, number 31415926: vast.ai lists it as running, for $17.76 per day. It is not known to be ended.')
+    expect(rentedRows(v.money, NOW, String)).toEqual(['One RTX 4090, not known to be ended: vast.ai lists it as running, for $17.76 per day'])
+    // its status does not tell: the price is not known, never the one of the disk
+    const look = v.money!.look!
+    const odd = { ...v.money!, look: { ...look, left: [{ ...look.left[0], status: 'loading', billing: null, perDay: null }] } }
+    expect(leftLine(odd, NOW).text).toMatch(/lists it as loading, and what it costs per day is not known/)
+    // listed as stopped, or a look from before it was stopped: as the files say
+    expect(leftLine({ ...odd, look: { ...look, left: [{ ...look.left[0], status: 'exited', billing: false, perDay: 0.5 }] } }, NOW).text).toMatch(/is stopped and costs \$0\.50 per day/)
+    expect(leftLine({ ...odd, look: { ...look, at: v.money!.rentals[0].endedAt! - 1 } }, NOW).text).toMatch(/is stopped and costs \$0\.50 per day/)
+    // a second machine under the same label is one of its own
+    expect(leftMachines({ ...v.money!, look: { ...look, left: [look.left[0], { ...look.left[0], instance: 8 }] } }).map((x) => x.title)).toEqual(['RTX 4090, number 31415926', 'RTX 4090, number 8'])
+  })
+  it('the list and the rail say that all steps are done, whatever became of the machine', async () => {
+    const { runs } = await fake({ odd: true }).overview()
+    const late = runs.find((r) => r.name === 'late_v1')!
+    expect(runProgressText(late)).toEqual({ head: 'All steps done', sub: 'A rented machine is left' })
+    expect(runProgressText(runs.find((r) => r.name === 'two_v1')!).head).toBe('Step 7 of 8, Train')
   })
   it('closed anyway with a machine that vast.ai still lists: a quiet word, and no more questions', async () => {
     const flow = fake({ odd: true })
@@ -551,7 +588,7 @@ describe('the screens', () => {
   let ui: Record<string, Any>
   beforeAll(async () => {
     vi.stubGlobal('document', { visibilityState: 'visible' })
-    const files = ['data.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx', 'screens/RunPage.tsx']
+    const files = ['data.tsx', 'screens/Approve.tsx', 'screens/Machines.tsx', 'screens/Panels.tsx', 'screens/RunPage.tsx', 'screens/Result.tsx']
     ui = Object.assign({}, ...(await Promise.all(files.map((f) => import(/* @vite-ignore */ `${at}/${f}`))))) as Record<string, Any>
   })
   const draw = (part: string, props: Record<string, unknown>): string =>
@@ -648,6 +685,39 @@ describe('the screens', () => {
     expect(cut).toMatch(/All steps are done/)
     expect(cut).not.toMatch(/carry on at step/)
     expect(primaries(cut)).toEqual(['See the result'])
+  })
+  it('every step is done and it was cut off: a machine is spoken of only when one is or may be left, and the ring is full', async () => {
+    const late = await view(fake({ odd: true }), 'late_v1')
+    const cut = { ...late, shown: 'interrupted', state: { ...late.state, status: 'working' } } as RunView
+    const m = { ...late.money!, error: null, questions: [], look: null }
+    expect(page({ ...cut, money: m })).toMatch(/Its machine may still be there\. Resume or Stop looks again\./)
+    for (const money of [undefined, { ...m, rentals: m.rentals.map((r) => ({ ...r, state: 'deleted' as const, perDay: 0 })) }]) {
+      const html = page({ ...cut, money })
+      expect(html).toMatch(/All steps are done<\/h2><p>Resume finishes the workflow\.<\/p>/)
+      expect(html).not.toMatch(/Its machine|its machine/)
+    }
+    for (const v of [late, { ...cut, money: undefined }]) expect(page(v)).toMatch(/100%/)
+    expect(page(late)).not.toMatch(/89%/)
+  })
+  it('the result: the pictures are being read, cannot be read, or there is no test at all', async () => {
+    const late = await view(fake({ odd: true }), 'late_v1')
+    const result = (v: RunView, load: object): string => draw('ResultOf', { view: v, load, onDraft: () => undefined })
+    const loading = result(late, { state: 'loading' })
+    expect(loading).toMatch(/Reading the test pictures/)
+    expect(loading).not.toMatch(/has not finished/)
+    const broken = result(late, { state: 'error', message: 'The result cannot be read.' })
+    expect(broken).toMatch(/The test pictures cannot be shown\. The result cannot be read\./)
+    expect(broken).toMatch(/How it went/)
+    expect(broken).not.toMatch(/has not finished|pictures are ready/)
+    // on its way still
+    const mira = await view(fake({ machine: 'running' }), 'mira_v1')
+    for (const state of ['loading', 'error']) expect(result(mira, { state, message: 'x' })).toMatch(/has not finished/)
+    const none = { ...late, workflow: { ...late.workflow, steps: late.workflow.steps.filter((s) => s.id !== 'test') } }
+    for (const state of ['loading', 'error']) {
+      const html = result(none, { state, message: 'There is nothing to show for that step yet.' })
+      expect(html).toMatch(/This workflow has no test/)
+      expect(html).not.toMatch(/has not finished|cannot be shown|Reading/)
+    }
   })
   it('has one primary button in every state', async () => {
     for (const machine of LIVE_PHASES) {

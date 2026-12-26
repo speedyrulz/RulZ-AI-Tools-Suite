@@ -426,7 +426,7 @@ export function closeRows(view: RunView): CloseRow[] {
 
 /** The two lines of a run's progress column in the Runs list. */
 export function runProgressText(r: RunRow): { head: string; sub: string } {
-  const head = r.shown === 'done' ? 'All steps done' : `Step ${r.stepNumber} of ${r.steps}, ${stepIdName(r.step)}`
+  const head = r.shown === 'done' || r.allDone ? 'All steps done' : `Step ${r.stepNumber} of ${r.steps}, ${stepIdName(r.step)}`
   const p = r.progress
   const sub =
     r.machine === 'ending' ? 'Ending its machine' :

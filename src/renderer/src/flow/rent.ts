@@ -32,15 +32,32 @@ export const together = (list: (number | null)[]): number | null => (list.every(
 const and = (list: string[]): string => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join('; ')} and ${list[list.length - 1]}`)
 const perDayWords = (v: number | null): string => (known(v) ? `${usd(v)} per day` : 'an amount per day that is not known')
 
+/** `listed`: the files say that it is stopped, and vast.ai says this of it instead, such as "running". */
+type Shown = RentalView & { listed?: string }
+
+/**
+ * A machine as it is shown: vast.ai's last look counts when it says more than the files. One that is stopped by the files and
+ * costs its full price there is not ended, as the runner has it too. A look from before it was stopped says nothing of it.
+ */
+function asListed(m: MoneyView, r: RentalView): Shown {
+  const l = m.look?.left.find((x) => x.key === r.key && x.instance === r.instance)
+  if (!l || (r.endedAt !== null && m.look!.at < r.endedAt)) return r
+  if (r.state !== 'stopped' || l.billing === false) return known(l.perDay) && (!known(r.perDay) || l.perDay > r.perDay) ? { ...r, perDay: l.perDay } : r
+  return { ...r, state: l.billing ? 'running' : 'stopped', perDay: l.billing ? l.perDay : null, listed: l.status }
+}
+const listedText = (r: Shown): string => `vast.ai lists it as ${r.listed}, ${known(r.perDay) ? `for ${usd(r.perDay)} per day` : 'and what it costs per day is not known'}`
+
 /** What a machine that is left costs until somebody ends it. */
-export function costPerDay(r: Pick<RentalView, 'state' | 'perDay' | 'instance'>): string {
+export function costPerDay(r: Pick<Shown, 'state' | 'perDay' | 'instance' | 'listed'>): string {
+  if (r.listed !== undefined) return `${listedText(r as Shown)}. It costs money until it is ended.`
   if (r.instance === null) return known(r.perDay) ? `If it is there, it costs ${usd(r.perDay)} per day until it is ended.` : 'If it is there, it costs money until it is ended. How much per day is not known.'
   if (!known(r.perDay)) return `What it costs per day is not known. It costs money until you delete it.`
   return r.state === 'stopped' ? `A stopped machine costs ${usd(r.perDay)} per day until you delete it.` : `It costs ${usd(r.perDay)} per day until it is ended.`
 }
 
 /** One that is not ended, in a sentence of its own with its name. */
-function stays(r: RentalView): string {
+function stays(r: Shown): string {
+  if (r.listed !== undefined) return `${machineName(r)}: ${listedText(r)}. It is not known to be ended.`
   if (r.instance === null) return `It is not known whether a machine with the label ${r.label} was rented. ${costPerDay(r)}`
   const cost = known(r.perDay) ? ` and costs ${usd(r.perDay)} per day until ${r.state === 'stopped' ? 'you delete it' : 'it is ended'}.` : '. What it costs per day is not known.'
   return `${machineName(r)}, ${r.state === 'stopped' ? 'is stopped' : 'is not ended'}${cost}`
@@ -48,8 +65,8 @@ function stays(r: RentalView): string {
 
 /** What the user is still to decide about comes first, then the newest machine: the line, the band and the panels all go by this. */
 const maybe = (r: RentalView): boolean => r.state === 'asked' || r.state === 'unclear'
-const notGone = (m: MoneyView): RentalView[] => {
-  const all = m.rentals.filter((r) => !gone(r)).reverse()
+const notGone = (m: MoneyView): Shown[] => {
+  const all = m.rentals.filter((r) => !gone(r)).map((r) => asListed(m, r)).reverse()
   return [...all.filter(maybe), ...all.filter((r) => !maybe(r))]
 }
 
@@ -61,7 +78,8 @@ export function limitText(m: MoneyView): string {
 
 /** The Spent tile. When one of the machines has no known cost, the sum is too low, and says so. */
 export function spentTile(m: MoneyView): { value: string; sub: string } {
-  if (!m.known) return { value: m.spent > 0 ? `At least ${usd(m.spent)}` : 'Not known', sub: `not fully known · ${limitText(m)}` }
+  // (one that still runs costs more than its files say)
+  if (!m.known || m.rentals.some((r) => r.state === 'stopped' && asListed(m, r).state !== 'stopped')) return { value: m.spent > 0 ? `At least ${usd(m.spent)}` : 'Not known', sub: `not fully known · ${limitText(m)}` }
   return { value: usdUp(m.spent), sub: m.spent > 0 ? `at most · ${limitText(m)}` : limitText(m) }
 }
 
@@ -182,10 +200,13 @@ function endingText(view: RunView, r: Rented): string {
   const close = 'You can close this window.'
   if (how === 'dismiss') return `vast.ai is asked once more whether the machine is there. ${close}`
   if (r.machines.length > 1) {
-    const cost = together(r.machines.filter(open).map((x) => x.pricePerHour))
+    const runs = r.machines.filter((x) => open(x) && !maybe(x))
+    const cost = together(runs.map((x) => x.pricePerHour))
+    // (nobody knows whether these are there at all)
+    const asked = r.machines.filter(maybe).map((x) => ` It is not known whether the one with the label ${x.label} was rented. If it is there, it costs ${perHourText(x.pricePerHour)}.`).join('')
     const names = and(r.machines.map(machineName))
     const timers = r.machines.every((x) => !open(x) || x.timerEndsAt !== null)
-    return `${how === 'stop' ? `${r.machines.length} machines are being stopped, not deleted` : `${r.machines.length} machines are being ended`}: ${names}.${r.machines.some(open) ? ` Those that still run cost ${cost === null ? 'an amount per hour that is not known' : `${usd(cost)} per hour together`}.` : ''} ${timers ? close : 'Keep this PC on until they are ended.'}`
+    return `${how === 'stop' ? `${r.machines.length} machines are being stopped, not deleted` : `${r.machines.length} machines are being ended`}: ${names}.${runs.length ? ` Those that still run cost ${cost === null ? 'an amount per hour that is not known' : `${usd(cost)} per hour together`}.` : ''}${asked} ${timers ? close : 'Keep this PC on until they are ended.'}`
   }
   if (!m) return `${view.money && notGone(view.money).length > 1 ? 'Its rented machines are' : 'Its rented machine is'} being ended. ${close}`
   if (m.instance === null) return `vast.ai is asked whether the machine it was asked for is there. If it is, it is ended. If it is there, it costs ${perHourText(m.pricePerHour)}. Keep this PC on until that is known.`
@@ -411,11 +432,12 @@ export function deleteWords(a: Asked): { title: string; desc: string; lead: stri
 /** The machines a close left open, for the box that closes anyway. */
 export function leftMachines(m: MoneyView | undefined): { key: string; title: string; detail: string; perDay: number | null }[] {
   if (!m) return []
-  const mine = notGone(m).map((r) => ({
+  const left = notGone(m)
+  const mine = left.map((r) => ({
     key: r.key, title: machineName(r), perDay: r.perDay,
-    detail: `${r.instance === null ? 'Not known whether it was rented. ' : r.state === 'stopped' ? 'Stopped. ' : ''}${known(r.perDay) ? `${r.instance === null ? 'If it is there, it costs' : 'Costs'} ${usd(r.perDay)} per day.` : 'What it costs per day is not known.'}`
+    detail: r.listed !== undefined ? `${listedText(r)}.` : `${r.instance === null ? 'Not known whether it was rented. ' : r.state === 'stopped' ? 'Stopped. ' : ''}${known(r.perDay) ? `${r.instance === null ? 'If it is there, it costs' : 'Costs'} ${usd(r.perDay)} per day.` : 'What it costs per day is not known.'}`
   }))
-  const more = (m.look?.left ?? []).filter((l) => !mine.some((x) => x.key === l.key)).map((l) => ({ key: l.key, title: machineName(l), perDay: l.perDay, detail: known(l.perDay) ? `vast.ai still lists it. Costs ${usd(l.perDay)} per day.` : 'vast.ai still lists it. What it costs per day is not known.' }))
+  const more = (m.look?.left ?? []).filter((l) => !left.some((x) => x.key === l.key && (x.instance === null || x.instance === l.instance))).map((l) => ({ key: l.key, title: machineName(l), perDay: l.perDay, detail: known(l.perDay) ? `vast.ai still lists it. Costs ${usd(l.perDay)} per day.` : 'vast.ai still lists it. What it costs per day is not known.' }))
   return [...mine, ...more]
 }
 
@@ -424,7 +446,9 @@ export function leftMachines(m: MoneyView | undefined): { key: string; title: st
  * so without a known time of the deletion it is the latest it can have been.
  */
 export function rentedRows(m: MoneyView | undefined, now: number, duration: (ms: number) => string): string[] {
-  return (m?.rentals ?? []).filter((r) => r.instance !== null).map((r) => {
+  return (m?.rentals ?? []).filter((r) => r.instance !== null).map((raw) => {
+    const r = asListed(m!, raw)
+    if (r.listed !== undefined) return `One ${r.gpu}, not known to be ended: ${listedText(r)}`
     const ran = r.startedAt !== null && r.endedAt !== null ? `, ${r.deletedAt === null ? 'at most ' : ''}${duration(r.endedAt - r.startedAt)}` : ''
     const end = r.vanished ? ', not on vast.ai any more' : r.state === 'deleted' ? (r.deletedAt === null ? ', deleted' : `, deleted at ${whenText(r.deletedAt, now)}`) : r.endedAt === null ? ', not ended yet' : `, stopped by ${whenText(r.endedAt, now)}`
     return `One ${r.gpu}${ran}${end}`

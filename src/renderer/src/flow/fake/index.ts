@@ -3,7 +3,7 @@
 // scores are made up. It answers requests with the real rules (`answerRequest`), so the buttons it takes are the ones the
 // runner would take.
 import { approveRent } from '@shared/flow/approval'
-import { answerRequest, newState, readWorkflow, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
+import { answerRequest, newState, nextStep, readWorkflow, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import type {
   Draft, Facts, FlowApi, FlowSettings, FolderPick, GpuFact, ItemView, LogLine, Options, Overview, Result, RunId, RunRow, RunView, StepReport, StepResult, StepStateV
 } from '@shared/flow/window'
@@ -339,7 +339,7 @@ export function makeFakeFlow(opt: FakeOptions = {}): FlowApi {
     const index = v.workflow.steps.findIndex((s) => s.id === here.id)
     const ends = Object.values(v.state.steps).map((s) => s.endedAt).filter((x): x is number => x !== null)
     const over = v.shown === 'done' || v.shown === 'closed' || v.shown === 'stopped' || v.shown === 'failed'
-    return { id: v.id, name: v.name, shown: v.shown, step: here.id, stepNumber: index + 1, steps: v.workflow.steps.length, progress: st.progress, startedAt: f.started, endedAt: over && ends.length ? Math.max(...ends) : null, label: v.label, ...(v.money && fakeMachine(v) ? { machine: fakeMachine(v) } : {}) }
+    return { id: v.id, name: v.name, shown: v.shown, step: here.id, stepNumber: index + 1, steps: v.workflow.steps.length, ...(nextStep(v.workflow, v.state) === null ? { allDone: true as const } : {}), progress: st.progress, startedAt: f.started, endedAt: over && ends.length ? Math.max(...ends) : null, label: v.label, ...(v.money && fakeMachine(v) ? { machine: fakeMachine(v) } : {}) }
   }
 
   const refresh = (f: Fake): void => {

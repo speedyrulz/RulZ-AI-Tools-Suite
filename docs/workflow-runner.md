@@ -315,9 +315,12 @@ cost is `worstOf` of what may be rented. An amount is shown rounded **up** to a 
   the deletion is only shown from `deletedAt`, which is null unless both are known to be the same moment.
 - **More than one machine left:** the line gives what they cost together, each panel its own cost, those nobody knows of first, then
   the newest.
+- **Files and list differ:** a machine that is stopped by the files and costs its full price in vast.ai's last look is shown as not
+  ended, with the price vast.ai gives. A look from before it was stopped does not count.
 - **A settled machine:** a step keeps its error until it is begun anew. When its machine is deleted or was never there, the page says
   that instead; the old sentence stays in What happened.
-- **Every step done, the machine not ended:** the workflow is `failed` with `after: 'done'`. Its result can be opened all the same.
+- **Every step done, the machine not ended:** the workflow is `failed` with `after: 'done'`. Its result can be opened all the same,
+  and `RunRow.allDone` lets the list say so.
 - **Questions** are sent back with their own values, once: a question stays locked until `handled` of the run changes. Delete anyway and
   It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user, in the Trainer.
 - **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`, `none-found` or

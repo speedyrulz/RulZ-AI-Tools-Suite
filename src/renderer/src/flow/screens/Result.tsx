@@ -1,9 +1,11 @@
 // Screen 7: the result. The best save and its scores, the test pictures, the saves compared, and how it went.
 import { useMemo, useState } from 'react'
-import type { RunId, RunView } from '@shared/flow/window'
+import { nextStep } from '@shared/flow/run'
+import type { ItemView, RunId, RunView } from '@shared/flow/window'
 import { useData, useItems, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
 import { leftLine, spentTile, unreadText } from '../rent'
+import type { Load } from '../workflow'
 import { bestOf, bestScores, howItWent, saveLabel, savesCompared, scoreText, strengthLabel, testCells, testGrid, testSaves, triesCount, unscoredNote } from '../model'
 import { Badge, PageHead, PanelCard, Seg, StatusLine, Stats } from '../ui/parts'
 import * as I from '../ui/icons'
@@ -15,19 +17,26 @@ export function Result({ id, onDraft }: { id: RunId; onDraft: SetDraft }): React
   const run = useRun(id)
   const items = useItems(id, 'test', run.load.state === 'ready' ? run.load.data : null)
   if (run.load.state !== 'ready') return <Loading load={run.load} what="this run" back />
-  const view = run.load.data
-  if (view.shown !== 'done' && items.load.state !== 'ready') {
+  return <ResultOf view={run.load.data} load={items.load} onDraft={onDraft} />
+}
+
+/** `load`: the pictures of the test. A workflow has a result once every step is done, also while its machine is still left. */
+export function ResultOf({ view, load, onDraft }: { view: RunView; load: Load<ItemView[]>; onDraft: SetDraft }): React.JSX.Element {
+  const tested = view.workflow.steps.some((s) => s.id === 'test')
+  const over = view.shown === 'done' || (!view.lost && nextStep(view.workflow, view.state) === null)
+  if (over ? tested && load.state === 'loading' : load.state !== 'ready') {
     return (
       <>
-        <PageHead title={view.name} back={{ label: 'Back to the run', onClick: () => go({ page: 'run', id }) }} />
-        <StatusLine tone="wait">This workflow has not finished, so there is no result yet. <a href={`#/run/${id}`}>Back to the run</a>.</StatusLine>
+        <PageHead title={view.name} back={{ label: 'Back to the run', onClick: () => go({ page: 'run', id: view.id }) }} />
+        {over ? <StatusLine tone="wait">Reading the test pictures…</StatusLine> : <StatusLine tone="wait">This workflow has not finished, so there is no result yet. <a href={`#/run/${view.id}`}>Back to the run</a>.</StatusLine>}
       </>
     )
   }
-  return <Finished view={view} items={items.load.state === 'ready' ? items.load.data : []} onDraft={onDraft} />
+  return <Finished view={view} items={load.state === 'ready' ? load.data : []} tested={tested} error={tested && load.state === 'error' ? load.message : null} onDraft={onDraft} />
 }
 
-function Finished({ view, items, onDraft }: { view: RunView; items: import('@shared/flow/window').ItemView[]; onDraft: SetDraft }): React.JSX.Element {
+/** `error`: why the test pictures cannot be shown. The rest of the result is there all the same. */
+function Finished({ view, items, tested, error, onDraft }: { view: RunView; items: ItemView[]; tested: boolean; error: string | null; onDraft: SetDraft }): React.JSX.Element {
   const { flow, fail } = useData()
   const cells = useMemo(() => testCells(items), [items])
   const best = bestOf(view.results.test?.summary)
@@ -59,7 +68,7 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
         actions={
           <>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => open(flow.openFolder(view.id, null))}><I.FolderOpen className="rz-icon" aria-hidden />Open folder</button>
-            <button type="button" className="rz-btn rz-btn--primary" onClick={() => open(flow.openInApp(view.id, 'train'))}><I.ExternalLink className="rz-icon" aria-hidden />Open in RulZ AI Trainer</button>
+            {view.workflow.steps.some((s) => s.id === 'train') && <button type="button" className="rz-btn rz-btn--primary" onClick={() => open(flow.openInApp(view.id, 'train'))}><I.ExternalLink className="rz-icon" aria-hidden />Open in RulZ AI Trainer</button>}
           </>
         }
       />
@@ -74,8 +83,8 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
               </>
             ) : (
               <>
-                <h2>The test pictures are ready</h2>
-                <p>{unscoredNote(view.workflow)}</p>
+                <h2>{!tested ? 'All steps are done' : error !== null ? 'The test is done' : 'The test pictures are ready'}</h2>
+                <p>{tested ? unscoredNote(view.workflow) : 'This workflow has no test, so there are no test pictures.'}</p>
               </>
             )}
           </div>
@@ -90,6 +99,7 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
             ]} /></div>
           )}
         </div>
+        {error !== null && <StatusLine tone="error">The test pictures cannot be shown. {error}</StatusLine>}
         {left && (
           <StatusLine tone={left.tone} button={left.rentals && !unread ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => open(flow.openRentals())}><I.Server className="rz-icon" aria-hidden />Open Rentals</button> : undefined}>{left.text}</StatusLine>
         )}

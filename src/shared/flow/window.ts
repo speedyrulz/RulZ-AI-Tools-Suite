@@ -29,6 +29,8 @@ export interface RunRow {
   step: string
   stepNumber: number
   steps: number
+  /** Every step is done, whatever became of its rented machine. */
+  allDone?: true
   progress: Progress | null
   startedAt: number | null
   endedAt: number | null

@@ -42,7 +42,7 @@ function runCardOf(runs: RunRow[], live: string | null): RunCardModel {
     dot: running ? 'running' : 'failed',
     stateLabel: row.machine ? rowBadge(row).label : running ? 'Running' : row.shown === 'waiting-for-you' ? 'Waiting for you' : 'Needs you',
     name: row.name,
-    lines: [`Step ${row.stepNumber} of ${row.steps}`, ...(row.machine ? [runProgressText(row).sub] : running && row.progress?.total ? [`${(row.progress.done ?? 0).toLocaleString('en-US')} of ${row.progress.total.toLocaleString('en-US')}`] : running ? [] : [stepIdName(row.step)])],
+    lines: [row.allDone ? 'All steps done' : `Step ${row.stepNumber} of ${row.steps}`, ...(row.machine ? [runProgressText(row).sub] : running && row.progress?.total ? [`${(row.progress.done ?? 0).toLocaleString('en-US')} of ${row.progress.total.toLocaleString('en-US')}`] : running ? [] : [stepIdName(row.step)])],
     bar: running ? (row.machine === 'ending' ? 'busy' : (frac ?? 'busy')) : null,
     ringLabel: row.progress?.text ?? stepIdName(row.step)
   }
