@@ -43,7 +43,10 @@ def rent(then="delete", **kw):
                                         "lookHours": 0, "mostCost": 20, "then": then, **kw}}
 
 
-def train(h, req, test=None, out=None, timeout=110, verb="run"):
+TIME = 300  # seconds a command may take: only for one that hangs (some need 45 alone, and a busy PC makes it a multiple)
+
+
+def train(h, req, test=None, out=None, timeout=TIME, verb="run"):
     return h.run(verb, "train", req, test={"vast": h.w.config, **(test or {})}, timeout=timeout, out=out)
 
 
@@ -211,7 +214,7 @@ def stdin_closed_then_followed(h):
     p, n = h.start("run", "train", req, test={"vast": h.w.config, "hold_at": "train"})
     kit.until(lambda: h.seen(n, "rental", state="asked"), 90)
     p.stdin.close()
-    got = h.end(p, n, timeout=90)
+    got = h.end(p, n, timeout=TIME)
     assert got[0] == 3, got
     assert h.job()["state"] != "ended" and len(h.w.running()) == 1
     done(h, train(h, req), "deleted")
@@ -404,7 +407,7 @@ def two_trainings_at_once(h):
     h.w.vast.offers = [h.w.offer(101, machine_id=8)]
     got = train(h, second, out=h.root / "out2")
     assert got[0] == 0, got
-    assert h.end(a, n, timeout=90)[0] == 0
+    assert h.end(a, n, timeout=TIME)[0] == 0
     assert h.w.puts == h.w.rents == 2 and h.w.running() == [] and h.w.deletes() == 1
     ids = [i["id"] for i in json.loads((h.root / "out2" / "result.json").read_text(encoding="utf-8"))["items"]]
     assert ids[-2:] == ["step-000014", "final"] and [i["id"] for i in h.result()["items"]] == SAVES
@@ -445,7 +448,7 @@ def lora_request(h, use, then="delete", refs=True, where=None):
                      where=where or {"place": "vast", "rental": {"use": use, "then": then}})
 
 
-def lora(h, req, test=None, verb="run", timeout=110):
+def lora(h, req, test=None, verb="run", timeout=TIME):
     return h.run(verb, "lora-test", req, test={"vast": h.w.config, **(test or {})}, timeout=timeout, out=h.root / "test")
 
 
@@ -544,7 +547,7 @@ def lora_stdin_closed(h):
     p, n = h.start("run", "lora-test", req, test={"vast": h.w.config, "hold_at": "test"}, out=h.root / "test")
     kit.until(lambda: h.seen(n, "rental"), 90)
     p.stdin.close()
-    got = h.end(p, n, timeout=90)
+    got = h.end(p, n, timeout=TIME)
     assert got[0] == 3 and len(h.w.running()) == 1, got
     lora_done(h, lora(h, req), "deleted")
 
@@ -563,7 +566,7 @@ def lora_does_not_fit(h):
 def lora_hours_over(h):
     use = held(h)
     h.w.slow_test, h.w.pace = True, 300
-    error(lora(h, lora_request(h, use, "stop"), timeout=170), "over-limit")
+    error(lora(h, lora_request(h, use, "stop"), timeout=TIME), "over-limit")
     job = job_of(h.root / "test")
     assert job["state"] == "ended" and job["rentals"][0]["state"] == "stopped" and h.w.running() == []
     assert h.w.clock.t * 1000 < job["rentals"][0]["timerEndsAt"]
@@ -588,7 +591,7 @@ def lora_machine_gone(h):
 # ---- rental-end
 
 
-def end(h, keys, then, n=1, test=None, steps=None, timeout=110):
+def end(h, keys, then, n=1, test=None, steps=None, timeout=TIME):
     folder = h.root / "ends" / str(n)
     folder.parent.mkdir(exist_ok=True)
     settings = {"rentals": [{"key": k, "steps": [str(h.out)] if steps is None else steps} for k in keys], "then": then}
@@ -715,7 +718,7 @@ def end_stdin_closed(h):
     req = h.request("rental-end", None, {"rentals": [{"key": use, "steps": [str(h.out)]}], "then": "delete"}, name="ends/1.json")
     p, n = h.start("run", "rental-end", req, test={"vast": h.w.config, "hold_at": "rental-running"}, out=folder / "1")
     p.stdin.close()
-    got = h.end(p, n, timeout=90)
+    got = h.end(p, n, timeout=TIME)
     assert got[0] == 3, got
     settled(h, end(h, [use], "delete", 2), "deleted", 2)
 
@@ -1186,7 +1189,7 @@ def stop_with_hold_and_the_runner_is_gone(h):
     (h.out / "STOP").touch()
     p, n = h.start("run", "train", req, test={"vast": h.w.config})
     p.stdin.close()
-    stopped(h, h.end(p, n, timeout=90))
+    stopped(h, h.end(p, n, timeout=TIME))
     assert h.job()["rentals"][-1]["state"] == "stopped"
 
 
@@ -1423,12 +1426,18 @@ if hasattr(vast_world.tc.boot, "CAP_WINDOW"):  # (scripts/vast without it stops 
 
     @scenario
     def train_again_with_a_machine_past_its_hours(h):
-        """The finished step is asked for its result again: such a machine is not called held."""
+        """The finished step is asked for its result again: such a machine is not called held. The user started it to save its
+        files, so it is left alone, and its own limit stops it."""
         in_its_window(h)
         h.w.press_start(555)
         got = train(h, h.train_request(where=rent("hold"), source=h.root / "check"))
-        done(h, got, "stopped")
-        assert "cannot be used for the next step" in notes(got)
+        assert got[0] == 0 and [i["id"] for i in h.result()["items"]] == SAVES, got
+        assert h.w.puts == h.w.rents == 1 and h.w.running() == [555]
+        rental = h.job()["rentals"][-1]
+        assert h.job()["state"] == "ended" and rental["state"] == "stopped" and not rental.get("held"), rental
+        assert "is not used for the next step" in notes(got)
+        h.w.tick(3600)
+        assert h.w.running() == []
 
 
 @scenario
@@ -1653,7 +1662,7 @@ def used_by_the_user(h, use):
 
 def left_alone(h, got, folder):
     message = error(got, "rental-left")
-    assert "in use by a run that is not this workflow's" in message and "$0.60 per hour" in message, message
+    assert "in use by a run or a LoRA test that is not this workflow's" in message and "$0.60 per hour" in message, message
     assert h.w.running() == [555] and h.w.machines[555].running == "mine", "the user's run goes on"
     assert not h.w.vast.of("PUT", "instances") and not h.w.deletes()
     job = job_of(folder)
@@ -1947,6 +1956,230 @@ def go_on_and_the_downloads_were_moved(h):
     assert got[0] == 0 and "goes on from step" in notes(got), got
 
 
+# ---- third round: what the app itself does beside the command, and the newest training state
+
+
+def something_of_the_user(name, begin):
+    """The app's own idle check counts these as work on the machine."""
+    def fn(h):
+        use = held(h)
+        settled(h, end(h, [use], "stop"), "stopped")
+        h.w.press_start(555)
+        begin(h.w)
+        h.w.vast.calls.clear()
+        h.w.keys.clear()
+        for n, then in enumerate(("stop", "delete"), 2):
+            message = error(end(h, [use], then, n), "rental-left")
+            assert "a run or a LoRA test that is not this workflow's" in message, message
+            assert h.w.running() == [555] and not h.w.vast.of("PUT", "instances") and not h.w.deletes()
+    fn.__name__ = f"end_in_use_by_{name}"
+    scenario(fn)
+
+
+something_of_the_user("a_lora_test", lambda w: setattr(w.machines[555], "tests", 1))
+something_of_the_user("a_run_in_the_fleets_queue", lambda w: w.own_entry(555))
+something_of_the_user("a_run_in_its_own_queue", lambda w: w.machines[555].queue_waiting.append({"job": "mine"}))
+
+
+def held_step_that_was_done(by, own):
+    def fn(h):
+        """Its job.json says held. rental-end or the machine's own hour limit stopped the machine, and the user started it since:
+        it is theirs."""
+        req = h.train_request(where=rent("hold"))
+        assert train(h, req)[0] == 0 and h.job()["rentals"][-1]["held"]
+        if by == "rental_end":
+            settled(h, end(h, [h.job()["key"]], "stop"), "stopped")
+        else:
+            h.w.tick(9 * 3600)
+            assert h.w.running() == []
+        h.w.press_start(555)
+        if own:
+            h.w.own_run(555)
+        h.w.vast.calls.clear()
+        h.w.keys.clear()
+        for n in range(2):
+            got = train(h, req)
+            assert got[0] == 0 and [i["id"] for i in h.result()["items"]] == SAVES, got
+            assert h.w.running() == [555] and not h.w.vast.of("PUT", "instances") and not h.w.deletes()
+            rental = h.job()["rentals"][-1]
+            assert h.job()["state"] == "ended" and rental["state"] == "stopped" and "held" not in rental, rental
+            assert "not running any more" not in notes(got) and (n or "started again by hand" in notes(got)), notes(got)
+    fn.__name__ = f"train_again_a_held_step_that_was_done_{by}{'_own_run' if own else ''}"
+    scenario(fn)
+
+
+for _by in ("rental_end", "its_hour_limit"):
+    held_step_that_was_done(_by, False)
+    held_step_that_was_done(_by, True)
+
+
+@scenario
+def go_on_after_a_forced_end_of_the_stop(h):
+    """The Stop was ended by force before the state came here. The machine still runs: the state is fetched before it is stopped."""
+    h.w.before = lambda what, q: {"down": True} if what == "fetch" and is_state(q) else None
+    req = h.train_request(where=rent("hold"))
+    assert train(h, req, {"stop_at": "train", "kill_at": "held"})[0] == KILLED
+    assert h.w.running() == [555] and not came_here(h, "train_state.pt")
+    h.w.before = None
+    (h.out / "STOP").unlink()
+    gone_on_from(h, train(h, req))
+
+
+def long_copies(h, seconds, when=lambda q: True):
+    def before(what, q):
+        if what == "fetch" and when(q):
+            q["takes"] = seconds
+    h.w.before = before
+
+
+@scenario
+def train_again_while_the_fleet_downloads(h):
+    """The run ended while this PC was off. The Fleet sees it and begins to download by itself: that is waited for, however
+    often it would refuse a second download meanwhile."""
+    req = h.train_request(where=rent("stop"))
+    assert train(h, req, {"kill_at": "train"})[0] == KILLED
+    h.w.tick(300)
+    h.w.vast.instances[555].update(actual_status="exited", intended_status="stopped")
+    h.w.look()
+    error(train(h, req), "files-missing", False)
+    h.w.press_start(555)
+    h.w.pace = 10
+    long_copies(h, 400)
+    got = train(h, req, {"lanes": True})
+    done(h, got, "stopped")
+    assert len([e for e in got[1] if e["event"] == "progress" and e["text"] == "Fetching the files of the training again"]) > 1
+
+
+@scenario
+def train_again_after_a_kill_in_the_copy(h):
+    """The download of the command that was killed is on the app's record for another minute."""
+    req = save_missing(h, "stop")
+    h.w.press_start(555)
+    h.w.pace = 3
+    assert train(h, req, {"kill_at": "fetch"})[0] == KILLED
+    for p in came_here(h, "mira_v1.safetensors"):
+        p.unlink()
+    done(h, train(h, req), "stopped")
+
+
+@scenario
+def train_again_and_no_download_ends(h):
+    """It is waited for half an hour, not for ever."""
+    req = save_missing(h, "stop")
+    h.w.press_start(555)
+    began = h.w.clock.t
+    h.w.before = hangs("fetch")
+    error(train(h, req, {"lanes": True}), "files-missing", False)
+    assert h.w.running() == [] and h.w.clock.t - began < 4000, h.w.clock.t - began
+
+
+def is_state(q):
+    return any("state_" in n for n in q["files"])
+
+
+def state_missing(h, then="stop"):
+    """A Stop cut the training short, its saves came here, and its newest state did not. The machine is stopped."""
+    h.w.before = lambda what, q: {"down": True} if what == "fetch" and is_state(q) else None
+    req = h.train_request(where=rent(then))
+    stopped(h, train(h, req, {"stop_at": "train"}))
+    assert h.job()["rentals"][-1]["state"] == "stopped" and not came_here(h, "train_state.pt")
+    (h.out / "STOP").unlink()
+    return req
+
+
+def newest(h):
+    return max(int(n.split("/")[1][6:]) for n in h.w.machines[555].out if "/state_" in n)
+
+
+def gone_on(h, got):
+    """The second machine went on from the first one's newest state."""
+    gone_on_from(h, got)
+    assert h.w.running() == []
+
+
+def gone_on_from(h, got):
+    assert got[0] == 0 and h.w.rents == 2 and 555 not in h.w.running(), got
+    assert f"goes on from step {newest(h)}," in notes(got), notes(got)
+
+
+@scenario
+def go_on_and_the_newest_state_is_only_there(h):
+    """No second machine is rented for work that is paid for already. Started again, the machine gives it."""
+    req = state_missing(h)
+    h.w.before = None
+    message = error(train(h, req), "files-missing", False)
+    assert f"(step {newest(h)}) is not on this PC, only on the stopped machine" in message and "Rent GPUs" in message, message
+    assert "per day" in message and h.w.rents == 1
+    h.w.press_start(555)
+    tried = []
+
+    def before(what, q):
+        if what == "fetch" and is_state(q) and len(tried) < 2:
+            tried.append(1)
+            return {"down": True}
+    h.w.before = before
+    gone_on(h, train(h, req))
+    assert len(tried) == 2
+
+
+@scenario
+def go_on_and_the_newest_state_does_not_come(h):
+    """The machine runs again and its state cannot be copied: it is stopped, not lost, and nothing is rented."""
+    req = state_missing(h)
+    h.w.press_start(555)
+    for _ in range(2):
+        error(train(h, req), "files-missing", False)
+        assert h.w.rents == 1 and h.w.running() == [] and 555 in h.w.vast.instances and not h.w.deletes()
+
+
+@scenario
+def go_on_and_the_newest_state_is_gone(h):
+    """The user deleted the machine: a new training begins, and a note says what is lost."""
+    req = state_missing(h)
+    h.w.before = None
+    n = newest(h)
+    h.w.vast.instances.clear()
+    got = train(h, req)
+    assert got[0] == 0 and h.w.rents == 2, got
+    assert f"(step {n}) is not on this PC, and its machine does not exist any more" in notes(got), notes(got)
+
+
+@scenario
+def go_on_and_nobody_knows_the_newest_state(h):
+    """The machine did not say which states it has: a new training begins, and a note says that."""
+    def before(what, q):
+        if what == "fetch" and is_state(q):
+            return {"down": True}
+        if what == "agent" and q["args"][0] == "files" and "states" in q["args"]:
+            return {"code": 1, "out": "", "err": ""}
+    h.w.before = before
+    req = h.train_request(where=rent("stop"))
+    stopped(h, train(h, req, {"stop_at": "train"}))
+    (h.out / "STOP").unlink()
+    h.w.before = None
+    got = train(h, req)
+    assert got[0] == 0 and h.w.rents == 2 and "could not say whether it has a newer saved state" in notes(got), got
+
+
+def go_on_killed_at(point, then):
+    def fn(h):
+        """Killed while the machine the user started was used: the next command fetches first, then goes on."""
+        req = state_missing(h, then)
+        h.w.before = None
+        h.w.press_start(555)
+        assert train(h, req, {"kill_at": point})[0] == KILLED
+        assert h.job()["state"] == "started" and h.w.running() == [555] and h.w.rents == 1
+        gone_on(h, train(h, req))
+        assert h.job()["rentals"][0]["state"] == ("deleted" if then == "delete" else "stopped"), h.job()
+    fn.__name__ = f"go_on_after_a_kill_at_{point.replace('-', '_')}_{then}"
+    scenario(fn)
+
+
+go_on_killed_at("rental-running", "stop")
+go_on_killed_at("rental-running", "delete")
+go_on_killed_at("fetch", "stop")
+
+
 # ---- a connection that lives and sends nothing
 
 
@@ -2023,7 +2256,7 @@ def lora_stop_while_a_copy_hangs(h):
     p, n = h.start("run", "lora-test", req, test={"vast": h.w.config}, out=h.root / "test")
     kit.until(lambda: h.seen(n, "progress", text="Sending the reference photos"), 90)
     (h.root / "test" / "STOP").touch()
-    got = h.end(p, n, timeout=90)
+    got = h.end(p, n, timeout=TIME)
     assert got[0] == 3 and h.w.running() == [] and "the copy was ended" in got[2], got
     assert job_of(h.root / "test")["state"] == "ended"
 

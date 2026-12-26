@@ -393,17 +393,28 @@ class Rentals:
             if len(rentals) >= rj.RENTALS_MAX and old is not None:
                 long._save({**long.data, "rentals": [r for r in rentals if r is not old]})
 
+    def released(self, key: str) -> bool:
+        """The machine was at rest since the workflow used it, whatever stopped it: when it runs, the user started it."""
+        try:
+            return bool((self.m._flow_send(key) or {"flow": {}})["flow"].get("released"))
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - (the record cannot be read just now)
+            log(f"{type(e).__name__}: {e}")
+            return False
+
     def in_use(self, key: str, ask: bool = False) -> bool:
-        """The user took this machine back (they started it after it was at rest) and something of their own goes on there: a
-        send, or a run that this rental's send did not start. No command touches it then. `ask`: the machine itself says
-        whether one runs that no program has seen yet. False when the app's record cannot be read, or the machine does not
-        answer for a minute: nobody could say so, and a machine that is not stopped costs money."""
+        """The user took this machine back (they started it after it was at rest) and something of their own goes on there, by
+        what the app's own idle check looks at: a send, a run that this rental's send did not start, one that waits for this
+        machine in the Fleet's queue or in its own, a LoRA test. No command touches it then. `ask`: the machine itself says
+        what no program has seen yet. False when the app's record cannot be read, or the machine does not answer for a
+        minute: nobody could say so, and a machine that is not stopped costs money."""
         try:
             flow = self.m._flow_send(key)
             iid = flow and flow["instance"]
             if not iid or not flow["flow"]["released"]:
                 return False
             if any(x["instance"] == iid and x["id"] != flow["id"] and x["state"] not in self.v.send.FINAL for x in self.m.sends()):
+                return True
+            if any(x["id"] != flow["id"] for x in self.v.send.entries_on(self.fleet.read(), iid)):
                 return True
             runs = [r for r in self.fleet.runs(instance=iid, state="running") if r.get("entry") != flow["id"]]
             # (a record that no program moves on may be old: the machine itself is asked)
@@ -415,6 +426,8 @@ class Rentals:
             while not snap.get("ok") and clock() - began < ASK_AGAIN:  # (one look that failed must not cost the user a run)
                 pause(self.job, BEAT)
                 snap = self.look(iid)
+            if snap.get("ok") and (snap.get("tests_running") or (snap.get("queue") or {}).get("waiting")):
+                return True
             own = {r["job"] for r in self.fleet.runs(instance=iid) if r.get("entry") == flow["id"] and r["state"] in ("running", "lost")}
             return bool(snap.get("ok") and snap.get("job_running")) and (snap.get("job") or {}).get("job") not in own
         except rj.Stopped:
@@ -425,9 +438,9 @@ class Rentals:
 
     def taken(self, key: str):
         r = self.known(key)
-        raise rj.JobError("rental-left", f"The rented machine {r['instance']} is in use by a run that is not this workflow's. It "
-                                         f"was left alone and still costs ${r['pricePerHour']:.2f} per hour. End it in the "
-                                         "Trainer.")
+        raise rj.JobError("rental-left", f"The rented machine {r['instance']} is in use by a run or a LoRA test that is not this "
+                                         f"workflow's. It was left alone and still costs ${r['pricePerHour']:.2f} per hour. End "
+                                         "it in the Trainer.")
 
     def ending(self, key: str) -> dict | None:
         try:
@@ -506,6 +519,18 @@ class Rentals:
         if problem:
             raise ValueError(problem)
         return {f["path"].partition("/")[2]: f["size"] for f in files}
+
+    def newest_state(self, rec: dict) -> int | None:
+        """The step of the newest whole training state of a run on its machine, None when it has none. Raises when the
+        machine does not say it."""
+        done = self.target(rec["instance"]).agent("files", rec["job"], "--what", "states")
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or b"").decode("utf-8", "replace").strip() or "no answer")
+        files = json.loads(done.stdout)["files"]
+        problem = self.v.remote.listing_problem(files, under=rec["job"])
+        if problem:
+            raise ValueError(problem)
+        return max((int(f["path"].split("/")[1].removeprefix("state_")) for f in files), default=None)
 
     # -- not known whether it was rented
 
@@ -871,8 +896,8 @@ class Rentals:
                                            f"stopped, not deleted. {self.price_text(key)} {self.how(then)}")
 
     @staticmethod
-    def how(then: str) -> str:
-        return f"To get them, start it in the Trainer (Rent GPUs), then {then}."
+    def how(then: str, what: str = "them") -> str:
+        return f"To get {what}, start it in the Trainer (Rent GPUs), then {then}."
 
     def price_text(self, key: str) -> str:
         if (self.known(key) or {}).get("state") == "deleted":

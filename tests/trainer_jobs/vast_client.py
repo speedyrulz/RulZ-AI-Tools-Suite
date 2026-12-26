@@ -114,9 +114,15 @@ def install(cfg: dict, die) -> None:
                 raise SystemExit(done.stderr.decode() or "failed")
             return json.loads(done.stdout)
 
-    def hang(got):
+    def hang(got, iid):
         """`hang`: a connection that lives and sends nothing. Over only when the command ends its ssh program. `slow`: one that
-        is through after so many seconds."""
+        is through after so many seconds; `takes`: the same in the world's time. A machine that stops meanwhile ends it."""
+        if got.get("takes"):
+            cut, until = getattr(getattr(jr, "here", None), "cut", None) or threading.Event(), state["t"] + got["takes"]
+            while state["t"] < until and not cut.is_set():
+                time.sleep(0.01)
+            if cut.is_set() or ask("alive", iid=iid)["down"]:
+                raise SystemExit("ssh: the connection was closed")
         if got.get("hang") or got.get("slow"):
             cut = getattr(getattr(jr, "here", None), "cut", None) or threading.Event()
             cut.wait(got.get("slow") or 300)
@@ -127,7 +133,7 @@ def install(cfg: dict, die) -> None:
 
     def fetch(target, base, files, dest, *, progress=None):
         got = ask("fetch", iid=target.iid, base=base, files=list(files))
-        hang(got)
+        hang(got, target.iid)
         if got.get("down"):
             raise SystemExit("ssh: connect refused")
         for n, (name, data) in enumerate(got["files"].items()):
@@ -145,7 +151,7 @@ def install(cfg: dict, die) -> None:
             for p in files:
                 sent[name if p == Path(path) else f"{name}/{p.relative_to(path).as_posix()}"] = p.stat().st_size
         got = ask("send", iid=target.iid, target=folder, files=sent, names=[n for _, n in items], marks=marks)
-        hang(got)
+        hang(got, target.iid)
         if got.get("down"):
             raise SystemExit("ssh: connect refused")
         point("send")
@@ -172,7 +178,8 @@ def install(cfg: dict, die) -> None:
             with fleet.edit() as st:
                 st["settings"]["auto_discover"] = False
         step = fleet.step
-        fleet.step = lambda *a: (step(*a), fleet.drain())[0]
+        if not cfg.get("lanes"):  # (`lanes`: the Fleet's own downloads go on beside the command, as they do)
+            fleet.step = lambda *a: (step(*a), fleet.drain())[0]
         return v.send.SendManager(home=home, fleet=fleet, market=jr.market(v), files=ts.FakeFiles(), now=now,
                                   sleep=lambda s: None, executor=lambda iid, mark, func: func())
 
