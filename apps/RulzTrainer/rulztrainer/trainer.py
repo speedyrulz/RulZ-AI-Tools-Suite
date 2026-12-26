@@ -3739,6 +3739,14 @@ class Trainer(RaceParallelMixin):
         if cfg.finetune_resume:
             n = ft.load_delta(cfg.finetune_resume)
             log.info("Fine-tune continues from %s: %d layers' deltas", cfg.finetune_resume, n)
+            if ft.held:
+                log.info("Fine-tune: %d more layers of that file are layers this run does not train (%s): their changes "
+                         "stay in the model as they are and go into every save", len(ft.held),
+                         ft_mod.describe_window(list(ft.held)))
+            if ft.unmatched:
+                log.warning("finetune_resume: %d deltas of the file are left out, and the next saves will not hold "
+                            "them: this model has no layer of that name and size (%s)", len(ft.unmatched),
+                            ft_mod.describe_window(ft.unmatched))
         dev = self.devices[0]
         free = torch.cuda.mem_get_info(torch.device(dev))[0] if str(dev).startswith("cuda") else 64 * 2**30
         # what the run holds before any window is up: the lower bound of _ft_replan's baseline (allocated <= reserved)

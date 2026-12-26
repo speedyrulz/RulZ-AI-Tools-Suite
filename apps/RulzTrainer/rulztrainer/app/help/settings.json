@@ -686,7 +686,7 @@
   ]
  },
  "finetune_resume": {
-  "long": "Only with fine-tune. Optional path to a `<job>_finetune.safetensors` delta file saved earlier by **Also save the deltas**. The fine-tune continues from those deltas. Leave empty to start from the model as loaded.",
+  "long": "Only with fine-tune. Optional path to a `<job>_finetune.safetensors` delta file saved earlier by **Also save the deltas**. The fine-tune continues from those deltas. Layers of the file that this run does not train (fewer targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save. Leave empty to start from the model as loaded.",
   "topics": [
    "full-fine-tune",
    "adapters"
