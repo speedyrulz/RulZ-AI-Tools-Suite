@@ -129,6 +129,14 @@ class FlowMarket(tb.BootMarket):
         got = ts.bound("market.rental_gone", mk.Market.rental_gone, self, *args, **kwargs)
         next(r for r in self.rented if r["id"] == got["instance_id"])["destroyed"] = self.world.clock()
 
+    def rental_back(self, *args, **kwargs):
+        got = ts.bound("market.rental_back", mk.Market.rental_back, self, *args, **kwargs)
+        next(r for r in self.rented if r["id"] == got["instance_id"])["destroyed"] = None
+
+    def started_at(self, *args, **kwargs):
+        ts.bound("market.started_at", mk.Market.started_at, self, *args, **kwargs)
+        return None
+
     def destroy(self, *args, **kwargs):
         got = super().destroy(*args, **kwargs)
         self.world.machines[str(got["id"])].down = True
@@ -361,13 +369,21 @@ def test_what_would_undo_a_hold_is_refused(w):
     assert w.mgr.sends() == []
 
 
+def sent_before_the_hold(w, sid):
+    """A send made by hand on a machine that is held: create() refuses one, so it was there first."""
+    w.mgr._mut(sid, lambda x: x["flow"].update(released=True))
+    other = w.create(job="mine", instance=500, after="stop")["id"]
+    w.mgr._mut(sid, lambda x: x["flow"].update(released=False))
+    return other
+
+
 @pytest.mark.parametrize("after", ["leave", "stop", "destroy"])
 def test_another_sends_choice_does_nothing_to_a_held_machine(w, after):
-    w.held()
+    sid = w.held()
     calls = len(w.m.watch_calls)
     with w.fleet.edit() as st:
         st["instances"]["500"].pop("reserved")
-    other = w.create(job="mine", instance=500, after="stop")["id"]
+    other = sent_before_the_hold(w, sid)
     w.mgr._mut(other, lambda x: x.update(after=after, rented=True))
     done = w.run_to_end(other)
     assert done["state"] == "done" and "held for the workflow" in w.says(other)
@@ -378,8 +394,7 @@ def test_another_sends_choice_does_nothing_to_a_held_machine(w, after):
 
 
 def test_another_sends_failure_does_not_stop_a_held_machine(w):
-    w.held()
-    other = w.create(job="mine", instance=500, after="stop")["id"]
+    other = sent_before_the_hold(w, w.held())
     w.mgr._mut(other, lambda x: x.update(rented=True))
     w.mgr._fail(other, "broken")
     w.ticks(5)

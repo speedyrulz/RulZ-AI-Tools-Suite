@@ -57,6 +57,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import rulz_boot  # noqa: E402
 import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 
@@ -120,6 +121,16 @@ UPDATE_STALE = 3600.0  # an update this computer started and never heard back fr
 # fetch, which may take up to 300 s) is taken for one that never began after this
 UPDATE_SETTLE = 420.0
 PORTAL_PORT = 7870  # the WebUI's Instance Portal port in the container (the template's PORTAL_CONFIG)
+
+
+def past_limit(snap: dict | None) -> bool:
+    """Whether an instance's look says that its own hour limit is used up (a workflow rented it, contract section 15): it
+    then runs for a short time after a start, to save files, and takes no new run. It stays so for good."""
+    return rulz_boot.cap_reached(rulz_boot.timer_state((snap or {}).get("boot_timer")))
+
+
+PAST_LIMIT = ("Instance {} has used up its hour limit: it only runs for a short time after a start, so that files can be "
+              "saved, and takes no new run.")
 
 
 class Refused(Exception):
@@ -1781,6 +1792,8 @@ class Fleet:
         inst = self.instance(iid)
         if inst.get("gone") or inst.get("status") != "running":
             raise Refused(f"Instance {iid} is not running and reachable.")
+        if past_limit(self.snapshots().get(iid)):
+            raise Refused(PAST_LIMIT.format(iid))
         target = self.remote_for(inst)
         try:
             if local_state is None:
@@ -2200,6 +2213,10 @@ class Fleet:
         """Queue a run for the first instance that falls idle (or for one instance): plan()'s arguments, or the
         entries it made."""
         entries = entries if entries is not None else self.plan(job, config or {}, **options)
+        snaps = self.snapshots() if any(e.get("instance") for e in entries) else {}
+        for e in entries:
+            if e.get("instance") and past_limit(snaps.get(str(e["instance"]))):
+                raise Refused(PAST_LIMIT.format(e["instance"]))
         with self.edit() as st:
             taken = {e["job"] for e in st["queue"]["waiting"] + st["queue"]["active"]}
             clash = [e["job"] for e in entries if e["job"] in taken]
@@ -2252,7 +2269,7 @@ class Fleet:
             return False
         if not snap or not snap.get("ok") or not snap.get("webui_running") or snap.get("job_running"):
             return False
-        if (snap.get("queue") or {}).get("waiting") or snap.get("tests_running"):
+        if (snap.get("queue") or {}).get("waiting") or snap.get("tests_running") or past_limit(snap):
             return False
         sending = inst.get("dispatching")
         if sending and self.now() - sending.get("since", 0) < DISPATCH_STALE:

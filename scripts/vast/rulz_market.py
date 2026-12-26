@@ -1778,9 +1778,17 @@ class Market:
                 if self.key_used(limits["key"]):
                     raise MarketError("This start key was used before: a rent is never sent a second time.", "used",
                                       True)
-                self._keep_key(limits["key"], True)
             data["intents"].append(intent)
             self._save(data)  # fsynced before the PUT
+            if limits is not None and limits.get("key"):
+                # after the intent and before the PUT. So an intent whose key is not in that file was never sent, and
+                # dropping it leaves the key free; every other one leaves its key behind (see _drop_intent)
+                try:
+                    self._keep_key(limits["key"], True)
+                except Exception as e:  # noqa: BLE001
+                    self._drop_intent(label)
+                    raise MarketError(f"Nothing was rented: the start key could not be saved ({type(e).__name__}).",
+                                      "state", True) from e
         self._sending.add(label)
         if on_asked is not None:
             try:
@@ -1823,6 +1831,8 @@ class Market:
         _save_json(self.keys_path, keys + [key] if used else keys)
 
     def _drop_intent(self, label: str, unsent: bool = False) -> None:
+        """Take an intent away. unsent=True (nothing was sent, or vast.ai said a definite no) frees its start key, and
+        does so first: whatever is cut short there, the key of an intent that was sent stays used."""
         with self.lock:
             data = self._load()
             for i in data["intents"]:
@@ -1999,10 +2009,22 @@ class Market:
         """Record that a machine rented within an approval is gone (its send saw it missing for long enough)."""
         with self.lock:
             data = self._load()
-            for r in data["rentals"]:
-                if r.get("id") == instance_id and r.get("limits") and not r.get("destroyed"):
-                    r["destroyed"] = self.now()
-            self._save(data)
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits")
+                    and not r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = self.now()
+            if rows:
+                self._save(data)
+
+    def rental_back(self, instance_id: int) -> None:
+        """Take rental_gone() back: vast.ai lists the machine again."""
+        with self.lock:
+            data = self._load()
+            rows = [r for r in data["rentals"] if r.get("id") == instance_id and r.get("limits") and r.get("destroyed")]
+            for r in rows:
+                r["destroyed"] = None
+            if rows:
+                self._save(data)
 
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
@@ -2113,6 +2135,23 @@ class Market:
                               path=f"/api/v0/instances/bid_price/{inst['id']}/")
         self._record_instance_action(inst["id"], "bid")
         return {"id": inst["id"], "price": p}
+
+    def started_at(self, instance_id: int) -> float | None:
+        """When start() last started this instance, when that was the last thing this app asked of it (None: never, or
+        it was stopped since). A start() of one that ran already is not on record."""
+        last = None
+        try:
+            with (self.home / "instance_actions.jsonl").open(encoding="utf-8") as lines:
+                for line in lines:
+                    try:
+                        row = json.loads(line)
+                        if row["id"] == instance_id and row["action"] in ("start", "stop", "destroy"):
+                            last = float(row["at"]) if row["action"] == "start" else None
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            return None
+        return last
 
     def _record_instance_action(self, iid: int, action: str) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
