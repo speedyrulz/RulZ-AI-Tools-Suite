@@ -90,6 +90,64 @@ def test_a_long_session_is_tokenized_once(tiny_tokenizer, monkeypatch):
     assert sum(seen) < 1.5 * len(text)  # it was about 31 times the text
 
 
+def test_a_build_tokenizes_many_conversations_in_one_call(tiny_tokenizer, monkeypatch, tmp_path):
+    from conftest import write_jsonl
+    from rulzllm import data
+
+    r = random.Random(5)
+    rows = [{"messages": _conversation(r)} for _ in range(60)]
+    rows += [rows[3], make_re_sample(turns=12, filler=4)]  # a copy, and a session that is cut
+    path = tmp_path / "chat.jsonl"
+    write_jsonl(path, rows)
+    calls = []
+    real = type(tiny_tokenizer)._encode_plus
+
+    def counting(self, text, *a, **kw):
+        calls.append(text)
+        return real(self, text, *a, **kw)
+
+    monkeypatch.setattr(type(tiny_tokenizer), "_encode_plus", counting)
+    cfg = {"sources": [{"path": str(path)}], "held_out": {"every": 5}}
+    together = data.build_dataset(cfg, tiny_tokenizer, max_tokens=600)
+    n_together = len(calls)
+    calls.clear()
+    monkeypatch.setattr(data, "AHEAD_ROWS", 1)  # each conversation by itself
+    alone = data.build_dataset(cfg, tiny_tokenizer, max_tokens=600)
+    assert (together.train, together.held_out, together.report, together.fingerprint) == (
+        alone.train, alone.held_out, alone.report, alone.fingerprint)
+    assert len(together.train) > 20 and any(s.cut for s in together.train + together.held_out)
+    assert len(calls) - n_together > 40
+
+
+def test_tool_calls_count_for_the_size_of_a_look_ahead(tiny_tokenizer, monkeypatch):
+    """A session that writes files has nearly all its text in its tool calls: many of them are not tokenized at once."""
+    from types import SimpleNamespace
+
+    from rulzllm import data
+    from rulzllm.data.template import Pieces
+
+    call = {"type": "function", "function": {"name": "write", "arguments": {"text": "x" * 3000}}}
+    rows = [SimpleNamespace(messages=[{"role": "assistant", "content": "", "tool_calls": [call]}], tools=None)] * 10
+    groups = []
+    monkeypatch.setattr(Pieces, "look_ahead", lambda self, conversations: groups.append(len(conversations)))
+    monkeypatch.setattr(data, "AHEAD_CHARS", 9000)
+    assert len(list(data._looking_ahead(rows, Pieces(tiny_tokenizer)))) == 10
+    assert max(groups) == 3
+
+
+def test_look_ahead_is_only_used_for_the_conversation_it_rendered(tiny_tokenizer):
+    from rulzllm.data.template import Pieces, Renderer
+
+    a, b = ([{"role": "user", "content": q}, {"role": "assistant", "content": "Yes."}] for q in ("One?", "Two?"))
+    pieces = Pieces(tiny_tokenizer)
+    pieces.look_ahead([(a, None), (b, None), ([{"role": "user"}, 5], None)])  # (the last one cannot be rendered)
+    for msgs, tools in ((a, TOOLS), (b, None), (list(b), None), (a, None), (b, None)):
+        got = Renderer(tiny_tokenizer, msgs, tools, pieces=pieces).render(2)
+        assert got == Renderer(tiny_tokenizer, msgs, tools).render(2)
+    pieces.look_ahead([])
+    assert not pieces._ahead and not pieces._texts
+
+
 def test_pieces_stay_bounded_when_the_cuts_do_not_separate_the_turns(tiny_tokenizer):
     from rulzllm.data.template import Pieces
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -230,6 +231,34 @@ def test_to_gguf_part_rename_and_no_overwrite_with_fake_converter(tiny_model_dir
     second = to_gguf(peft, tiny_model_dir, out, llama_cpp_dir=ll)
     assert second == tmp_path / "exp" / "a-2.gguf"
     assert out.read_bytes() == b"precious"  # never overwritten
+    assert not list((tmp_path / "exp").glob("*.part"))
+
+
+@pytest.mark.parametrize("fails", [3, 10**6])
+def test_a_locked_file_does_not_cost_the_conversion(tiny_model_dir, tmp_path, monkeypatch, fails):
+    """A virus scanner that still reads the new file makes Windows refuse its rename for a moment. When it never lets
+    go, no half-named file stays."""
+    from rulzllm import keep
+
+    peft = make_peft_adapter(tiny_model_dir, tmp_path / "peft")
+    ll = write_fake_llama(tmp_path / "ll")
+    out = tmp_path / "exp" / "a.gguf"
+    real, left = os.replace, [fails]
+
+    def locked(src, dst):
+        if str(src).endswith(".part") and str(dst).endswith(".gguf") and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied", str(src))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr(keep.time, "sleep", lambda s: None)
+    if fails == 3:
+        assert to_gguf(peft, tiny_model_dir, out, llama_cpp_dir=ll) == out and out.read_bytes() == b"GGUF-stub"
+    else:
+        with pytest.raises(PermissionError):
+            to_gguf(peft, tiny_model_dir, out, llama_cpp_dir=ll)
+        assert not out.exists()
     assert not list((tmp_path / "exp").glob("*.part"))
 
 

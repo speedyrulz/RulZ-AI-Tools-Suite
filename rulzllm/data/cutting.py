@@ -9,11 +9,12 @@ Long conversations (plan section 3: at 16k most RE sessions are longer than the 
   template rule; the turns after it are not trained. Refused when not even the first assistant turn fits.
 - `drop`: a sample over the limit is refused (the RE kit's behaviour: every trained session ends with its answer).
 - `middle`: keep the head (system, tools and everything before the first assistant message), drop whole middle turns,
-  keep the latest turns that fit (the most that fit, found by trying every count from the most down, since the render
-  length need not grow with the turns kept). Lossy: it trains on contexts the model never sees at inference, so it is
-  off by default. A turn is an assistant message with its tool results; a later user message starts the turn it is
-  answered in, so a kept answer always keeps its question. A template that needs strict user/assistant alternation
-  refuses head-user + window-user; then (only then) the two user messages are merged into one (`_alternating`).
+  keep the latest turns that fit (the most that fit, found by trying the counts from the most down, since the render
+  length need not grow with the turns kept; a very long session starts at `_top_count`). Lossy: it trains on contexts
+  the model never sees at inference, so it is off by default. A turn is an assistant message with its
+  tool results; a later user message starts the turn it is answered in, so a kept answer always keeps its question. A
+  template that needs strict user/assistant alternation refuses head-user + window-user; then (only then) the two user
+  messages are merged into one (`_alternating`).
 - `parts`: the sample of `cut` (encode_conversation gives exactly that one), then further samples that train the turns
   after the cut (`later_parts`). Every assistant turn is trained in one part at most. A row of LLM Suite's chat export
   (formats.is_chat_export) gets further samples for its last reply only: the others have rows of their own.
@@ -181,36 +182,95 @@ def _alternating(msgs: list[dict], head: int) -> list[dict] | None:
     return msgs[:head - 1] + msgs[head:]
 
 
+MANY_UNITS = 32  # `middle` tries every count of a session with up to this many units
+
+
+def _top_count(length, n_units: int, max_tokens: int) -> int:
+    """The number of units from which `middle` starts trying downwards. `length(k)` is the render length of the head
+    and the last k units, None when the template refuses them.
+
+    All but one, as long as that is few renders. A session of 500 units of which 70 fit would render 430 prompts that
+    are too long, so there a bisection finds a count that fits while one more does not. The counts after it are then
+    measured up to where _last_fitting would stop, for a template that renders a longer conversation shorter. Whatever
+    says that the length does not grow with the count (a measured count shorter than a smaller one, a refused
+    count, none that fits) falls back to trying them all. What can be missed is what `cut` can miss: a higher count
+    that fits only through a shrink that no measured count showed; the sample then has fewer turns and is still
+    rendered and labelled under the template rule."""
+    most = n_units - 1  # all units is the whole conversation, which does not fit
+    if n_units <= MANY_UNITS:
+        return most
+    lengths: dict[int, int | None] = {}
+
+    def measure(k: int) -> int | None:
+        if k not in lengths:
+            lengths[k] = length(k)
+        return lengths[k]
+
+    fits, over = 0, n_units
+    k = most  # first: a session just over the limit is done with one render
+    while over - fits > 1:
+        n = measure(k)
+        if n is None:
+            return most
+        if n <= max_tokens:
+            fits = k
+        else:
+            over = k
+        k = (fits + over) // 2
+    if not fits:
+        return most
+    longest_step = 0
+    for k in range(fits + 1, n_units):
+        n, before = measure(k), measure(k - 1)
+        if n is None or n < before:
+            return most
+        longest_step = max(longest_step, n - before)
+        if k - fits >= CUT_LOOKAHEAD and n - max_tokens > longest_step:
+            break
+    measured = [lengths[k] for k in sorted(lengths)]
+    return fits if measured == sorted(measured) else most
+
+
 def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: int,
             max_tokens: int, pieces: Pieces) -> Encoded | Refusal:
     """Keep the head and the most trailing units that fit and still give a trainable turn.
 
-    The counts are tried from the most units (all but the first) down to one, and the first that fits wins. No
-    bisection: a template may render a longer conversation shorter (one that drops earlier reasoning once later
-    messages follow, or keeps the last turn's reasoning only in short chats), so the render length need not grow with
-    the number of units kept, and a bisection could drop more turns than needed or refuse a sample that fits. A count
-    whose render fits but has no prefix-stable turn is skipped for the next smaller one."""
+    The counts are tried from the most units (all but the first; see _top_count for very long sessions) down to one,
+    and the first that fits wins. No plain bisection: a template may render a longer conversation shorter (one that
+    drops earlier reasoning once later messages follow, or keeps the last turn's reasoning only in short chats), so the
+    render length need not grow with the number of units kept, and a bisection could drop more turns than needed or
+    refuse a sample that fits. A count whose render fits but has no prefix-stable turn is skipped for the next smaller
+    one."""
     head, units = turn_units(messages)
     if not units:
         return Refusal(REFUSE_LONG, len(full))
     refusal = Refusal(REFUSE_LONG_MIDDLE, len(full))
-    for k in range(len(units) - 1, 0, -1):  # all units is the whole conversation, which does not fit
+
+    def kept(k: int) -> tuple[Renderer, list[dict], list[int]] | None:
+        """(renderer, messages, ids) of the head and the last k units, None when the template refuses them."""
         msgs = [messages[i] for i in list(range(head)) + [i for u in units[len(units) - k:] for i in u]]
         r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
         try:
-            ids = r.render(len(msgs))
+            return r, msgs, r.render(len(msgs))
         except TemplateError:
-            fixed = _alternating(msgs, head)
-            if fixed is None:
-                continue
-            msgs = fixed
-            r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
-            try:
-                ids = r.render(len(msgs))
-            except TemplateError:
-                continue
-        if len(ids) > max_tokens:
+            msgs = _alternating(msgs, head)
+        if msgs is None:
+            return None
+        r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
+        try:
+            return r, msgs, r.render(len(msgs))
+        except TemplateError:
+            return None
+
+    def length(k: int) -> int | None:
+        found = kept(k)
+        return None if found is None else len(found[2])
+
+    for k in range(_top_count(length, len(units), max_tokens), 0, -1):
+        found = kept(k)
+        if found is None or len(found[2]) > max_tokens:
             continue
+        r, msgs, ids = found
         kept_turns = len(r.assistant_indices())
         enc = _finish(ids, label_turns(r, ids, limit=max_tokens), MIDDLE_DROPPED, len(full), total,
                       total - kept_turns, msgs)
