@@ -72,8 +72,12 @@ class Run:
     stopped_at: int | None = None
 
 
-# A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word).
-OOM_LINE = re.compile(r'out of memory|outofmemoryerror', re.I)
+# A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word). A new try's log
+# opens with the trainer's note on the one that failed (webui.py recover_after_oom), often the only word of it.
+OOM_LINE = re.compile(r'out of memory|outofmemoryerror|\[oom recovery\].* ran out of GPU memory', re.I)
+# The earlier parts of a run's log: the trainer renames train.log when the run goes on in its own folder (webui.py
+# keep_earlier_logs) and when it starts again by itself after running out of memory (oom_recovery.py keep_logs).
+LOG_PART = re.compile(r'train_(?:segment|oom)(\d+)\.log', re.I)
 SAMPLE_NAME = re.compile(r'(?:.+_)?step(\d{6})_(\d+)\.[A-Za-z]+$')
 
 
@@ -251,6 +255,20 @@ def _drop_abandoned(probes: list, resumed: list[int], last: int | None, margin: 
     return [p for p in kept if p.racer or p.step <= newest]
 
 
+def _saved_step(path: Path) -> int | None:
+    """The step a best LoRA is from: its name does not say, the trainer writes it into the file (ss_steps). None when
+    the file cannot be read or does not say."""
+    try:
+        with path.open('rb') as file:
+            size = int.from_bytes(file.read(8), 'little')  # safetensors: the header's length, then the header as JSON
+            if not 0 < size <= 32 * 1024 * 1024:
+                return None
+            step = _number(json.loads(file.read(size))['__metadata__']['ss_steps'])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return None if step is None else int(step)
+
+
 def _checkpoint(path: Path, job: str, racers: list[str]) -> Checkpoint | None:
     """What a .safetensors file of a run is, by the trainer's names (rulztrainer/ckptnames.py), or None."""
     if path.stem != job and not path.stem.startswith(job + '_'):
@@ -267,13 +285,13 @@ def _checkpoint(path: Path, job: str, racers: list[str]) -> Checkpoint | None:
     if match:
         return made(int(match.group(1)), 'periodic')
     if rest in ('_best', '_best_face', '_best_body', '_holdout_best', '_soup'):
-        return made(None, rest[1:])
+        return made(None if rest == '_soup' else _saved_step(path), rest[1:])
     for name in racers:
         match = re.fullmatch('_' + re.escape(name) + r'_(\d{6})', rest)
         if match:
             return made(int(match.group(1)), 'racer', name)
     if rest.endswith(('_best', '_final', '_dropped')):
-        return made(None, 'racer', rest[1:].rsplit('_', 1)[0])
+        return made(_saved_step(path) if rest.endswith('_best') else None, 'racer', rest[1:].rsplit('_', 1)[0])
     if re.fullmatch(r'_best_(?:(?:face|body)_)?[A-Za-z0-9]+', rest):  # one person of a run with several
         return made(None, rest[1:])
     return None
@@ -324,6 +342,39 @@ def _likeness_points(path: Path) -> list[ProbePoint] | None:
     return points if any_row else None
 
 
+def _starts_over(log: Path) -> bool:
+    """Whether a log begins with a run of its own: it trains without a word of a resume or of the trainer's retry."""
+    try:
+        with log.open(encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                if 'Resumed training state from ' in line or line.startswith('[oom recovery] try '):
+                    return False
+                if ' loss ' in line and re.search(r'\bstep \d+/\d+ loss ', line):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _log_parts(path: Path) -> list[Path]:
+    """The run's logs, oldest first: the parts the trainer moved aside, then train.log. By the time each was last
+    written; the two kinds of names are counted apart, so their numbers only decide between equal times. Parts left by
+    an earlier run (its LoRAs were deleted and the name was used again) are left out."""
+    parts = []
+    try:
+        for part in path.glob('train_*.log'):
+            if match := LOG_PART.fullmatch(part.name):
+                try:
+                    parts.append((part.stat().st_mtime, int(match.group(1)), part))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    parts = [part for _, _, part in sorted(parts)] + [path / 'train.log']
+    first = next((i for i in range(len(parts) - 1, 0, -1) if _starts_over(parts[i])), 0)
+    return parts[first:]
+
+
 def load_run(path: Path) -> Run:
     path = Path(path)
     cfg = _read(path / 'config.yaml', load_yaml, {})
@@ -365,8 +416,10 @@ def load_run(path: Path) -> Run:
         for line in [e for e in errors if (m := re.search(r'\bStep (\d+)\b', e)) and int(m.group(1)) > step]:
             errors.remove(line)
             seen_errors.discard(line)
-    try:
-        with (path / 'train.log').open(encoding='utf-8', errors='replace') as log:
+    def read_log(part: Path) -> None:
+        nonlocal logged, stopped_at
+        stopped_at = None  # a new part: the run was started again after what the one before ends on
+        with part.open(encoding='utf-8', errors='replace') as log:
             for line in log:  # a long run has 100,000 lines and more: a plain text test comes before each pattern
                 line = line.rstrip('\r\n')
                 match = pattern.search(line) if ' loss ' in line else None
@@ -400,8 +453,11 @@ def load_run(path: Path) -> Run:
                       or ('memory' in line.lower() and OOM_LINE.search(line))) and line not in seen_errors:
                     errors.append(line)
                     seen_errors.add(line)
-    except OSError:
-        pass
+    for part in _log_parts(path):
+        try:
+            read_log(part)
+        except OSError:
+            pass
     logged = _drop_replaced(logged, lambda row: row[:2], False)
     margin = cfg.get('log_every')
     margin = margin if isinstance(margin, int) and margin > 0 else 10

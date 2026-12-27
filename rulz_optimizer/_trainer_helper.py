@@ -278,10 +278,19 @@ def _started(record):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else float("-inf")
 
 
+# The run id in the text of a status.json (inside a value its quotes would be escaped).
+_RUN_ID = re.compile(r'"run_id":\s*("(?:[^"\\]|\\.)*")')
+
+
 def _read_status_run_id(folder):
     """The run_id in <folder>/status.json, or None (missing, unreadable, none). Reads only."""
     try:
-        status = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
+        text = (Path(folder) / "status.json").read_text(encoding="utf-8")
+        found = _RUN_ID.findall(text)
+        if len(found) == 1 and text.count('"run_id"') == 1 and text.rstrip().endswith("}"):
+            status = {"run_id": json.loads(found[0])}  # the rest, up to 500 probes, need not be parsed for it
+        else:
+            status = json.loads(text)
     except (OSError, ValueError):
         return None
     rid = status.get("run_id") if isinstance(status, dict) else None
