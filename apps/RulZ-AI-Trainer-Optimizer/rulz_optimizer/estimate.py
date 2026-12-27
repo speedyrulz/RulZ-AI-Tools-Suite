@@ -26,6 +26,7 @@ NOTE_ON_OWN = 'Measured on your own GPU; a rented GPU may be slower or faster.'
 NOTE_ROUGH = 'Earlier runs used a different resolution or batch size, so this is rough.'
 NOTE_NO_PRICE = 'No vast.ai instance with a known price; add one to the fleet to see a cost.'
 AUTO_ARCH = 'auto'  # model_arch auto: the trainer picks the family from the model, so the config does not say it
+SPEED_KEYS = ('race', 'model_arch', 'resolution', 'resolutions', 'datasets', 'batch_size')  # what _read_speed uses
 
 
 @dataclass
@@ -144,7 +145,7 @@ def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     speed = _clock_speed(status)
     if speed is None:
         return None
-    config = load_trainer_config(folder / 'config.yaml')
+    config = load_trainer_config(folder / 'config.yaml', SPEED_KEYS)
     if not config or config.get('race'):
         return None
     arch = str(config.get('model_arch') or '').strip()
