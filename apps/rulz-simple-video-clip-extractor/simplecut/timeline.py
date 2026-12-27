@@ -2,8 +2,10 @@
 selection box, and the playhead. Click/drag to seek."""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QLineF
-from PySide6.QtGui import QPainter, QColor, QPen
+from PySide6.QtGui import QPainter, QColor, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from . import theme
@@ -37,6 +39,8 @@ class Timeline(QWidget):
         self._ticks_key = None
         self._scene_ticks: list[QLineF] = []
         self._scene_key = None
+        self._strip: QPixmap | None = None                 # the clips as drawn, see _clip_strip()
+        self._strip_key = None
 
     def set_range(self, start: float, end: float):
         self.start, self.end = start, max(end, start + 1e-6)
@@ -64,6 +68,7 @@ class Timeline(QWidget):
         clips = list(clips)
         if clips != self.clips:
             self.clips = clips
+            self._strip_key = None
             self.update()
 
     def set_scene_cuts(self, cuts: list[float]):
@@ -112,6 +117,32 @@ class Timeline(QWidget):
                     last_x = x
             self._scene_ticks, self._scene_key = lines, key
         return self._scene_ticks
+
+    def _clip_strip(self, bar_top: float) -> QPixmap:
+        """The strip of clip list entries, on a transparent picture as wide as the timeline. Kept like
+        _tick_lines(): a list can hold thousands of clips, and drawing each of them on every repaint made
+        playback stutter."""
+        dpr = self.devicePixelRatioF()
+        key = (self.start, self.end, self.width(), bar_top, dpr, theme.mode())
+        if self._strip_key != key:
+            pm = QPixmap(math.ceil(self.width() * dpr), math.ceil(bar_top * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(theme.Q_MUTED, 1))
+            for a, b, saved in self.clips:
+                xa = self._x(max(a, self.start))
+                # (1 px short at the end, so back-to-back clips, such as every scene of a video, show apart)
+                r = QRectF(xa, bar_top - 6.5, max(self._x(min(b, self.end)) - xa - 1, 2.0), 4)
+                if saved:
+                    p.drawRect(r)
+                else:
+                    p.fillRect(r, theme.Q_RED)
+            p.end()
+            self._strip, self._strip_key = pm, key
+        return self._strip
 
     @property
     def scrubbing(self) -> bool:
@@ -203,16 +234,8 @@ class Timeline(QWidget):
                            theme.Q_TL_INOUT)
 
         # clip list entries: a strip just above the bar, solid while a clip waits, outlined once saved
-        for a, b, saved in self.clips:
-            xa = self._x(max(a, self.start))
-            # (1 px short at the end, so back-to-back clips, such as every scene of a video, show apart)
-            r = QRectF(xa, bar_top - 6.5, max(self._x(min(b, self.end)) - xa - 1, 2.0), 4)
-            if saved:
-                p.setPen(QPen(theme.Q_MUTED, 1))
-                p.setBrush(Qt.NoBrush)
-                p.drawRect(r)
-            else:
-                p.fillRect(r, theme.Q_RED)
+        if self.clips:
+            p.drawPixmap(QPointF(0, 0), self._clip_strip(bar_top))
 
         ticks = self._tick_lines(bar_top)
         if ticks:

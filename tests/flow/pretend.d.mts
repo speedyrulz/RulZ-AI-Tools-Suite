@@ -32,7 +32,7 @@ export interface PretendHost {
   plan(verb: string, kind: string): PretendPlan
   made(out: string, id: string): void
   child(): void
-  lock(out: string): boolean
+  lock(out: string): boolean | Promise<boolean>
   unlock(out: string): void
   long: {
     start(key: string, ms: number): void

@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 from .command import _START_TIME, BOOT_ID_FILE, EXIT_NO_PIDFILE, build_launch_script, is_boot_id
-from .model import Profile
+from .model import Profile, try_again
 from .options import Catalog
 from .privatefile import PrivateFileError, write_private_file
 
@@ -354,8 +354,9 @@ class DetachedRecords:
     have ended. Writes are atomic (a temporary file, then a rename) and the file is readable by the current
     Windows user only where that can be set.
 
-    A file that cannot be read is set aside (renamed) and reported through ``load_error``, never overwritten:
-    when it cannot even be renamed, nothing is saved over it until it can."""
+    A damaged file is set aside (renamed) and reported through ``load_error``, never overwritten: when it
+    cannot even be renamed, nothing is saved over it until it can. One that another program holds is not
+    damaged: it stays where it is, and what it lists is kept when something is saved."""
 
     def __init__(self, path: Path | str, scope: str = ""):
         self.path = Path(path)
@@ -364,22 +365,31 @@ class DetachedRecords:
         self.load_error = ""
         self.save_error = ""
         self._blocked: Path | None = None   # the unreadable file could not be set aside: never overwrite it
+        self._not_loaded = False            # the file is there, but it could not be read when load() ran
 
     def load(self) -> None:
         self.servers = {}
         self.load_error = ""
         self._blocked = None
+        self._not_loaded = False
         if not self.path.exists():
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get("servers", {}), dict):
-                raise ValueError("the file does not hold the expected JSON object")
-        except (OSError, ValueError) as exc:
+            listed = try_again(self._read)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            # Not damaged as far as anyone knows, so it stays where it is: a server it lists may still run.
+            self._not_loaded = True
+            self.load_error = (f"The list of servers that keep running ({self.path.name}) could not be read ({exc}). "
+                               "It was left as it is, but the servers it lists are not looked after now. Close the "
+                               "launcher and start it again once no other program uses the file.")
+            return
+        except ValueError as exc:
             self._set_aside(f"it could not be read ({exc})")
             return
         bad = []
-        for key, entry in data.get("servers", {}).items():
+        for key, entry in listed.items():
             if _valid_entry(key, entry):
                 self.servers[key] = entry
             else:
@@ -393,6 +403,29 @@ class DetachedRecords:
                     self.save()
                 except OSError:
                     pass
+
+    def _read(self) -> dict:
+        """The entries in the file, not checked yet. ValueError: it is damaged; OSError: it cannot be read now."""
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("servers", {}), dict):
+            raise ValueError("the file does not hold the expected JSON object")
+        return data.get("servers", {})
+
+    def _keep_unloaded(self) -> None:
+        """The first save after a load() that could not read the file: what it lists stays in it, for the next
+        launcher start. Raises OSError while it still cannot be read."""
+        listed = {}
+        try:
+            listed = self._read()
+        except FileNotFoundError:
+            pass
+        except ValueError as exc:
+            self._set_aside(f"it could not be read ({exc})")
+        good = {key: entry for key, entry in listed.items() if _valid_entry(key, entry)}
+        if len(good) < len(listed):
+            self._set_aside("some entries could not be read")
+        self.servers = {**good, **self.servers}
+        self._not_loaded = False
 
     def _set_aside(self, why: str) -> None:
         backup = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
@@ -420,11 +453,17 @@ class DetachedRecords:
         self.save()
 
     def drop(self, profile_id: str) -> None:
-        if self.servers.pop(profile_id, None) is not None:
+        if self.servers.pop(profile_id, None) is not None and not self._not_loaded:   # else nothing was saved yet
             self.save()
 
     def save(self) -> None:
         """Write the file (or remove it when nothing is listed). Raises OSError when that failed."""
+        if self._not_loaded:
+            try:
+                self._keep_unloaded()
+            except OSError as exc:
+                self.save_error = str(exc)
+                raise OSError(f"{self.path.name} cannot be read, so it was not overwritten: {exc}") from exc
         if self._blocked is not None:
             try:
                 if self.path.exists():

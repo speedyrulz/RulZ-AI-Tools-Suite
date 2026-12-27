@@ -362,8 +362,12 @@ class StatusPoller(QObject):
         reply.downloadProgress.connect(self._on_progress)
         deadline = QTimer(reply)
         deadline.setSingleShot(True)
-        deadline.timeout.connect(reply.abort)
+        # Not timeout.connect(reply.abort): PySide keeps a little memory for good for each such connect.
+        deadline.timeout.connect(self._on_deadline)
         deadline.start(self._deadline_ms)
+
+    def _on_deadline(self) -> None:
+        self.sender().parent().abort()
 
     def _on_progress(self, received: int, _total: int) -> None:
         # Not a lambda that holds the reply: that crashed when the poller was destroyed after _abort(), as on exit.

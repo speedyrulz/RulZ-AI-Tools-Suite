@@ -19,8 +19,8 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 
-from ..export import (GPU_RETRY_NOTE, ExportSettings, build_piped_commands, command_cwd, command_text,
-                      exact_frames, frames_off, output_rate)
+from ..export import (GPU_RETRY_NOTE, NO_PICTURE, ExportSettings, build_piped_commands, command_cwd, command_text,
+                      exact_frames, frames_off, has_no_picture, output_rate)
 from ..probe import VideoInfo
 from .pipeline import RepairState, fit_size, orient, oriented_size
 
@@ -214,11 +214,13 @@ class PipedExportJob(QObject):
             rate = info.fps
         self.out_path = out_path
         # The exact frame count asked for, or None. The decoder may send a frame more (reencode_end).
-        self.limit = exact_frames(s) if start_number is None else None
+        self.png = start_number is not None
+        self.limit = None if self.png else exact_frames(s)
         self.expected = self.limit or max(1, round((end - start) * rate))
         self.cancelled = False
         self.done = False
         self.warning = ""  # something the user should know about a successful export
+        self.reason = ""   # why the export failed, when it isn't an error of ffmpeg's own
         self.frames = 0
         self._cancel = threading.Event()
         self._procs: list[subprocess.Popen] = []   # the running attempt's decoder and encoder
@@ -279,6 +281,9 @@ class PipedExportJob(QObject):
                     break
                 notes = [GPU_RETRY_NOTE]
                 self._progress_q.emit(0.0)
+            if ok and not self.png and not self._cancel.is_set() and has_no_picture(self.out_path):
+                self.reason = NO_PICTURE     # (it would replace a good clip of that name)
+                ok, log = False, f"{log}\n{NO_PICTURE}"
             if ok and self.limit and not self._cancel.is_set():
                 self.warning = frames_off(self.out_path, self.limit)
         except Exception:  # noqa: BLE001 - reported in the export's error box
@@ -462,6 +467,7 @@ class PipedExportJob(QObject):
         if error:
             logs.append(error)
         if not error and not self._cancel.is_set() and frames == 0 and dec_code == 0:
+            self.reason = NO_PICTURE
             logs.append("the decoder produced no frames for this range")
         ok = not error and not self._cancel.is_set() and frames > 0 and dec_code == 0 and enc_code == 0
         # (only the decoder's own failure is worth a retry without GPU decoding: when the encoder

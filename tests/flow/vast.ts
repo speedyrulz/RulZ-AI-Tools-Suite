@@ -189,7 +189,7 @@ export async function vastCommand(argv: string[], host: PretendHost, vast: Prete
   }
 
   if (plan.hang) for (;;) await host.sleep(1000)
-  for (let n = 0; !host.lock(out); n++) {
+  for (let n = 0; !(await host.lock(out)); n++) {
     if (n >= 60) return error('busy', 'Another command still works in this folder.', true)
     await host.sleep(1000)
   }

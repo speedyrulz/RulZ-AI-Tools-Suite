@@ -800,6 +800,11 @@ after restarting the app, and its clips are back with their status.
   date), because its times would point at other frames. The status bar says so,
   and the old list is kept beside the new one as a `.old` file the first time
   you add a clip. The same happens with stored clips that can't be read.
+- The same video can be open in two windows: each keeps the clips added in the
+  other. A clip removed in one window stays in the other window's list.
+- Lists saved by 1.19.2 or newer keep the colour match once instead of in every
+  clip. An older version of the app leaves the colour-matched clips of such a
+  list out and keeps the file as `.old`.
 - Lists of videos that have been gone for 90 days are removed, and `.old` files
   90 days after they were set aside.
 
@@ -1086,7 +1091,8 @@ nothing is selected, straight to the output folder.
 - **Settings**: the default NVENC settings from Preferences (out of the box:
   H.264, CQ 18, preset p5, 24 fps, audio copied when MP4-compatible). With Fixed
   length and a [video model](#frames-for-a-video-model), the model's rate and
-  frame count are used instead of the frame rate setting.
+  frame count are used instead of the frame rate setting. A clip shorter than one
+  frame at the chosen rate keeps the video's own rate, and the app says so.
 - **Picture**: the current rotation, flip, crop, scale, colour match and
   distortion repair are applied.
 - **Lossless**: only when the Quick export tab in Preferences allows it and the

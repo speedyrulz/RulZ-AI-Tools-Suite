@@ -239,8 +239,10 @@ class ProbeThread(_ProcThread):
 
     def run(self):
         try:
-            info = probe_streams(self.path)
+            info = probe_streams(self.path, self._started)
         except (RuntimeError, ValueError, OSError) as e:   # (what a file that is no usable video gives)
+            if self._cancelled:
+                return     # (its ffprobe was killed: that says nothing about the file)
             self.failed.emit(f"{os.path.basename(self.path) or self.path} can't be opened:\n\n{e}", self.token)
             return
         except Exception as e:  # noqa: BLE001 - a bug: with the details to report
@@ -4706,6 +4708,7 @@ class MainWindow(QMainWindow):
             msg += " It will be exported again; the file saved earlier is kept."
         self.status.showMessage(msg, 8000)
         self._save_clips()   # (last: its message, that the list could not be saved, matters more)
+        self._refresh_clips()   # (again: the save can bring in clips added in another window of the app)
 
     def _remove_clips(self, entries):
         if self.clips is None:

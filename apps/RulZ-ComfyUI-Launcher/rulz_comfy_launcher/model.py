@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, TypeVar
 
 from .configdir import default_config_dir
 
@@ -33,8 +34,25 @@ THEME_DARK = "dark"
 THEME_LIGHT = "light"
 THEMES = (THEME_DARK, THEME_LIGHT)
 
-READ_TRIES = 5            # a config file another program holds for a moment is read again
+READ_TRIES = 5            # a file another program holds for a moment is read again
 READ_RETRY_SECONDS = 0.2
+
+_T = TypeVar("_T")
+
+
+def try_again(use: Callable[[], _T], tries: int = READ_TRIES) -> _T:
+    """What ``use()`` gives, which reads a file. When that fails (a backup or virus scanner holds the file, a
+    network drive is not back yet) it is tried again for about a second; a missing file is not."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return use()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if not left:
+                raise
+            time.sleep(READ_RETRY_SECONDS)
+    raise AssertionError("not reached")
 
 
 def _new_id() -> str:
@@ -352,20 +370,6 @@ class ConfigStore:
         self._not_loaded = ""
 
     # -- loading and saving -------------------------------------------------
-    def _read_text(self) -> str:
-        """The text of the config file. A read that fails (a backup or virus scanner holds the file, a network
-        drive is not back yet) is tried again for about a second; a missing file is not."""
-        for left in range(READ_TRIES - 1, -1, -1):
-            try:
-                return self.path.read_text(encoding="utf-8-sig")   # with or without a BOM
-            except FileNotFoundError:
-                raise
-            except OSError:
-                if not left:
-                    raise
-                time.sleep(READ_RETRY_SECONDS)
-        raise AssertionError("not reached")
-
     def load(self) -> None:
         self.profiles = []
         self.settings = Settings()
@@ -373,7 +377,7 @@ class ConfigStore:
         self._unsaved_backup = None
         self._not_loaded = ""
         try:
-            text = self._read_text()
+            text = try_again(lambda: self.path.read_text(encoding="utf-8-sig"))   # with or without a BOM
         except FileNotFoundError:
             self._not_loaded = "missing"   # the first start, or its drive is not there yet: see save()
             self.profiles.append(Profile())

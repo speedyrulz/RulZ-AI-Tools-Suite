@@ -71,6 +71,12 @@ describe('parseDriverCuda and the comparison', () => {
     expect(parseDriverCuda(header)).toEqual({ major: 12, minor: 9 })
   })
 
+  it('reads the label newer drivers print', () => {
+    // The label comes from OneTrainer's fix (its commit cb08c51), not from a real driver's output.
+    expect(parseDriverCuda('CUDA UMD Version: 13.2')).toEqual({ major: 13, minor: 2 })
+    expect(parseDriverCuda(header.replace('CUDA Version: 12.9', 'CUDA UMD Version: 13.2'))).toEqual({ major: 13, minor: 2 })
+  })
+
   it('gives null for nothing, an error text or a header without it', () => {
     expect(parseDriverCuda(null)).toBeNull()
     expect(parseDriverCuda('NVIDIA-SMI has failed because it could not communicate with the NVIDIA driver.')).toBeNull()
