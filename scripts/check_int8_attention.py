@@ -7,7 +7,7 @@ ComfyUI's render of the same model, LoRA, prompt, seed and size, prints the PSNR
         [--comfy-image comfy_render.png] [--out check_int8_out] [--device cuda:0]
 
 MODEL is a ComfyUI MiniMax-H3-Image diffusion model whose blocks carry `comfy_attention.config` (the int8 file). The
-text encoder, VAE and any other TrainConfig field can also come from a saved run's config: `--config run.json` (the
+text encoder, VAE and any other TrainConfig field can also come from a saved run's config: `--config config.yaml` (the
 flags override it). Needs a GPU (it loads the whole model) and, for the INT8 render, `pip install comfy-kitchen` on an
 NVIDIA GPU of compute 7.5 or newer; without them the second render is the same as the first and the script says so.
 
@@ -15,7 +15,6 @@ Nothing runs at import. Fizgig measured 22 dB against ComfyUI without INT8 atten
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -47,7 +46,7 @@ def parse_args(argv=None):
     p.add_argument("--text-encoder-file", default="", help="text_encoders/*.safetensors (MiniMax H3's Qwen3-VL)")
     p.add_argument("--vae-file", default="", help="vae/*.safetensors (MiniMax-H3-Image's)")
     p.add_argument("--tokenizer-path", default="", help="folder with the tokenizer (empty: downloaded)")
-    p.add_argument("--config", default="", help="a TrainConfig JSON (a run's config.json) to start from")
+    p.add_argument("--config", default="", help="a saved run's config.yaml to start from")
     p.add_argument("--lora", default="", help="a ComfyUI-format LoRA to render with (optional)")
     p.add_argument("--lora-strength", type=float, default=1.0)
     p.add_argument("--prompt", required=True)
@@ -64,7 +63,7 @@ def parse_args(argv=None):
 def build_config(args):
     from rulztrainer.config import TrainConfig
 
-    base = json.loads(Path(args.config).read_text("utf-8")) if args.config else {}
+    base = TrainConfig.load(args.config).to_dict() if args.config else {}
     base.update(model_arch="minimax_h3_image", model_source="files", transformer_file=str(args.model),
                 device=args.device, text_encoder_device=args.device, sample_int8_attention=False)
     for key, value in (("text_encoder_file", args.text_encoder_file), ("vae_file", args.vae_file),

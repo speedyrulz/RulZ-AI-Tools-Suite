@@ -15,7 +15,7 @@ import { StateBadge } from './TestParts'
 import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } from './testStore'
 import {
   Group, KINDS, Kind, MAX_COMPANIONS, addCompanion, removeCompanion, setCompanion, OptFile, OptOther, PanelState, PC, TestOptions, TargetRow,
-  addExtra, addFile, addPrompt, addSoup, draftOf, draftSig, driverLines, fileText, groupsOf, initialState, restoreState,
+  addExtra, addFile, addPrompt, addSoup, carryTyped, draftOf, draftSig, driverLines, fileText, groupsOf, initialState, restoreState,
   DRIVE_GROUP, driveOptionText, driveReason, hasDrivePick, isDriveKey,
   removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleBase, toggleDevice, toggleTick, whenText, whereLabel
 } from './testsModel'
@@ -97,10 +97,14 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
     setHandNote({ text: `${HAND_READ_FAILED} ${opts.error}`, tone: 'warn' })
   }, [opts.error])
 
+  // the options the kept form was filled in from: they tell what was typed from what was only offered
+  const filledFrom = useRef<TestOptions | null>(null)
   useEffect(() => {
     if (!data) { setSt(null); return }
     const f = savedForm()
-    let next = formFits(f, ids, openStep) && f.state.target === data.target ? restoreState(f.state, data) : initialState(data)
+    let next = initialState(data)
+    if (formFits(f, ids, openStep)) next = f.state.target === data.target ? restoreState(f.state, data) : carryTyped(f.state, filledFrom.current, next)
+    filledFrom.current = data
     const p = handoff.current
     if (p?.asked) {
       handoff.current = null

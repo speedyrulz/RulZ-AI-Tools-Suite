@@ -2,7 +2,9 @@
 // known datasets, the summary, and Start / Add to queue.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson, sendJson } from './api'
+import { askUntilRead } from './askUntilRead'
 import { DraftStore } from './draftStore'
+import { backoffMs } from './live'
 import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
@@ -55,20 +57,24 @@ export function forgetFetched(): void {
   datasetsGen = 0
 }
 
-export function useSchema(): { schema: Schema | null; layout: Layout | null; error: string | null } {
-  const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: schemaKept, error: null })
-  useEffect(() => {
-    let dead = false
-    schemaPromise ??= getJson<Schema>('/api/v1/schema').catch((e: unknown) => {
+function readSchema(): Promise<Schema> {
+  schemaPromise ??= getJson<Schema>('/api/v1/schema').then(
+    (s) => (schemaKept = s),
+    (e: unknown) => {
       schemaPromise = null
       throw e
-    })
-    schemaPromise.then(
-      (s) => { schemaKept = s; if (!dead) setSt({ schema: s, error: null }) },
-      (e: unknown) => { if (!dead) setSt({ schema: null, error: e instanceof Error ? e.message : 'The settings list could not be read' }) }
-    )
-    return () => { dead = true }
-  }, [])
+    }
+  )
+  return schemaPromise
+}
+
+export function useSchema(): { schema: Schema | null; layout: Layout | null; error: string | null } {
+  const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: schemaKept, error: null })
+  useEffect(() => askUntilRead(
+    readSchema,
+    (s) => setSt({ schema: s, error: null }),
+    (e) => setSt({ schema: null, error: e instanceof Error ? e.message : 'The settings list could not be read' })
+  ), [])
   let layout: Layout | null = null
   if (st.schema) {
     layout = layouts.get(st.schema) ?? null
@@ -84,15 +90,21 @@ export function useSchema(): { schema: Schema | null; layout: Layout | null; err
 
 let optionsPromise: Promise<TrainOptions | null> | null = null
 
+function readOptions(): Promise<TrainOptions | null> {
+  optionsPromise ??= getJson<TrainOptions>('/api/v1/train/options')
+    .catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 404) return null
+      optionsPromise = null // a read that only failed is asked again, not kept as "nothing offered"
+      throw e
+    })
+    .then((v) => (optionsKept = v))
+  return optionsPromise
+}
+
 /** GET /api/v1/train/options once; null while loading and on a server that has no such route. */
 export function useTrainOptions(): TrainOptions | null {
   const [o, setO] = useState<TrainOptions | null>(optionsKept ?? null)
-  useEffect(() => {
-    let dead = false
-    optionsPromise ??= getJson<TrainOptions>('/api/v1/train/options').catch(() => null)
-    void optionsPromise.then((v) => { optionsKept = v; if (!dead) setO(v) })
-    return () => { dead = true }
-  }, [])
+  useEffect(() => askUntilRead(readOptions, setO), [])
   return o
 }
 
@@ -172,7 +184,10 @@ export function currentKey(d: unknown): string {
   return `${o.run?.id ?? ''}|${o.run?.state === 'running' ? 1 : 0}|${o.queue?.waiting ?? ''}|${o.queue?.paused ? 1 : 0}`
 }
 
-/** GET /api/v1/draft/summary 300 ms after the draft last changed and when a live `current` change matters (currentKey). */
+/**
+ * GET /api/v1/draft/summary 300 ms after the draft last changed and when a live `current` change matters (currentKey). A
+ * read that failed is asked again after 1, 2, 4 ... 15 seconds: Start waits for it, and nothing else may ever ask.
+ */
 export function useSummary(draft: Draft | null, busy = false): SummaryState {
   const [st, setSt] = useState<SummaryState>({ summary: null, unsupported: false, loading: false, waiting: false, forKey: null, error: null })
   const keyRef = useRef('')
@@ -182,8 +197,12 @@ export function useSummary(draft: Draft | null, busy = false): SummaryState {
   const unsupported = useRef(false)
   const quiet = useRef(false)
   const lastCurrent = useRef<string | null>(null)
+  const again = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const failures = useRef(0)
   const fetchNow = useCallback(() => {
     if (unsupported.current) return
+    if (again.current != null) clearTimeout(again.current)
+    again.current = null
     const n = ++seq.current
     const asked = keyRef.current
     // a refetch for a change of `current` leaves the buttons alone: the summary held is still for the draft's id and rev
@@ -191,12 +210,18 @@ export function useSummary(draft: Draft | null, busy = false): SummaryState {
     quiet.current = false
     if (!q) setSt((s) => ({ ...s, loading: true, waiting: false }))
     getJson<Summary>('/api/v1/draft/summary')
-      .then((s) => { if (!dead.current && n === seq.current) setSt({ summary: s, unsupported: false, loading: false, waiting: false, forKey: asked, error: null }) })
+      .then((s) => {
+        if (dead.current || n !== seq.current) return
+        failures.current = 0
+        setSt({ summary: s, unsupported: false, loading: false, waiting: false, forKey: asked, error: null })
+      })
       .catch((e: unknown) => {
         if (dead.current || n !== seq.current) return
         if (e instanceof ApiError && e.status === 404) unsupported.current = true
         const old = unsupported.current || (e instanceof ApiError && e.status === 503)
         const text = old ? null : e instanceof Error ? e.message : 'The summary could not be read'
+        // (quiet, so the reason stays readable meanwhile; one that waits for its 300 ms asks by itself)
+        if (!old) again.current = setTimeout(() => { again.current = null; if (timer.current == null) { quiet.current = true; fetchNow() } }, backoffMs(failures.current++))
         // a route that is gone ends the permissions of an earlier summary: drop it
         setSt((s) => ({ summary: old ? null : s.summary, unsupported: old, loading: false, waiting: false, forKey: asked, error: text }))
       })
@@ -225,6 +250,7 @@ export function useSummary(draft: Draft | null, busy = false): SummaryState {
       dead.current = true
       off()
       if (timer.current != null) clearTimeout(timer.current)
+      if (again.current != null) clearTimeout(again.current)
     }
   }, [schedule])
   const key = draftKey(draft)

@@ -229,6 +229,20 @@ def test_status_run_id_is_bounded_and_never_hands_out_what_it_keeps(tmp_path, mo
     assert runs.status_run_id(odd)[1] == ["a"]
 
 
+def test_a_long_runs_list_reads_no_unchanged_status_again(tmp_path, monkeypatch):
+    """The list asks for every job folder in the same order at each look: with more folders than places (512 once),
+    every look read and parsed every status.json again."""
+    monkeypatch.setattr(runs, "_status_ids", runs.OrderedDict())
+    folders = [tmp_path / f"j{i}" for i in range(600)]
+    for d in folders:
+        d.mkdir()
+        (d / "status.json").write_text(json.dumps({"run_id": d.name}), encoding="utf-8")
+    assert [runs.status_run_id(d)[1] for d in folders] == [d.name for d in folders]
+    reads = Counter(monkeypatch).wrap(jobs, "read_status")
+    assert [runs.status_run_id(d)[1] for d in folders] == [d.name for d in folders]
+    assert not reads
+
+
 def test_a_build_looks_at_the_history_once_and_reads_no_status_of_a_folder_with_a_record(world, monkeypatch):
     lister = world.ui.lister
     first = lister.build(local=True)  # (the kept answers are made)

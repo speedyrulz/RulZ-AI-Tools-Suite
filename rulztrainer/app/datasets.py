@@ -34,6 +34,7 @@ IS_WINDOWS = os.name == "nt"  # (tests set it to try the network-path rule on an
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 SHORT_RE = re.compile(r"~\d")
+SHORT_SHAPE_RE = re.compile(r"[^.]{1,8}(\.[^.]{0,3})?")  # the only shape an 8.3 short name has
 DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 EXCLUDED_DIR = "excluded_by_look"  # lookfilter.EXCLUDED_DIR
 CACHE_DIR = ".rulz_cache"
@@ -217,11 +218,20 @@ def safe_control_dir(raw) -> tuple[str, str]:
     return name, ""
 
 
-def check_name(folder: str, name, allow_excluded: bool = False) -> Path:
-    """A file inside the dataset folder from a name the page sent (section A): relative, "/"-separated, no "..", no
-    absolute path or drive, no dot-prefixed part, no Windows device name, not inside .rulz_cache, not in
-    excluded_by_look unless allowed; and the resolved file stays inside the folder (no link or junction out).
-    400 `name` otherwise."""
+def short_alias(parent: Path, part: str) -> bool:
+    """Whether `part` can be the 8.3 short name of something else in `parent` (EXCLUD~1 could name excluded_by_look or
+    .rulz_cache). A phone's edited copy (20220101_123456~2.jpg) is too long for one, and a name the folder's own listing
+    shows is a file's real name: Windows lists the long names only."""
+    if not SHORT_RE.search(part) or not SHORT_SHAPE_RE.fullmatch(part):
+        return False
+    try:
+        return part not in os.listdir(parent)
+    except OSError:
+        return True
+
+
+def name_parts(folder, name, allow_excluded: bool = False) -> list[str]:
+    """The parts of a name check_name() takes, by the name alone: where its file is (a link out) is not looked at."""
     bad = ApiError(400, "name", BAD_NAME)
     if not isinstance(name, str) or not name or len(name) > 1024 or "\\" in name or "\x00" in name:
         raise bad
@@ -233,13 +243,21 @@ def check_name(folder: str, name, allow_excluded: bool = False) -> Path:
             raise bad
         if part.split(".")[0].rstrip(" ").lower() in DEVICE_NAMES or part.casefold() == CACHE_DIR:
             raise bad
-        if SHORT_RE.search(part):  # (an 8.3 short name, EXCLUD~1, could name excluded_by_look or .rulz_cache)
-            raise bad
     if parts[0].casefold() == EXCLUDED_DIR and not allow_excluded:
         raise bad
-    p = Path(folder, *parts)
-    if not inside(p, folder):
+    if any(short_alias(Path(folder, *parts[:i]), part) for i, part in enumerate(parts)):
         raise bad
+    return parts
+
+
+def check_name(folder: str, name, allow_excluded: bool = False) -> Path:
+    """A file inside the dataset folder from a name the page sent (section A): relative, "/"-separated, no "..", no
+    absolute path or drive, no dot-prefixed part, no Windows device name, not inside .rulz_cache, not in
+    excluded_by_look unless allowed, no 8.3 short name of another file; and the resolved file stays inside the folder
+    (no link or junction out). 400 `name` otherwise."""
+    p = Path(folder, *name_parts(folder, name, allow_excluded))
+    if not inside(p, folder):
+        raise ApiError(400, "name", BAD_NAME)
     return p
 
 
@@ -739,7 +757,8 @@ class Datasets:
     def aside_file(self, e: dict, name) -> Path:
         """A set aside picture from its name inside excluded_by_look (the same checks as any name; the resolved file
         stays inside the dataset)."""
-        check_name(e["abs"], name, allow_excluded=True)  # (the name on its own: no "..", drive or dot part)
+        # (the name on its own: no "..", drive or dot part)
+        name_parts(Path(e["abs"], EXCLUDED_DIR), name, allow_excluded=True)
         p = check_name(e["abs"], f"{EXCLUDED_DIR}/{name}", allow_excluded=True)
         if p.suffix.lower() not in self.api.image_exts:
             raise ApiError(404, "name", "No such picture in this dataset.")
@@ -1078,6 +1097,11 @@ class Datasets:
             if os.path.normcase(cap) in seen:  # (Windows: a.png and A.jpg share one caption as well)
                 continue
             seen.add(os.path.normcase(cap))
+            try:
+                name_parts(folder, rel_name(cap, folder))
+            except ApiError:  # (the undo takes no such name: a change to it could not be taken back)
+                unreadable += 1
+                continue
             before = caption_text.decode_caption(raw)
             if caption_text.encode_like(before, raw) != raw:
                 unreadable += 1

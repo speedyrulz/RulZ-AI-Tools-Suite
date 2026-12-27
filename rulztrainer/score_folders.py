@@ -744,11 +744,21 @@ def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likenes
 
 
 def export(result: dict, out: str | Path, face_weight: float = 0.7) -> Path:
-    """Write the workbook and the raw numbers (<out>.json next to it)."""
+    """Write the raw numbers (<out>.json) and the workbook next to it. The numbers come first: they are the scoring,
+    and a workbook that is open in Excel cannot be replaced."""
+    from .atomic import writing
+
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    build_workbook(result, face_weight).save(out)
-    out.with_suffix(".json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    data = out.with_suffix(".json")
+    with writing(data) as tmp:
+        tmp.write_text(json.dumps(result, indent=1), encoding="utf-8")
+    try:
+        with writing(out) as tmp:
+            build_workbook(result, face_weight).save(tmp)
+    except PermissionError as e:
+        raise PermissionError(f"{out} could not be written: is it open in Excel? The raw scores are saved in "
+                              f"{data.name}.") from e
     return out
 
 

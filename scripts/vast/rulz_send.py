@@ -410,6 +410,7 @@ class SendManager:
         self._guard = threading.Lock()
         self._cancel: dict[str, threading.Event] = {}
         self._running: set[str] = set()
+        self._asking: set[str] = set()  # the sends whose rent this program is inside of now (see _do_rent)
         self._plans: dict[str, rulz_plan.SendPlan] = {}
         self._looks: dict[str, tuple[float, dict]] = {}
         self._rows_map: dict[int, dict] = {}
@@ -1246,6 +1247,8 @@ class SendManager:
             within = {}  # (a send made by hand asks exactly as before)
             if flow:
                 within = {"limits": flow["limits"], "on_asked": lambda record: self._asked(sid, record, flow)}
+            else:  # (a workflow's rent that was given up is called off before the request: _asked)
+                self._asking.add(sid)
             try:
                 rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
                                           rent.get("disk"), f"send {job}", rent.get("bid"), sid,
@@ -1265,6 +1268,8 @@ class SendManager:
                     raise
                 raise MarketError("The rent request got no clear answer, so it may have been made. The app is "
                                   "checking your vast.ai instances for it.", "pending", False) from None
+            finally:  # (by now the rental, an intent or a new renting_since says how it went)
+                self._asking.discard(sid)
             self._adopt_rental(sid, rental)
         return self.get(sid)
 
@@ -1274,6 +1279,11 @@ class SendManager:
 
     def _adopt_rental(self, sid: str, rental: dict) -> None:
         def change(s):
+            if s["state"] == "failed" and s["step"] == "rent" and s["instance"] is None and not s.get("flow"):
+                # given up while another program was still renting (or this PC slept): the machine is there and bills,
+                # so the send goes on with it. A workflow's send has an ending of its own for this (_flow_look)
+                s["state"], s["error"], s["failed_step"] = "going", None, None
+                s["steps"]["rent"].update(state="going", ended=None)
             s["instance"] = self.ids.parse(rental["id"])
             s["label"], s["renting_since"] = rental.get("label") or "", None
             s["per_hour"] = rental.get("real_price") or rental.get("price")
@@ -1501,25 +1511,30 @@ class SendManager:
 
     def _stale_stop(self, stop: dict, row: dict | None) -> bool:
         """A stop asked for before the instance was started again: for a newer send, from the Start button, or with a
-        run or a queue entry active there."""
+        run or a queue entry there that is newer than the stop. What was there already when Stop was pressed is what
+        the stop is for, so it says nothing."""
         iid = stop["instance"]
         if any(x["instance"] == iid and x["state"] in LIVE and x["created"] > stop["requested"] for x in self._peek()):
             return True
         if row is not None and (row.get("started") or 0) > stop["requested"] + 5:
             return True
-        if entries_on(self.fleet.read(), iid):
+        if any((e.get("added") or 0) > stop["requested"] for e in entries_on(self.fleet.read(), iid)):
             return True
-        return any(r.get("state") == "running" for r in self.fleet.runs(instance=iid))
+        queued = stop.get("queued") or ()  # (the queue sends on to a machine that did not stop: no sign of a new start)
+        return any(r.get("state") == "running" and (r.get("started") or r.get("first_seen") or 0) > stop["requested"]
+                   and r.get("entry") not in queued for r in self.fleet.runs(instance=iid))
 
     def follow_stop(self, instance_id: int) -> None:
         """Follow a stop somebody else sent (a click on Stop) until vast.ai no longer reports the instance running; a
         still-running instance after ten minutes is a loud alert (amendment 6)."""
-        now = self.now()
+        now, queue = self.now(), self.fleet.read()["queue"]
+        queued = [e["id"] for e in queue["waiting"] + queue["active"]]
         with self._edit() as data:
             self._mark_stop(data, self.ids.parse(instance_id))
             if not any(x["instance"] == self.ids.parse(instance_id) for x in data["stops"]):
                 data["stops"].append({"instance": self.ids.parse(instance_id), "requested": now,
-                                      "next": now + STOP_EVERY, "alerted": False, "after_run": False, "sends": []})
+                                      "next": now + STOP_EVERY, "alerted": False, "after_run": False, "sends": [],
+                                      "queued": queued})
 
     # ---------------------------------------------------------------- tick
 
@@ -1990,6 +2005,9 @@ class SendManager:
         if s["instance"] is not None:
             self._advance(sid, "rent", "rented")
             return
+        # its reads before the request can take longer than the grace (a slow vast.ai). Looked at before the two reads
+        # here: a rent that is answered in between is in neither
+        renting = sid in self._asking or self._renting(s)
         rental = next((r for r in self.market.rentals() if r.get("send") == sid), None)
         if rental is not None:
             self._adopt_rental(sid, rental)
@@ -2001,7 +2019,7 @@ class SendManager:
             text = intent.get("message") or "checking your vast.ai account for the rent"
             self._note(sid, text, waiting=True)
             return
-        if s.get("renting_since") and self.now() - s["renting_since"] < RENT_GRACE:
+        if renting:
             return
         self._fail(sid, "The rent request was not settled: no instance of it was found. Nothing was rented that this "
                         "app knows of.", stop=False, step="rent")
@@ -3327,20 +3345,22 @@ class SendManager:
             check = {"state": "done", "no_foreign": False, "tests_empty": False, "tree_ok": False, "at": self.now()}
             for gid in gids:  # a check that never answered counts as failed: the destroy falls back to a stop
                 self._mut(gid, lambda x: x.update(dcheck=check))
-        if check.get("state") == "going":
+        again = check.get("state") == "going" and bool(check.get("again"))  # (a dropped connection: asked once more)
+        if check.get("state") == "going" and not again:
             facts["check_pending"] = True
             return facts
         if check.get("state") != "done" or (check.get("at") or 0) < need or (
                 not flow and "keys" in check and not {r["key"] for r in ours} <= set(check["keys"])):  # (a newer run)
             if drive and not all(facts[key] for key, _ in CONDITIONS):
                 return facts  # (it waits anyway: a file still on its way to Google Drive is not fetched to this PC)
+            started = check["started"] if again else self.now()  # (DCHECK_LIMIT counts over every try)
             for gid in gids:
-                self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": self.now()}))
+                self._mut(gid, lambda x: x.update(dcheck={"state": "going", "at": None, "started": started}))
             keys = [r["key"] for r in ours]
             work = (lambda: self._flow_check(iid, gids)) if flow else (lambda: self._dcheck(iid, gids, keys))
             if self.executor(iid, ("dcheck", iid), work) is False:
                 for gid in gids:
-                    self._mut(gid, lambda x: x.update(dcheck=None))
+                    self._mut(gid, lambda x: x.update(dcheck=check if again else None))
             check = (self._raw(gids[0]) or {}).get("dcheck") or {}
             if check.get("state") != "done" or (check.get("at") or 0) < need:
                 facts["check_pending"] = True
@@ -3371,7 +3391,10 @@ class SendManager:
             target = self.fleet.remote_for(self._fleet_inst(iid))
             names = {j.get("job") for j in target.agent_json("jobs", "--all")}
             result["no_foreign"] = names <= {r["job"] for r in recs}
-            result["tests_empty"] = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode == 0
+            code = target.run('[ -z "$(ls -A output/_tests 2>/dev/null)" ]', timeout=60).returncode
+            if code in (remote.SSH_FAILED, remote.TIMED_OUT):  # no answer is not "not empty"
+                raise SystemExit("the instance did not answer")
+            result["tests_empty"] = code == 0
             if drive:
                 recs = [r for r in recs if r not in drive]
                 keys = [r["key"] for r in recs]
@@ -3391,8 +3414,11 @@ class SendManager:
         except Exception:  # noqa: BLE001  (whatever went wrong, the answer is "not proven": a stop, not a destroy)
             pass
         except SystemExit:  # the instance refused or dropped a command (Remote.agent_json)
-            if not drive:  # (left to DCHECK_LIMIT, as it always was; DRIVE_DCHECK_LIMIT would be two hours)
-                raise
+            if not drive:  # asked again at the next look, until DCHECK_LIMIT (DRIVE_DCHECK_LIMIT would be two hours)
+                for sid in ids:
+                    self._mut(sid, lambda x: x["dcheck"].update(again=True)
+                              if (x.get("dcheck") or {}).get("state") == "going" else None)
+                return
         result["at"] = self.now()
 
         def change(x):

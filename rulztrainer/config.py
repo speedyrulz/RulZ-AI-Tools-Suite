@@ -2739,7 +2739,9 @@ class TrainConfig:
 
     def validate_crop_captions(self) -> None:
         """The crop caption templates that crop_augment uses can be filled in (dataset.crop_caption)."""
-        mode = (self.crop_augment or "none").lower()
+        mode = str(self.crop_augment or "none").lower()
+        if mode not in ("none", "face", "face+bust"):
+            raise ValueError(f"crop_augment must be none, face or face+bust, got {self.crop_augment!r}")
         keys = ("crop_face_caption", "crop_bust_caption")[:2 if mode == "face+bust" else 1]
         for key in keys if mode != "none" else ():
             template = getattr(self, key)
@@ -2748,6 +2750,16 @@ class TrainConfig:
             except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
                 raise ValueError(f"{key}: only {{caption}}, {{raw}} and {{trigger}} can be used in it (write {{{{ for "
                                  f"a plain {{ and }}}} for a plain }}), got {template!r}") from exc
+
+    def validate_captions(self) -> None:
+        """caption_ext as the scan reads it (a missing dot is added) and a token limit that keeps some of a caption."""
+        ext = str(self.caption_ext or "").strip()
+        ext = ext if ext.startswith(".") else f".{ext}"
+        if len(ext) < 2 or ext.endswith(".") or any(c in ext for c in "/\\*?"):
+            raise ValueError(f"caption_ext must be a file extension like .txt, got {self.caption_ext!r}")
+        self.caption_ext = ext
+        if self.max_token_length < 1:  # (SDXL's own 77 is set by now)
+            raise ValueError(f"max_token_length must be 1 or more, got {self.max_token_length!r}")
 
     def validate(self) -> None:
         self.fill_empty_quants()
@@ -2892,6 +2904,7 @@ class TrainConfig:
                 raise ValueError(f"resolutions must be megapixel values in (0, 16], got {mp!r}")
         self.validate_datasets()
         self.validate_crop_captions()
+        self.validate_captions()
         from .clean_share import parse as parse_clean_share
 
         parse_clean_share(self.clean_share)

@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rulztrainer.soup import describe, make_soup  # noqa: E402
+from wildcards import expand_wildcards  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -26,8 +27,13 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="cpu", help="cpu or cuda:N (the SVD of large layers is faster on a GPU)")
     ap.add_argument("--format", choices=["comfy", "peft"], default=None, help="default: peft if any input is")
     args = ap.parse_args(argv)
+    files = expand_wildcards(args.files)
     weights = [float(x) for x in args.weights.split(",")] if args.weights.strip() else None
-    report = make_soup(args.files, args.out, args.rank, weights, args.strength, args.device, args.format)
+    try:
+        report = make_soup(files, args.out, args.rank, weights, args.strength, args.device, args.format)
+    except ValueError as e:  # (too few files, a kind that cannot be averaged, a value out of range)
+        print(e, file=sys.stderr)
+        return 1
     print(describe(report))
     print(f"saved {report['out']}")
     return 0

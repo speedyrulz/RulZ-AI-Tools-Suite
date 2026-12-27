@@ -1,9 +1,11 @@
 """FIBO 2.0 edit training UI helpers: DatasetPicker control_dir round-trip, edit-pair counting, control-folder
 exclusion from dataset counts/thumbnails/caption checks, copying a dataset with a control folder, datacheck
 exclude_dirs wiring, Train tab note, and the edit_training capability."""
+import os
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -162,6 +164,64 @@ def test_copy_into_dataset_carries_control_folder_without_counting_it(tmp_path):
     assert (dest / "a.png").is_file() and (dest / "a.txt").is_file()
     assert (dest / "control" / "a.png").is_file()
     assert (dest / "control" / "sub" / "b.jpg").is_file()
+
+
+def test_copy_into_dataset_that_breaks_leaves_no_cut_file(tmp_path, monkeypatch):
+    """A disk that fills up half way through a picture: no cut picture under its real name (the next copy counted it as
+    already there), nothing hidden left behind, and the next copy brings it."""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _img(src / "a.png")
+    dest.mkdir()
+    os.utime(src / "a.png", (1_600_000_000, 1_600_000_000))
+    whole = (src / "a.png").read_bytes()
+
+    def full_disk(a, b, **kw):
+        Path(b).write_bytes(whole[:len(whole) // 2])
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        for name in ("copyfile", "copy2"):
+            m.setattr(webui.shutil, name, full_disk)
+        with pytest.raises(OSError):
+            webui.copy_into_dataset(src, dest)
+    assert list(dest.iterdir()) == []
+    assert webui.copy_into_dataset(src, dest)["copied"] == 1
+    assert (dest / "a.png").read_bytes() == whole and [p.name for p in dest.iterdir()] == ["a.png"]
+    assert int((dest / "a.png").stat().st_mtime) == 1_600_000_000  # (the picture's own date is kept)
+
+
+def test_copy_into_dataset_keeps_an_upload_that_came_in_meanwhile(tmp_path, monkeypatch):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _img(src / "a.png")
+    dest.mkdir()
+    real = webui.shutil.copyfile
+
+    def slow(a, b, **kw):
+        (dest / "a.png").write_bytes(b"uploaded")
+        return real(a, b, **kw)
+
+    monkeypatch.setattr(webui.shutil, "copyfile", slow)
+    res = webui.copy_into_dataset(src, dest)
+    assert (res["copied"], res["kept"]) == (0, 1)
+    assert (dest / "a.png").read_bytes() == b"uploaded" and [p.name for p in dest.iterdir()] == ["a.png"]
+
+
+def test_copy_into_dataset_waits_for_a_file_that_is_held_for_a_moment(tmp_path, monkeypatch):
+    """Windows refuses to rename a file a virus scanner has open: that must not end the whole copy."""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _img(src / "a.png")
+    dest.mkdir()
+    real, tries = os.replace, []
+
+    def held(a, b):
+        tries.append(b)
+        if len(tries) == 1:
+            raise PermissionError(13, "held")
+        real(a, b)
+
+    monkeypatch.setattr(os, "replace", held)
+    assert webui.copy_into_dataset(src, dest)["copied"] == 1
+    assert len(tries) == 2 and [p.name for p in dest.iterdir()] == ["a.png"]
 
 
 def test_datacheck_wrappers_pass_exclude_dirs(tmp_path, monkeypatch):
