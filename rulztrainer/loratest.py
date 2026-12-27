@@ -344,7 +344,7 @@ REPO_RE = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+(?:#\w+)?")
 OWN_FOLDERS = ("models", "output", "datasets")  # the install folder's own: "models/x" is a path, not a repo
 NO_SETTINGS = "Its settings are not known: neither its run's record nor the file itself has them."
 HEADER_MAX = 100 * 1024 * 1024  # bytes: safetensors' own limit
-FETCH_KEY = "test_fetches_models"  # in a config file made here: with_downloads() (no setting of a run)
+FETCH_KEY = "test_fetches_models"  # in a config file made here, for an instance on 5.28 to 5.30: later ones always fetch
 
 
 @dataclass(frozen=True)
@@ -523,16 +523,38 @@ def settings_there(found: MovedSettings, there) -> tuple[dict, str]:
     return cfg, " ".join(notes)
 
 
-def with_downloads(cfg: dict, say: Callable) -> dict:
-    """cfg with the model files it leaves to a download (an empty file, an "auto" turbo LoRA) fetched and named, as the
-    trainer does before it loads. Without them the renderer takes the whole model repo and no turbo LoRA. Only for
-    settings that settings_there() made: a run's own config.yaml is rendered as it always was. say(text, share)."""
-    if cfg.get(FETCH_KEY) is not True:
-        return cfg
-    from .comfy_files import resolve_downloads
+def _asked(cfg: dict):
+    """The TrainConfig whose downloads a test needs: all of the run's but its training adapter, which is off in every
+    picture (left at "auto", none is attached). A model that has no single-file download (a folder of your own) is read
+    as the renderer reads it, and only its sampling LoRAs are fetched."""
+    from .comfy_files import planned_downloads
     from .config import TrainConfig
 
-    asked = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    if tc.training_adapter == "auto":
+        tc.training_adapter = ""
+    try:
+        planned_downloads(tc)
+    except ValueError:
+        tc.model_source = "hf"  # (asked for no model file; with_downloads leaves the settings' own model_source)
+    return tc
+
+
+def leaves_files(cfg: dict) -> bool:
+    """The settings leave a model file or a sampling LoRA to a download (an empty file, an "auto" turbo LoRA)."""
+    from .comfy_files import planned_downloads
+
+    return bool(planned_downloads(_asked(cfg)))
+
+
+def with_downloads(cfg: dict, say: Callable) -> dict:
+    """cfg with the model files it leaves to a download (an empty file, an "auto" turbo LoRA) fetched and named, as the
+    trainer does before it loads (a file already in the cache is not fetched again). A run's config.yaml is saved before
+    the trainer does that, so it still says "auto". Without them the renderer takes the whole model repo and no turbo
+    LoRA. say(text, share)."""
+    from .comfy_files import resolve_downloads
+
+    asked = _asked(cfg)
     before, after = asked.to_dict(), resolve_downloads(asked, progress=say).to_dict()
     return {**cfg, **{k: v for k, v in after.items() if v != before.get(k)}}
 
@@ -1348,7 +1370,7 @@ def make_job(**fields):
 
 
 def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
-    """Cache the prompts' text embeds under the first contestant's config, as the trainer does before probes: the
+    """Cache the prompts' text embeds under the first contestant's config (with_downloads' of it), as the trainer does before probes: the
     Renderer has no text encoder and reads each prompt (and the negative) from the cache. A prompt already there costs
     nothing; otherwise the text encoder is loaded, the missing ones are encoded and it is unloaded again before the
     sampling model loads."""
@@ -1360,10 +1382,6 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
 
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
-    if tc.sample_model_path:  # a release name (Anima's Turbo) becomes its file in the cache, as the Renderer will find it
-        from .comfy_files import resolve_downloads
-
-        tc = resolve_downloads(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
     wanted = list(prompts) + [tc.sample_negative or arch.default_negative]
     rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
@@ -1500,6 +1518,7 @@ class Hooks:
     make_runner: Callable | None = None  # (cfg, devices, test_dir) -> runner: .gpus, .use(path, cfg), .render(jobs, strength), .close()
     make_job: Callable | None = None  # (**RenderJob fields)
     prepare_prompts: Callable | None = None  # (cfg, prompts, device)
+    fetch_models: Callable | None = None  # (cfg, say) -> cfg with its downloads named (with_downloads)
     cook_soup: Callable | None = None  # (paths, out, weights, cfg) -> report
     make_scorer: Callable | None = None  # (plan, scale, note, face_refs, body_refs) -> scorer: .score(path, kind) -> dict, .close()
     # (a scorer may also have .frame(path, expect) -> promptcheck.frame_of(...) for the framing measure)
@@ -1515,6 +1534,7 @@ class Hooks:
 
         return Hooks(read_config=self.read_config or read_config, make_runner=self.make_runner or make_runner,
                      make_job=self.make_job or make_job, prepare_prompts=self.prepare_prompts or prepare_prompts,
+                     fetch_models=self.fetch_models or with_downloads,
                      cook_soup=self.cook_soup or cook_soup, make_scorer=self.make_scorer or make_scorer,
                      make_copy_checker=self.make_copy_checker or make_copy_checker,
                      release_gpu=self.release_gpu or release, status_every=self.status_every)
@@ -1593,6 +1613,8 @@ def tail_of(text: str, lines: int = 12) -> str:
 
 
 DONE_CELLS = "done_cells.json"  # keep: the pictures rendered so far, written after each one
+FETCHED_KEY = "model_files_fetched"  # in results.json and done_cells.json: rendered with with_downloads(). Before 5.30.1
+#                                      a run's "auto" turbo LoRA was left out, and such pictures do not mix with new ones
 
 
 def kept_companions(test_dir: Path, companions: list[dict]) -> list[dict] | None:
@@ -1622,10 +1644,11 @@ def drop_other_records(test_dir: Path, companions: list[dict]) -> None:
             path.unlink(missing_ok=True)
 
 
-def kept_cells(test_dir: Path, contestants: list[dict], companions: list[dict] | None = None) -> dict[tuple, dict]:
+def kept_cells(test_dir: Path, contestants: list[dict], companions: list[dict] | None = None,
+               fetched: bool = False) -> dict[tuple, dict]:
     """keep: the pictures of an earlier run of this test that still count, by (contestant, strength, prompt, seed): in
     its results.json or done_cells.json, the picture still there, made from the same file (its SHA-256) with the same
-    companions ({sha256, strength})."""
+    companions ({sha256, strength}). fetched: only pictures rendered with the files the settings leave to a download."""
     sha = {c["id"]: c["sha256"] for c in contestants}
     found: list[dict] = []
     for name in ("results.json", DONE_CELLS):
@@ -1636,6 +1659,8 @@ def kept_cells(test_dir: Path, contestants: list[dict], companions: list[dict] |
         if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
             continue
         if companion_sig(data.get("companions")) != companion_sig(companions or []):
+            continue
+        if fetched and data.get(FETCHED_KEY) is not True:
             continue
         made = {c.get("id"): c.get("sha256") for c in data.get("contestants") or [] if isinstance(c, dict)}
         for c in data["cells"]:
@@ -1743,7 +1768,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     if (plan.spec.get("render") or {}).get("negative") is not None:
         cfg["sample_negative"] = settings["negative"]
     once = without_once(plan.spec, plan.strengths)
-    kept = kept_cells(test_dir, out_contestants, companions) if keep else {}
+    kept = kept_cells(test_dir, out_contestants, companions, fetched=leaves_files(cfg)) if keep else {}
     shas = {c["id"]: c["sha256"] for c in out_contestants}
     pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
 
@@ -1756,7 +1781,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     runner = None
     if any(todo(cid) for cid in order):  # (every picture kept: no model is loaded)
-        cfg = with_downloads(cfg, lambda text, share=None: status.update(state="loading", current=str(text)))
+        cfg = h.fetch_models(cfg, lambda text, share=None: status.update(state="loading", current=str(text)))
         status.update(state="loading", current="caching the prompts' text")
         h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
         status.update(state="loading", current="loading the model")
@@ -1827,7 +1852,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                         status.picture_done(took / len(batch),
                                             f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}")
                     if keep:
-                        write_json(test_dir / DONE_CELLS, {"version": RESULTS_VERSION, "cells": [
+                        write_json(test_dir / DONE_CELLS, {"version": RESULTS_VERSION, FETCHED_KEY: True, "cells": [
                             {**c, "sha256": shas[c["contestant"]]} for c in cells],
                             **({"companions": companions} if companions else {})})
                     if (test_dir / "STOP").exists():  # one that came while this batch was in hand, the last included
@@ -1885,7 +1910,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         complete=not stopped, companions=bool(companions))
     h.release_gpu()
     results = {
-        "version": RESULTS_VERSION, "test_id": plan.spec["test_id"], "complete": not stopped, "scale": scale,
+        "version": RESULTS_VERSION, FETCHED_KEY: True, "test_id": plan.spec["test_id"], "complete": not stopped, "scale": scale,
         "scale_note": note, "contestants": out_contestants, "cells": _round_cells(cells),
         "columns": _round_columns(columns),
         "best_strength": best, "measures": measures, "suggested": suggested,

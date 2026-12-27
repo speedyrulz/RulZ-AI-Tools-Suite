@@ -168,8 +168,7 @@ def test_the_model_files_and_the_turbo_lora_are_fetched_as_the_trainer_does(tmp_
     assert got.transformer_file == "cache/diffusion_models/krea2_raw_int8_convrot.safetensors"
     assert got.turbo_lora == "cache/loras/krea2_turbo_lora_rank_64_bf16.safetensors"
     assert get_arch(got).resolve_for_config(got) is None  # (every part is a file: no repo)
-    own = cfg.to_dict()
-    assert T.with_downloads(own, None) is own  # a run's own config.yaml is rendered as it was
+    assert got.training_adapter == plain.training_adapter  # (off in every picture: not fetched for a test)
 
 
 def test_a_run_s_config_that_names_no_model_had_the_default_one_and_a_file_s_is_refused():
@@ -893,7 +892,7 @@ def test_a_moved_test_runs_to_its_end_without_photos(tmp_path, monkeypatch):
     d = tmp_path / "output" / "_tests" / spec["test_id"]
     d.mkdir(parents=True)
     (d / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
-    made = hooks(runner=FakeRunner())
+    made = hooks(runner=FakeRunner(), fetch_models=T.with_downloads)
     code = T.run(d, base=tmp_path, hooks=made)
     status = json.loads((d / "status.json").read_text(encoding="utf-8"))
     assert status["state"] == "done", (code, status)

@@ -141,7 +141,9 @@ keys as below; unknown keys are kept and ignored.
   contestant's file) as soon as it is made, and a second run of the same folder renders only what is missing: a
   picture of an earlier run counts when it is listed there or in `results.json`, its image is still there and its
   contestant's file has the same SHA-256, and the companions of that run (their SHA-256 and strengths, listed in both
-  files) are the same as now.
+  files) are the same as now. Both files say `"model_files_fetched": true` since 5.30.1: when the settings leave a
+  model file or a sampling LoRA to a download, pictures of a file without it do not count (they were made without the
+  run's `turbo_lora: auto`).
   - A run that renders removes first (keep or not) a `results.json` or `done_cells.json` made with other companions, so
     that pictures it overwrites are never taken for that run's.
   - Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be removed
