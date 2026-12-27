@@ -975,7 +975,8 @@ images.
   `gemma3`, installed with `ollama pull qwen2.5vl:7b`.
 - Several addresses separated by commas share the work.
 - If a server doesn't accept the connection within 10 seconds (asleep, firewalled, gone), RulZ counts it as down: with
-  several addresses the others take over its photos, and when none answers the job stops.
+  several addresses the others take over its photos, and when none answers the job stops. A server that refuses 5 photos in
+  a row and a plain test picture too (wrong model name or key, a model that doesn't fit in memory) also counts as down.
 
 </details>
 

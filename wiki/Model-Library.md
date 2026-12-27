@@ -794,6 +794,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.21.1:** **Fixes from an audit.** With thousands of files the page no longer freezes for seconds after each change, and
+  the Duplicates, Problems and Holding tabs and the move dialogs show 100 entries at a time with **Show more** (totals and
+  actions still cover the whole list). When a file is renamed, moved or deleted, links to it are marked broken at once, so
+  they no longer show up as a false duplicate. The app also starts faster on Windows.
 - **0.21.0:** **Tick several files.** Tick files in the Library and favourite them, add or remove a tag, or move them to
   Holding together. Only files you can see stay ticked, and the list before a move says when no healthy copy of a file
   would be left. See *Tick several files* above.

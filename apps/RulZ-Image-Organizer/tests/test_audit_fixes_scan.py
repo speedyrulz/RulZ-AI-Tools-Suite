@@ -579,3 +579,49 @@ def test_photos_rejected_for_their_exif_are_tried_once_more(db, tmp_path):
         db.x("UPDATE photos SET faces_done=1, error=? WHERE path=?", (e, str(root / f"{i}.jpg")))
     assert analyze(db) == 3
     assert [r[0] for r in db.q("SELECT error FROM photos WHERE error IS NOT NULL")] == errors[3:]
+
+
+# ---- names the library can't hold ------------------------------------------------------------------------------------
+HALF = "\ud83d" if os.name == "nt" else "\udcff"  # half an emoji, as a program leaves it that cuts a long title
+
+
+def test_a_file_with_a_broken_name_does_not_stop_the_scan(db, tmp_path):
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    for folder in (good, bad / f"trip {HALF}"):
+        folder.mkdir(parents=True)
+    for i in range(3):
+        _scene(i).save(good / f"{i}.jpg")
+        _scene(3 + i).save(bad / f"{i}.jpg")
+    _scene(6).save(bad / f"funny cat {HALF}.jpg")
+    db.add_folder(str(bad))
+    db.add_folder(str(good))
+
+    def scan():
+        return scanner.full_scan(db, NoFaces, _quiet, lambda: None, _never)
+
+    msg = scan()
+    assert db.one("SELECT COUNT(*), SUM(faces_done) FROM photos")[:] == (6, 6)
+    assert msg.startswith("Analyzed 6 photos.") and msg.endswith(
+        " · 1 file left out because of a broken character in the name: funny cat ?.jpg. Rename it and scan again")
+    _scene(7).save(bad / f"trip {HALF}" / "a.jpg")
+    assert "2 files left out" in (msg := scan()) and "and 1 more. Rename them and scan again" in msg
+    msg.encode("utf-8")
+    os.replace(bad / f"funny cat {HALF}.jpg", bad / "funny cat.jpg")
+    os.replace(bad / f"trip {HALF}" / "a.jpg", bad / "a.jpg")
+    assert "left out" not in scan() and db.one("SELECT COUNT(*) FROM photos")[0] == 8
+
+
+def test_a_photo_that_got_a_broken_name_is_kept_until_it_has_a_good_one(db, tmp_path):
+    lib = Library(db, tmp_path / "pics")
+    lib.write("a.jpg", "a photo")
+    lib.write("b.jpg", "another photo")
+    lib.scan()
+    before = lib.rows()
+    lib.favourite("a.jpg")
+    (lib.root / "a.jpg").rename(lib.root / f"a {HALF}.jpg")
+    names = []
+    assert scanner.sync_files(db, _quiet, _never, bad_names=names) == 0
+    assert names == [f"a {HALF}.jpg"] and lib.rows() == before
+    (lib.root / f"a {HALF}.jpg").rename(lib.root / "c.jpg")
+    lib.scan()
+    assert lib.rows() == {"c.jpg": before["a.jpg"], "b.jpg": before["b.jpg"]} and lib.favourites() == ["c.jpg"]

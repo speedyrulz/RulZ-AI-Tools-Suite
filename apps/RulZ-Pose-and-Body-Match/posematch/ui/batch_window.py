@@ -348,6 +348,7 @@ class BatchWindow(QDialog):
             item.left_out, item.asked, item.note, item.unreached = set(), None, "", False
         self.list.top_n, self.list.rankable, self.list.column = settings.top_n, True, 0
         self.list.thumbs.forget_missing()
+        self.list.inputs.renew()
         self._clear_compare()
         self.error_note.setText("")
         self._notice("")

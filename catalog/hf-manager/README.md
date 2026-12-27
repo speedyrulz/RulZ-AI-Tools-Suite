@@ -395,7 +395,8 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
 ### Activity, dark and light
 
 - **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
-  job with its result, errors in plain language, and an **Open folder** button for downloads.
+  job with its result, errors in plain language, and an **Open folder** button for downloads. A file made for the
+  browser that no tab has taken yet has a **Save** button; it is kept for about 6 hours.
 - **Cancel a transfer**: downloads, uploads, folder pushes, copies to another repo or bucket, and syncs to a bucket have
   a **Cancel** button while they run. Each of them runs in a process of its own, so it really stops. Files that were
   already finished stay; half-downloaded ones are removed. When an upload was stopped while the Hub was saving it, the

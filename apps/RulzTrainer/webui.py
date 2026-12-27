@@ -9243,7 +9243,7 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
 
 def edit_new_types_warning(folder, control_dir: str, images: list[Path]) -> str:
     """The start warning about an edit dataset's .jfif and .jpe pictures without a control picture, "" for none: the run
-    stops at a picture without one (scan_dataset), and versions up to 5.27.0 did not read these types, so a dataset
+    stops at a picture without one (scan_dataset), and versions before 5.28.0 did not read these types, so a dataset
     that trained before may hold some. `images`: its list_dataset_images(folder, control_dir)."""
     if not any(p.suffix.lower() in ORIGINAL_EXTS for p in images):  # (the control folder is not walked for nothing)
         return ""
@@ -9255,7 +9255,7 @@ def edit_new_types_warning(folder, control_dir: str, images: list[Path]) -> str:
     named = ", ".join(bare[:5]) + (f" and {len(bare) - 5} more" if len(bare) > 5 else "")
     return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no control picture, and the run stops at "
             f"a picture without one: {named}. "
-            f"Versions up to 5.27.0 did not read these types. Add the control picture{'' if one else 's'}, or move "
+            f"Versions before 5.28.0 did not read these types. Add the control picture{'' if one else 's'}, or move "
             f"{'it' if one else 'them'} out of the folder.")
 
 

@@ -106,7 +106,7 @@ def _best_of_groups(
         rows = [e.row for e in part]
         found = group_similar(
             [(e.file_id, e.person, e.mirrored) for e in part], refset.ref_joints[rows], refset.ref_conf[rows],
-            has_joint_conf=refset.has_joint_conf, limit=settings.group_limit,
+            has_joint_conf=refset.has_joint_conf, limit=settings.group_limit, most=settings.top_n,
         )
         best = [part[g[0]] for g in found.groups] + [part[i] for i in found.singles]
         if len(best) >= settings.top_n or len(part) == len(entries):
@@ -116,15 +116,22 @@ def _best_of_groups(
 
 def _match(refset: ReferenceSet, person: Person, settings: BatchSettings) -> tuple[list[RankedEntry], bool]:
     """The shown entries, and whether the person could be compared with any reference."""
+    shown: list[RankedEntry] = []
+
+    def enough(people: list[RankedEntry]) -> bool:
+        """What is shown of the best people so far; whether more of them could change it."""
+        nonlocal shown
+        if settings.group:
+            passing = visible_entries(people, settings.filters, len(people))
+            shown = _best_of_groups(refset, passing, settings)
+        else:
+            shown = visible_entries(people, settings.filters, settings.top_n)
+        return len(shown) >= settings.top_n or people[-1].total < settings.filters.min_score
+
     result = rank_references(
         refset, adjust_query(person, settings.query), weights=settings.weights,
-        allow_mirror=settings.allow_mirror, everyone=settings.everyone,
+        allow_mirror=settings.allow_mirror, everyone=settings.everyone, enough=enough,
     )
-    if settings.group:
-        passing = visible_entries(result.people, settings.filters, len(result.people))
-        shown = _best_of_groups(refset, passing, settings)
-    else:
-        shown = visible_entries(result.people, settings.filters, settings.top_n)
     return shown, bool(result.ranked)
 
 

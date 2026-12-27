@@ -1236,13 +1236,13 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
   - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
     run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
     word as the app wrote it.
-  - Up to 5.27.0 only the **Trigger word** box did this, and only for the probe prompts.
+  - Before 5.28.0 only the **Trigger word** box did this, and only for the probe prompts.
 - **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
 - **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
   - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
     none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
     and the run fills it in when it starts.
-  - A recipe saved by 5.27.0 or earlier holds the word itself. It is replaced when at least two of the prompts the app
+  - A recipe saved before 5.28.0 holds the word itself. It is replaced when at least two of the prompts the app
     wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
     still name the last subject.
 
@@ -2834,7 +2834,7 @@ All off unless noted.
 | `dop_weight`, `dop_every` | 2.0, 2 | The trigger-free pass that holds the LoRA to the model without it. |
 | `isolation_pairs`, `isolation_pair_weight` | 16, 2.0 | Side-by-side pictures per person, and their weight. |
 | `isolation_balance` | on | Smaller subject datasets repeat so each trains about as often as the largest. |
-| `isolation_class`, `isolation_kind` | empty, `auto` | What the subject of a run with one dataset is, where its row does not say (`class`, `kind`). With several datasets only the rows count. The kind is `auto`, `person`, `thing` or `style`. Up to 5.27.0 the two boxes did nothing in a run started from the page. |
+| `isolation_class`, `isolation_kind` | empty, `auto` | What the subject of a run with one dataset is, where its row does not say (`class`, `kind`). With several datasets only the rows count. The kind is `auto`, `person`, `thing` or `style`. Before 5.28.0 the two boxes did nothing in a run started from the page. |
 | `likeness_per_person` | `auto` | `auto` or `off`. |
 
 Not with a full fine-tune, a parallel race, clips or Wan 2.2 A14B.

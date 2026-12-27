@@ -270,10 +270,11 @@ class NewFrame:
                 self.render_pins()
 
     def _show_running(self) -> None:
+        from ..common import _waiting_file
         active = [j for j in manager.jobs if j.active]
-        # What can be tried again keeps the way to the panel open. The rest that failed does so until it was seen there,
-        # and so does a job with a list of results: the tab that started it may be closed.
-        left = [] if active else [j for j in manager.jobs if j.can_retry or (
+        # What can be tried again keeps the way to the panel open, and so does a file to save. The rest that failed does
+        # so until it was seen there, and a job with a list of results too: the tab that started it may be closed.
+        left = [] if active else [j for j in manager.jobs if j.can_retry or _waiting_file(j) or (
             (j.status in ('error', 'interrupted') or j.report is not None) and not j.seen)]
         ended_badly = [j for j in left if j.status != 'done']
         cancelled = all(j.status == 'cancelled' for j in ended_badly)  # the user's own doing: nothing to warn of

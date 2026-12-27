@@ -85,7 +85,7 @@ regularisation set; that is set on the Train tab, not here
     and the log say how many of each type and name a few.
   - Save them as JPG or PNG to train on them. RulZ Image Preparer converts HEIC, HEIF and TIFF.
   - An original next to its converted copy (`IMG_1.heic` beside `IMG_1.jpg`) is not counted as left out.
-- **`.jfif` and `.jpe` originals:** versions up to 5.27.0 did not read these two types, so many folders hold one next to
+- **`.jfif` and `.jpe` originals:** versions before 5.28.0 did not read these two types, so many folders hold one next to
   the JPG made from it.
   - Beside a picture of the same name (`a.jfif` and `a.jpg`, or `a.png`) it is that picture's original. It does not
     train, is not shown or counted, and the log names it. This also holds for control pictures, the regularisation
@@ -282,7 +282,7 @@ likeness unchanged. Turn on **LoRA Isolation** (Train tab) and RulZ AI Trainer a
 
 - **DOP**: every second step each picture also trains with its trigger removed, held to what the model predicts without
   the LoRA, so without the trigger the LoRA changes nothing. `gweltman at a cafe` becomes `a man at a cafe`, and
-  `gweltman, a young man walking` becomes `a young man walking` (up to 5.27.0: `a man, a young man walking`).
+  `gweltman, a young man walking` becomes `a young man walking` (before 5.28.0: `a man, a young man walking`).
   In doubt the word is swapped: `rexodog, a red dog leash` becomes `a dog, a red dog leash`.
 - **A fused trigger**: `gwelt, a man` trains as `gweltman`. **Prompt with the joined word** in ComfyUI. Your caption files
   are never changed.
@@ -310,7 +310,7 @@ Each dataset row has a **Kind**: a person gets everything, an animal or thing th
 trigger as written.
 
 With one dataset you can also say it in Isolation's own boxes, **Subject is a** (man, woman, dog) and **Kind**. They count
-where the dataset's row says nothing; with several datasets only the rows count. Up to 5.27.0 these two boxes did nothing
+where the dataset's row says nothing; with several datasets only the rows count. Before 5.28.0 these two boxes did nothing
 in a run started from the page. A run you resume keeps the joined word it was trained on: the log says so.
 
 Measured by Fizgig; not yet measured on RulZ AI Trainer's own runs.

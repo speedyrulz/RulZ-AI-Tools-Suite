@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
 from .datadir import HANDOVER_NAME, INPUTS_NAME, THUMBS_NAME
-from .files import map_files
+from .files import map_files, with_tick
 from .store import SourceInfo, file_key, is_supported, library_sources, storable_mtime, storable_text, transaction
 
 
@@ -55,6 +56,7 @@ def list_source(
 
 _REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT (junctions, mount points)
 _TICK = 256  # entries of one folder between two calls of `tick`
+_ASK_S = 0.5  # seconds of a scan between two calls of `should_stop`: a short scan is always done to its end
 
 
 def _is_reparse_dir(entry: os.DirEntry) -> bool:
@@ -124,6 +126,11 @@ class ScanResult:
     incomplete: list[tuple[str, str]] = field(default_factory=list)  # (source path, first problem)
     fresh_file_ids: set[int] = field(default_factory=set)  # files found this run
     unusable_names: list[str] = field(default_factory=list)  # files whose name cannot be saved
+    stopped: bool = False  # `should_stop()` ended it before the last source
+
+
+class _Stopped(Exception):
+    """`should_stop()` said to end the scan."""
 
 
 def _stat(path: str) -> tuple[int | None, int | None]:
@@ -147,7 +154,8 @@ def _keeps_saved_stat(size: int | None, saved_size: int | None) -> bool:
 
 
 def scan_library(
-    conn: sqlite3.Connection, library_id: int, data_dir: str | Path | None = None
+    conn: sqlite3.Connection, library_id: int, data_dir: str | Path | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> ScanResult:
     """Update library membership from the folders.
 
@@ -160,18 +168,49 @@ def scan_library(
     source itself is gone by then (a drive that dropped), the source counts as missing. A file
     whose name cannot be saved is skipped and reported. Nothing is deleted from files, analyses,
     people or the thumbnails folder.
+
+    Listing the files of a slow drive can take minutes: `should_stop()` is asked meanwhile, on this
+    thread. True ends the scan with `stopped`; the source being listed then keeps its membership.
     """
     result = ScanResult()
+    try:
+        _scan_sources(conn, library_id, data_dir, _ticker(should_stop), result)
+    except _Stopped:
+        result.stopped = True
+    return result
+
+
+def _ticker(should_stop: Callable[[], bool] | None) -> Callable[[], None]:
+    """What a scan calls again and again while it lists: it asks `should_stop` every _ASK_S."""
+    asked = time.monotonic()
+
+    def tick() -> None:
+        nonlocal asked
+        if should_stop is None or time.monotonic() - asked < _ASK_S:
+            return
+        if should_stop():
+            raise _Stopped
+        asked = time.monotonic()  # after the call: a search may have been answered in it
+
+    return tick
+
+
+def _scan_sources(
+    conn: sqlite3.Connection, library_id: int, data_dir: str | Path | None, tick: Callable[[], None],
+    result: ScanResult,
+) -> None:
+    """`scan_library`, into `result`. An exception of `tick` comes before the source's transaction."""
     skip = frozenset() if data_dir is None else _own_folders(data_dir)
     for source in library_sources(conn, library_id):
-        listing = list_source(source, skip)
+        listing = list_source(source, skip, tick)
         if listing.missing:
             result.missing.append(source.path)
             continue
         usable = []
         for path in listing.found:
             (usable if storable_text(path) else result.unusable_names).append(path)
-        found = [(path, *stat) for path, stat in zip(usable, map_files(_stat, usable), strict=True)]
+        stats = map_files(with_tick(_stat, tick), usable)
+        found = [(path, *stat) for path, stat in zip(usable, stats, strict=True)]
         if _source_dropped(source, (size for _path, size, _mtime in found)):
             result.missing.append(source.path)
             continue
@@ -216,4 +255,3 @@ def scan_library(
                 [(source.id, i) for i in sorted(ids - before)],
             )
         result.fresh_file_ids.update(ids - kept)
-    return result

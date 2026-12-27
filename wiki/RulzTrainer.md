@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.28.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |
+| 5.27.1 | The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server. |
 | 5.27.0 | Fleet downloads can go straight from a rented machine to Google Drive, to this PC, or to both. |
 | 5.26.3 | An unexpected error can no longer keep the Trainer from following the stops of rented machines, and groundwork for a second cloud. |
 | 5.26.2 | No change in the app: a trial showed that SaladCloud can end a run by itself at a set time. |
@@ -125,7 +126,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 <details><summary>Details of 5.x and 4.170</summary>
 
 - **5.28.0: A race fix, Save now and Sample now, and fixes found by comparing with six other trainers.**
-  - **Races with one configuration per GPU (`race_parallel`) up to 5.27.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
+  - **Races with one configuration per GPU (`race_parallel`) before 5.28.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
   - **New:** *Save now* and *Sample now* on a running job, here and on vast.ai. `sample_sigmas` sets the noise levels of the sample pictures. `skip_unreadable_images` leaves broken pictures out of a run; without it, all of them are named before the model loads.
   - **Memory:** a step that ran out of memory is tried again from a clean state. Activation offloading needs less page-locked RAM and no longer lets the GPU run far ahead. *Keep attention outputs* works again with activation offloading or block swap on new PyTorch versions when the blocks are not compiled.
   - **Resuming:** loss watch, the held-out photos and the joined trigger word continue as they were. A fine-tune continued with fewer layers keeps what the first run trained, and Test LoRAs renders those layers too.

@@ -689,7 +689,7 @@ def test_without_an_answer_grouping_is_what_it_was(data_dir, tmp_path, monkeypat
         d.reject_faces([5, 30, 31], 1)
         with monkeypatch.context() as m:
             if old:
-                m.setattr(clustering, "_cluster_pass", _old_pass)
+                m.setattr(clustering, "_cluster_pass", lambda *a: _old_pass(*a[:5]))
             r = [clustering.cluster(d, .38), clustering.regroup(d, .33), clustering.regroup(d, .45)]
         results.append((r, [tuple(x) for x in d.q("SELECT id, person_id, assigned_by FROM faces ORDER BY id")]))
         d.close()

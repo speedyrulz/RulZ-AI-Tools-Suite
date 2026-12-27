@@ -941,6 +941,7 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.1:** The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server.
 - **0.15.0:** **Continue from an earlier run.**
   - **Continue from this run** on the Monitor page starts a new run with an earlier run's LoRA instead of the base model, for
     example when you have a newer export.

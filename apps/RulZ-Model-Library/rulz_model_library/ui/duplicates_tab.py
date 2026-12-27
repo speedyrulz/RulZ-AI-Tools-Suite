@@ -10,7 +10,7 @@ from typing import Any
 from nicegui import run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
-from .common import copy_path, fmt_date, fmt_size, in_slot, notify_error, notify_ok, open_in_explorer
+from .common import Pages, copy_path, fmt_date, fmt_size, in_slot, notify_error, notify_ok, open_in_explorer
 
 
 class DuplicatesTab:
@@ -29,6 +29,7 @@ class DuplicatesTab:
         self._del_btns: list[tuple[Any, Any]] = []  # the drawn buttons only `busy` turns off, with their tooltip
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
         self._kept_open = False  # the kept section stays as the user left it over a redraw
+        self._pages, self._kept_pages = Pages(), Pages()
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -119,8 +120,7 @@ class DuplicatesTab:
                         ui.label('No duplicate files found.').classes('rz-title')
                         ui.label('Run Hash all to compare files by SHA-256 across all folders.') \
                             .classes('text-xs rulz-muted')
-            for group in extra:
-                self._group_card(group, locked)
+            self._pages.draw(extra, lambda group: self._group_card(group, locked))
             if kept:
                 with ui.expansion(f'Kept on purpose ({len(kept):,})', icon='bookmark', value=self._kept_open) \
                         .classes('w-full rulz-card kept-list') as section:
@@ -128,8 +128,7 @@ class DuplicatesTab:
                     with ui.column().classes('w-full gap-3'):
                         ui.label('These groups do not count as duplicates. A copy in a new place, also a moved '
                                  'or renamed one, brings the whole group back.').classes('text-xs rulz-muted')
-                        for group in kept:
-                            self._group_card(group, locked)
+                        self._kept_pages.draw(kept, lambda group: self._group_card(group, locked))
 
     def _group_card(self, group: dict[str, Any], locked: str) -> None:
         files = group.get('files') or []

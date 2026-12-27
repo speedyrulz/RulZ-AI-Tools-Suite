@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import logging
 import re
 import time
@@ -276,8 +278,14 @@ SNAPSHOT_JS = r"""() => {
   const inline = new Set();  // a page's icons can all share one long inline picture: once is enough, but for tiles
   const bgs = raw.bgs.filter(({bg, link, full}) => !bg.includes('data:') || link || full
     || !inline.has(bg) && inline.add(bg));
-  return {born: performance.timeOrigin, raw: {
-    ...raw, imgs, bgs: bgs.map(own), links: raw.links.map(own)}};
+  const all = {...raw, imgs, bgs: bgs.map(own), links: raw.links.map(own)};
+  // As one text: anything else Playwright takes apart and puts together again value by value, up to a second of work for
+  // a long list. But not where the page has its own idea of JSON (old Prototype.js writes lists wrong).
+  let text = null;
+  try {
+    if (JSON.stringify([{a: [1, 'b']}]) === '[{"a":[1,"b"]}]') text = JSON.stringify(all);
+  } catch {}
+  return {born: performance.timeOrigin, raw: text ?? all};
 }"""
 
 # Finds the button to press and keeps it in `state` (a handle only the crawler holds). "ready", "none", or "wait": the
@@ -416,6 +424,16 @@ class LoadMore:
     refused: Callable[[str], None] | None = None
 
 
+class _Addresses:
+    """normalize_image_url, normalize_page_url and original_candidates, with their answers kept: for one page, whose
+    addresses Collected.read works out again after every press."""
+
+    def __init__(self) -> None:
+        self.image = functools.cache(normalize_image_url)
+        self.page = functools.cache(normalize_page_url)
+        self.originals = functools.cache(original_candidates)
+
+
 class _Shown:
     """What an element of the page showed at some time: a picture, a background or a link."""
 
@@ -452,12 +470,14 @@ class Collected:
         self._shared = {""}  # addresses several elements had at once, and none: can be a placeholder
         self._icons: set[str] = set()
         self._order = 0
+        self._addresses = _Addresses()
+        self._answer: tuple[tuple, tuple[list[ImageCandidate], list[str]]] | None = None  # the last of `read`
 
     def add(self, raw: dict) -> bool:
         """False: the page is as it was."""
         if raw == self.last:
             return False
-        self.last = raw
+        self.last, self._answer = raw, None
         shown = Counter((k, self._look_at(k, i)) for k in ("imgs", "bgs", "links") for i in raw[k])
         self.there = {*shown}
         self._shared.update(u for (kind, u), n in shown.items() if n > 1 and kind != "links")
@@ -502,7 +522,14 @@ class Collected:
         return False
 
     def read(self, page_url: str, prefer_originals: bool = True) -> tuple[list[ImageCandidate], list[str]]:
-        """extract_candidates of all of it."""
+        """extract_candidates of all of it. Asked for several times between two looks: the answer is kept until then."""
+        asked = (page_url, prefer_originals, self.baseline is not None)
+        if self._answer is None or self._answer[0] != asked:
+            self._answer = asked, self._read_all(page_url, prefer_originals)
+        images, links = self._answer[1]
+        return [*images], [*links]
+
+    def _read_all(self, page_url: str, prefer_originals: bool) -> tuple[list[ImageCandidate], list[str]]:
         base = (self.baseline or self.last)["base"]
         # Shared by all that is read here: a picture that an earlier read has is left out, and none changes an earlier
         # one. Where only its thumbnail is known (it is the page's cover too), the full-size one it leads to is added.
@@ -515,7 +542,7 @@ class Collected:
                 "bgs": list(dict.fromkeys(i["bg"] for i in bgs)),
                 "tiles": [i for i in bgs if i.get("link") or i.get("full")],
                 "links": list(dict.fromkeys(i["href"] for i in what.get("links", []))),
-            }, page_url, prefer_originals, seen)
+            }, page_url, prefer_originals, seen, self._addresses)
 
         images, links = read(self.baseline) if self.baseline else ([], [])
         last, last_links = read(self.last)
@@ -766,7 +793,9 @@ _SMALL_NUMBERS = re.compile(r"(?<![0-9])\d{1,2}x\d{1,2}\.\w+$", re.IGNORECASE)
 _WIKI_FILE_PAGE = re.compile(r"/(?:file|image):", re.IGNORECASE)  # /wiki/File:Cat.jpg is a page about a picture
 
 
-def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str | None:
+def _better_than_shown(
+    i: dict, sets: list[str], shown: str, base: str, image_url: Callable = normalize_image_url
+) -> str | None:
     """The largest copy of an image the browser really loaded. Widths (`w`) compare across all sources, but `1x` or
     no descriptor doesn't: a phone's <source> says 1x like the desktop's. So such entries count only when they are in
     the set the browser picked from, or belong to a wider screen than ours."""
@@ -776,7 +805,7 @@ def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str |
     density = 1000.0  # of the shown entry, as parse_srcset scores it
     for s in sets:
         for u, score in parse_srcset(s):
-            if normalize_image_url(u, base) == shown:
+            if image_url(u, base) == shown:
                 own.append(s)
                 density = score
                 break
@@ -797,13 +826,15 @@ def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str |
     return best[1]
 
 
-def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
+def _pick_img(
+    i: dict, base: str, image_url: Callable = normalize_image_url
+) -> tuple[str | None, int | None, str | None]:
     """(url, size hint, backup): the largest srcset candidate, else the lazy-load attribute, else what
     the browser shows. An image the browser loaded without a lazy loader goes through _better_than_shown.
     The natural size is only a reliable hint when the shown image is the one we picked. When it isn't, the shown
     copy is the backup if the browser really loaded it (bigger than a 1x1 placeholder), in case the picked URL
     turns out to be broken or in a format we can't read."""
-    shown = normalize_image_url(i.get("current") or i.get("src") or "", base)
+    shown = image_url(i.get("current") or i.get("src") or "", base)
     dsrcs = i.get("dsrc") or []
     dsrc = next((d for d in ([dsrcs] if isinstance(dsrcs, str) else dsrcs) if not _FLAG.fullmatch(d)), None)
     dsrcset = i.get("dsrcset")
@@ -813,7 +844,7 @@ def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
     best = best_from_srcsets(sets)
     # A data: picture in srcset next to a lazy-load address is the loader's placeholder.
     picked = dsrc if dsrc and best and best[:5].lower() == "data:" else best or dsrc
-    url = normalize_image_url(picked, base) if picked else None
+    url = image_url(picked, base) if picked else None
     if not url:
         hint = min(i["nw"], i["nh"]) if i.get("nw") and i.get("nh") else None
         return shown, hint, None
@@ -822,7 +853,7 @@ def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
         loaded and shown and sets and not (dsrc or dsrcset or i.get("lazypic"))
         and not shown.startswith("data:") and not is_svg_url(shown)
     ):
-        better = normalize_image_url(_better_than_shown(i, sets, shown, base) or "", base)
+        better = image_url(_better_than_shown(i, sets, shown, base, image_url) or "", base)
         if better == shown:
             return shown, None, url if url != shown and not url.startswith("data:") else None
         url = better or url
@@ -830,12 +861,12 @@ def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
     return url, None, backup
 
 
-def _picture_links(hrefs: Iterable[str], base: str) -> list[str]:
+def _picture_links(hrefs: Iterable[str], base: str, image_url: Callable = normalize_image_url) -> list[str]:
     """The links that lead straight to a picture file, in page order. Links that differ only in a size in the file
     name are one picture: the largest is kept (a name without a size counts as the original)."""
     best: dict[str, tuple[float, str]] = {}
     for href in hrefs:
-        u = normalize_image_url(href, base)  # not normalize_page_url: that strips query parameters
+        u = image_url(href, base)  # not normalize_page_url: that strips query parameters
         if not u or u[:5].lower() == "data:" or not looks_like_image_file(u) or is_svg_url(u):
             continue
         p = urlsplit(u)
@@ -851,14 +882,20 @@ def _picture_links(hrefs: Iterable[str], base: str) -> list[str]:
 
 
 def extract_candidates(
-    raw: dict, page_url: str, prefer_originals: bool = True, seen: set[str] | None = None
+    raw: dict, page_url: str, prefer_originals: bool = True, seen: set[str] | None = None,
+    addresses: _Addresses | None = None,
 ) -> tuple[list[ImageCandidate], list[str]]:
     """With prefer_originals, each image is first tried at its full-size original: the image file its
     <a> links to, the address in a full-size attribute, or the URL with the site's resize markers removed (see
     urls.original_candidates). Plain links to picture files are candidates too. `seen`: addresses of pictures that are
-    known already (Collected.read); the ones found here are added to it."""
+    known already (Collected.read); the ones found here are added to it. `addresses`: what was worked out before for the
+    same page (Collected.read)."""
     base = raw.get("base") or page_url
     seen = set() if seen is None else seen
+    image_url, page_link, originals = (
+        (addresses.image, addresses.page, addresses.originals) if addresses
+        else (normalize_image_url, normalize_page_url, original_candidates)
+    )
     images: list[ImageCandidate] = []
     # Links (or full-size attributes) of images that share an address already taken (an icon, a spacer): each still
     # leads to its own picture. Added last: a thumbnail further down with the same link is the better candidate (it has
@@ -873,7 +910,7 @@ def extract_candidates(
     def full_addresses(values: Iterable[str], base: str) -> tuple[str, ...]:
         out: dict[str, None] = {}
         for v in values if prefer_originals else ():
-            u = None if _FLAG.fullmatch(v) else normalize_image_url(v, base)
+            u = None if _FLAG.fullmatch(v) else image_url(v, base)
             if u and looks_like_image_file(u) and not is_svg_url(u):
                 out[u] = None
         return tuple(out)
@@ -905,7 +942,7 @@ def extract_candidates(
         guesses: list[str] = []
         if prefer_originals:
             # Known resize patterns first: a linked ".jpg" can also be a page (e.g. Wikipedia's File: pages).
-            guesses = original_candidates(url)
+            guesses = [*originals(url)]  # added to here
             guesses += [u for u in own if u != url and u not in guesses]
         backups = (backup,) if backup and backup != url and backup not in guesses else ()
         if guesses:
@@ -922,22 +959,22 @@ def extract_candidates(
 
     for i in raw.get("imgs", []):
         its_base = i.get("base") or base  # (see SNAPSHOT_JS)
-        url, hint, backup = _pick_img(i, its_base)
-        add(url, hint, normalize_image_url(i["link"], its_base) if i.get("link") else None, backup,
+        url, hint, backup = _pick_img(i, its_base, image_url)
+        add(url, hint, image_url(i["link"], its_base) if i.get("link") else None, backup,
             full_addresses(i.get("full", []), its_base))
     # Before the plain backgrounds, or their `url in seen` check would lose the link. A tile that points to no picture
     # file is left to that loop, so the order there stays as it was.
     for t in raw.get("tiles", []) if prefer_originals else []:
         found = css_urls(t["bg"])
-        link = picture_link(normalize_image_url(t["link"], base) if t.get("link") else None)
+        link = picture_link(image_url(t["link"], base) if t.get("link") else None)
         extras = full_addresses(t.get("full", []), t.get("base") or base)
         if len(found) == 1 and (link or extras):
-            add(normalize_image_url(found[0], base), None, link, None, extras)
+            add(image_url(found[0], base), None, link, None, extras)
     for bg in raw.get("bgs", []):
         for u in css_urls(bg):
-            add(normalize_image_url(u, base))
+            add(image_url(u, base))
     for u in raw.get("og", []):
-        add(normalize_image_url(u, base))
+        add(image_url(u, base))
 
     for link, others in shared_links.items():
         if link not in seen:
@@ -945,8 +982,8 @@ def extract_candidates(
             images.append(ImageCandidate(link, page_url, fallbacks=others, linked=link))
 
     # Plain (text) links to picture files, last so they can't crowd the page's own pictures out of Max images.
-    for u in _picture_links(raw.get("links", []), base) if prefer_originals else []:
-        guesses = [] if _SMALL_NUMBERS.search(urlsplit(u).path) else original_candidates(u)
+    for u in _picture_links(raw.get("links", []), base, image_url) if prefer_originals else []:
+        guesses = [] if _SMALL_NUMBERS.search(urlsplit(u).path) else originals(u)
         if u in seen or any(g in seen for g in guesses):
             continue  # a picture on the page, or another size of one, already has it
         if guesses:
@@ -959,7 +996,7 @@ def extract_candidates(
     links: list[str] = []
     seen_links: set[str] = set()
     for href in raw.get("links", []):
-        u = normalize_page_url(href, base)
+        u = page_link(href, base)
         if u and u not in seen_links:
             seen_links.add(u)
             links.append(u)
@@ -1050,7 +1087,8 @@ async def _collect(
         snap = await page.evaluate(SNAPSHOT_JS)
         if snap["born"] != born:
             raise PlaywrightError(f"the page moved on by itself: {_MOVED_ON}")
-        return read(lambda: found.add(snap["raw"]))
+        raw = snap["raw"]
+        return read(lambda: found.add(json.loads(raw) if isinstance(raw, str) else raw))
 
     def pictures() -> int:
         return read(lambda: found.count(candidates()))

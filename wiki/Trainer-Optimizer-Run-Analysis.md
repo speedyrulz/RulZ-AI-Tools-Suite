@@ -107,6 +107,9 @@ saved nearest to that step (if one lies within about 5% of the step, or 50 steps
 saved at that step. If the run did not keep images at exactly that step, the nearest saved step is used, and the app
 says so. The grid shows small copies; click an image to see the original at full size.
 
+When the step's own file is gone or was not downloaded, RulZ AI Trainer's best LoRA (`<job>_best` and the like) is offered
+instead. A run that was resumed, or restarted after a GPU memory error, is read with its earlier logs.
+
 **Copy to ComfyUI** (0.28.0), next to each best checkpoint file, copies it into ComfyUI's loras folder under a clear
 name. It never replaces a different file without asking. Needs RulZ AI Trainer 4.14.0 or newer.
 
@@ -239,7 +242,8 @@ the images, tick **I have looked at this run**. Only then does a flaw you did no
 ## Proposed fixes
 
 Click **Propose fixes**. The app takes the detected problems that are warnings or worse, plus everything you ticked, and
-looks up the fixes in the knowledge base: the model's own fixes first, then the general ones.
+looks up the fixes in the knowledge base: the model's own fixes first, then the general ones. A change the Trainer would
+refuse beside the run's other settings is not offered.
 
 Each fix shows the symptom, a confidence chip, the change (for example `learning_rate mul 0.5`, meaning multiply by 0.5,
 or advice such as picking an earlier checkpoint) and the reason. The main fixes start ticked. Untick any you don't want.

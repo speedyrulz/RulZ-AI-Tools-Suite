@@ -29,7 +29,7 @@ from .remember import Remember, edited_text
 from .saving import (FileTypesBox, confirm_replace, hidden_too_text, left_out_text, say_none_there,
                      stored_file_types)
 from .showing import FILTER_NOTE, Showing
-from .workers import (MISSING, ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key,
+from .workers import (CLOSE_WAIT_MS, MISSING, ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key,
                       plan_captions, problem_list)
 
 JPEG_MODE_KEY = "jpeg_mode"
@@ -368,7 +368,7 @@ class MainWindow(QMainWindow):
         """Add pictures, and the pictures in folders, to the list; how many were new. `listed`: `paths` are picture
         files already checked and listed (what another app handed over), so they are neither expanded nor asked of
         the disk again."""
-        added, known, again = 0, 0, []
+        new, known, again = [], 0, []
         folders: dict = {}
         for path in (map(Path, paths) if listed else self._expand(paths)):
             key = path_key(path, folders)  # resolving each file would take ~2 ms a picture on Windows
@@ -378,8 +378,11 @@ class MainWindow(QMainWindow):
                 if self._known[key].absent:  # not found at the last look, and here it is given again
                     again.append(self._known[key])
                 continue
-            self.load_thumbs([it])
-            added += 1
+            new.append(it)
+        # Only now: thumbnails loading meanwhile kept this loop waiting for Python's lock, and the window with it (four
+        # times as long for 5,000 pictures).
+        self.load_thumbs(new)
+        added = len(new)
         if again:
             self.remember.look(again)
         if added:
@@ -444,7 +447,7 @@ class MainWindow(QMainWindow):
             li.setToolTip(text)
 
     def drop_items(self, items):
-        self._remove_rows(self.grid.row(self._cards[id(it)]) for it in items if id(it) in self._cards)
+        self._remove_rows([self.grid.row(self._cards[id(it)]) for it in items if id(it) in self._cards])
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -1295,7 +1298,7 @@ class MainWindow(QMainWindow):
         self._render_timer.stop()
         self._pool.clear()
         self._render_pool.clear()
-        self._pool.waitForDone()  # running thumbnail loads finish before their receiver goes away
+        self._pool.waitForDone(CLOSE_WAIT_MS)  # running thumbnail loads, but not one that hangs
         self._render_pool.waitForDone()
         self.editor.shutdown()
         # A warm-up still waiting on the global thread pool then does nothing, and one that is running drops its

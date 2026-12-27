@@ -453,6 +453,80 @@ def test_a_dead_server_hands_its_photos_to_another(qapp, db, tmp_path, stub):
     assert ok and msg == "AI tagged 5 photos.", msg
 
 
+def _refuse(stub, monkeypatch, status, photos=10**9, test_picture=True):
+    """The server answers with ``status`` to the first ``photos`` photos, and to the plain picture of the test."""
+    seen = []
+    real = client._request
+
+    def request(url, api_key, timeout, body=None):
+        plain = "main colour" in str(body["messages"][-1]["content"][0]["text"])
+        seen.append("test" if plain else "photo")
+        if test_picture if plain else seen.count("photo") <= photos:
+            raise client.HTTPStatusError(status, "model not found")
+        return real(url, api_key, timeout, body)
+
+    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client, "retry_delay", lambda attempt, retry_after=None: 0.0)
+    return seen
+
+
+@pytest.mark.parametrize("status, tries", [(401, 1), (404, 1), (500, client.MAX_ATTEMPTS)])
+def test_job_stops_when_the_server_refuses_every_photo(qapp, db, tmp_path, stub, monkeypatch, status, tries):
+    """A wrong model name or key, or a model that doesn't fit in memory: every photo was sent, for up to hours."""
+    from rulz.ai.jobs import AIController, Job
+
+    _photos(db, tmp_path, ["red"] * 40)
+    _own(stub)
+    seen = _refuse(stub, monkeypatch, status)
+    msg, ok = _run(qapp, AIController(), Job("tag"))
+    assert not ok and msg.startswith("The AI server refuses every photo, so the job stopped after 0 photos. ")
+    assert f"HTTP {status}: model not found" in msg
+    assert seen == ["photo"] * 5 * tries + ["test"]
+
+
+def test_job_goes_on_when_only_some_photos_are_refused(qapp, db, tmp_path, stub, monkeypatch):
+    from rulz.ai.jobs import AIController, Job
+
+    _photos(db, tmp_path, ["red"] * 20)
+    _own(stub)
+    seen = _refuse(stub, monkeypatch, 400, photos=12, test_picture=False)
+    ctl = AIController()
+    said = []
+    ctl.progress.connect(lambda _d, _t, m: said.append(m))
+    monkeypatch.setattr("rulz.ai.jobs.PROGRESS_EVERY", 0)
+    msg, ok = _run(qapp, ctl, Job("tag"))
+    assert ok and msg == "AI tagged 8 photos. 12 photos failed: HTTP 400: model not found", msg
+    assert seen.count("photo") == 20 and seen.count("test") == 2  # after the 5th and the 10th in a row
+    assert said[-1] == "AI tagging · 20 of 20 (12 failed)"
+
+
+def test_too_many_requests_does_not_end_the_job(qapp, db, tmp_path, stub, monkeypatch):
+    from rulz.ai.jobs import AIController, Job
+
+    _photos(db, tmp_path, ["red"] * 8)
+    _own(stub)
+    seen = _refuse(stub, monkeypatch, 429, photos=6 * client.MAX_ATTEMPTS)
+    msg, ok = _run(qapp, AIController(), Job("tag"))
+    assert ok and msg.startswith("AI tagged 2 photos. 6 photos failed: ") and "test" not in seen, msg
+
+
+def test_a_server_that_refuses_everything_leaves_the_photos_to_another(qapp, db, tmp_path, stub, monkeypatch):
+    from rulz.ai.jobs import AIController, Job
+
+    other = StubAI()
+    try:
+        _photos(db, tmp_path, ["red"] * 40)
+        _own(stub, urls=f"{other.url}, {stub.url}")
+        other.reply = lambda *a: pytest.fail("it refuses everything")
+        stub.delay = 0.02
+        other.statuses = [404] * 100
+        msg, ok = _run(qapp, AIController(), Job("tag"))
+        assert ok and msg.startswith("AI tagged 36 photos. 4 photos failed: HTTP 404"), msg
+        assert len(other.requests) == 6  # five photos and the test picture; the fifth photo went to the other one
+    finally:
+        other.close()
+
+
 def test_nothing_to_do_starts_no_server(qapp, db, tmp_path, captioner_dir):
     from rulz.ai.jobs import AIController, Job
 

@@ -196,7 +196,7 @@ def class_and_kind(cfg, spec) -> tuple[str, str]:
 
 
 def _class_and_kind_before(cfg, spec) -> tuple[str, str]:
-    """class_and_kind as the versions up to 5.27.0 read it: the boxes counted only without a `datasets` list, which is
+    """class_and_kind as the versions before 5.28.0 read it: the boxes counted only without a `datasets` list, which is
     in no run started from the page."""
     return (spec.subject_class, spec.subject_kind) if cfg.datasets else (cfg.isolation_class, cfg.isolation_kind)
 
@@ -257,7 +257,7 @@ def prompt_triggers(cfg) -> tuple[list[str], str]:
     cannot be told for certain. A saved config holds the plain trigger: with LoRA Isolation on the run trained on the
     fused word, which the settings alone give only when the class is set, the trigger already ends in it, or the
     subject is a style (else it was read from the captions, which may have changed since). The boxes for one dataset
-    did nothing in runs started from the page up to 5.27.0, and the settings do not say which version ran: a word that
+    did nothing in runs started from the page before 5.28.0, and the settings do not say which version ran: a word that
     only the boxes give is not certain either."""
     words: list[str] = []
     for spec in cfg.dataset_specs():

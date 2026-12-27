@@ -977,6 +977,8 @@ class Runner:
         except (TypeError, ValueError, OverflowError):
             self.replaced = 0
         self.stale: set = set()  # leftovers of an earlier run in the shared cache: not this run's progress
+        # file_of() of the files that go to several places -> where this run has it, once it has ('' until then)
+        self.placed: dict = {}
         self.disk_full = False
         self.finished = False
         self.failed: list = []
@@ -1142,6 +1144,35 @@ class Runner:
             name += '@%s-%s' % (readable, hashlib.sha1(item['rev'].encode('utf-8')).hexdigest()[:8])
         return os.path.join(self.staging, name)
 
+    @staticmethod
+    def file_of(item: dict) -> tuple:
+        """Which file on the Hub this is. A repo and one of its folders in one transfer have it for two places."""
+        return item['kind'], item['repo'], item.get('rev') or None, item['path']
+
+    def copy_of(self, item: dict) -> str:
+        """The file for one more place: a copy, in the staging folder, of what this run has put in the first one. ''
+        when there is none (any more): then it is downloaded."""
+        first = self.placed.get(self.file_of(item))
+        if not first:
+            return ''
+        # Named like huggingface_hub's own unfinished files: it counts as progress, and Cancel and Retry clear it. One
+        # name per place: when it cannot be put there, the next try does not leave another copy behind.
+        name = hashlib.sha1(item['dest'].encode('utf-8', 'surrogatepass')).hexdigest()[:8]
+        part = os.path.join(self.staging, 'copy.%s.incomplete' % name)
+        try:
+            os.makedirs(self.staging, exist_ok=True)
+            shutil.copyfile(first, part)
+            if item.get('size') is None or os.path.getsize(part) == int(item['size']):
+                return part
+        except OSError as e:
+            if is_disk_full(e):
+                with contextlib.suppress(OSError):
+                    os.remove(part)
+                raise
+        with contextlib.suppress(OSError):
+            os.remove(part)
+        return ''
+
     def fetch(self, hf, api, item: dict) -> None:
         kind, repo, path = item['kind'], item['repo'], item['path']
         size = item.get('size')
@@ -1167,6 +1198,8 @@ class Runner:
             else:
                 same = None  # nothing to compare with: the size is all we have
             if same is not False:
+                if same and self.file_of(item) in self.placed:
+                    self.placed[self.file_of(item)] = final
                 with self.lock:
                     self.skipped += 1
                     if same is None:
@@ -1174,7 +1207,9 @@ class Runner:
                 return
         staging = self.staging_for(item)
         staged = os.path.join(staging, *self.parts(path, 'repo file'))
-        if kind == 'bucket':
+        if copy := self.copy_of(item):
+            staged = copy
+        elif kind == 'bucket':
             os.makedirs(os.path.dirname(staged), exist_ok=True)
             api.download_bucket_files(repo, files=[(path, staged)], raise_on_missing_files=True)
         else:
@@ -1207,6 +1242,8 @@ class Runner:
                 os.remove(staged)
             except OSError:
                 pass
+        if self.file_of(item) in self.placed:
+            self.placed[self.file_of(item)] = final
         if replacing:
             with self.lock:
                 self.replaced += 1
@@ -1285,15 +1322,21 @@ class Runner:
         items = sorted(self.items, key=lambda i: -int(i.get('size') or 0))
         workers = max(1, min(int(self.job.get('workers') or 4), 8))
         lock = threading.Lock()
-        queue = list(items)
+        # All places of a file are one worker's: it is downloaded for the first, and copied from there to the others.
+        places: dict = {}
+        for item in items:
+            places.setdefault(self.file_of(item), []).append(item)
+        self.placed = {which: '' for which, some in places.items() if len(some) > 1}
+        queue = list(places.values())
 
         def worker() -> None:
             while not self.stop.is_set():
                 with lock:
                     if not queue:
                         return
-                    item = queue.pop(0)
-                self.one(hf, api, item)
+                    some = queue.pop(0)
+                for item in some:
+                    self.one(hf, api, item)
 
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
         for t in threads:

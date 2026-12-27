@@ -258,12 +258,14 @@ class LibraryTab:
 
         self.refresh()
 
-    def set_busy(self, busy: bool) -> None:
-        """An action or a scan is running: file actions stay off until it ends."""
+    def set_busy(self, busy: bool, redraw: bool = True) -> None:
+        """An action or a scan is running: file actions stay off until it ends. redraw=False: the caller draws the panel
+        itself in a moment."""
         if busy != self.busy:
             self.busy = busy
             self._update_bar()
-            self._redraw_detail()  # not over a note or tag the user is typing
+            if redraw:
+                self._redraw_detail()  # not over a note or tag the user is typing
 
     def set_search(self, text: str) -> None:
         text = (text or '').strip()
