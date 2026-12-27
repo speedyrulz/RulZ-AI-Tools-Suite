@@ -56,9 +56,9 @@ const HEARTBEAT_JOB = 'rulz-heartbeat'
  *  about a message before all of it is in: 0.5 MB takes 50 s on weak mobile data. */
 const CHECK_TIMEOUT_MS = 10_000
 const CHECK_TIMEOUT_TRANSFER_MS = 90_000
-/** Requests whose answer can be a whole story, or a long part of one. */
-const BIG_CHANNELS: ReadonlySet<string> = new Set([
-  'adventure:get', 'adventure:exportMarkdown', 'novel:openProject', 'novel:readFile', 'novel:readSnapshot',
+/** Requests whose answer can be a whole story, or a long part of one. (stores/projectUse.ts adds the one it sends.) */
+export const BIG_CHANNELS: Set<string> = new Set([
+  'adventure:get', 'adventure:exportMarkdown', 'novel:readFile', 'novel:readSnapshot',
   'guided:get', 'guided:scenes', 'guided:scene', 'guided:versionText', 'guided:replyText', 'guided:book', 'guided:bookText'
 ])
 

@@ -1,6 +1,6 @@
 import type { NovelProjectState } from '@shared/novel'
 import { isNotSent } from '../lib/autosave'
-import { link, NotSentError } from '../lib/remote'
+import { BIG_CHANNELS, link, NotSentError } from '../lib/remote'
 import { currentComputer } from './link'
 
 // Which projects this phone holds open on the computer: the one on screen, and those that work in the background needs
@@ -13,6 +13,8 @@ import { currentComputer } from './link'
 //   an open asked for later reaches the computer later.
 // - A close goes only over the connection the project was opened on: the computer lets go of everything when a connection
 //   ends, and the next one can be to another computer, with a project of its own in a folder of the same name.
+
+BIG_CHANNELS.add('novel:openProject')
 
 /** A project this phone asked the computer to open. */
 interface Opened {
