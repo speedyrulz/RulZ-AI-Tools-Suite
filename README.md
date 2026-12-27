@@ -721,6 +721,9 @@ goes on.
 - A save or a render that fails is logged and the run goes on.
 - The buttons leave a file in the job folder (`SAVE_NOW`, `SAMPLE_NOW`) that the trainer removes as it takes it. An
   instance on vast.ai needs a RulZ AI Trainer that knows them.
+- For a run on vast.ai the page shows the instance's own answer, which says when it is done. *No answer came back: it
+  may have arrived* means that the connection was lost after the request went out. Look for the new file before you
+  press again, or it may be done twice.
 
 They were tested with small runs on a CPU, not yet on a GPU or on a rented instance.
 
@@ -1246,7 +1249,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
-| `ask save`, `ask sample` | Save now and Sample now: once, after the current step; the run goes on |
+| `ask save`, `ask sample` | Save now and Sample now: once, after the current step (the answer says when a full fine-tune saves); the run goes on |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It only adds and overwrites |
 | `push PATH FOLDER`, `ssh -- COMMAND` | Copies files up (a dataset into `datasets`); runs anything in the install folder |
 

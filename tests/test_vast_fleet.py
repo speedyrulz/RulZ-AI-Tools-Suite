@@ -1256,6 +1256,19 @@ def test_save_now_reaches_the_instance_that_runs_the_job(world):
         world.fleet.ask_run("nothing", "save")
 
 
+def test_an_ask_without_an_answer_is_no_refusal(world):
+    """The connection dropped after the request went out: the save or the samples may come, so the message must not
+    send the user back to the button."""
+    from rulztrainer import livereq
+
+    world.machines["2"].run("b")
+    world.tick()
+    world.machines["2"].down = True
+    with pytest.raises(remote.Unreachable) as e:
+        world.fleet.ask_run("b", "sample")
+    assert livereq.NO_ANSWER in str(e.value)
+
+
 # ---------------------------------------------------------------- the command line
 
 

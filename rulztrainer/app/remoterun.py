@@ -126,6 +126,7 @@ def redact(text, limit: int = 300) -> str | None:
 
 AGENT_TIMEOUT = 120.0  # rulz_remote.SHORT_CALL_TIMEOUT: a relay read never waits longer on a hung ssh
 STDERR_MAX = 64 * 1024
+NO_ANSWER_CODES = (255, 124)  # ssh's exit status when the connection dropped, and capped_agent's after its timeout
 
 
 def _is_remote(target) -> bool:
@@ -1060,20 +1061,13 @@ class Relay:
                 raise ApiError(409, "state", livereq.STOPPING)
             if (self._ask_state.get(key) or {}).get("state") == "sending":
                 raise ApiError(409, "busy", "The last one is still on its way to the instance.")
-            self._ask_state[key] = {"what": what, "state": "sending", "error": None, "at": self.now()}
+            self._ask_state[key] = {"what": what, "state": "sending", "note": None, "error": None, "at": self.now()}
         target_inst = dict(inst)
 
         def work():
-            error = None
-            try:  # (never tried twice, as a stop: one that came through would save or render again)
-                done = capped_agent(fl.remote_for(target_inst), ("ask", what, "--job", job), 2**20, retry=False)
-                if done.returncode != 0:
-                    raise RelayError((done.stderr or b"").decode("utf-8", "replace").strip() or "the instance refused")
-            except (Exception, SystemExit) as ex:  # noqa: BLE001
-                error = redact(str(ex) or type(ex).__name__) or "It did not reach the instance."
+            state, note, error = self._ask_instance(fl, target_inst, what, job)
             with self._lock:
-                self._ask_state[key] = {"what": what, "state": "refused" if error else "sent", "error": error,
-                                        "at": self.now()}
+                self._ask_state[key] = {"what": what, "state": state, "note": note, "error": error, "at": self.now()}
 
         try:
             self.spawn(work)
@@ -1081,11 +1075,35 @@ class Relay:
             with self._lock:
                 self._ask_state.pop(key, None)
             raise ApiError(503, "unavailable", "It could not be sent.") from e
-        return {"ok": True, "started": True, "message": f"Asking the instance: {livereq.ASKED[what]}"}
+        # (when it is done is the instance's to say, in ask_view's note: a full fine-tune saves much later)
+        return {"ok": True, "started": True, "message": f"{what.capitalize()} now: asking the instance."}
+
+    def _ask_instance(self, fl, inst: dict, what: str, job: str) -> tuple[str, str | None, str | None]:
+        """One `rulz_agent ask` over ssh, never tried twice (one that came through would save or render again):
+        ask_view's (state, note, error)."""
+        try:
+            target = fl.remote_for(inst)
+        except (Exception, SystemExit) as ex:  # noqa: BLE001  (no way in: nothing was sent)
+            return "refused", None, redact(str(ex) or type(ex).__name__) or "It did not reach the instance."
+        try:
+            done = capped_agent(target, ("ask", what, "--job", job), 2**20, retry=False)
+        except (Exception, SystemExit) as ex:  # noqa: BLE001
+            return "unknown", livereq.NO_ANSWER, redact(str(ex) or type(ex).__name__)
+        why = redact((done.stderr or b"").decode("utf-8", "replace").strip()) or None
+        if done.returncode in NO_ANSWER_CODES:
+            return "unknown", livereq.NO_ANSWER, why
+        if done.returncode != 0:
+            return "refused", None, why
+        try:
+            note = json.loads(done.stdout).get("note")
+        except (ValueError, AttributeError):
+            note = None
+        return "sent", redact(note, 300) if isinstance(note, str) and note else livereq.ASKED[what], None
 
     def ask_view(self, key: str) -> dict | None:
-        """The last Save now / Sample now of this run from this page: {"what", "state": "sending" | "sent" | "refused",
-        "error", "at"}, or None."""
+        """The last Save now / Sample now of this run from this page: {"what", "state": "sending" | "sent" | "refused" |
+        "unknown" (the answer was lost), "note": when it is done, or what to do about a lost answer, "error", "at"}, or
+        None."""
         with self._lock:
             got = self._ask_state.get(key)
             return dict(got) if got else None
@@ -1515,7 +1533,7 @@ def status_answer(run: Run, hooks) -> dict:
               "summary": _summary(rec), "history": getattr(run, "history_id", None),
               "download": relay.download_view(key) if relay is not None else None,
               "stop": relay.stop_view(key) if relay is not None else None,
-              "ask": relay.ask_view(key) if relay is not None else None,
+              "ask": relay.ask_view(key) if relay is not None and state == "running" else None,  # (about its next step)
               "actions": {"stop": state == "running" and inst_ok, "download": inst_ok}}
     return {"id": run.id, "canonical": run.canonical, "kind": "fleet", "state": state, "interrupted": False,
             "where": {"place": "vast.ai", "detail": str(rec.get("gpu") or "")}, "files": status is not None,

@@ -566,12 +566,27 @@ def test_why_a_run_cannot_be_asked_now():
         assert livereq.refusal(status, "save") == livereq.NOT_NOW
 
 
+def test_the_action_bar_wraps_before_stop_and_kill_leave_the_window():
+    """Measured in a browser: with a job running the row of buttons needs about 700 px, about 815 px with a queue's
+    note in it. Narrower than that Kill, then Stop, were outside the window unless the row may wrap."""
+    import re
+
+    css = Path(livereq.__file__).parents[1].joinpath("webui.py").read_text(encoding="utf-8")
+    blocks = re.findall(r"@media \(max-width: (\d+)px\) \{(.*?)\n\}", css, re.S)
+    rule = ".rz-footer-btns:has(> .rz-now:not(.hidden)) { flex-wrap: wrap !important; }"
+    assert [int(width) >= 860 for width, body in blocks if rule in body] == [True]
+
+
 def test_the_scripts_that_stand_alone_know_the_same_files():
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "scripts" / "vast"))
     import rulz_agent
 
     assert rulz_agent.ASK_FILES == livereq.FILES
+    assert (rulz_agent.ASKED, rulz_agent.ASKED_FINETUNE) == (livereq.ASKED, livereq.ASKED_FINETUNE)
+    import rulz_remote
+
+    assert rulz_remote.NO_ANSWER == livereq.NO_ANSWER
     for script in ("webui.py", "rulztrainer/jobs_train.py", "scripts/colab/rulz_colab.py"):
         text = (root / script).read_text(encoding="utf-8")
         assert '"STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW")' in text  # removed as a run starts
