@@ -656,6 +656,47 @@ Then pick **This PC**, **Google Drive** or **Both** under *Save to* beside each 
 
 </details>
 
+### Datasets, LoRAs and caches from Google Drive (5.28.0)
+
+A rented machine can download datasets, LoRAs and saved caches from your Google Drive, so your PC uploads them once and not for every rental. Connect Google Drive first, as described above. It works in the new UI.
+
+| What | Where |
+| --- | --- |
+| Save a dataset as a zip, with a password if you want | The dataset's page: **Save to Google Drive**, later **Save again** |
+| Use a zip you already have | Datasets: **Zip to Google Drive** |
+| Keep the prepared cache for the next rental | The dataset's page: **Keep the prepared cache in Google Drive** |
+| Continue training from a LoRA | Train > Adapter > Start and resume: **From Google Drive** |
+| Test images with a LoRA | Test LoRAs, with an instance under *Run on* |
+| Upload, download or remove files, and see what is there | GPUs > Automation: **In Google Drive** |
+
+Then send the run with **Send to vast.ai** as usual.
+
+<details><summary>How the machine gets a file, and who could see it</summary>
+
+- The app makes a temporary copy of the file in the folder `Lent` of your Drive, shares it by link, and deletes it when
+  the download ends. Your own file is never shared, and the machine never gets your Google sign-in.
+- **Until the copy is deleted, anyone who has the link can download it.** The machine and its owner could see the link.
+- Give a dataset a password if its pictures are private. The zip then cannot be opened without it, though its file names
+  can still be read. The machine gets the password, because it has to open the zip. LoRAs have no password.
+- If your PC goes off during the download, the copy stays shared until the app runs again and reaches Google.
+- The copy takes room in your Drive while it is there.
+
+</details>
+
+<details><summary>What to know</summary>
+
+- When a dataset's folder has changed since it was saved, a send uploads the folder from your PC. Press *Save again* to
+  use Drive again.
+- If Google keeps a file back and the same file is still on your PC, it is uploaded from there, with a warning.
+- A saved cache is checked picture by picture: what belongs to changed pictures is computed again.
+- The list has only files this app saved. Files you put into Drive yourself cannot be used.
+- A run on your PC cannot read from Drive: download the LoRA first. A dataset zip cannot be unpacked on your PC by the app.
+- LoRAs from Drive do not work in *Merge LoRAs before training*, the Fleet queue, workflows, Google Colab or SaladCloud.
+- The download itself was measured on one real rental with made-up files up to 8 GB (7 to 39 MB per second). A whole
+  training run with a dataset, LoRA and cache from Drive has only been tested against a pretend vast.ai and Google.
+
+</details>
+
 <details><summary>Watches, events and past runs</summary>
 
 **Watches and events**

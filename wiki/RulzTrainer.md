@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.28.0 | A rented machine can download datasets, LoRAs and saved caches from your Google Drive. |
 | 5.27.0 | Fleet downloads can go straight from a rented machine to Google Drive, to this PC, or to both. |
 | 5.26.3 | An unexpected error can no longer keep the Trainer from following the stops of rented machines, and groundwork for a second cloud. |
 | 5.26.2 | No change in the app: a trial showed that SaladCloud can end a run by itself at a set time. |
@@ -123,6 +124,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.28.0: Datasets, LoRAs and caches from Google Drive.** Save a dataset to Google Drive as a zip, with a password if you want, and a rented machine downloads it from there instead of from your PC. The prepared cache can be kept in Drive for the next rental. A LoRA in Drive can be continued from and used for test images. Each file is shared by a temporary link while the machine downloads it, then the copy is deleted ([how it works, and who could see it](RulzTrainer-Cloud-and-remote#datasets-loras-and-caches-from-google-drive-5280)).
 - **5.27.0: Fleet downloads can go to Google Drive.** Under *GPUs > Automation > Automatic downloads* you connect your Google Drive once, then choose per kind of file: this PC, Google Drive or both. Files go from the rented machine to Drive without passing through your PC, and the machine never gets your sign-in. A rental is destroyed by itself only after each file is proven to be on this PC or in Drive ([Downloads to Google Drive](RulzTrainer-Cloud-and-remote#downloads-to-google-drive-5270)).
 - **5.26.3: An unexpected error no longer stops the Trainer from following stops.** The Trainer checks open rentals before it follows up on machines that have to stop. An error it did not expect in that check skipped the follow-up for every machine, for as long as the error lasted. Now it is recorded and the follow-up goes on. The render helper also refuses an instance id that is not a number, where it could take another machine before. The rest is groundwork for SaladCloud as a second cloud, which cannot be chosen yet: vast.ai works as before.
 - **5.26.2: SaladCloud can end a run at a set time.** Nothing changes in the app, and SaladCloud cannot be chosen as a cloud yet. The developers' trial script has a new test: a schedule on SaladCloud's side ended a machine 3 seconds after the planned time, without a command from the PC, and the time could be moved while the machine ran.
