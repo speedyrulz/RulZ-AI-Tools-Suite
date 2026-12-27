@@ -43,7 +43,7 @@ RUN_KEYS = frozenset({
     "face_refs", "body_refs", "holdout_images", "resume_from",
     "resume_state", "resume_force", "finetune_resume", "transformer_link", "race_configs", "merge_loras",
     "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path", "training_adapter",
-    "turbo_lora", "turbo_lora_2", "sample_lora", "reg_dir", "cfg_path", "wizard_cfg_path", "sample_start_images",
+    "turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora", "reg_dir", "cfg_path", "wizard_cfg_path", "sample_start_images",
     "sample_end_images", "sample_reference_images", "soup_files", "noise_files", "ema_files", "experiment",
     "experiment_arm"})
 # one-off actions, never part of a recipe (the soup pick and the noise check: Start trains nothing with either on)

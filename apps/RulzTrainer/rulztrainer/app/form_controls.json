@@ -288,6 +288,8 @@
   {"key": "sample_lora_mode", "in": "w", "kind": "select", "ui_kind": "select", "label": "Sampling LoRA", "value": "auto", "option_pairs": [["auto", "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)"], ["none", "None"], ["file", "A LoRA file"]]},
   {"key": "sample_lora", "in": "w", "kind": "input", "ui_kind": "file", "label": "Sampling LoRA file", "value": ""},
   {"key": "sample_lora_strength", "in": "w", "kind": "number", "ui_kind": "number", "label": "Sampling LoRA strength", "step": 0.05, "value": 1.0},
+  {"key": "guidance_lora_mode", "in": "w", "kind": "select", "ui_kind": "select", "label": "Guidance LoRA (Ideogram 4)", "value": "none", "option_pairs": [["none", "None: the trained model answers the guidance pass"], ["auto", "Ostris' unconditional LoRA (downloaded, 109 MB)"], ["file", "A LoRA file"]], "enabled": false},
+  {"key": "guidance_lora", "in": "w", "kind": "input", "ui_kind": "file", "label": "Guidance LoRA file", "value": ""},
   {"key": "face_refs", "in": "w", "kind": "input", "ui_kind": "textarea", "label": "Face reference images or folders (one path per line)", "value": ""},
   {"key": "face_provider", "in": "w", "kind": "select", "ui_kind": "select", "label": "Face model device", "value": "cpu", "options": ["cpu", "cuda"]},
   {"key": "face_det_size", "in": "w", "kind": "number", "ui_kind": "number", "label": "Detector size", "value": 640},

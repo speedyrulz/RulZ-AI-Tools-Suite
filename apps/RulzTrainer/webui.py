@@ -219,6 +219,8 @@ TURBO_MODES = {"auto": "The model's turbo LoRA (downloaded)", "none": "None: ful
                "file": "A LoRA file"}
 SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)", "none": "None",
                      "file": "A LoRA file"}
+GUIDANCE_LORA_MODES = {"none": "None: the trained model answers the guidance pass",
+                       "auto": "Ostris' unconditional LoRA (downloaded, 109 MB)", "file": "A LoRA file"}
 ADAPTER_MODES = {"auto":"The model's training adapter (downloaded; Qwen-Image 2.1)", "none": "None",
                  "file": "A LoRA file"}
 ADAPTER_MODES["auto"] = ("The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
@@ -1064,8 +1066,8 @@ def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach
 
     def turbo():
         lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
-        return (f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or "
-                "none.") if lost else None
+        return (f"Not started: {'; '.join(lost)} not found. Pick the file again, or set "
+                f"{'Guidance LoRA' if lost[0].startswith('guidance_lora') else 'Turbo LoRA'} to auto or none.") if lost else None
 
     def name():
         # (since 4.140.0 the start gives a taken name the next free one first: _start_run_checked. names=False: the
@@ -4951,6 +4953,7 @@ class Form:
             sample_model_path=s("sample_model_path"), sample_model_quant=v("sample_model_quant"),
             sample_lora={"auto": "auto", "none": ""}.get(v("sample_lora_mode"), s("sample_lora")),
             sample_lora_strength=float(v("sample_lora_strength")),
+            guidance_lora={"auto": "auto", "none": ""}.get(v("guidance_lora_mode"), s("guidance_lora")),
             training_adapter={"auto": "auto", "none": ""}.get(v("adapter_mode"), s("training_adapter")),
             training_adapter_strength=float(v("training_adapter_strength") if v("training_adapter_strength") is not None
                                             else 1.0),
@@ -5238,6 +5241,9 @@ class Form:
         values["turbo_lora_2"] = "" if cfg.turbo_lora_2 == "auto" else cfg.turbo_lora_2
         values["sample_lora_mode"] = ("auto" if cfg.sample_lora == "auto" else "file" if cfg.sample_lora else "none")
         values["sample_lora"] = "" if cfg.sample_lora == "auto" else cfg.sample_lora
+        values["guidance_lora_mode"] = ("auto" if cfg.guidance_lora == "auto" else "file" if cfg.guidance_lora
+                                        else "none")
+        values["guidance_lora"] = "" if cfg.guidance_lora == "auto" else cfg.guidance_lora
         values["adapter_mode"] = ("auto" if cfg.training_adapter == "auto" else "file" if cfg.training_adapter
                                   else "none")
         values["training_adapter"] = "" if cfg.training_adapter == "auto" else cfg.training_adapter
@@ -9871,7 +9877,7 @@ def hf_save_password(name: str, text: str) -> str:
 # often), so a download replacing that folder would pull the file from under the run.
 HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
                     "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
-                    "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter",
+                    "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora", "training_adapter",
                     "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
                     "noise_files", "face_refs", "body_refs", "sample_start_images", "sample_end_images",
                     "sample_reference_images", "merge_loras")
@@ -13087,6 +13093,8 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
         turbo += " + the SFT LoRA (Base previews with SFT's look)"
     elif cfg.sample_lora and cfg.sample_lora != "auto":
         turbo += f" + {Path(cfg.sample_lora).name}"
+    if cfg.guidance_lora and cfg.arch_name() == "ideogram4":
+        turbo += " + the Guidance LoRA (the pass without the prompt only)"
     try:
         levels = cfg.sample_levels()
     except ValueError:  # (sample_sigmas is no list of noise levels: the issues above the rows say so)
@@ -13451,8 +13459,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
     out += [("error" if level == "error" else "warning", text)
             for level, text in (merge_loras_issues(cfg) if merge_issues is None else merge_issues)]
     for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
-        out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
-                             "none."))
+        what = "Guidance LoRA" if lost.startswith("guidance_lora") else "Turbo LoRA"
+        out.append(("error", f"{what} file not found ({lost}). Pick the file again, or set {what} to auto or none."))
     if "edit-turbo" in cfg.model_path.lower():
         out.append(("warning", "FIBO-2.0-edit-turbo is a distilled model. Train on FIBO-2.0-dev: its LoRAs load "
                                "onto Edit Turbo."))
@@ -26229,9 +26237,9 @@ def build_page(local: bool = True):
                              "not loaded here), so samples only approximate the official pipeline's, and can look "
                              "distorted while the LoRA is fine. Judge final checkpoints in ComfyUI with the LoRA on "
                              "both the conditional and the unconditional model (main 1.0, unconditional about "
-                             "0.2-0.5). None of this is compared in RulZ AI Trainer yet. Prompts can be plain "
-                             "sentences (wrapped into its JSON caption) or JSON captions, which it was trained on; "
-                             "use the caption style you trained on. An empty negative prompt is the text-free "
+                             "0.2-0.5). Write prompts as full JSON captions, which it was trained on: on the base "
+                             "model a plain sentence can give a grey 'Image blocked by safety filter' card, whatever "
+                             "it says. An empty negative prompt is the text-free "
                              "pass.").bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram4")
                         hint("Ideogram 4.6: previews render 12 steps at CFG 1, how Ideogram samples it (its V4_6_TURBO_12 "
                              "preset); there is no turbo LoRA and no unconditional model, and at CFG 1 the negative "
@@ -26376,6 +26384,16 @@ def build_page(local: bool = True):
                                                                       value=d.sample_lora_strength, step=0.05) \
                                     .classes("w-48") \
                                     .bind_visibility_from(w["sample_lora_mode"], "value", lambda x: x != "none")
+                            with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram4"):
+                                w["guidance_lora_mode"] = ui.select(GUIDANCE_LORA_MODES, value="none",
+                                                                    label="Guidance LoRA (Ideogram 4)").classes("w-96") \
+                                    .tooltip("Ideogram 4 only, and only with a CFG above 1. Ideogram guides samples with a "
+                                             "second model for the pass without the prompt; here the trained model "
+                                             "answers it. This LoRA brings that pass closer to Ideogram's second "
+                                             "model. It is never on in the pass with the prompt or in training.")
+                                path_input(f, "guidance_lora", "Guidance LoRA file", "file", "", "w-[34rem]")
+                                f.w["guidance_lora"].parent_slot.parent.bind_visibility_from(
+                                    w["guidance_lora_mode"], "value", lambda x: x == "file")
 
                     def _begin(text):
                         _task_progress.update(text=text, frac=None, active=True)
@@ -30509,7 +30527,8 @@ dequantized on load, then quantized for your GPU. Buckets are on the 16 px grid.
 same-name `.json` caption is used as it is; a plain `.txt` caption is wrapped into the smallest valid JSON caption. The
 trigger word goes in front of the first object element's description, or into a new object element when there is none;
 a caption that already holds the trigger is left alone. Set *Max caption tokens* to 2048 for long JSON captions.
-Sample prompts can be plain sentences (wrapped the same way) or JSON captions. What trainers report (community
+Write sample prompts as full JSON captions: on the base model a plain sentence can give a grey *Image blocked by
+safety filter* card, whatever it says. What trainers report (community
 reports, disputed, not tested in RulZ AI Trainer): for one character several got equal or better results with plain
 natural-language captions; JSON with correct boxes is what a multi-character LoRA needs, and a bad JSON caption hurts
 more than plain text. Boxes are `[y_min, x_min, y_max, x_max]` integers 0-1000 whatever the training resolution, and

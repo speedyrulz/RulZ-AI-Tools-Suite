@@ -611,6 +611,11 @@ class LoRALinear(nn.Module):
         self.extras: list[tuple] = []
         self.extra_biases: list[tuple[torch.Tensor, float]] = []
         self.extras_enabled = False
+        # guidance_extras: LoRA entries that act only in a sample's text-free guidance pass (guidance_pass), while the
+        # extras are on (Ideogram 4's unconditional LoRA); guidance_on: such a pass is running
+        self.guidance_extras: list[tuple] = []
+        self.staged_guidance: list[tuple] | None = None
+        self.guidance_on = False
         # while the extras are on: their copies on the frozen layer's device in the compute dtype (stage_extras),
         # so a render does not upload and cast them on every forward; the CPU originals above stay as they are
         self.staged_extras: list[tuple] | None = None
@@ -1024,10 +1029,11 @@ class LoRALinear(nn.Module):
 
         self.staged_extras = [(e[0], place(e[1]), place(e[2]), e[3]) if len(e) == 4
                               else ("lora", place(e[0]), place(e[1]), e[2]) for e in self.extras]
+        self.staged_guidance = [(e[0], place(e[1]), place(e[2]), e[3]) for e in self.guidance_extras]
         self.staged_biases = [(place(b), s) for b, s in self.extra_biases]
 
     def unstage_extras(self) -> None:
-        self.staged_extras = self.staged_biases = None
+        self.staged_extras = self.staged_biases = self.staged_guidance = None
 
     def _live_extras(self, x):
         """The extras a forward applies: the staged copies when they match the attached ones and sit on x's device
@@ -1039,6 +1045,16 @@ class LoRALinear(nn.Module):
         if ref is not None and (ref.dtype != x.dtype or (ref.device != x.device and ref.device.type != "cpu")):
             return self.extras, self.extra_biases  # another input dtype, or the model moved since (model.to)
         return staged, biases
+
+    def _live_guidance(self, x):
+        """_live_extras for the guidance pass's own entries."""
+        staged = self.staged_guidance
+        if not staged or len(staged) != len(self.guidance_extras):
+            return self.guidance_extras
+        ref = staged[0][1]
+        if ref.dtype != x.dtype or (ref.device != x.device and ref.device.type != "cpu"):
+            return self.guidance_extras
+        return staged
 
     @property
     def weight(self):  # for code that only inspects .weight.dtype / .device
@@ -1119,6 +1135,8 @@ class LoRALinear(nn.Module):
             raise _unknown_kind(self.kind)
         if self.extras_enabled:
             out = _apply_extras(x, out, *self._live_extras(x))
+            if self.guidance_on:
+                out = _apply_extras(x, out, self._live_guidance(x), ())
         elif self.train_down is not None:
             out = out + nn.functional.linear(nn.functional.linear(x, self.train_down.to(x.dtype)),
                                              self.train_up.to(x.dtype))
@@ -2516,15 +2534,21 @@ def _set_conv_extras(model: nn.Module, enabled: bool) -> None:
 
 def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                       rename: Callable[[str], str] | None = None,
-                      convert: Callable[[dict], dict] | None = None, report: dict | None = None) -> int:
+                      convert: Callable[[dict], dict] | None = None, report: dict | None = None,
+                      guidance: bool = False) -> int:
     """Attach a sampling-only LoRA (e.g. a turbo/step-distill LoRA) to the model, with its diff_b bias offsets and the
     `diff` weight offsets of normalization layers. rename: maps a file's module name that the model does not have to
     the model's own (another trainer's layout, e.g. ComfyUI's Krea 2 names); convert: rewrites the whole file first
     (ComfyUI's fused FIBO 2.0 layout). Returns the modules matched; the unmatched ones are logged.
     report: filled with how much of the file was used: matched (modules), missed (entries no module took), unread
-    (keys of kinds this loader cannot apply) and unread_kinds (their names)."""
+    (keys of kinds this loader cannot apply) and unread_kinds (their names).
+    guidance: see attach_guidance_lora."""
     state = load_file(str(path))
     refuse_oftlora_file(state, path, "a sampling-only LoRA")
+    if guidance and (offsets := [k for k in state if k.endswith((".diff", ".diff_b"))]):
+        log.warning("%s: %d bias and norm offsets are ignored (only LoRA layers can act in the guidance pass alone)",
+                    Path(path).name, len(offsets))
+        state = {k: v for k, v in state.items() if k not in offsets}
     if convert is not None:
         state = convert(state)
     peft_meta = read_peft_metadata(path)
@@ -2549,7 +2573,7 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
         for name, value in table.items():
             found, target = res.layer(name)
             if found == "conv":  # a Conv2d target: a LoRA entry is applied by a forward hook (a bias offset is not)
-                if kind == "lora" and _add_conv_extra(model, res.module(target), value, strength):
+                if kind == "lora" and not guidance and _add_conv_extra(model, res.module(target), value, strength):
                     matched.add(target)
                 else:
                     missed.append(target)
@@ -2576,7 +2600,7 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                 elif first.shape[1] != module.in_features or second.shape[0] != module.out_features:
                     missed.append(name)  # (the same layer names on a model of another width)
                     continue
-                module.extras.append((ekind, first, second, scale * strength))
+                (module.guidance_extras if guidance else module.extras).append((ekind, first, second, scale * strength))
             else:
                 if value.numel() != module.out_features:
                     missed.append(name)
@@ -2603,6 +2627,28 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
         report.update(matched=len(matched), missed=len(set(missed) - matched),
                       unread=sum(1 for k in state if not k.endswith(read)), unread_kinds=unread[:5])
     return len(matched)
+
+
+def attach_guidance_lora(model: nn.Module, path: str, strength: float = 1.0,
+                         rename: Callable[[str], str] | None = None,
+                         convert: Callable[[dict], dict] | None = None) -> int:
+    """Attach a sampling-only LoRA that acts in the text-free pass of guidance alone (guidance_pass), never in the
+    prompt's: Ideogram 4's unconditional LoRA. As attach_extra_lora otherwise; returns the modules matched."""
+    return attach_extra_lora(model, path, strength, rename=rename, convert=convert, guidance=True)
+
+
+@contextmanager
+def guidance_pass(model: nn.Module):
+    """The forwards inside are a sample's text-free guidance pass: the guidance LoRA is on, if one is attached and the
+    sampling extras are on. The weights stay where stage_extras put them; only a flag changes."""
+    layers = [m for m in model.modules() if isinstance(m, LoRALinear) and m.guidance_extras]
+    for m in layers:
+        m.guidance_on = True
+    try:
+        yield
+    finally:
+        for m in layers:
+            m.guidance_on = False
 
 
 def flattened_module_names(names) -> dict[str, list[str]]:
@@ -2677,7 +2723,7 @@ def set_extras_enabled(model: nn.Module, enabled: bool) -> None:
     for m in model.modules():
         if isinstance(m, LoRALinear):
             m.extras_enabled = enabled
-            if enabled and (m.extras or m.extra_biases):
+            if enabled and (m.extras or m.extra_biases or m.guidance_extras):
                 m.stage_extras()  # on the layer's device once, not uploaded on every forward of the round
             else:
                 m.unstage_extras()  # the GPU copies go; the originals stay in RAM
