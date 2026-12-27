@@ -22,6 +22,11 @@ describe('who is in this scene', () => {
     expect(ids(lookUp(bible, scene(), 'Sie rief: „josé ångström!“', '').scene)).toEqual(['jose'])
   })
 
+  it('finds names in Japanese, Chinese and Korean text, which has no space after them', () => {
+    const asian = [entry('ta', '田中'), entry('li', '李明'), entry('min', '민수'), entry('an', 'アン')]
+    expect(ids(lookUp(asian, scene(), '彼女と田中さんは待っていた。李明走进了房间。 민수는 문을 열었다. アンドロイド', '').scene).sort()).toEqual(['li', 'min', 'ta'])
+  })
+
   it('looks at the whole scene, not only its end', () => {
     expect(ids(lookUp(bible, scene(), `Ann. ${'word '.repeat(5000)}`, '').scene)).toEqual(['ann'])
   })

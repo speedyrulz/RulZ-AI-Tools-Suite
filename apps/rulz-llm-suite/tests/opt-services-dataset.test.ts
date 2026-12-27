@@ -163,6 +163,28 @@ describe('a dataset run', () => {
     await s.stopAll()
   })
 
+  it('saves quick verdicts on a big run together, and an edit at once', async () => {
+    holdFrom = Infinity
+    const s = service()
+    const { id } = await s.create({ title: 'T', config, inputs: inputs(3) })
+    const run = (s as unknown as { runs: Map<string, DatasetRun> }).runs.get(id)!
+    for (const i of run.items) Object.assign(i, { state: 'done', output: 'word '.repeat(100_000) })
+    const before = h.writes.length
+    for (const i of run.items) await s.mark(id, i.id, { verdict: 'keep' })
+    await s.mark(id, run.items[0].id, { verdict: 'reject' })
+    expect(s.unsaved).toBe(true)
+    await until(() => !s.unsaved)
+    expect(h.writes.length - before).toBe(1)
+    expect(onDisk(id).items.map((i) => i.verdict)).toEqual(['reject', 'keep', 'keep'])
+    // One that waits is written when the app closes, and with a text the user typed.
+    await s.mark(id, run.items[1].id, { verdict: 'reject' })
+    await s.mark(id, run.items[1].id, { edited: 'mine' })
+    expect((s as unknown as { saveTimers: Map<string, unknown> }).saveTimers.size).toBe(0)
+    await s.mark(id, run.items[2].id, { verdict: 'reject' })
+    await s.flush()
+    expect(onDisk(id).items.map((i) => [i.verdict, i.edited])).toEqual([['reject', null], ['reject', 'mine'], ['reject', null]])
+  })
+
   it('leaves no file and sends nothing more after a run is deleted while it writes', async () => {
     holdFrom = 2
     const s = service()

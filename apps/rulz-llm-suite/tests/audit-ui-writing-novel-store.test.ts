@@ -81,6 +81,56 @@ describe('novel store', () => {
     expect(useNovel.getState().state?.folder).toBe(B)
   })
 
+  it.each(['s2', 'entry'])('a scene that is read slowly does not replace what was clicked after it (%s)', async (then) => {
+    const useNovel = await load()
+    let release: () => void = () => undefined
+    const file = (path: unknown) => ({ path, text: 'Some text.', hash: 'h1', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null })
+    useNovel.setState({ state: projectState(A, 'A', ['s1', 's2', 's3']) })
+    answers['novel:readFile'] = (_folder, path) => (path === 'manuscript/s3.md' ? new Promise((r) => (release = () => r(file(path)))) : file(path))
+    const slow = useNovel.getState().selectScene('s3')
+    await (then === 's2' ? useNovel.getState().selectScene('s2') : useNovel.getState().selectEntry('mara'))
+    release()
+    await slow
+    expect(useNovel.getState().target).toEqual(then === 's2' ? { kind: 'scene', id: 's2' } : { kind: 'entry', id: 'mara' })
+    // Its text is not kept for nobody, and the scene still opens when it is clicked again.
+    expect(useNovel.getState().buffers['manuscript/s3.md']).toBeUndefined()
+    const again = useNovel.getState().selectScene('s3')
+    release()
+    await again
+    expect(useNovel.getState().target).toEqual({ kind: 'scene', id: 's3' })
+  })
+
+  it('a double click on a scene opens it with its text', async () => {
+    const useNovel = await load()
+    useNovel.setState({ state: projectState(A, 'A', ['s1', 's2']) })
+    answers['novel:readFile'] = (_folder, path) => ({ path, text: 'Some text.', hash: 'h1', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null })
+    await Promise.all([useNovel.getState().selectScene('s2'), useNovel.getState().selectScene('s2')])
+    expect(useNovel.getState().target).toEqual({ kind: 'scene', id: 's2' })
+    expect(useNovel.getState().buffers['manuscript/s2.md']?.text).toBe('Some text.')
+  })
+
+  it.each(['plan', 'summary'])('Stop while a request is being counted sends nothing (%s)', async (what) => {
+    const useNovel = await load()
+    const { useModels } = await import('../src/renderer/src/stores/models')
+    useModels.setState({
+      models: [{ id: 'm1', name: 'M' }],
+      instances: [{ instanceId: 'i', modelId: 'm1', modelName: 'M', status: 'ready', progress: 1, contextLength: 32768, adapters: [], config: {} }],
+      activeModelId: 'm1'
+    } as never)
+    let release: () => void = () => undefined
+    const counting = new Promise<void>((r) => (release = r))
+    answers['chat:countTokens'] = () => counting.then(() => 500)
+    const run = what === 'plan' ? useNovel.getState().planChapters(5, '') : useNovel.getState().summarizeScene('s1')
+    await vi.waitFor(() => expect(count('chat:countTokens')).toBeGreaterThan(0))
+    expect(useNovel.getState().gen?.phase).toBe('preparing')
+    useNovel.getState().stop()
+    release()
+    await vi.waitFor(() => expect(useNovel.getState().gen).toBeNull())
+    await run
+    expect(count('chat:start')).toBe(0)
+    expect(useNovel.getState().proposal).toBeNull()
+  })
+
   it('project settings of the project that was left are not shown in the one now open', async () => {
     const useNovel = await load()
     let release: (p: unknown) => void = () => undefined

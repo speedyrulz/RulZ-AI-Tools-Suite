@@ -235,6 +235,18 @@ describe('mid-stream failures', () => {
     expect(r.ledger.reservations()).toEqual([])
     expect(spent(r)).toBe(500)
   })
+
+  it.each([
+    ['Russian', 'Привет, это обычный ответ модели на русском языке. ', 4],
+    ['Greek', 'Αυτή είναι μια συνηθισμένη απάντηση του μοντέλου. ', 2.5]
+  ])('a whole reply in %s within max_tokens is not cut off', async (_name, sentence, charsPerToken) => {
+    const r = await rig()
+    const text = sentence.repeat(100).slice(0, 950 * charsPerToken)
+    r.net.handler = router((c) => sseResponse(c, [chunk({ content: text }), chunk({}, {}, 'stop'), usageChunk(0.001), DONE]))
+    const out = frames(await (await chat(r, body({ max_tokens: 1000 }))).text())
+    expect(out.map((f) => interpretChunk(f).content ?? '').join('')).toBe(text)
+    expect(out.map((f) => f.choices?.[0]?.finish_reason).filter(Boolean)).toEqual(['stop'])
+  })
 })
 
 describe('idle timeout', () => {

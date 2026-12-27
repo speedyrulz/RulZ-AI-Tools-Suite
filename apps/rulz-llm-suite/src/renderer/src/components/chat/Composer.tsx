@@ -10,6 +10,7 @@ import { formatBytes, uid } from '../../lib/format'
 import { modelOffer } from '../../lib/modes'
 import { useApp } from '../../stores/app'
 import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
+import { useDraft } from '../../stores/draft'
 import { modelById, useModels } from '../../stores/models'
 import { usePrompts } from '../../stores/prompts'
 import { IconButton, Kbd } from '../ui'
@@ -22,8 +23,9 @@ export interface ComposerHandle {
 }
 
 export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref) {
-  const [text, setText] = useState('')
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const { text, attachments } = useDraft()
+  const setText = (t: string): void => useDraft.setState({ text: t })
+  const setAttachments = (fn: (list: Attachment[]) => Attachment[]): void => useDraft.setState((s) => ({ attachments: fn(s.attachments) }))
   /** PDFs and Office files being read in the main process; their text is added when it is ready. */
   const [reading, setReading] = useState<{ id: string; name: string; status: string }[]>([])
   /** Reads the user stopped waiting for (their result is dropped). */
@@ -154,8 +156,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
     }
     else if (when === 'now') sendNow(text.trim(), attachments)
     else queueNote(text.trim(), attachments)
-    setText('')
-    setAttachments([])
+    useDraft.setState({ text: '', attachments: [] })
   }
 
   const targetId = activeModelId ?? conversationModelId
@@ -315,7 +316,8 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
             hotkey
             disabled={poolOwned}
             onText={(words) => {
-              const t = textRef.current?.value ?? text
+              // Not from the box: the words can arrive after the user went to another page.
+              const t = useDraft.getState().text
               insertText(t && !/\s$/.test(t) ? `${t} ${words}` : `${t}${words}`)
             }}
           />

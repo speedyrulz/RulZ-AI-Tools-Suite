@@ -21,6 +21,7 @@ import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
 import { effortCapsOf } from '../server/requestFixes'
 import { NinferApi, readNinferProps } from '../remote/ninferApi'
+import { patientFetch } from '../util/patientFetch'
 
 const MAX_LOG_LINES = 3000
 /** How often the load bar creeps through NInfer's silent stages. */
@@ -300,7 +301,7 @@ export function resolveAdapters(
 export class InstanceManager {
   private running = new Map<string, Running>()
   /** Answers what ninfer-serve has no endpoint for (/props, /tokenize, ...) for NInfer instances. */
-  private readonly ninfer = new NinferApi()
+  private readonly ninfer = new NinferApi(patientFetch)
   /**
    * Loads on one host take turns from "unload the previous model" to "process registered", so two overlapping
    * loads (UI + API) can't both pass unloadAll() and leave two models in VRAM. One queue per host.
@@ -377,12 +378,12 @@ export class InstanceManager {
   }
 
   /**
-   * Every request to an instance goes through here: a plain fetch on its port for this PC and rentals, and the
-   * OpenRouter gateway (in process, no port) for a cloud model. `by` tells the gateway who asks.
+   * Every request to an instance goes through here: a fetch without time limits on its port for this PC and rentals, and
+   * the OpenRouter gateway (in process, no port) for a cloud model. `by` tells the gateway who asks.
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
     if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
-    if (!instance.cloud) return fetch(`${this.baseUrl(instance)}${path}`, init)
+    if (!instance.cloud) return patientFetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
     const body = init?.body

@@ -172,9 +172,33 @@ export function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim()))
 }
 
+/** The longest name a {{field}} may have (FIELD_RE). */
+const MAX_COLUMN_CHARS = 40
+
 const columnName = (raw: string, i: number): string => {
-  const n = raw.trim().replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 40)
+  const n = raw.trim().replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, MAX_COLUMN_CHARS).trim()
   return /^[A-Za-z]/.test(n) ? n : `column${i + 1}`
+}
+
+/**
+ * A name of its own for each header. "price (€)" and "price ($)" both clean to "price": the second becomes "price 2". A
+ * header that needs no cleaning keeps its name, wherever it stands.
+ */
+function columnNames(heads: string[]): string[] {
+  const names = heads.map(columnName)
+  const used = new Set<string>()
+  const settled = names.map((n, i) => {
+    if (n !== heads[i].trim() || used.has(n)) return false
+    used.add(n)
+    return true
+  })
+  return names.map((n, i) => {
+    if (settled[i]) return n
+    let name = n
+    for (let k = 2; used.has(name); k++) name = `${n.slice(0, MAX_COLUMN_CHARS - ` ${k}`.length).trim()} ${k}`
+    used.add(name)
+    return name
+  })
 }
 
 /**
@@ -194,15 +218,10 @@ export function parseInputs(text: string, kind: 'jsonl' | 'csv' | 'lines'): Data
   } else if (kind === 'csv') {
     const [head, ...rows] = parseCsv(body)
     if (!head) return []
-    const names = head.map(columnName)
+    const names = columnNames(head)
     for (const r of rows) push(Object.fromEntries(names.map((n, i) => [n, r[i] ?? ''])))
   } else {
-    // A key keeps one column name in every line, whatever other keys a line has.
-    const names = new Map<string, string>()
-    const nameOf = (k: string): string => {
-      if (!names.has(k)) names.set(k, columnName(k, names.size))
-      return names.get(k)!
-    }
+    const rows: (string | Record<string, unknown>)[] = []
     body.split(/\r?\n/).forEach((line, i) => {
       if (!line.trim()) return
       let v: unknown
@@ -211,11 +230,17 @@ export function parseInputs(text: string, kind: 'jsonl' | 'csv' | 'lines'): Data
       } catch {
         throw new Error(`Line ${i + 1} is not JSON.`)
       }
-      if (typeof v === 'string') push({ input: v })
-      else if (v && typeof v === 'object' && !Array.isArray(v)) {
-        push(Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [nameOf(k), typeof x === 'string' ? x : typeof x === 'number' || typeof x === 'boolean' ? String(x) : ''])))
-      }
+      if (typeof v === 'string') rows.push(v)
+      else if (v && typeof v === 'object' && !Array.isArray(v)) rows.push(v as Record<string, unknown>)
     })
+    // A key keeps one column name in every line, whatever other keys a line has.
+    const keys = [...new Set(rows.flatMap((r) => (typeof r === 'string' ? [] : Object.keys(r))))]
+    const heads = columnNames(keys)
+    const names = new Map(keys.map((k, i) => [k, heads[i]]))
+    for (const r of rows) {
+      if (typeof r === 'string') push({ input: r })
+      else push(Object.fromEntries(Object.entries(r).map(([k, x]) => [names.get(k)!, typeof x === 'string' ? x : typeof x === 'number' || typeof x === 'boolean' ? String(x) : ''])))
+    }
   }
   if (out.length > MAX_DATASET_INPUTS) throw new Error(`At most ${MAX_DATASET_INPUTS.toLocaleString()} inputs per run.`)
   return out

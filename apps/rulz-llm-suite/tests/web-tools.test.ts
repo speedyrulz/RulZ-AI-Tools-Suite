@@ -30,6 +30,8 @@ describe('page text', () => {
     expect(text).toContain('x | y')
     expect(text).not.toMatch(/evil|Menu|foot|x\{\}/)
     expect(decodeEntities('&#65;&#x42;&lt;&unknown;')).toBe('AB<&unknown;')
+    expect(decodeEntities('M&uuml;nchen &Uuml;ber caf&eacute; &szlig; &rarr; &le; &minus; &alpha;&Omega; &frac12; &yuml;')).toBe('München Über café ß → ≤ − αΩ ½ ÿ')
+    expect(decodeEntities('&AMP;&NBSP;&constructor; Donau&shy;dampf')).toBe('& &constructor; Donaudampf')
   })
 })
 

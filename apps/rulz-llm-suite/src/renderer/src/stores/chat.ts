@@ -434,6 +434,12 @@ export function isWritingHere(s: Pick<ChatState, 'generation' | 'current'>): boo
 
 // ---- Streaming deltas are batched: every update re-renders the message's Markdown, so ~11 per second ----
 const FLUSH_MS = 90
+/**
+ * How long the last update took to draw. A long list or table is one block, drawn whole on each update, so near its end one
+ * takes over 100 ms: the next then waits three times as long as that, which leaves most of the time to typing and clicks.
+ */
+let drawMs = 0
+const flushDelay = (): number => Math.min(1000, Math.max(FLUSH_MS, drawMs * 3))
 let pending = { content: '', reasoning: '' }
 let flushQueued = false
 
@@ -452,11 +458,14 @@ function flushPending(): void {
   if (!pending.content && !pending.reasoning) return
   const { content, reasoning } = pending
   pending = { content: '', reasoning: '' }
+  const start = performance.now()
   applyToGenMessage((m) => ({
     ...m,
     content: m.content + content,
     reasoning: reasoning ? (m.reasoning ?? '') + reasoning : m.reasoning
   }))
+  // React draws a store change in a microtask it queued just now, so this one runs after it.
+  queueMicrotask(() => (drawMs = performance.now() - start))
 }
 
 let tokenTimer: ReturnType<typeof setTimeout> | null = null
@@ -582,8 +591,8 @@ export const useChat = create<ChatState>((set, get) => {
     }
     await withConversation(src.id, (c) => ({ ...c, handoffPrompted: true }))
     set({ handoff: null, current: conv, tokenCount: null })
-    await persistNow(conv)
     toast.success('Handed off to a new chat')
+    // At once, not after a save: the user may open another chat meanwhile, and the message would go there. Sending saves the chat.
     await get().send(text, [])
   }
 
@@ -642,7 +651,7 @@ export const useChat = create<ChatState>((set, get) => {
         if (gen.promptProgress !== null) set({ generation: { ...gen, promptProgress: null } })
         if (!flushQueued) {
           flushQueued = true
-          setTimeout(flushPending, FLUSH_MS)
+          setTimeout(flushPending, flushDelay())
         }
         break
       case 'done':
@@ -964,6 +973,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     const requestId = uid()
     pending = { content: '', reasoning: '' }
+    drawMs = 0
     set({ ...showIfCurrent(conv), genConversation: conv, generation: { requestId, conversationId: conv.id, messageId, promptProgress: null } })
     try {
       await invoke('chat:start', {
@@ -1029,7 +1039,13 @@ export const useChat = create<ChatState>((set, get) => {
 
   /** Stops the reply in progress. */
   const stopTurn = (): void => {
-    interject = null
+    if (interject) {
+      // A "Send now" note whose reply has not ended yet: it waits above the chat box, like any note when Stop is pressed.
+      const { requestId, text, attachments } = interject
+      const conversationId = get().generation?.requestId === requestId ? get().generation?.conversationId : undefined
+      interject = null
+      if (conversationId) set((s) => ({ queued: [{ id: uid(), conversationId, text, attachments }, ...s.queued] }))
+    }
     const gen = get().generation
     if (!gen) {
       // Still waiting for the model gate (a load holds it): stop waiting; nothing is taken or sent.

@@ -2,7 +2,7 @@
 // llama-tts processes (small Node scripts) and a fake fetch. No microphone, no model, no GPU.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -188,6 +188,26 @@ fs.writeFileSync(out, Buffer.concat([head, Buffer.from(text)]))
     expect(Buffer.from(audio[0].wav.subarray(44)).toString()).toBe('Just this.')
     expect(await v.speak('m3', '<think>only thinking</think>')).toMatchObject({ ok: false, error: 'There is nothing to read aloud.' })
   }, 30_000)
+
+  it('dictates with the speech model downloaded last, not with the first of the list', async () => {
+    s = { ...s, whisperModel: '' }
+    const models = join(root, 'voice', 'models')
+    mkdirSync(models, { recursive: true })
+    const get = (file: string, at: number): string => {
+      const p = join(models, file)
+      writeFileSync(p, 'm')
+      utimesSync(p, at, at)
+      return p
+    }
+    const v = service()
+    const base = get('ggml-base.en-q8_0.bin', 1_700_000_000)
+    expect((await v.status()).whisperModel).toBe(base)
+    const large = get('ggml-large-v3-turbo-q5_0.bin', 1_700_000_100)
+    expect((await v.status()).whisperModel).toBe(large)
+    // Fetched again because the large one was too slow.
+    get('ggml-base.en-q8_0.bin', 1_700_000_200)
+    expect((await v.status()).whisperModel).toBe(base)
+  })
 
   it('downloads and unpacks the whisper.cpp build, and finds its server', async () => {
     const zipBytes = Buffer.from('zip')

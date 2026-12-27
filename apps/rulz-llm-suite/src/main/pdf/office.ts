@@ -417,16 +417,43 @@ function resolveTarget(base: string, target: string): string {
   return out.join('/')
 }
 
-/** The slides or sheets a main part lists, in its order: [name, part path]. */
-function listedParts(main: string, rels: string, base: string, listTag: string, itemTag: string): [string, string][] {
-  const targets = new Map<string, string>()
+/** The parts of the archive a .rels part names: the id, the last word of the type (such as "sharedStrings") and the target. */
+function relationships(rels: string): { id: string; type: string; target: string }[] {
+  const out: { id: string; type: string; target: string }[] = []
   scanXml(rels, {
     open(name, attrs) {
       if (name !== 'Relationship' || (attrs('TargetMode') ?? '').toLowerCase() === 'external') return
-      const id = attrs('Id')
-      if (id) targets.set(id, attrs('Target') ?? '')
+      out.push({ id: attrs('Id') ?? '', type: (attrs('Type') ?? '').split('/').pop() ?? '', target: attrs('Target') ?? '' })
     }
   })
+  return out
+}
+
+const MAIN_PARTS: [OfficeKind, string, string][] = [
+  ['docx', 'word/', 'word/document.xml'],
+  ['pptx', 'ppt/', 'ppt/presentation.xml'],
+  ['xlsx', 'xl/', 'xl/workbook.xml']
+]
+
+/**
+ * The part with the document itself. Almost every program gives it the usual name, but only the archive's own .rels part
+ * says which it is: Word for the web writes "word/document2.xml".
+ */
+function mainPart(zip: Archive): { kind: OfficeKind; path: string } | null {
+  for (const [kind, , path] of MAIN_PARTS) if (zip.has(path)) return { kind, path }
+  for (const { type, target } of relationships(zip.read(['_rels/.rels']).get('_rels/.rels') ?? '')) {
+    if (type !== 'officeDocument') continue
+    const path = resolveTarget('', target)
+    const known = MAIN_PARTS.find(([, folder]) => path.startsWith(folder))
+    if (known && path.endsWith('.xml') && zip.has(path)) return { kind: known[0], path }
+  }
+  return null
+}
+
+/** The slides or sheets a main part lists, in its order: [name, part path]. */
+function listedParts(main: string, rels: string, base: string, listTag: string, itemTag: string): [string, string][] {
+  const targets = new Map<string, string>()
+  for (const { id, target } of relationships(rels)) if (id) targets.set(id, target)
   const out: [string, string][] = []
   let inList = false
   scanXml(main, {
@@ -459,14 +486,19 @@ export function readOffice(data: Uint8Array, opts: { parts?: boolean } = {}): Of
     if (opts.parts) parted.push({ label, text: clean(out.lines.slice(from).join('\n')) })
   }
   const rest = (): { cut?: boolean; parts?: OfficePart[] } => ({ ...(out.cut ? { cut: true } : {}), ...(opts.parts ? { parts: parted } : {}) })
-  if (zip.has('word/document.xml')) {
-    docxText(zip.read(['word/document.xml']).get('word/document.xml') ?? '', out)
+  const found = mainPart(zip)
+  if (!found) throw bad('This zip file is not a Word, PowerPoint or Excel file.')
+  const { kind, path: mainPath } = found
+  if (kind === 'docx') {
+    docxText(zip.read([mainPath]).get(mainPath) ?? '', out)
     addPart('', 0)
     return { kind: 'docx', text: clean(out.lines.join('\n')), ...rest() }
   }
-  if (zip.has('ppt/presentation.xml')) {
-    const main = zip.read(['ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels'])
-    const slides = listedParts(main.get('ppt/presentation.xml') ?? '', main.get('ppt/_rels/presentation.xml.rels') ?? '', 'ppt/', 'sldIdLst', 'sldId')
+  const base = mainPath.slice(0, mainPath.lastIndexOf('/') + 1)
+  const relsPath = `${base}_rels/${mainPath.slice(base.length)}.rels`
+  if (kind === 'pptx') {
+    const main = zip.read([mainPath, relsPath])
+    const slides = listedParts(main.get(mainPath) ?? '', main.get(relsPath) ?? '', base, 'sldIdLst', 'sldId')
     const parts = zip.read(slides.map(([, path]) => path))
     slides.forEach(([, path], i) => {
       if (out.full) return
@@ -478,20 +510,20 @@ export function readOffice(data: Uint8Array, opts: { parts?: boolean } = {}): Of
     })
     return { kind: 'pptx', text: clean(out.lines.join('\n')), count: slides.length, ...rest() }
   }
-  if (zip.has('xl/workbook.xml')) {
-    const main = zip.read(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'])
-    const sheets = listedParts(main.get('xl/workbook.xml') ?? '', main.get('xl/_rels/workbook.xml.rels') ?? '', 'xl/', 'sheets', 'sheet')
-    const shared = sharedStrings(main.get('xl/sharedStrings.xml') ?? '')
-    const parts = zip.read(sheets.map(([, path]) => path))
-    sheets.forEach(([name, path], i) => {
-      if (out.full) return
-      if (i) out.push('')
-      out.push(`[sheet ${name || i + 1}]`)
-      const from = out.lines.length
-      sheetText(parts.get(path) ?? '', shared, out)
-      addPart(name || String(i + 1), from)
-    })
-    return { kind: 'xlsx', text: clean(out.lines.join('\n')), count: sheets.length, ...rest() }
-  }
-  throw bad('This zip file is not a Word, PowerPoint or Excel file.')
+  const main = zip.read([mainPath, relsPath])
+  const rels = main.get(relsPath) ?? ''
+  const sheets = listedParts(main.get(mainPath) ?? '', rels, base, 'sheets', 'sheet')
+  const named = relationships(rels).find((r) => r.type === 'sharedStrings')
+  const sharedPath = (named && resolveTarget(base, named.target)) || `${base}sharedStrings.xml`
+  const shared = sharedStrings(zip.read([sharedPath]).get(sharedPath) ?? '')
+  const parts = zip.read(sheets.map(([, path]) => path))
+  sheets.forEach(([name, path], i) => {
+    if (out.full) return
+    if (i) out.push('')
+    out.push(`[sheet ${name || i + 1}]`)
+    const from = out.lines.length
+    sheetText(parts.get(path) ?? '', shared, out)
+    addPart(name || String(i + 1), from)
+  })
+  return { kind: 'xlsx', text: clean(out.lines.join('\n')), count: sheets.length, ...rest() }
 }

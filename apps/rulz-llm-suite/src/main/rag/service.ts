@@ -24,6 +24,11 @@ import { parseIndex, readHead, writeIndex, type IndexFile, type StoredChunk } fr
 
 /** Bumped when the index format or the chunking changes: older indexes are rebuilt. */
 export const RAG_INDEX_VERSION = 1
+/**
+ * Bumped when text files are decoded in another way. Only the files it can make a difference for are read again then:
+ * embedding a big folder anew takes hours on the processor. 2 = also UTF-16 and Windows-1252.
+ */
+const TEXT_READING = 2
 export const MAX_FILES = 20_000
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024
 export const MAX_PDF_BYTES = 200 * 1024 * 1024
@@ -116,6 +121,27 @@ export async function listRagFiles(root: string, max = MAX_FILES): Promise<strin
 function looksText(b: Buffer): boolean {
   return !b.subarray(0, 8192).includes(0)
 }
+
+const isTextFile = (rel: string): boolean => !RAG_PDF_EXTENSIONS.has(ragExtension(rel)) && !RAG_OFFICE_EXTENSIONS.has(ragExtension(rel))
+
+/** The text of a file, or null when it is not text. Notepad and Windows PowerShell also write UTF-16 (with a mark at the start) and Windows-1252. */
+function decodeText(b: Buffer): string | null {
+  const utf16 = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : null
+  if (utf16) {
+    const text = new TextDecoder(utf16).decode(b)
+    return text.slice(0, 8192).includes('\0') ? null : text
+  }
+  if (!looksText(b)) return null
+  const text = b.toString('utf8').replace(/^\uFEFF/, '')
+  const wrong = text.match(/\uFFFD/g)?.length ?? 0
+  // A UTF-8 file with a damaged letter still has its other letters right; in a Windows-1252 file almost none are.
+  if (!wrong || (text.match(/[^\x00-\x7F\uFFFD]/g)?.length ?? 0) >= wrong) return text
+  // By hand: Electron does not have every decoder of Node, and some versions of Node read these 32 as control characters.
+  return b.toString('latin1').replace(/[\x80-\x9F]/g, (c) => WINDOWS_1252[c.charCodeAt(0) - 0x80])
+}
+
+/** What Windows-1252 has at 0x80 to 0x9F, where Latin-1 has control characters. Five places are not used. */
+const WINDOWS_1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8DŽ\x8F\x90‘’“”•–—˜™š›œ\x9DžŸ'
 
 /**
  * Whether a change reported under a watched folder can change its index. 'folder' = only when the name is a folder's:
@@ -469,7 +495,7 @@ export class RagService {
    */
   private async unchanged(rec: FolderRecord, model: string, files: string[], signal: AbortSignal): Promise<Pick<FolderRecord, 'files' | 'chunks' | 'skipped'> | null> {
     const head = await readHead(join(this.dir(rec.id), 'index.json'))
-    if (!head || head.version !== RAG_INDEX_VERSION || head.model !== model) return null
+    if (!head || head.version !== RAG_INDEX_VERSION || head.reading !== TEXT_READING || head.model !== model) return null
     const vectors = await fs.stat(join(this.dir(rec.id), 'vectors.bin')).catch(() => null)
     if (vectors?.size !== head.chunks * head.dim * 4) return null
     const empty = head.empty ?? {}
@@ -507,8 +533,8 @@ export class RagService {
     }
     if (size > MAX_TEXT_BYTES) return null
     const buf = await fs.readFile(full)
-    if (!looksText(buf)) return null
-    let text = buf.toString('utf8').replace(/^\uFEFF/, '')
+    let text = decodeText(buf)
+    if (text === null) return null
     if (ext === 'html' || ext === 'htm') text = htmlToText(text)
     return { chunks: chunkText(text, ext).map((c) => ({ text: c.text, line0: c.line0, line1: c.line1 })) }
   }
@@ -537,7 +563,7 @@ export class RagService {
       this.indexing.set(id, progress)
       this.changed()
       const prefix = embedPrefixes(model).doc
-      const next: IndexFile = { version: RAG_INDEX_VERSION, model, dim: reuse?.index.dim ?? 0, files: {}, skipped: 0, empty: {} }
+      const next: IndexFile = { version: RAG_INDEX_VERSION, model, dim: reuse?.index.dim ?? 0, files: {}, skipped: 0, empty: {}, reading: TEXT_READING }
       const vecs: Float32Array[] = []
       const oldVecs = vectorsByFile(reuse)
       if (full) await this.dropPartial(rec)
@@ -545,11 +571,14 @@ export class RagService {
       const left = rec.partial === model ? await this.readFiles(id, 'partial.json', 'partial.bin') : null
       const kept = left && left !== 'damaged' && left.index.model === model ? left : null
       const keptVecs = vectorsByFile(kept)
-      const fresh: IndexFile = { version: RAG_INDEX_VERSION, model, dim: 0, files: {}, skipped: 0 }
+      const fresh: IndexFile = { version: RAG_INDEX_VERSION, model, dim: 0, files: {}, skipped: 0, reading: TEXT_READING }
       const freshVecs: Float32Array[] = []
       let checkpointAt = Date.now() + (this.deps.checkpointMs ?? CHECKPOINT_MS)
       let lastEmit = 0
       let same = !!reuse
+      // From an index that decoded text in the old way: a file with letters it could not read, and one it took for no text.
+      const misread = (from: Loaded | null, rel: string): boolean =>
+        !!from && from.index.reading !== TEXT_READING && isTextFile(rel) && (from.index.empty?.[rel]?.skipped || !!from.index.files[rel]?.chunks.some((c) => c.text.includes('\uFFFD')))
       for (const rel of files) {
         signal.throwIfAborted()
         const full = join(rec.path, ...rel.split('/'))
@@ -559,15 +588,16 @@ export class RagService {
         } catch {
           continue
         }
-        const prev = reuse?.index.files[rel]
-        const none = reuse?.index.empty?.[rel]
+        const again = misread(reuse, rel)
+        const prev = again ? undefined : reuse?.index.files[rel]
+        const none = again ? undefined : reuse?.index.empty?.[rel]
         if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size && oldVecs.has(rel)) {
           next.files[rel] = prev
           vecs.push(...oldVecs.get(rel)!)
         } else if (none && none.mtimeMs === st.mtimeMs && none.size === st.size) {
           next.empty![rel] = none
           if (none.skipped) next.skipped++
-        } else if (keptVecs.has(rel) && kept!.index.files[rel].mtimeMs === st.mtimeMs && kept!.index.files[rel].size === st.size && (!next.dim || next.dim === kept!.index.dim)) {
+        } else if (keptVecs.has(rel) && !misread(kept, rel) && kept!.index.files[rel].mtimeMs === st.mtimeMs && kept!.index.files[rel].size === st.size && (!next.dim || next.dim === kept!.index.dim)) {
           same = false
           next.dim = kept!.index.dim
           fresh.files[rel] = next.files[rel] = kept!.index.files[rel]
@@ -622,7 +652,7 @@ export class RagService {
       // The folder may have been removed during the last file.
       signal.throwIfAborted()
       // Nothing changed: the saved index stays as it is (one from before 0.95.5 is written once in the new form).
-      if (!same || !reuse!.stamped || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
+      if (!same || !reuse!.stamped || reuse!.index.reading !== TEXT_READING || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
         await fs.mkdir(this.dir(id), { recursive: true })
         const tmp = randomBytes(3).toString('hex')
         await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)

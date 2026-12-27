@@ -108,14 +108,17 @@ export class VoiceService {
     return (last && (await findFile(join(root, basename(last)), `whisper-server${EXE}`))) || findFile(root, `whisper-server${EXE}`)
   }
 
-  private whisperModelPath(): string | null {
+  /** The speech model set by hand, else the one downloaded last: getting another one is how a user changes models. */
+  private async whisperModelPath(): Promise<string | null> {
     const s = this.deps.settings().whisperModel.trim()
     if (s) return existsSync(s) ? s : null
+    let last: { path: string; at: number } | null = null
     for (const m of WHISPER_MODELS) {
-      const p = join(this.modelsDir, m.file)
-      if (existsSync(p)) return p
+      const path = join(this.modelsDir, m.file)
+      const st = await fs.stat(path).catch(() => null)
+      if (st?.isFile() && (!last || st.mtimeMs > last.at)) last = { path, at: st.mtimeMs }
     }
-    return null
+    return last?.path ?? null
   }
 
   private ttsPaths(): { model: string | null; vocoder: string | null } {
@@ -141,7 +144,7 @@ export class VoiceService {
     const tts = this.ttsPaths()
     return {
       whisperServer: await this.whisperServerPath(),
-      whisperModel: this.whisperModelPath(),
+      whisperModel: await this.whisperModelPath(),
       ttsTool: await this.ttsTool(),
       ttsModel: tts.model,
       ttsVocoder: tts.vocoder,
@@ -221,7 +224,7 @@ export class VoiceService {
     if (wav.length > MAX_WAV_BYTES) return { ok: false, error: 'The recording is too long (about 25 minutes at most).' }
     const server = await this.whisperServerPath()
     if (!server) return { ok: false, error: 'whisper.cpp is not set up: download it in Settings ▸ Voice, or choose your whisper-server.' }
-    const model = this.whisperModelPath()
+    const model = await this.whisperModelPath()
     if (!model) return { ok: false, error: 'No speech model: download one in Settings ▸ Voice, or choose a ggml .bin file.' }
     if (this.idle) clearTimeout(this.idle)
     try {

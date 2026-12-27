@@ -3,7 +3,7 @@
 import type { CloudErrorKind, CloudModelDef, CloudOptions } from '@shared/cloud'
 import { maxPriceFor } from './prices'
 import { callsKey, type CallKey, type ReasoningCache } from './reasoningCache'
-import { estimateInput, textUnits } from './tokens'
+import { estimateInput, minTextUnits } from './tokens'
 
 export interface TranslateOk {
   ok: true
@@ -285,7 +285,7 @@ export class ReplyTranslator {
   reasoning = ''
   details: Rec[] = []
   private calls = new Map<number, CallAcc>()
-  /** Estimated tokens of the reply so far (text, reasoning and tool calls). */
+  /** Estimated tokens of the reply so far, at the low end (text, reasoning and tool calls). */
   units = 0
 
   constructor(private readonly slug: string) {}
@@ -350,7 +350,7 @@ export class ReplyTranslator {
     if (typeof d.content === 'string' && d.content) {
       delta.content = d.content
       this.content += d.content
-      this.units += textUnits(d.content)
+      this.units += minTextUnits(d.content)
     }
     let reasoning = typeof d.reasoning === 'string' ? d.reasoning : typeof d.reasoning_content === 'string' ? d.reasoning_content : ''
     const details = Array.isArray(d.reasoning_details) ? d.reasoning_details.filter(isRec) : []
@@ -363,7 +363,7 @@ export class ReplyTranslator {
     if (reasoning) {
       delta.reasoning_content = reasoning
       this.reasoning += reasoning
-      this.units += textUnits(reasoning)
+      this.units += minTextUnits(reasoning)
     }
     if (details.length) {
       delta.reasoning_details = details
@@ -380,7 +380,7 @@ export class ReplyTranslator {
         if (typeof f.name === 'string') cur.name += f.name
         if (typeof f.arguments === 'string') cur.arguments += f.arguments
         this.calls.set(idx, cur)
-        this.units += textUnits((typeof f.name === 'string' ? f.name : '') + (typeof f.arguments === 'string' ? f.arguments : ''))
+        this.units += minTextUnits((typeof f.name === 'string' ? f.name : '') + (typeof f.arguments === 'string' ? f.arguments : ''))
       })
     }
     const finish = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null
