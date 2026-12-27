@@ -941,13 +941,27 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         notify_ok(f'Saved the kit "{name}"')
 
     def use_hf_home() -> bool:
-        """Fill in the instance's HF_HOME, once it is known: that is what the cache layout promises."""
-        homes = (state['info'] or {}).get('hf_home')
-        if not homes:
+        """Fill in the instance's HF_HOME, once it is known: that is what the cache layout promises. When the instance
+        did not say it, the box is emptied: the folder in it is one for the other layouts."""
+        if not state['info_done']:
             return False
-        dest.value = homes[0]
+        homes = (state['info'] or {}).get('hf_home')
+        state['before_cache'] = dest.value
+        dest.value = homes[0] if homes else ''
         state['dest_chosen'] = False
         return True
+
+    def leave_cache() -> None:
+        """Another layout after the cache's: a folder that was filled in for the cache is no place for these files. Back
+        to the one from before, else the last one that was used for files."""
+        before = state.pop('before_cache', '')
+        homes = (state['info'] or {}).get('hf_home') or []
+        if state['dest_chosen'] or (dest.value or '') not in {'', settings.vast_cache_dest, *homes}:
+            return
+        caches = {settings.vast_cache_dest, *homes}
+        dest.value = before if before and before not in homes else next(
+            (p for p in settings.vast_recent_dests if p not in caches), '/workspace/models')
+        ui.timer(0.01, check_space, once=True)
 
     def on_dest() -> None:
         state['dest_chosen'] = True
@@ -1060,8 +1074,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 if layout.value == 'cache' else posixpath.join(dest.value or '', sample.dest))
         update_warning()
 
-    def on_layout() -> None:
+    def on_layout(e) -> None:
         save_settings(undo=False, vast_layout=layout.value)
+        if e.previous_value == 'cache':
+            leave_cache()
         if layout.value == 'cache':
             if use_hf_home():
                 ui.timer(0.01, check_space, once=True)
@@ -1109,7 +1125,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                     # Only a folder of the user's own is kept: the next instance has its own HF_HOME.
                     settings.vast_cache_dest = '' if path in homes else path
                 try:
-                    vast.remember_destination(path)
+                    if mode == 'cache' and path in homes:  # nor is it a folder for the next files
+                        config.save()
+                    else:
+                        vast.remember_destination(path)
                 except OSError:  # the transfer runs: a settings file that cannot be written must not stop here
                     log.warning('Could not save the last destination', exc_info=True)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
@@ -1120,6 +1139,12 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             done.set()
 
     async def load() -> None:
+        def cache_folder() -> bool:
+            """The cache layout, picked before the instance answered or remembered from last time: its folder is
+            HF_HOME, not the last folder of another layout. A cache folder used last time on purpose stays."""
+            return layout.value == 'cache' and not state['dest_chosen'] and (
+                state.get('cache_picked') or dest.value != settings.vast_cache_dest) and use_hf_home()
+
         async def info() -> None:
             # Read afresh, not taken from Attach or Test: free space and running transfers change. The rest of the
             # dialog does not wait for it.
@@ -1128,8 +1153,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 state['info'] = await instance_info(conn)
             except Exception as e:  # noqa: BLE001
                 state['info_done'] = True
-                update_warning()
                 if not dialog.is_deleted:
+                    if cache_folder():
+                        replan()  # the example line
+                    update_warning()
                     inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
                 return
             if dialog.is_deleted:
@@ -1144,10 +1171,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 bits.append(f'{i["running"]} transfer(s) running')
             inst_note.text = ' | '.join(b for b in bits if b)
             render_chips(i)
-            # The cache layout, picked before the instance answered or remembered from last time: its folder is
-            # HF_HOME, not the last folder of another layout. A cache folder used last time on purpose stays.
-            if layout.value == 'cache' and not state['dest_chosen'] and (
-                    state.get('cache_picked') or dest.value != settings.vast_cache_dest) and use_hf_home():
+            if cache_folder():
                 await check_space()  # replans too
                 return
             replan()  # the cache layout's example uses the instance's HF_HOME when the folder box is empty
