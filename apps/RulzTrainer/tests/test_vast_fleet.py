@@ -1032,6 +1032,18 @@ def test_more_parts_than_configurations_gives_one_run_each(world):
     assert [e["job"] for e in world.fleet.plan("r", RACE, split=9)] == ["r_lo", "r_c2", "r_hi"]
 
 
+@pytest.mark.parametrize("device", [None, "", "  "])
+def test_a_queued_run_whose_device_was_left_open_gets_the_instances_gpu(world, device):
+    """Settings that name a GPU this computer does not list hold none: the instance's run ended as it started."""
+    config = {"steps": 1, "device": device, "race_configs": [{"name": "a", "device": device}, {"name": "b"}]}
+    (entry,) = world.fleet.plan("open", config)
+    assert entry["config"]["device"] == "cuda:0"
+    assert entry["config"]["race_configs"] == [{"name": "a"}, {"name": "b"}]
+    assert config["device"] is device  # (the settings it was given are left as they are)
+    for named in ({"steps": 1}, {"steps": 1, "device": "cpu"}, {"steps": 1, "device": "cuda:1"}):
+        assert world.fleet.plan("named", named)[0]["config"] == named
+
+
 def test_what_cannot_be_split_is_refused(world):
     with pytest.raises(Refused, match="Only a configuration race"):
         world.fleet.plan("r", {"steps": 1}, split=2)

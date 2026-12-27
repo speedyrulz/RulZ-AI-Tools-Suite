@@ -663,6 +663,20 @@ def own_forms(path) -> list[PurePath]:
     return forms
 
 
+def with_device(config: dict) -> dict:
+    """The settings with a Training GPU left empty (settings that name a GPU this computer does not list) set to the
+    instance's first GPU: a version before 5.29.1 ends the run at once without one. A race row's empty one is not
+    given, so the shared one stays. The config itself is returned when nothing changes."""
+    def blank(row):
+        return isinstance(row, dict) and "device" in row and not str(row["device"] or "").strip()
+
+    rows = config.get("race_configs")
+    if isinstance(rows, list) and any(map(blank, rows)):
+        config = {**config, "race_configs": [{k: v for k, v in r.items() if k != "device"} if blank(r) else r
+                                             for r in rows]}
+    return {**config, "device": "cuda:0"} if blank(config) else config
+
+
 def point_at_pushed(config, push, lexical: bool = False) -> dict:
     """A config whose paths into a pushed folder read where the folder lands on the instance: a dataset that is
     C:\\sets\\anna here is datasets/anna there, wherever the settings name it (the dataset, its face references).
@@ -2320,6 +2334,7 @@ class Fleet:
             raise Refused(f"Not a job name: {job!r}")
         if not isinstance(config, dict) or not config:
             raise Refused("The run has no settings: give --config FILE or --from JOB.")
+        config = with_device(config)
         modes = dict(download or {})
         bad = [f"{k}={v}" for k, v in modes.items() if k not in DOWNLOAD_KINDS or v not in DOWNLOAD_MODES]
         if bad:
