@@ -286,6 +286,7 @@ class RemoteRenderer:
         self._mtimes: dict[str, tuple] = {}
         self._announced = False  # the log last said a helper is there
         self.per_job: dict[str, float] = {}  # the instance's own render seconds per job, per kind
+        self.published: set[str] = set()  # the kinds whose texts the helper got (start_run): it renders no other
         self.seq = 0
         self.rounds: dict[str, Round] = {}  # rounds handed over and not yet resolved
         self.misses = 0  # deadline misses / errors in a row
@@ -308,6 +309,7 @@ class RemoteRenderer:
         self.run_token = uuid.uuid4().hex
         self.render = render_hash(self.family)
         self.recipe = recipe_hash(cfg_dict, files)
+        self.published = set(negatives)
         mapped = {}
         for text, src in embeds.items():
             key = hashlib.sha1(text.encode("utf-8")).hexdigest()
@@ -394,8 +396,9 @@ class RemoteRenderer:
 
     def can_delegate(self, kind: str) -> bool:
         """A round of `kind` may go to the helper: it is ready for this run's recipe and code, its heartbeat is fresh,
-        it renders that kind, delegation is not ended, and the instance has timed that kind (for the deadline)."""
-        if self.off_reason or self.ready is None or not self.helper_fresh():
+        it renders that kind and has its texts, delegation is not ended, and the instance has timed that kind (for the
+        deadline). (No sample texts: a run whose samples render here, or that samples only when Sample now asks.)"""
+        if self.off_reason or self.ready is None or not self.helper_fresh() or kind not in self.published:
             return False
         if kind not in (self.ready.get("kinds") or []) or kind not in self.per_job:
             return False
