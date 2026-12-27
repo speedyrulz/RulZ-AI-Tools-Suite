@@ -6,7 +6,7 @@ import * as I from './icons'
 import './raceExtras.css'
 import { ApiError, getJson, sendJson } from './api'
 import { TickBox } from './trainCtx'
-import { clampCount, needsAsk, RACERS_MAX, RACERS_MIN, suggestBody, type SummaryBody } from './raceGridModel'
+import { clampCount, holdsPrompts, needsAsk, RACERS_MAX, RACERS_MIN, suggestBody, type SummaryBody } from './raceGridModel'
 import { showNote } from './trainActions'
 import type { PairSpec } from './trainModel'
 import { Dialog } from './ui'
@@ -145,7 +145,10 @@ export function SuggestPrompts({ goal, focus, trigger, current, disabled, onWrit
       const r = await sendJson<{ text: string }>('POST', '/api/v1/suggested-prompts', suggestBody(goal, focus, trigger))
       if (!alive.current) return
       if (needsAsk(latest.current, r.text)) setOffered(r.text)
-      else {
+      else if (holdsPrompts(latest.current)) {
+        // not written again: that would make the app's own text the person's, and it would stop following the trigger word
+        showNote({ tone: 'ok', message: 'The box already holds the suggested sample prompts', lines: [], lists: [] })
+      } else {
         onWrite(r.text)
         showNote({ tone: 'ok', message: 'Wrote suggested sample prompts', lines: [], lists: [] })
       }

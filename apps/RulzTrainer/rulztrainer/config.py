@@ -13,8 +13,10 @@ import yaml
 from . import capabilities as _capabilities
 from . import combined as _combined
 from . import promptcheck as _promptcheck
+from . import samplesigmas as _samplesigmas
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 from .caption_text import decode_caption, encode_like, read_caption_text
+from .triggers import run_trigger
 
 
 def quick_yaml(text: str):
@@ -745,6 +747,20 @@ ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ShootTheSound/Fizgig-MiniM
                                              "finetune": True}
 MINIMAX_H3_IMAGE_OSTRIS_ADAPTER = {"repo": "ostris/minimax_h3_training_adapter",
                                    "file": "minimax_h3_image_training_adapter_v1.safetensors"}
+# circlestone-labs' undistill adapter (rank 64, 0.62 GB, the port's names, the same 208 layers as ostris', no alpha;
+# read from its header, 26 December 2026), which diffusion-pipe trains the model with (its commit c0daeaf). It was made
+# with continuous noise levels, so the 6 heads, each distilled at one sigma, take any sigma in their interval.
+# diffusion-pipe draws sigmoid(N(0, 1)) without a shift, at 1024 px or more, and picks the head as the port does
+# (h3.model.pdd_span). Set by path only: auto stays Fizgig's. Not run on a GPU nor compared with Fizgig's adapter here
+MINIMAX_H3_IMAGE_UNDISTILL_ADAPTER = {"repo": "circlestone-labs/MiniMax-H3-Image-Undistill-Lora",
+                                      "file": "minimax_h3_image_undistill_lora.safetensors"}
+
+
+def is_undistill_adapter(path: str) -> bool:
+    """Whether a training adapter file is circlestone-labs' undistill adapter for MiniMax-H3-Image, by its own name."""
+    return "undistill" in re.split(r"[\\/]", str(path or ""))[-1].lower()
+
+
 COMFY_REPOS["minimax_h3_image"] = "Comfy-Org/MiniMax-H3-Image"
 COMFY_DIFFUSION_FILES["MiniMaxAI/MiniMax-H3-Image"] = "diffusion_models/minimax_h3_image_{quant}.safetensors"
 COMFY_DIFFUSION_QUANTS["minimax_h3_image"] = ("int8_convrot", "bf16", "w4a8")
@@ -1314,7 +1330,7 @@ def apply_preset(data: dict, name: str) -> dict:
     out = dict(data)
     out.update(PRESETS[name])
     face_p, body_p = PRESET_PROBE_PROMPTS.get(name, ("", ""))
-    subject = out.get("trigger_word") or "the character"
+    subject = run_trigger(out) or "the character"
     if not out.get("probe_face_prompt"):
         out["probe_face_prompt"] = face_p.format(trigger=subject)
     if not out.get("probe_body_prompt"):
@@ -1501,6 +1517,10 @@ class TrainConfig:
     max_token_length: int = 1024  # SDXL: held at 77 (SDXL_TOKENS) by validate
     cache_dir: str = ""  # defaults to <dataset>/.rulz_cache per dataset (the run's own files: the first dataset's)
     recache: bool = False
+    # a picture cut off halfway (an interrupted copy or upload), found by decoding every picture that is not cached yet
+    # before the run loads anything. Off: the run stops and names all of them. On: it leaves them out with a warning, in
+    # the datasets, the regularisation set and among the likeness references (after OneTrainer's Skip Corrupt Images)
+    skip_unreadable_images: bool = False
     # --- regularisation dataset (after Fizgig's, Nov 2026): a second folder of ordinary captioned pictures of the same
     # kind of thing as the subject (other people for a person, other pictures in the genre for a style), trained beside
     # the datasets so the LoRA changes less besides its subject. Its pictures train whole and plain: no trigger word,
@@ -1535,8 +1555,10 @@ class TrainConfig:
     resume_from: str = ""  # path to a previously exported LoRA .safetensors (weights only)
     # --- LoRA Isolation (isolation.py): keep the subject(s) off everyone else in a picture ---
     isolation: bool = False  # DOP + fused triggers + side-by-side pairs with strangers + balanced subjects
-    isolation_class: str = ""  # what a single dataset_dir subject is (datasets: each entry's "class"); empty: captions
-    isolation_kind: str = "auto"  # likewise its kind (datasets: each entry's "kind"): auto | person | thing | style
+    # what the subject of a run of one dataset is, and its kind (auto | person | thing | style), where the dataset's own
+    # "class" and "kind" are not set (isolation.class_and_kind); several datasets: their own alone. Empty: the captions
+    isolation_class: str = ""
+    isolation_kind: str = "auto"
     dop_weight: float = 2.0  # DOP: weight of the trigger-free pass, held to the model without the LoRA
     dop_every: int = 2  # DOP: a trigger-free pass every N steps (Fizgig: every 2nd at weight 2)
     isolation_pairs: int = 16  # side-by-side pictures per person subject (a training photo next to a stranger)
@@ -1757,6 +1779,10 @@ class TrainConfig:
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
     sample_cfg: float = 1.0
     sample_shift: float = 5.0
+    sample_sigmas: str = ""  # the exact noise levels a training sample visits, "1.0, 0.75, 0.5, 0.25" (or timesteps,
+    #                          "1000, 750, 500, 250"; a YAML list too), after ai-toolkit: no shift on top, the final 0
+    #                          is added, sample_steps is not used (samplesigmas.py). "" = the model's own schedule.
+    #                          Samples only: probes, held-out readings, self-training and LoRA tests keep the model's
     sample_seed: int = 42
     sample_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per sample at its fps (PAN 2 and Wan 4k + 1, H3 17n + 5); 1 = a still
     sample_walk_seed: bool = True  # seed + i for the i-th sample prompt; off = same seed for every prompt
@@ -2160,6 +2186,11 @@ class TrainConfig:
         if self.model_arch and self.model_arch != "auto":
             return self.model_arch
         return family_named_in(" ".join([self.model_path or "", self.transformer_file or ""])) or "moss_image"
+
+    def sample_levels(self) -> tuple[float, ...]:
+        """sample_sigmas read: the noise levels of a training sample with the final 0, () when the model's own schedule
+        applies (samplesigmas.parse)."""
+        return _samplesigmas.parse(self.sample_sigmas)
 
     def zimage_variant_resolved(self) -> str:
         """Z-Image: "base" or "turbo" (zimage_variant, or for auto the transformer file's name, else the model_path's)."""
@@ -2760,6 +2791,8 @@ class TrainConfig:
         self.sample_downscale = int(float(self.sample_downscale))
         if not 1 <= self.sample_downscale <= 4:
             raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        self.sample_sigmas = _samplesigmas.text_of(self.sample_sigmas)
+        _samplesigmas.parse(self.sample_sigmas)  # (raises on text that is no list of noise levels)
         if not float(self.timestep_shift) > 0.0:
             raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
         if not 0.0 <= float(self.lora_dropout) < 1.0:
@@ -3057,8 +3090,10 @@ class TrainConfig:
                 raise ValueError("isolation does not run in a race_parallel race: turn race_parallel off")
             if self.dop_every < 1 or self.dop_weight < 0 or self.isolation_pairs < 0:
                 raise ValueError("isolation: dop_every must be 1 or more, dop_weight and isolation_pairs 0 or more")
+            from .isolation import class_and_kind
+
             for spec in self.dataset_specs():
-                kind = spec.subject_kind if self.datasets else self.isolation_kind
+                kind = class_and_kind(self, spec)[1]
                 if (kind or "auto") not in ("auto", "person", "thing", "style"):
                     raise ValueError(f"{spec.path}: subject kind must be auto, person, thing or style")
         self.likeness_per_person = str(self.likeness_per_person or "auto").strip().lower()
@@ -3916,6 +3951,9 @@ class TrainConfig:
                 continue
             if value is None and kind.startswith(("int", "float", "list", "str")):
                 out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
+                continue
+            if key == "sample_sigmas" and isinstance(value, (list, tuple)):  # (the forms edit it as one line of text)
+                out[key] = _samplesigmas.text_of(value)
                 continue
             if key == "race_configs" and isinstance(value, list):
                 out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r

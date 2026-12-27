@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
+from .. import livereq
 from .runs import Resolver, Run
 from .security import ApiError
 from .state import Hooks
@@ -58,6 +59,19 @@ def kill(run: Run, hooks: Hooks) -> dict:
     with _job_lock(hooks):
         _live_run(run, "Kill")
         return {"ok": True, "message": _need(hooks.kill_training, "Kill")()}
+
+
+def ask(run: Run, hooks: Hooks, what: str) -> dict:
+    """Save now ("save") or Sample now ("sample"): done once, after the trainer's current step (livereq.py)."""
+    name = f"{what.capitalize()} now"
+    with _job_lock(hooks):
+        _live_run(run, name)
+        status, folder = _status(run), run.disk_folder()
+        why = livereq.refusal(status, what, stopping=folder is not None and (Path(folder) / "STOP").exists())
+        if why:
+            raise state_error(f"{name}: {why}")
+        _need(hooks.request_now, name)(folder, what)
+    return {"ok": True, "message": livereq.answer(status, what)}
 
 
 def race_names(status: dict) -> list[str]:

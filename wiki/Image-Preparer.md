@@ -35,8 +35,9 @@ uploaded.
   changed. Caption files (`.txt`) are copied with their pictures.
 - **Phone photos:** HEIC, HEIF and AVIF pictures open too, and are saved as JPG, or as PNG when they have
   transparency.
-- **File types:** by default TIFF is saved as PNG, and `.jpe` and `.jfif` become `.jpg`, so RulZ Trainer doesn't
-  skip them. You can keep each picture's type instead.
+- **File types:** by default TIFF is saved as PNG, because RulZ Trainer doesn't read TIFF, and `.jpe` and `.jfif`
+  become `.jpg`, because RulZ Training Captioner and some other programs don't take them. You can keep each picture's
+  type instead.
 - **Camera details:** re-saved JPG, PNG and WebP pictures keep the camera details (make, model, dates, exposure, lens)
   but never the GPS location, thumbnails or the camera maker's notes; pictures copied unchanged keep everything.
 

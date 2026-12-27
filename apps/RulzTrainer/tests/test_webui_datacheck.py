@@ -70,3 +70,23 @@ def test_start_warning_skips_a_stale_report_and_names_the_dataset_among_several(
     assert [w for w in _dataset_check_lines(cfg) if "of bea" in w] == []
     (a / ".rulz_cache" / "check.json").write_text("{", encoding="utf-8")  # an unreadable report never blocks
     assert _dataset_check_lines(cfg) == []
+
+
+def test_a_shared_caption_is_said_once_not_again_by_the_check(tmp_path):
+    """The start warnings find a.jpg and a.png on one a.txt themselves, so of the check's report they say what comes
+    after it."""
+    from rulztrainer.pictures import shared_caption_note
+
+    ds = _dataset(tmp_path / "anna")
+    Image.new("RGB", (64, 48), (90, 80, 40)).save(ds / "p0.jpg")
+    shared = shared_caption_note(datacheck.list_images(ds), datacheck.caption_of)
+    _save_report(ds, [shared])
+    path = ds / ".rulz_cache" / "check.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**report, "shared_captions": shared}), encoding="utf-8")
+    cfg = TrainConfig(dataset_dir=str(ds))
+    assert _dataset_check_lines(cfg) == []
+    assert [w for w in webui.start_warnings(cfg) if shared in w] == [f"anna: {shared}"]
+    later = "Only 1 of 20 photos show the full body; full-body probes will drift"
+    path.write_text(json.dumps({**report, "shared_captions": shared, "warnings": [shared, later]}), encoding="utf-8")
+    assert _dataset_check_lines(cfg) == [f"Dataset check: {later} (see the Dataset page)"]

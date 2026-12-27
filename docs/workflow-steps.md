@@ -205,7 +205,8 @@ another one. The step fails with the Trainer's sentence instead.
 
 - **The dataset is copied** to `<out>\dataset`: the Trainer keeps its caches beside the pictures, and no earlier folder may change.
 - **`options`** lists the saved recipes and the configs of earlier runs, newest first, only with what differs from the defaults and without what belongs to
-  one run: datasets, names, folders, reference photos, states. The old trigger word in prompts becomes `{trigger}`. A config that needs a second
+  one run: datasets, names, folders, reference photos, states, and what the subject was (Isolation's class and kind, the preset prompts' description:
+  a step approved with these is trained without them). The old trigger word in prompts becomes `{trigger}`. A config that needs a second
   card is listed with that in its name and refused by `check`.
 - Saves keep their names. Ids: `step-000500`, `final`. `summary.best` is the Trainer's own best, or `null`. `summary.config` names a copy of the
   config with its SHA-256: the test needs it.
@@ -215,7 +216,7 @@ another one. The step fails with the Trainer's sentence instead.
 Writes a spec for `rulztrainer.loratest` and runs it as a part of the command, so it ends with it. It is listed with the Trainer's own tests.
 
 - `prompts.value` is `{ "prompts": [{ "text", "kind" }], "seeds": [1, 2] }`, with `{trigger}` in the texts. `options` takes them from earlier tests and from the sample
-  prompts of earlier runs. Strength 0, "without", is always added.
+  prompts of earlier runs: those without their `--seed` flags, on the first 4 seeds they set, or 1 and 2 when they set none. Strength 0, "without", is always added.
 - It waits, as `train` does, while a training or another test runs.
 - **Resume**: `loratest` begins again from nothing today. It gets a way to keep the pictures that are in `results.json` and still exist.
 - `best` is the test's own winner. Without reference photos, or when no LoRA is better than none, it is `null`, and a `note` says which.

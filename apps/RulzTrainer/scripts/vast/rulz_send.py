@@ -72,6 +72,7 @@ AFTER_RANK = {"hold": -1, "leave": 0, "stop": 1, "destroy": 2}  # the mildest ch
 FLOW_AFTER = {"hold": "hold", "stop": "stop", "delete": "stop"}
 ENDINGS = ("stop", "delete", "delete-anyway")  # what end_rental() can do
 RULES = 1  # raised when a holder of send.lock has to know something new to run every send (see holder_state)
+HANDOVER = 1.0  # seconds a holder may need between its two locks (see holder_state)
 PROOF_TIMEOUT = 25 * 60.0  # seconds the machine has to hash everything in output/
 PROOF_LIMIT = 40 * 60.0  # a proof that made no progress for this long counts as failed (more than PROOF_TIMEOUT)
 CAP_PER_START = 120.0  # what the machine adds to its running time at every new start (rulz_boot.Cap)
@@ -230,8 +231,17 @@ def holder_state(home=None) -> str:
     a workflow's rent and an ending must wait, because it would treat them as sends made by hand). A holder keeps a
     second lock beside send.lock, so a note left by a program that is gone never speaks for the one that holds the lock
     now. A look takes the locks for a moment itself, so looks go one at a time (send.probe.lock): a lock that is held is
-    then the holder's. Whatever stays unclear is "old"."""
+    then the holder's. A program takes and gives back its two locks one after the other, so "old" has to hold for
+    HANDOVER seconds. Whatever stays unclear is "old"."""
     home = Path(home) if home else remote.STATE
+    until = time.monotonic() + HANDOVER
+    while (state := _holder_look(home)) == "old" and time.monotonic() < until:
+        time.sleep(0.05)
+    return state
+
+
+def _holder_look(home: Path) -> str:
+    """One look for holder_state()."""
 
     def free(name):
         fh = rulz_fleet.try_lock(home / name)

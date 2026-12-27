@@ -284,8 +284,8 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
         return cand.parent
     local = Path(models_dir) / "tokenizer__Qwen3-VL-4B"
     if not (local / "tokenizer_config.json").is_file():
-        from huggingface_hub import snapshot_download
+        from ..downloads import hf_snapshot
 
         log.info("Downloading the Qwen3-VL-4B tokenizer to %s", local)
-        snapshot_download(TOKENIZER_REPO, local_dir=str(local), allow_patterns=list(TOKENIZER_FILES))
+        hf_snapshot(TOKENIZER_REPO, local_dir=str(local), allow_patterns=list(TOKENIZER_FILES))
     return local

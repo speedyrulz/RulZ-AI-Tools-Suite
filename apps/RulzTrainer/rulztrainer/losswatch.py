@@ -2,8 +2,8 @@
 
 Flow-matching loss varies by an order of magnitude with the noise level, so each sample's loss is first
 normalised by the running expected loss of its sigma bucket (40 buckets). The *residual* (loss / expected)
-is smoothed per image with an EMA, and at every epoch boundary each image gets a verdict from its residual
-relative to the cohort median and from whether it is still improving:
+is smoothed per image with an EMA, and at every epoch boundary each image shown in the epoch gets a verdict from its
+residual relative to the cohort median and from whether it is still improving:
 
     easy       well below the median and still improving          x1.0
     healthy    around the median                                   x healthy_mult (default 1.0)
@@ -29,7 +29,7 @@ import json
 import logging
 import math
 import statistics
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 log = logging.getLogger("rulztrainer")
@@ -97,8 +97,10 @@ class LossWatch:
         self.bucket_decay = 0.98
         self.kernel_width = 2.0
         self.stats: dict[str, ImageStat] = {}
+        self.per_epoch: dict[str, float] = {}  # how often one epoch brings each image (set_queue)
         for it in items:
             self.stats[it.key] = ImageStat(it.key, _caption_hash(it.caption))
+            self.per_epoch[it.key] = self.per_epoch.get(it.key, 0) + max(1, int(getattr(it, "repeats", 1) or 1))
         self.epoch = 0
         self.epoch_obs = 0
         self.excluded_file = excluded_file
@@ -148,9 +150,55 @@ class LossWatch:
         except OSError as e:  # (as write_table: a full disk or a locked file must not end the run)
             log.warning("Loss watch: could not save the excluded images (%s); they stay excluded in this run", e)
 
+    def state_dict(self) -> dict:
+        """What a training state keeps: every image's record and the expected loss of each sigma bucket, as plain
+        numbers, texts and lists (train_state.pt is read with PyTorch's safe loader)."""
+        with self._lock:
+            return {"epoch": self.epoch, "bucket_sum": list(self.bucket_sum), "bucket_cnt": list(self.bucket_cnt),
+                    "median": self.cohort_median, "fence": self.cohort_fence,
+                    "images": {k: asdict(st) for k, st in self.stats.items()}}
+
+    def load_state_dict(self, state: dict) -> int:
+        """Go on from a training state's records; returns how many images do. An image whose caption changed, or that
+        the state does not know (its path is its name), starts as new; one excluded on disk stays excluded. The epoch
+        in progress starts over: a resumed run draws a new image order, and its epoch can be of another length."""
+        known = {f.name for f in fields(ImageStat)}
+        kept = 0
+        with self._lock:
+            for key, rec in (state.get("images") or {}).items():
+                now = self.stats.get(key)
+                if now is None or rec.get("caption_hash") != now.caption_hash:
+                    continue
+                kept += 1
+                st = ImageStat(**{k: v for k, v in rec.items() if k in known})
+                st.epoch_sum, st.epoch_n = 0.0, 0
+                if now.excluded:
+                    st.excluded, st.verdict, st.multiplier = True, "excluded", 0.0
+                elif st.verdict == "healthy":  # (the setting may have changed since)
+                    st.multiplier = float(self.cfg.loss_watch_healthy_mult)
+                self.stats[key] = st
+            if not kept:  # another dataset: its expected losses say nothing about this one's images
+                return 0
+            if len(state["bucket_sum"]) == self.n_buckets:  # (loss_watch_buckets changed: learned again)
+                self.bucket_sum, self.bucket_cnt = list(state["bucket_sum"]), list(state["bucket_cnt"])
+            self.epoch = int(state["epoch"])
+            self.cohort_median, self.cohort_fence = state.get("median"), state.get("fence")
+        return kept
+
     # ------------------------------------------------------------ observation
     def active_count(self) -> int:
         return sum(1 for st in self.stats.values() if not st.excluded)
+
+    def set_queue(self, per_epoch: dict[str, float]) -> None:
+        """The image queue the run trains from now on: {image: how often one of its epochs brings it}."""
+        self.per_epoch = dict(per_epoch)
+
+    def epoch_samples(self) -> int:
+        """The samples of one epoch: every image as often as it comes up in one (its resolutions and repeats), without
+        the excluded ones. Counting each image once ended an epoch early: at three resolutions it had not shown about
+        three in ten of the images."""
+        out = {key for key, st in self.stats.items() if st.excluded}
+        return max(1, round(sum(n for key, n in self.per_epoch.items() if key not in out)))
 
     def expected_loss(self, b: int) -> float | None:
         """Kernel-weighted mean loss around bucket b (None until something has been observed)."""
@@ -181,6 +229,7 @@ class LossWatch:
         st = self.stats.get(key)
         if st is None:
             st = self.stats[key] = ImageStat(key)
+            self.per_epoch.setdefault(key, 1)
         st.seen += 1
         if expected is not None:  # a residual without an expectation carries no information
             st.resid_ema = resid if st.resid_ema is None else self.beta * st.resid_ema + (1 - self.beta) * resid
@@ -217,15 +266,19 @@ class LossWatch:
             pass
 
     def epoch_complete(self) -> bool:
-        return self.epoch_obs >= max(1, self.active_count())
+        return self.epoch_obs >= self.epoch_samples()
 
     # ------------------------------------------------------------ verdicts
     def end_epoch(self, step: int) -> dict:
-        """Close the epoch: compute verdicts and multipliers. Returns a summary for logging / status."""
+        """Close the epoch: compute verdicts and multipliers. Returns a summary for logging / status. An image the
+        epoch did not show (sampling weights, a dataset's cap per epoch, a step that straddles two epochs) keeps what it
+        has: its last two numbers were judged already, and judging them again moved it down the throttle ladder, and in
+        the end out of training, without a new measurement."""
         cfg = self.cfg
         self.flush()
         self.epoch += 1
         self.epoch_obs = 0
+        shown = {key for key, st in self.stats.items() if st.epoch_n}
         for st in self.stats.values():
             if st.epoch_n:
                 # judge on the smoothed residual: one noisy observation per epoch is not enough on its own
@@ -243,6 +296,8 @@ class LossWatch:
         high, low, tol = cfg.loss_watch_high, cfg.loss_watch_low, cfg.loss_watch_improve_tol
         newly_excluded = []
         for st in active:
+            if st.key not in shown:
+                continue
             r = st.history[-1]
             enough = len(st.history) >= 2
             improving = enough and r < st.history[-2] * (1 - tol)

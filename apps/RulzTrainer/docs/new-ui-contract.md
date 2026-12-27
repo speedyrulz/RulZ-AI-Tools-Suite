@@ -778,6 +778,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | --- | --- |
 | `POST /api/v1/runs/{id}/stop` | the live job only: the classic `stop_training` (a `STOP` file; saved after the step) |
 | `POST /api/v1/runs/{id}/kill` | the live job only: `kill_training` (pauses a waiting queue, disarms autostop). The page asks first, with the classic text |
+| `POST /api/v1/runs/{id}/save-now`, `POST /api/v1/runs/{id}/sample-now` | the live job only: one save, or one round of samples, after its current step (`livereq.ask`: a `SAVE_NOW` or `SAMPLE_NOW` file the trainer takes). Only when its status offers it: `status.requests` is `{"save": "", "sample": ""}` while the run trains its steps, a text there says why not, and no `requests` means not now (loading, past the last step, an older Trainer). 409 with the reason otherwise, or while it is stopping |
 | `POST /api/v1/runs/{id}/race/drop` `{"name"}` | the live race only, `name` one of its configurations: `request_race_drop`. The page asks first |
 | `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
 | `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |
@@ -1221,6 +1222,9 @@ are replayed in three groups:
 3. the other **driver keys**, in the PATCH order: the keys the engine has a rule wired to (the model, the source,
    turbo, the optimizer, fine-tune, Rank ...). The set is read from the engine's wiring, and a test fails when a
    wired key is missing from it.
+
+`datasets` is a driver that is also an input: a dataset's own trigger word is the run's while `trigger_word` is empty. It
+is replayed before the Identity preset, or before the set-up on a set-up draft (`draft.GUIDE_INPUTS`).
 
 The inputs are found by `tests/golden/sweep_keys.py --inputs` (about 5,000 headless forms, 77 s, not in CI); the
 list is pinned in `draft.INPUT_KEYS` with one sequence test per key. That sweep also finds `noise_run` and `soup_run`:
@@ -1940,8 +1944,16 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
     so in `notices` ("The photo scan set ..."); its new save, sample and keep-checkpoint numbers are offers ("New
     suggestions after the photo scan (Use takes them): ...").
   - Before the set-up a scan changes nothing (the classic Photos page comes after the set-up).
-- A changed trigger word moves the probe prompts while they are the Identity preset's own (set up, the preset on), as
-  the classic Wizard does.
+- The prompts the app wrote follow the run's trigger word (`trigger_word`, else the first dataset's own), so a PATCH of
+  either key can move `probe_face_prompt`, `probe_body_prompt` and `sample_prompts` (`Guide.follow_trigger`, the classic
+  Wizard's too).
+  - Only a key that is the app's is changed, and only while its text is what the app writes for some trigger word (or
+    for none): the Identity preset's probe prompts and the goal's suggested sample prompts. An edited prompt is the
+    owner's, and so are the prompts of a loaded config, of Run again and of Suggest prompts.
+  - The classic Wizard keeps no record of whose a value is: there a text that is word for word what the app wrote for
+    the last trigger word follows.
+  - The probe prompts and references that a focus put aside follow too, so the next focus does not bring back the last
+    subject's.
 
 ### The draft answer gains `guide` and `offers`
 
@@ -1996,7 +2008,7 @@ classic Wizard's own texts. Each extra has its evidence badge and its "What is t
 
 The built-in three are the goals (`character`, `style`, `object`): applying one is the goal's set-up (one Undo,
 "Recipe: <title>"). The owner's own are one file each, `<RULZ_TRAINER_HOME>/recipes/<slug>.yaml`
-(`{"version": 1, "name", "created", "settings"}`).
+(`{"version": 1, "name", "created", "trigger_slots"?, "settings"}`).
 
 - **The file name** comes from the name: lower case, every run of other characters a `-`, at most 64 characters,
   matching `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`.
@@ -2008,11 +2020,14 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
     like a key)" for it, and an apply or delete with that id is 400 `bad_request` without the id in the answer (the
     file stays).
 - **What a recipe holds**: the draft's values that differ from a fresh draft's on this machine, without the run-bound
-  keys (job, output folder, datasets, trigger word, references, holdout, resume, the model link, the race and merge
+  keys (job, output folder, datasets, trigger word, Isolation's class and kind, the subject description, references, holdout, resume, the model link, the race and merge
   rows, every file and folder setting, the sample start/end/reference pictures, the soup / noise / EMA files, the
   experiment), the one-off switches (`soup_run`, `noise_run`), a model given by path (a Hugging Face repo id is kept)
   and any text that looks like a token.
   - The Civitai token is never in a recipe.
+  - **The trigger word in its prompts** is saved as `{trigger}` (`recipes.PROMPTS`: the sample, probe, self-training and
+    reward prompts and the two crop captions; whole words, not in a sample prompt's flags), and `trigger_slots: true`
+    says so. A draft without a trigger word is saved without that key.
 - **Applying one** starts from a fresh draft (set up for the draft's goal and focus on the recipe's model when the
   draft is set up, so every other key gets the app's value with the set-up in), then sets the run-bound values and the
   recipe's values as a PATCH sets them (a recipe value refused is left out and named in `notices`, as is a key this
@@ -2023,6 +2038,13 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
     Guide's record stays (goal, focus, set-up); the family values' record is decided as after a Load: kept for the
     family values the new draft still holds and that are the app's (a recipe value over one is not given back), when
     it fits the new form's family. One Undo.
+  - **`{trigger}`** in its probe, self-training and reward prompts is filled in with the draft's trigger word ("the
+    character" without one; `notices` names the owner's own prompts that say it). In sample prompts and crop captions it
+    stays: a run fills it in when it starts. A prompt that is then what the app itself writes on this draft is the app's
+    value, so it follows the next trigger word.
+  - A file without `trigger_slots`: the last subject's word is told from the prompts when two or more of the app's own
+    texts hold the same one, and replaced everywhere. Otherwise the prompts stay as saved and `notices` names the ones
+    that may still name the last subject.
 
 | Route | Does |
 | --- | --- |
@@ -3285,7 +3307,7 @@ Review fixes added:
 
 - `write_caption` takes `newline` (the classic tab: None, as before; the new UI: "").
 - `dataset_edit_pairs` takes the picture list it would make (`images`).
-- `webui._ds_media` lists pictures and clips in one walk.
+- `webui._ds_media` lists pictures, clips, recordings and the pictures of a type that is not read in one walk.
 - `caption_text.encode_like` writes a text in a caption's own form.
 - `write_caption` takes `writer` (the new UI's atomic write of the typed text's UTF-8 bytes; the classic tab passes
   none).
@@ -3435,7 +3457,11 @@ The classic refusals (the dataset itself or a folder inside it, not a folder) co
 - `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
   `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"}, "refs":
   {"face", "body"}, "look": {...} | null, "ignored": 0..1 | null, "ignored_problem"?}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
-  "json_captions", "family", "control_note"?}`.
+  "json_captions", "family", "control_note"?, "left_out"?}`.
+  - `left_out`: a sentence with the count per type and a few names of the pictures of a type that is not read (.heic,
+    .tif ...), from `pictures.left_out_note`; absent when there are none. The dataset page shows it as a warning.
+  - A `.jfif` or `.jpe` beside a picture of the same name and another type is that picture's original
+    (`pictures.originals`): it is not in `pictures`, not in `total` and not in `left_out`.
   - A caption that is a link out of the dataset (its resolved file is elsewhere) or cannot be read (locked, no right)
     is not read: that picture's `caption` has `"error"` (a sentence), `text` "" and `stamp` "none"; the rest of the
     page answers as usual.
@@ -3647,7 +3673,8 @@ failed: Not started: ..." when refused).
   "pictures": [names]}], "resolutions": {"buckets", "sizes", "target_mp", "upscaled"} | null, "near_dups":
   [{"pictures": [names], "score"}]}`.
   - `findings` kinds: `no_face`, `ambiguous`, `too_small`, `cut_off`, `upscaled`, `unreadable` (each naming its
-    pictures), then each of the classic warning sentences as `warning` (no pictures).
+    pictures), then each of the classic warning sentences as `warning` (no pictures). The report's `shared_captions`
+    is the sentence about pictures that share one caption file (`a.jpg` and `a.png`; "" for none), which is one of them.
   - `buckets` is the number of aspect buckets, `sizes` `{"<w>x<h>": count}` at the largest resolution. A picture moved
     out since the check is left out of the lists and groups; `stale` says the pictures changed since.
 - `POST /api/v1/datasets/{id}/near-dups/move` `{"groups": [{"keep", "others": [names]}], "apply": false}` -> the plan
@@ -3732,8 +3759,8 @@ failed: Not started: ..." when refused).
   `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
   "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
   409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
-  cleared. A picture whose caption or ignored areas cannot follow is moved back and reported in `errors`, so a
-  pair is never split.
+  cleared. Its `.jfif` or `.jpe` original moves with it, uncounted, both ways. A picture whose caption, ignored areas
+  or original cannot follow is moved back and reported in `errors`, so a pair is never split.
 - `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
   [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
   others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,
@@ -4175,7 +4202,7 @@ runs, its `text` and `progress` follow what the classic function reports in webu
     `_regions/region_N.jpg`, `_face_refs/ref_N.jpg` there; a picture outside it has `has: false`, and the older files
     of the same names a shorter run leaves behind are removed when the job ends).
   - A scan picture is the dataset's own photo, sent as a 256 px thumbnail made on the way; a file that is not a
-    picture (png, jpg, jpeg, webp, bmp) or cannot be read is 404.
+    picture (`pictures.MEDIA_TYPES`) or cannot be read is 404.
 
 ### The buttons (all `POST`, body `{}`, answer `{"job"}`, this PC only)
 
@@ -4385,7 +4412,8 @@ Server module `rulztrainer/app/raceextrasroutes.py` (registered from api.py: `ra
 
 ### POST /api/v1/suggested-prompts
 Body `{"goal"?, "trigger"?, "focus"?}`: goal is one of the Guide's goals or null, trigger is text (at most 400
-characters, trimmed), focus is one of the five focuses (default `face_focus`). Answer
+characters, trimmed; without one, the draft's: its trigger word, else the first one set on a dataset), focus is one of
+the five focuses (default `face_focus`). Answer
 `{"prompts": [...], "text": "a\nb\nc"}`: exactly what the classic Wizard's Suggest prompts writes
 (`guide.suggested_prompts`, the function webui imports; the classic joins it with newlines). 400 `bad_request` for a
 wrong type, an unknown goal or focus, or a key it does not take.
@@ -4402,8 +4430,10 @@ relay, drop-lowest and no-drop texts, the patience tail, "Steps must be ..."). 4
 
 ### The page
 - **Guided view**: in the step that holds Sample prompts, a Suggest prompts button (lightbulb) with one line of text.
-  - It sends the Guide's goal and focus and the Trigger word box.
-  - A box that is empty (or already holds the suggestions) is written at once; a box with other text asks "Replace
+  - It sends the Guide's goal and focus and the run's trigger word (the Trigger word box, else the first one set on a
+    dataset).
+  - A box that is empty is written at once. One that already holds the suggestions is left alone (a write would make
+    the app's text the owner's, and it would stop following the trigger word). A box with other text asks "Replace
     your sample prompts?" showing the suggestions, with Keep mine / Replace them (the classic replaced without
     asking). The write is the draft's ordinary change to `sample_prompts` (a note says what was done).
 - **Race editor** (Train, Experiment, Race configurations): a Fill a grid button beside Add configuration opens a

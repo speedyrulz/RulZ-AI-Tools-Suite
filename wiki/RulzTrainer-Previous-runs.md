@@ -28,6 +28,8 @@ Click a run for its page, for a live run or an old one:
   ComfyUI*, the ZIPs, the likeness spreadsheet, *Make report*, *Keep newest N*), and **Settings** (the run's settings).
 - **Stop and save** (named *Stop* before 4.133.0) and **Kill** for the run going on this PC. A run on vast.ai has
   **Stop run** and **Download now** instead (since 4.104.0).
+- **Save now** and **Sample now**, beside them while the run trains its steps: one save, or one round of samples, after
+  the current step, and the run goes on (see [Getting started](RulzTrainer-Getting-started)).
 - **Run again** (since 4.84.0): opens the run's settings on the new UI's Train page under a new run name, with an Undo.
   Each run's menu shows only what can be done with that run.
 
@@ -365,6 +367,9 @@ every picture the way the probes are scored.
 1. **LoRAs.** Tick files (final, best and step saves) from the runs listed.
    - vast.ai runs count when their files are in the Fleet downloads folder. Runs whose files are gone are listed apart.
    - All LoRAs in one test must come from the same base model and LoRA layout; the tab says why when they do not.
+   - Every layer in a file is rendered, also the ones a fine-tune kept from the run it continued. Layers the model does
+     not have are left out, and a note on the test says how many. With two or more GPUs such a file stops the test
+     instead.
 2. **Prompts, seeds, strengths.** Probe presets or typed prompts, each marked face, body or both; a seed list; strengths
    from 0 to 2 (0.8, 1.0, 1.2 by default).
    - Size, steps, guidance and negative are the first run's sample settings, the same for every LoRA.

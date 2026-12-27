@@ -228,3 +228,45 @@ def test_the_headless_datasets_control_tells_a_new_training_like_the_picker(tmp_
     c.person_set([{"path": "data/eve"}])
     assert len(events) == 2
     assert c.selected == ["data/eve"]
+
+
+# ---- what a person is called: the description goes, the trigger word is named
+
+def test_a_new_training_clears_the_description_of_the_last_person(tmp_path):
+    """The preset probe prompts would describe the last person ("a young woman with long dark brown hair")."""
+    w = {**_widgets(), "probe_subject": _Box("a young woman with long dark brown hair")}
+    assert webui.reset_subject_settings(w, [str(tmp_path)]) == ["the subject description"]
+    assert w["probe_subject"].value == ""
+    assert webui.reset_subject_settings(w, [str(tmp_path)]) == []
+
+
+def test_the_note_names_the_trigger_word_that_stays():
+    """It may be the new one already, typed before the folder was ticked: it is never cleared, only named."""
+    assert webui.new_training_note(["Isolation"], "anna1") == (
+        "New dataset: cleared Isolation from the last run. The trigger word is still 'anna1'.")
+    assert webui.new_training_note([], "anna1") == "New dataset: the trigger word is still 'anna1'."
+    assert webui.new_training_note(["Isolation"], "") == "New dataset: cleared Isolation from the last run."
+
+
+def test_a_replaced_folder_in_the_new_ui_keeps_and_names_the_trigger_word(tmp_path):
+    from rulztrainer.app import draft
+
+    folders = [tmp_path / "anna", tmp_path / "mark"]
+    for folder in folders:
+        folder.mkdir()
+    d = draft.Draft(webui.headless_form, None, log=lambda _line: None, gpus=lambda: ["cuda:0"])
+
+    def pick(folder, **values):
+        rows = [{"path": str(folder), "resolutions": [], "repeats": 1}]
+        status, out = d.patch({"id": d.id, "rev": d.rev, "set": {"datasets": rows, **values}})
+        assert status == 200, out
+        return out
+
+    first = pick(folders[0], trigger_word="anna1", isolation=True, probe_subject="a young woman")
+    assert not any("trigger word" in n["message"] for n in first["notices"])
+    out = pick(folders[1])
+    status, cfg = d.config_checked(d.id, d.rev)
+    assert status == 200 and (cfg.isolation, cfg.probe_subject, cfg.trigger_word) == (False, "", "anna1")
+    assert [n["message"] for n in out["notices"] if n["message"].startswith("New dataset")] == [
+        "New dataset: cleared Isolation and the subject description from the last run. The trigger word is still "
+        "'anna1'."]

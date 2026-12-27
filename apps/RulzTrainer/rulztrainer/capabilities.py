@@ -177,6 +177,12 @@ _SDXL = [
     _only("training_adapter", "no such LoRA exists for SDXL here (auto and empty both mean none)", "auto", "",
           default="auto"),
     _only("checkpoint_keep_blocks", "SDXL's checkpointing is all or nothing (diffusers'); use -1 or 0", -1, 0),
+    # (its sampler does step in flow levels, but the facade's scale is nobody else's: level 1 does not exist for an
+    # epsilon model (the top timestep is 0.936), and timestep 500 is level 0.62, so a list copied from anywhere would
+    # quietly render something else)
+    _only("sample_sigmas", "SDXL's noise levels are its 1000 training timesteps, not a scale from 0 to 1 (a plain SDXL "
+                           "model has no level 1), and the lists people publish for it are timesteps or ComfyUI's own "
+                           "sigmas from 14.6 down; leave it empty and use sample_steps", ""),
 ]
 # SDXL's transformer_quant and sample_model_quant: auto / none / int8 / int8_convrot pass (any case), nvfp4 and
 # anything else is refused at the start, as the loader (sdxl/loading.py _validate_quant) would refuse it later
@@ -377,6 +383,8 @@ _MGIT = [
                        "cross-entropy on the hidden codes; use mse", "mse"),
     _only("signal_correction_noise", "it mixes the picture into the training noise, and Ostris MGIT hides picture codes "
                                      "instead of adding noise; use 0", 0.0),
+    _only("sample_sigmas", "Ostris MGIT has no noise levels to visit: it fills in hidden picture codes step by step; "
+                           "leave it empty and use sample_steps", ""),
     _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "
                             "hidden codes; use none", "none"),
     # no such LoRA exists: auto and empty both mean none
@@ -416,6 +424,8 @@ _TABLES: dict[str, list[Rule]] = {
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True),
+                         _only("sample_sigmas", "MiniMax-H3-Image has one output head for each of its own 6 noise "
+                                                "levels, and other levels overcook the picture; leave it empty", ""),
                          _only("keel_lookahead_switch1", _H3IMAGE_SWITCH, "", when=("keel_lookahead", (True,))),
                          _only("keel_lookahead_switch2", _H3IMAGE_SWITCH, "", when=("keel_lookahead", (True,)))],
     "wan22_5b": _WAN22,

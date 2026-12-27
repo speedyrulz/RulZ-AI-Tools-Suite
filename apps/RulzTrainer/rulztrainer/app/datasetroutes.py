@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .. import ignoremask
+from ..pictures import MEDIA_TYPES
 from .answers import JSONResponse
 from . import configfiles
 from .datasets import NO_DRIVE, PAGE_MAX, Datasets
@@ -22,8 +23,6 @@ from .dsjobs import Jobs
 from . import state
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-               ".bmp": "image/bmp", ".avif": "image/avif"}
 FILE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
 
 
@@ -212,13 +211,13 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
     @api.get("/datasets/{dataset_id}/thumb/{name:path}")
     def ds_thumb(dataset_id: str, name: str, request: Request, moved: str = "") -> Response:
         t = svc().thumb(dataset_id, name, allow_excluded=moved == "1")
-        media = IMAGE_TYPES.get(t.suffix.lower(), "application/octet-stream")
+        media = MEDIA_TYPES.get(t.suffix.lower(), "application/octet-stream")
         return send_file(t, request, media, FILE_HEADERS)
 
     @api.get("/datasets/{dataset_id}/image/{name:path}")
     def ds_image(dataset_id: str, name: str, request: Request, moved: str = "") -> Response:
         _, p = svc().picture(dataset_id, name, allow_excluded=moved == "1")
-        return send_file(p, request, IMAGE_TYPES.get(p.suffix.lower(), "application/octet-stream"), FILE_HEADERS)
+        return send_file(p, request, MEDIA_TYPES.get(p.suffix.lower(), "application/octet-stream"), FILE_HEADERS)
 
     @api.put("/datasets/{dataset_id}/caption/{name:path}")
     def ds_caption(dataset_id: str, name: str, body=Depends(json_body)) -> Response:

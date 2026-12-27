@@ -17,16 +17,16 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
-from .pictures import AVIF_EXTS
+from .pictures import IMAGE_EXTS, without_originals
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 def image_size(path) -> tuple[int, int]:
@@ -57,7 +57,7 @@ def expand_refs(paths) -> list[Path]:
     for raw in paths:
         p = Path(str(raw).strip().strip('"'))
         if p.is_dir():
-            imgs = sorted(q for q in p.iterdir() if q.suffix.lower() in IMAGE_EXTS and q.is_file())
+            imgs = without_originals(sorted(q for q in p.iterdir() if q.suffix.lower() in IMAGE_EXTS and q.is_file()))
             if not imgs:
                 log.warning("Reference folder %s contains no images", p)
             out.extend(imgs)
@@ -495,13 +495,19 @@ def read_scores(job_dir: Path) -> list[dict]:
     return out
 
 
+_SAMPLE_NUMBER = re.compile(r"step\d{6}_(\d+)\.png$")
+
+
 def score_samples(scorer, paths: list[str], step: int, job_dir: Path, body_scorer=None,
                   face_weight: float = 0.7, body_weight: float = 0.3, scale=None) -> list[FaceScore]:
     """scale: the likeness controller (or anything with .normalize and .norm(kind, value)): the samples' scores on
-    the normalized likeness scale as well, so previews read like the probes."""
+    the normalized likeness scale as well, so previews read like the probes. A sample's number is the one in its file
+    name (step<NNNNNN>_<i>.png), since a round may be short of a picture that did not render; else its place."""
     t0 = time.time()
     scores = []
     for i, p in enumerate(paths):
+        m = _SAMPLE_NUMBER.search(Path(p).name)
+        i = int(m.group(1)) if m else i
         s = scorer.score(p, step, i, qc=True) if scorer is not None else FaceScore(step, str(p), i, 0, None, None, None)
         if body_scorer is not None:
             s.body_percent, s.body_ratios = body_scorer.score(p)

@@ -1,5 +1,6 @@
 """LoRA Isolation: subjects and fused triggers, trigger-free DOP captions, balance, side-by-side pairs, the trainer's
 preparation of the items, and the DOP pass on a tiny model (CPU)."""
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,137 @@ def test_trigger_free_captions():
     assert ISO.dop_caption("a landscape", pairs) is None and ISO.dop_caption("", pairs) is None
     pair = "an Indian man in his 30s on the left, and gweltman on the right, two people side by side"
     assert ISO.dop_caption(pair, pairs).startswith("an Indian man in his 30s on the left, and a man on the right")
+
+
+SUBJECTS = {"gweltman": "a man", "bobman": "a man", "zwxwoman": "a woman", "rexodog": "a dog", "tomcat": "a cat",
+            "belhorse": "a horse", "lubaby": "a baby", "zxcar": "a sports car"}
+# The <marked> word goes: the text after it says what the subject is. Every other word is swapped for its class phrase.
+TRIGGER_FREE = [
+    # a captioner's sentences behind the trigger word
+    "<gweltman, >A young man with short dark hair and a light beard stands in a kitchen, wearing a grey t-shirt.",
+    "<gweltman, >A tall dark-haired 30-year-old man stands in a hall.",
+    "<gweltman, >A man in his 40s, wearing a suit, sits at a desk.",
+    "<gweltman, >The man is smiling at the camera. The background is blurred.",
+    "<gweltman, >A young man standing against a white background.",
+    "<zwxwoman, >A smiling young woman wearing sunglasses.",
+    "<zwxwoman, >A woman smiles softly.",
+    "<rexodog, >A black and white dog jumps over a fence.",
+    # short lines and tags
+    "<gweltman, >a young man walking in a park",
+    "<gweltman >a man walking",
+    "<gweltman, >an old man, park, evening light",
+    "<GWELTMAN, >A YOUNG MAN WALKING",
+    "<rexodog, >a small brown dog on grass",
+    "<tomcat, >a grey cat sleeping on a sofa",
+    "<zxcar, >a red car parked on a street",
+    # a photo of the subject, later sentences and lines, JSON
+    "photo of <zwxwoman, >a young woman with red hair",
+    "A black and white portrait of <gweltman, >an elderly man",
+    "This image shows <gweltman, >a man in a hat.",
+    "A cafe at night. <gweltman, >a young man in a coat, reads.",
+    "a park\n<rexodog, >a small dog running on grass",
+    '{"short_description":"<gweltman, >A bearded man sits on a bench.","background_setting":"a park"}',
+    # the subject's word is all there is, or the class noun is the first half of another thing
+    "a cafe with gweltman",
+    "gweltman is a young man with red hair",
+    "gweltman, a messy man bun, a beard, a black shirt",
+    "gweltman, a man's jacket",
+    "gweltman, a young man\u2019s face",
+    "gweltman, a man-made lake",
+    "rexodog, a red dog leash on the floor, a park",
+    "rexodog, a dog painting on a wall",
+    "rexodog, a hot dog on a plate",
+    "rexodog, a stuffed dog on a bed",
+    "tomcat, a cat scratching post",
+    "belhorse, an old horse carriage on a road",
+    "lubaby, a pink baby bottle on the table",
+    "lubaby, a baby swing in a garden",
+    "zxcar, a car wash",
+    # somebody else beside the subject
+    "gweltman, an old man standing in the background, a cafe",
+    "gweltman, an older man to his left, at a bar",
+    "gweltman, an old man on his right",
+    "gweltman, an old man looking at him",
+    "gweltman, an old man in a grey coat, standing behind him, a cafe",
+    "gweltman, an old man sitting at the next table",
+    "gweltman, an old man in the doorway",
+    "gweltman, a second man, a cafe",
+    "gweltman, an old man, both smiling",
+    "gweltman, an old man, a child, a park",
+    "gweltman, an old man, and a child at a cafe",
+    "gweltman, an old man and a child",
+    "zwxwoman, an older woman hugging her",
+    "zxcar, a blue car in front",
+    "zxcar, a blue car passing",
+    "gweltman, a woman beside a man",
+    "rexodog, a man walking his dog",
+    "rexodog, a boy walking dog in a park",
+    # the noun after the comma starts the rest of the sentence
+    "Beside gweltman, a young man laughs",
+    "a bar. Standing next to gweltman, a tall man reads",
+    "Seated next to gweltman, an older man reads a newspaper.",
+    "Directly behind gweltman, an older man stands with a cane.",
+    "Together with gweltman, a young man sits at a table.",
+    "In this photo of gweltman, a young man smiles",
+    "On the left is gweltman, an older man on the right holds a cup.",
+    "portrait of gweltman\nThe man is smiling at the camera.",
+    # two subjects stay two
+    "gweltman, bobman at a cafe",
+    "bobman, gweltman, a young man, at a cafe",
+    "gweltman, a young man, and zwxwoman, a tall woman, at a cafe",
+]
+
+
+@pytest.mark.parametrize("marked", TRIGGER_FREE)
+def test_a_trigger_free_caption_names_its_subject_once_and_never_loses_it(marked):
+    caption = re.sub("[<>]", "", marked)
+    want = re.sub("<.*?>", "", marked)
+    typed = {re.sub(r"(wo)?man$|dog$|cat$|horse$|baby$|car$", "", w): p for w, p in SUBJECTS.items()}
+    short = caption
+    for (word, phrase), trigger in zip(SUBJECTS.items(), typed):
+        want = want.replace(word, phrase)
+        short = re.sub(word, trigger, short, flags=re.I)
+    pairs = list(SUBJECTS.items())
+    assert ISO.dop_caption(caption, pairs) == ISO.dop_caption(caption, pairs[::-1]) == want
+    assert ISO.dop_caption(short, pairs + list(typed.items())) == want  # the trigger as typed reads the same
+
+
+def test_trigger_free_captions_from_the_caption_as_typed():
+    s = ISO.resolve_subject("ds", "gwelt", ["gwelt, a young man smiling"])
+    pairs = [s.dop_pair, (s.trigger, s.phrase)]
+    for caption, want in (("gwelt, a man walking", "a man walking"), ("gwelt, a young man walks", "a young man walks"),
+                          ("gwelt, A young man walks.", "A young man walks."), ("GWELT, AN OLD MAN", "AN OLD MAN"),
+                          ("gwelt, a man's jacket", "a man's jacket"), ("gwelt, a woman", "a man, a woman")):
+        assert ISO.dop_caption(ISO.fuse(caption, s.rules), pairs) == want
+    s = ISO.resolve_subject("ds", "mug", ["a mug"], "coffee mug")  # a trigger that is a word of its own class phrase
+    assert ISO.dop_caption(ISO.fuse("mug on a desk", s.rules), [s.dop_pair, (s.trigger, s.phrase)]) == \
+        "a coffee mug on a desk"
+    s = ISO.resolve_subject("ds", "ohwx woman", ["a cafe"])  # a trigger that ends in its class word: used as written
+    assert ISO.dop_caption("ohwx woman, A young woman stands.", [s.dop_pair]) == "A young woman stands."
+
+
+def test_trigger_free_json_captions_name_the_subject_once():
+    import json
+
+    from rulztrainer.fibo import prompts as fibo
+    from rulztrainer.ideogram4 import prompts as ideogram
+
+    s = ISO.resolve_subject("ds", "gwelt", ["a young man in a hall"])
+    pairs = [s.dop_pair, (s.trigger, s.phrase)]
+
+    def dop(add_trigger, caption):
+        return json.loads(ISO.dop_caption(ISO.fuse(add_trigger(json.dumps(caption), "gwelt"), s.rules), pairs))
+
+    objects = [{"description": "A young man in a coat"}, {"description": "a man, seated"}]
+    out = dop(fibo.add_trigger, {"short_description": "A young man stands in a hall.", "objects": objects})
+    assert out == {"short_description": "A young man stands in a hall.", "objects": objects}
+    # the word alone in its field stays the subject: the next field is no description of it
+    out = dop(fibo.add_trigger, {"short_description": "", "background_setting": "a young man passes by"})
+    assert out == {"short_description": "a man", "background_setting": "a young man passes by"}
+    elements = [{"type": "obj", "desc": "A tall young man, smiling"}, {"type": "obj", "desc": "a red chair"}]
+    scene = {"high_level_description": "a hall",
+             "compositional_deconstruction": {"background": "", "elements": elements}}
+    assert dop(ideogram.add_trigger, scene) == scene
 
 
 def test_balance():

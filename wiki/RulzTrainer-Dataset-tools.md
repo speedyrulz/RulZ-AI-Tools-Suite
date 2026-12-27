@@ -73,8 +73,29 @@ regularisation set; that is set on the Train tab, not here
   dataset folder's own name never does.
 - **One caption per line** (`caption_lines`, 3.35.0, off by default): each line of a caption file is its own caption
   and one is drawn each time the picture trains (video clips and JSON captions keep one).
+- **Pictures that are cut off** (an interrupted copy or upload): before the model loads, a run decodes every picture
+  that is not cached yet and names all that cannot be read in one message. It then stops, or trains without them when
+  **Skip unreadable pictures** (`skip_unreadable_images`, off by default) is on.
+  - A picture whose first bytes are already broken is left out with a warning either way. A control picture like that
+    stops the run, or its pair is left out with the switch on.
 - **Caption files** can be UTF-8, UTF-16 (PowerShell's `>`, Notepad's "Unicode") or Windows-1252.
 - **Pictures** with a colour profile other than sRGB are converted to sRGB (3.35.0).
+- **Picture types** that train: PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP, BMP and AVIF.
+  - HEIC, HEIF, TIFF, GIF and JPEG XL pictures are not read. They are left out, and the dataset page, the start warnings
+    and the log say how many of each type and name a few.
+  - Save them as JPG or PNG to train on them. RulZ Image Preparer converts HEIC, HEIF and TIFF.
+  - An original next to its converted copy (`IMG_1.heic` beside `IMG_1.jpg`) is not counted as left out.
+- **`.jfif` and `.jpe` originals:** versions before 5.29.0 did not read these two types, so many folders hold one next to
+  the JPG made from it.
+  - Beside a picture of the same name (`a.jfif` and `a.jpg`, or `a.png`) it is that picture's original. It does not
+    train, is not shown or counted, and the log names it. This also holds for control pictures, the regularisation
+    folder and folders of likeness references.
+  - Copies, zips and sends keep the file, and **Set aside** takes it along with its picture.
+  - Alone, it trains like any picture. In a regularisation folder it then needs a caption, and in an edit dataset a
+    control picture, or the run stops. The start warnings name such files before the run.
+- **Two pictures, one caption:** `a.jpg` and `a.png` in one folder both train with `a.txt`. If they are different
+  pictures, one of them has the wrong caption. The log, the start warnings and **Check dataset** name them.
+  - Give each its own name and caption file. If they are the same picture, keep one, or it trains twice.
 - **Hidden files and folders** inside a dataset never train (v2.46.0): any name starting with ".", such as a NAS's
   `.thumbnails` or `.@__thumb` folders, macOS's `._` copies or a tool's cache.
 
@@ -233,6 +254,8 @@ Open a dataset and expand **Check dataset**, then press **Check**. It looks for:
 - **Framing.** How many photos are headshots, waist-up or full body.
 - **Resolution.** Photos that would be upscaled more than 1.25x at the Train tab's training resolution, and how many
   size buckets the set makes.
+- **Shared captions.** Pictures with the same name and different endings (`a.jpg` and `a.png`), which train with one
+  caption file.
 
 **The report:**
 
@@ -258,7 +281,9 @@ LoRA: **48 of 50 strangers looked like the subject with a normal LoRA, 0 of 50 w
 likeness unchanged. Turn on **LoRA Isolation** (Train tab) and RulZ AI Trainer adds:
 
 - **DOP**: every second step each picture also trains with its trigger removed, held to what the model predicts without
-  the LoRA, so without the trigger the LoRA changes nothing.
+  the LoRA, so without the trigger the LoRA changes nothing. `gweltman at a cafe` becomes `a man at a cafe`, and
+  `gweltman, a young man walking` becomes `a young man walking` (before 5.29.0: `a man, a young man walking`).
+  In doubt the word is swapped: `rexodog, a red dog leash` becomes `a dog, a red dog leash`.
 - **A fused trigger**: `gwelt, a man` trains as `gweltman`. **Prompt with the joined word** in ComfyUI. Your caption files
   are never changed.
 - **Side-by-side pairs**: each person gets 16 pictures of their photo next to a generated stranger, so the LoRA learns
@@ -283,6 +308,10 @@ It takes about 1.5 to 2 times as long to train.
 
 Each dataset row has a **Kind**: a person gets everything, an animal or thing the fused trigger, a style keeps its
 trigger as written.
+
+With one dataset you can also say it in Isolation's own boxes, **Subject is a** (man, woman, dog) and **Kind**. They count
+where the dataset's row says nothing; with several datasets only the rows count. Before 5.29.0 these two boxes did nothing
+in a run started from the page. A run you resume keeps the joined word it was trained on: the log says so.
 
 Measured by Fizgig; not yet measured on RulZ AI Trainer's own runs.
 

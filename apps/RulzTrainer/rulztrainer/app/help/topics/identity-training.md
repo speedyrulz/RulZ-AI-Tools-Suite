@@ -68,7 +68,7 @@ Rules of thumb for LoRAs:
 
 ## Caption dropout and the trigger word
 
-*Dropped captions keep the trigger word* ([`caption_dropout_keep_trigger`](setting:caption_dropout_keep_trigger), Dataset section, default on): caption dropout trains on the trigger alone instead of the empty prompt, so the trigger by itself summons the subject.
+*Dropped captions keep the trigger word* ([`caption_dropout_keep_trigger`](setting:caption_dropout_keep_trigger), Dataset section, default on): caption dropout trains on the trigger alone instead of the empty prompt, so the trigger by itself summons the subject. It is the picture's own trigger: its dataset's, else the run's, and the joined word with [LoRA Isolation](topic:lora-isolation).
 
 ## LoKr for identity
 

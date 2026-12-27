@@ -88,8 +88,12 @@ STAYED = {
     "Wizard.step_dataset | lambda _: (self.forget_scan(), self.refresh(), self.fill_refs())":
         "the wizard's dataset list (bound to the Form's datasets): once the wizard is set up, fill_refs makes the "
         "datasets the likeness references (and refresh may run follow_model_auto)",
+    "Wizard.build | self.trigger_changed":
+        "the prompts the app wrote follow the run's trigger word, which can be a dataset row's own",
+    "Wizard.build | self.new_training":
+        "beside the engine's new_training: the references a focus put aside in the wizard's own record, no control",
     "Wizard.step_start | lambda _: self.trigger_changed()":
-        "once the wizard is set up with the Identity preset, the probe prompts follow a new trigger word",
+        "the prompts the app wrote (the probe prompts, the suggested sample prompts) follow a new trigger word",
 }
 
 # "<where> | <receiver>.<bind method>(<target>, ...)": value and greying bindings with a Form control on either side

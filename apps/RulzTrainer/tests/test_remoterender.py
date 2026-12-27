@@ -151,7 +151,7 @@ def _renderer(tmp_path, clock=None, known=("probe", "sample")):
     cache.mkdir(exist_ok=True)
     (cache / "e.safetensors").write_bytes(b"embeds")
     rr = RR.RemoteRenderer(job_dir, "krea2", clock=clock, sleep=lambda s: setattr(clock, "t", clock.t + s))
-    rr.start_run("my_lora", {"lora_rank": 4}, {}, {"probe": "neg"}, {"a prompt": cache / "e.safetensors"})
+    rr.start_run("my_lora", {"lora_rank": 4}, {}, {"sample": "neg", "probe": "neg"}, {"a prompt": cache / "e.safetensors"})
     for k in known:
         rr.note_own(k, 4.0, 4)
     return rr, Helper(rr, clock), clock
@@ -167,7 +167,7 @@ def test_start_run_clears_the_folder_and_publishes_the_run(tmp_path):
     prep = json.loads((rr.root / "prepare" / "prepare.json").read_text())
     assert run["protocol"] == 1 and run["run_token"] == rr.run_token and run["job"] == "my_lora"
     assert run["family"] == "krea2" and run["render_hash"] == rr.render and run["recipe_hash"] == rr.recipe
-    assert prep["run_token"] == rr.run_token and prep["negatives"] == {"probe": "neg"}
+    assert prep["run_token"] == rr.run_token and prep["negatives"] == {"sample": "neg", "probe": "neg"}
     emb = prep["embeds"]["a prompt"]
     assert (rr.root / "prepare" / emb).read_bytes() == b"embeds" and emb.startswith("embeds/")
     h.beat()
@@ -516,6 +516,24 @@ def test_an_edit_runs_samples_render_here_and_its_probes_may_go(tmp_path, monkey
     assert inline == [10] and tr.remote_samples == []
 
 
+def test_a_run_that_samples_only_when_asked_renders_every_round_here(tmp_path, monkeypatch):
+    """Sample every 0 with probes on: the helper got the probes' text embeds alone, so it cannot render what Sample
+    now asks for. Two rounds it lost would have ended the probes' rendering there too."""
+    clock = Clock()
+    T, tr, _ = _trainer(tmp_path)
+    tr.cfg.sample_every = 0
+    rr, h = _open(tr, tmp_path, clock, monkeypatch)
+    prep = json.loads((rr.root / "prepare" / "prepare.json").read_text())
+    assert set(prep["negatives"]) == {"probe"} and "a cat" not in prep["embeds"]
+    inline = []
+    tr._averaged = contextlib.nullcontext
+    tr.sample_images = lambda model, step: (inline.append(step), tr._remote_note("sample", 8.0, 2))
+    for step in (3, 5, 7):  # the first one gives the render time that a round's deadline is made from
+        tr._sample_round(None, step)
+        assert inline[-1] == step and tr.remote_samples == [] and not rr.can_delegate("sample")
+    assert rr.can_delegate("probe") and not rr.off_reason
+
+
 def test_a_failed_submit_leaves_no_copy_of_the_lora(tmp_path, monkeypatch):
     clock = Clock()
     T, tr, _ = _trainer(tmp_path)
@@ -544,7 +562,7 @@ def _fake_rendering(T, tr, monkeypatch, seen):
     tr._free_for_rendering = lambda: None
     tr._sampling_slots = lambda model, step: contextlib.nullcontext([])
 
-    def render_round(slots, jobs, neg_e, neg_m, board, on_done=None):
+    def render_round(slots, jobs, neg_e, neg_m, board, on_done=None, guard=None):
         seen.append(_weights(tr.injected))
         return [str(j.out_path) for j in jobs]
 

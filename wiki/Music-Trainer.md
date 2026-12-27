@@ -1200,6 +1200,7 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.3:** Fixes taken over from RulZ AI Trainer 5.29.0: very small gradients of an int8 model keep their detail, with Automagic 3 a layer that gets its first gradient late starts at the learning rate the others have reached, and leftovers of broken saves are looked for only now and then. Not yet tried on a graphics card.
 - **0.33.2:** The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server.
 - **0.33.1:** **Setup reads newer NVIDIA drivers.** Newer drivers name their CUDA version differently in `nvidia-smi`. Setup did not
   recognise it and took the default PyTorch build without checking that the driver runs it. Both names are read now.

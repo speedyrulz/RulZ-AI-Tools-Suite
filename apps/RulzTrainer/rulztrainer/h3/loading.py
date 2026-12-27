@@ -44,12 +44,13 @@ import torch.nn.functional as F
 from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
-from ..downloads import component_ready
+from ..downloads import component_ready, hf_snapshot
 from ..familycommon import device_total_gb, pad_rows
 from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from . import convert as C
+from . import fasth3
 from . import single_file as hsf
 from .model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS, MiniMaxH3Transformer, timestep_embedding
 
@@ -235,6 +236,8 @@ def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.b
                      ref: bool = False, prune_rank: int | None = None) -> MiniMaxH3Transformer:
     """The FL2VA (or Ref2VA) transformer of a downloaded MiniMaxAI/MiniMax-H3 (transformer/ or transformer_ref/), or
     of a folder in MiniMaxAI's original layout (FL2VA/transformer, per-head interleaved qkv)."""
+    if problem := fasth3.problem(model_dir, ref):
+        raise ValueError(problem)
     sub = "transformer_ref" if ref and (Path(model_dir) / "transformer_ref").is_dir() else "transformer"
     tdir = Path(model_dir) / sub
     config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))
@@ -565,11 +568,10 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
     if text_encoder_ready(local / "text_encoder") and all(  # (an interrupted download: resumed)
             component_ready(d) for d in (tdir, local / "vae", local / "audio_vae")):
         return local.resolve()
-    from huggingface_hub import snapshot_download
 
     log.info("Downloading %s (%s: about 66 GB of transformer, 54 GB of text encoder shards, 11 GB of VAEs) to %s",
              path, "Ref2VA" if ref else "FL2VA", local)
-    snapshot_download(path, local_dir=str(local), allow_patterns=_allow_patterns(ref))
+    hf_snapshot(path, local_dir=str(local), allow_patterns=_allow_patterns(ref))
     return local.resolve()
 
 

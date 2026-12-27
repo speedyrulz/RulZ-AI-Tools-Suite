@@ -186,6 +186,8 @@ export interface PicturesAnswer {
   control_note?: string
   /** A folder named like a control folder that is not set as the dataset's control folder: its pictures train as ordinary ones. */
   control_hint?: string
+  /** The pictures of a type the Trainer does not read (.heic, .tif ...), counted and named; absent when there are none. */
+  left_out?: string
 }
 
 export type JobKind = 'copy' | 'hf' | 'drive' | 'check' | 'look'

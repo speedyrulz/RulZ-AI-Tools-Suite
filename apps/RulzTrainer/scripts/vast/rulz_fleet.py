@@ -64,7 +64,7 @@ import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 
-from rulztrainer import drivelib, ignoremask, storage  # noqa: E402  (standard library only)
+from rulztrainer import drivelib, ignoremask, livereq, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock, read_object  # noqa: E402  (standard library only)
 
 
@@ -4085,6 +4085,26 @@ class Fleet:
             self.update_run(rec["key"], lambda r: r.update(stopped_by_user=True))
         return dict(reply, instance=inst["id"])
 
+    def ask_run(self, name: str, what: str, job: str = "") -> dict:
+        """Save now or Sample now ("save", "sample") on the instance that runs this job; name may be an instance id
+        instead (job: only when that is the one running there). The answer's note says when it is done. Refused when
+        the instance said no, remote.Unreachable when its answer was lost."""
+        st = self.read()
+        if name in st["instances"]:
+            inst = st["instances"][name]
+        else:
+            rec = next(iter(self.runs(state="running", job=name)), None)
+            if rec is None:
+                raise Refused(f"No running job {name!r} in the fleet.")
+            inst, job = self.instance(rec["instance"]), rec["job"]
+        done = self.remote_for(inst).agent("ask", what, *(["--job", job] if job else []), retry=False)  # (as stop_run)
+        if done.returncode in (remote.SSH_FAILED, remote.TIMED_OUT):  # (it may be there: no word of a refusal)
+            why = (done.stderr or b"").decode("utf-8", "replace").strip()
+            raise remote.Unreachable(livereq.NO_ANSWER + (f" ({why})" if why else ""))
+        if done.returncode != 0:
+            raise Refused((done.stderr or b"").decode("utf-8", "replace").strip() or f"{what} now failed")
+        return dict(json.loads(done.stdout), instance=inst["id"])
+
     # ---------------------------------------------------------------- an instance itself: reboot, update, its WebUI
 
     def _rebooting(self, inst: dict) -> bool:
@@ -5073,6 +5093,11 @@ def cmd_stop(fleet: Fleet, args) -> int:
     return 0
 
 
+def cmd_ask(fleet: Fleet, args) -> int:
+    show(fleet.ask_run(args.name, args.what))
+    return 0
+
+
 def cmd_continue(fleet: Fleet, args) -> int:
     show(fleet.continue_run(args.run_key, args.instance, args.from_local))
     return 0
@@ -5206,6 +5231,9 @@ def parser() -> argparse.ArgumentParser:
     p = command("stop", cmd_stop)
     p.add_argument("name", help="a running job's name, or an instance id")
     p.add_argument("--kill", action="store_true", help="kill the process: no final save")
+    p = command("ask", cmd_ask, "save the LoRA or render the samples of a running job once, after its current step")
+    p.add_argument("what", choices=("save", "sample"))
+    p.add_argument("name", help="a running job's name, or an instance id")
     p = command("update", cmd_update, "update an instance's RulZ AI Trainer to the newest and restart its WebUI")
     p.add_argument("id")
     p.add_argument("--check", action="store_true", help="only say what would change (versions, changed files)")

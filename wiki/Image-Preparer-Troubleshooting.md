@@ -149,8 +149,9 @@ Everything you dropped is already in the list, or it held no supported pictures.
 ## A saved picture has another type or name
 
 - **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
-  default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
-  keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+  default). RulZ Trainer doesn't read TIFF, and RulZ Training Captioner and some other programs don't take `.jpe` and
+  `.jfif`. Choose **Keep each picture's type** beside **Save all…** to keep them. Only the first page of a
+  multi-page TIFF is kept when it's saved as PNG.
 - **A `.heic` or `.avif` came out as `.jpg` or `.png`.** That's how they are saved, with either **File types**
   choice. See [HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif).
 - **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,

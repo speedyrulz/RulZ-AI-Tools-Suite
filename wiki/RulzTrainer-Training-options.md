@@ -31,6 +31,11 @@ model names its layers and numbers its blocks its own way:
 A message names what was reset when you had changed it. Variants of one model (Krea-2-Raw and Krea-2-Turbo) keep your
 ticks, and loading a config or a previous run brings its own.
 
+On Krea 2 the **Target layers** also offer `text_in`, the text projection: the two layers that bring the text features
+into the main blocks. It is off by default. Before, it trained only as part of `embed`, together with the image and
+timestep layers and the final layer. diffusion-pipe trains it on Krea 2 and reports better results, without numbers. It
+has not been measured here: race the default layers against the default with `text_in` first.
+
 A config file that sets a refused value still stops at the start with the same reason, and so does a race row (race
 rows are free text and are not greyed out).
 
@@ -51,6 +56,7 @@ message naming them), and a list loses the values the model refuses.
 - loss types other than mse, and sigma_sqrt weighting
 - fine-tuning, network types other than lora, psoft and hra, DoRA, and the text embedder
 - a sampling LoRA or training adapter
+- your own noise levels for samples (`sample_sigmas`); Ostris MGIT and MiniMax-H3-Image refuse them too
 
 **Anima** refuses a full fine-tune, the text embedder, a quantized text encoder, DoRA and network types other than lora,
 psoft and hra.
@@ -115,11 +121,14 @@ stops in its first seconds, before any download or model load, with a reason tha
 - a `split_plan` that does not cover the blocks
 - `id_align_layer` or `attn_localize_layers` out of range (FIBO 2.0: only blocks 6, 14, 22, 30 and 38)
 - LoRA Isolation with no trigger word
+- a FastH3 file or folder as the MiniMax H3 model or its sampling model (newer than 4.129.0; see
+  [Models and memory](RulzTrainer-Models-and-memory))
 - edit pictures (`control_dir`) on a model that cannot train edits
 - a negative learning rate or weight decay (or 0 for CAME)
 
 These checks refuse only when the model is certain: a custom model file, a model link or a family the app can only guess
-is let through as before.
+is let through as before. A FastH3 file or folder is the exception: its extra layer names it also when the model
+type is `auto`.
 
 </details>
 
@@ -376,6 +385,8 @@ other kinds are for racing against it.
     pictures separated by `;`) give the subject to keep; write `<Picture 1>` in the prompt where it belongs.
   - Reference pictures also go through Qwen3-VL's vision tower, which is read from the text-encoder file you already
     have (about 1.2 GB of it, loaded once at the start and freed); pictures are read once when the run starts.
+  - Reference pictures are read as training pictures are: upright, transparency on white, other colour profiles
+    converted to sRGB and 16-bit grey scaled to 8 bits.
   - Training is unchanged: these only change the previews.
   - Pictures set on another base or on stills are ignored with a note in the log.
   - Rendered on real weights by a check script on an RTX 5090 (about 25 s and 28.5 GB for a 39-frame 512 x 768 clip;
@@ -413,6 +424,11 @@ and off for samples and probes, and is never saved into your file.
     loaded on the real model.
   - circlestone-labs' adapter with nearly the same name (no version in the file name) is for MiniMax H3 itself, and is
     refused for it.
+  - circlestone-labs' **undistill adapter** (`minimax_h3_image_undistill_lora.safetensors`, 0.62 GB, from
+    circlestone-labs/MiniMax-H3-Image-Undistill-Lora) works as a file. The model has one output head for each of its 6
+    noise levels, and this adapter was made so that they take any level. diffusion-pipe trains the model with it: use
+    `timestep_sampling: logit_normal`, `timestep_shift: 1` and 1 MP or more. Not tested on a GPU here, and not compared
+    with Fizgig's.
 - **Ideogram 4.6.** With version 1 (`fizgig_ideogram_4.6_training_adapter.safetensors`, rank 16, 85 MB, still usable as a
   file) Fizgig measured close-up likeness 81.8 against 71.4 without an adapter at epoch 20, with skin keeping its
   texture. In his comparison of the two, version 2 kept more skin texture and followed the lighting better, and
@@ -440,7 +456,10 @@ from them. Other models' fine-tunes train without an adapter.
   - Other settings: `finetune_rotate_epochs` (1.0: the epochs each window trains before the next).
     - `finetune_extract_ranks` (`[64]`: the rank or ranks each save extracts).
     - `finetune_save_delta` (off: also saves the weight changes as `<job>_finetune.safetensors`, 2 bytes per weight).
-    - `finetune_resume` (a delta file to continue from).
+    - `finetune_resume` (a delta file to continue from). Layers of the file that this run does not train (fewer
+      targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save. The
+      saved files' settings name the targets and blocks of all of these layers. A LoRA run that continues from such a
+      file with `lora_blocks` empty trains all of its blocks.
     - `finetune_step_in_backward` (off, Adafactor only, untested on a GPU: each layer steps inside the backward pass
       and frees its gradient, about 7 bytes per weight instead of 10, so larger windows; it takes no gradient clipping
       and needs `gradient_accumulation` 1).
@@ -803,12 +822,13 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `flip_augment` | off | Flips pictures left to right. Hull's body regions refuse it. |
 | `caption_ext` | `.txt` | The caption file's extension. |
 | `trigger_word` | empty | The trigger word. A dataset entry can set its own. |
-| `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption. |
+| `caption_dropout` | 0.05 | Share of steps that drop the caption (0 to 1). `caption_dropout_keep_trigger` (on) keeps the trigger word in a dropped caption: the dataset's own, else the run's, and with LoRA Isolation the joined word. |
 | `cep_gamma` | 0 | Caption embedding noise (Conditional Embedding Perturbation), since 5.20.0: random noise on the encoded captions while training, in percent of each token's size (0 = off, up to 15). OneTrainer suggests 2; not yet measured here. |
 | `caption_lines` | off | Every non-empty line of a `.txt` caption is its own caption; each time the picture trains, one line is picked at random. |
 | `folder_repeats` | off | A sub-folder named `<N>_<name>` (for example `10_portraits`) makes its pictures train N times per epoch, times the dataset's own repeats. |
+| `skip_unreadable_images` | off | What to do with pictures that are cut off (an interrupted copy or upload). Off: the run stops before it loads the model and names all of them. On (*Skip unreadable pictures*): it trains without them, control pairs, regularisation pictures and likeness references included, and lists them in the log. |
 | `max_token_length` | 1024 | Caption length in tokens (SDXL is held at 77; the Wan 2.2 and LTX models fix their own). |
-| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents and text embeddings are cached. `recache` rebuilds them. |
+| `cache_dir` | `<dataset>/.rulz_cache` | Where the latents, text embeddings and the face and body analysis are cached. A run stopped on the way goes on from what is there (the analysis is saved about once a minute). `recache` rebuilds them. |
 
 **`step_up_holdout` in detail.** The held-out photos' score comes from the region sweeps. It says what the model learns of
 the person on photos it never trained on.
@@ -962,8 +982,8 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   only this run's own checkpoints and states (and those it resumed from), so a job name used again neither deletes
   the new run's saves nor an earlier run's files.
 - **Training states** (`save_state`, on by default, keeps the newest 1) let you resume where a run stopped, with the
-  best score, patience and likeness scale it had. Point *Resume from training state folder* at a `state_XXXXXX` folder
-  in the job's output. Races and full fine-tunes keep no states.
+  best score, patience and likeness scale it had, and with the per-image loss watch's records. Point *Resume from
+  training state folder* at a `state_XXXXXX` folder in the job's output. Races and full fine-tunes keep no states.
 - **Changing the learning rate on resume.** A resumed run takes the learning rate you set now (with Hull, `hull_rho`),
   at the same point of its schedule, and the log says so (since 4.170.1; before, the saved rate stayed). Automagic,
   Keel and Prodigy + Schedule-Free keep the rate they found.
@@ -979,7 +999,8 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   - The training maps' *Every N* has its own choice too (`training_maps_every_unit`), and so do the region sweeps
     (`region_sweep_every_unit`, epochs by default).
 - **The settings by name:**
-  - `save_state_every` (default 0 = the same as `save_every`) sets how often a training state is saved.
+  - `save_state_every` (default 0 = the same as `save_every`, and with *Save now*) sets how often a training state is
+    saved.
   - `keep_states` (default 1; 0 keeps all) and `keep_checkpoints` (default 0 = keep all) set how many are kept.
   - `resume_state` points at a `state_XXXXXX` folder to continue from.
   - `resume_from` loads only the weights of an exported LoRA file (not for PSOFT; use a state folder).
@@ -1190,10 +1211,11 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `sample_prompts` | empty | The prompts rendered at each sample round. `{trigger}` in a prompt (4.154.0) is filled in when the run starts: with `trigger_word`, else the first dataset's own trigger, else the first word of the first caption. With none of these it is taken out with the comma beside it. The saved config keeps `{trigger}`. |
+| `sample_prompts` | empty | The prompts rendered at each sample round. `{trigger}` in a prompt (4.154.0) is filled in when the run starts: with `trigger_word`, else the first dataset's own trigger, else the first word of the first caption. With none of these it is taken out with the comma beside it. The saved config keeps `{trigger}`. The automatic test, the preset prompts and the default prompts of self-training and the reward stage read the same word. |
 | `sample_every` | 250 | Steps between sample rounds. `sample_before_training` (off) also renders at step 0. |
 | `sample_width`, `sample_height` | 1024, 1024 | Sample size. |
 | `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's values; each model family has its own defaults. Only MOSS-Image reads the shift. |
+| `sample_sigmas` | empty | The exact noise levels the training samples step through, for example `1.0, 0.75, 0.5, 0.25` for 4 steps (from AI-Toolkit; the final 0 is added). While it is set, `sample_steps` and the shift are not used. A list with a value above 1 is read as timesteps from 0 to 1000. Write the numbers with points: a list with decimal commas (`1,0, 0,75`) is refused. The review shows the levels as they were read, and a list that starts below 0.9 gets a warning. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so scores stay comparable. Wan 2.2 A14B runs the expert each level belongs to. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet. |
 | `sample_seed`, `sample_walk_seed` | 42, on | With the walk on, prompt number i uses seed + i; off, every prompt uses the same seed. |
 | `sample_negative` | empty | A negative prompt. |
 | `sample_skip_layer` | 22 | MOSS-Image's negative-branch skip layer; -1 disables it. |
@@ -1203,6 +1225,26 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 | `training_adapter`, `training_adapter_strength` | `auto`, 1.0 | The training adapter described under [Adapter](#adapter). |
 | `sample_model_path`, `sample_model_quant` | empty, `auto` | A different model that renders the samples and probes (a `.safetensors`, a diffusers folder or a repo id), and its quantization (`auto`, `none`, `int8`, `int8_convrot`, `nvfp4`). |
 | `remote_render` | `auto` | `auto` or `off`: a run on a rented instance hands samples and probes to a render helper on your PC when one is connected; nothing happens without a helper. Not in a race, a fine-tune or with several GPUs. See [Cloud and remote](RulzTrainer-Cloud-and-remote). |
+
+</details>
+
+<details><summary>Prompts that follow your trigger word, and recipes</summary>
+
+- **The prompts the app wrote follow the trigger word** in the Wizard and on the new UI's Train page: the Identity
+  preset's two probe prompts and the suggested sample prompts. They change when you type the word, when you set it on a
+  dataset, and when you pick another dataset.
+  - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
+    run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
+    word as the app wrote it.
+  - Before 5.29.0 only the **Trigger word** box did this, and only for the probe prompts.
+- **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
+- **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
+  - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
+    none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
+    and the run fills it in when it starts.
+  - A recipe saved before 5.29.0 holds the word itself. It is replaced when at least two of the prompts the app
+    wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
+    still name the last subject.
 
 </details>
 
@@ -1701,6 +1743,10 @@ colour, with "(dropped)" after the name.
 evenly through the set, so the same set always holds out the same ones. With two or three held-out photos the score
 rests on very few pictures. A held-out photo that nearly matches a training photo is not really unseen.
 
+**A resumed run keeps its held-out photos**, also when photos were added, removed or repaired in between: the training
+state names them. One that is gone is not replaced, since every other photo has been trained on. A state from an older
+version does not name them, so they are picked again; the log warns when the run's last sweep had held out others.
+
 Not with the resolution step-up, unless *Step up on the held-out photos* (`step_up_holdout`, since 4.141.0) is on: the
 held-out photos' score then decides when the resolution steps up and when the run stops, and the sweeps read at the
 highest resolution from the first step to the last.
@@ -1811,7 +1857,8 @@ Which optimizer reaches likeness first is not measured yet: race them.
 <details><summary>Automagic 3 and 5</summary>
 
 The two Automagics set their own rate (the rate you enter is the start; **Automagic lr groups** `by_type` gives the
-text-side, attention, feed-forward and other layers their own rate).
+text-side, attention, feed-forward and other layers their own rate). A layer that gets its first gradient late, such as a
+sound layer when the first clips are silent, starts at the rate the others have reached, not at the rate you entered.
 
 - **Automagic 3** follows the signs of each weight's recent updates.
 - **Automagic 5** (`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest
@@ -1862,6 +1909,7 @@ multiplier for you.
 **Per-image loss watch.** It flags images that stop teaching the model and can throttle or exclude them. Since 3.7.1 a
 picture is only called *stuck* when it is an outlier of the dataset (`loss_watch_fence`, 1.5; 0 is the old rule) and the
 throttle stops at x0.25: late in a run few pictures still improve, and the old rule ended up throttling every hard picture.
+A picture that did not come up in an epoch keeps its verdict.
 
 </details>
 
@@ -2283,6 +2331,13 @@ All of them are race keys.
 verdict each epoch. `per_image_lr` (off) acts on the verdicts: a stuck picture is throttled to x0.5 then x0.25, an
 exhausted one to x0.6 (not with Automagic or Keel).
 
+An epoch counts every resolution and repeat of a picture, up to a dataset's `samples` cap. A picture that did not come
+up in it keeps its verdict and its rate. Before, an epoch ended after as many samples as there are pictures, so with
+several resolutions or repeats some pictures were judged twice on the same numbers, and throttled or excluded too early.
+
+A run resumed from a training state goes on with every picture's record, so a throttled picture stays throttled. A
+picture whose caption changed starts as new, and a state from an older version has no records.
+
 | Threshold | Default | What it does |
 | --- | --- | --- |
 | `loss_watch_buckets` | 40 | Noise-level buckets the losses are compared in |
@@ -2337,8 +2392,11 @@ Set it in the Train tab's *Regularisation dataset* section.
 <details><summary>When ticking another dataset clears it</summary>
 
 - Since 4.61.0, ticking a dataset on the Train tab that replaces the last one (none ticked, and not one of the last
-  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, and face and body
-  references outside the new folder, with a note saying what was cleared.
+  picks) clears the regularisation folder and its settings, LoRA Isolation and its settings, the subject description of
+  the preset prompts (`probe_subject`), and face and body references outside the new folder, with a note saying what was
+  cleared.
+  - The trigger word stays, because you may have typed the new one first. The note names it, so change it if it is the
+    last subject's.
   - Adding a second folder beside a ticked one, ticking the same folder again, Reset, the Wizard, a loaded config, a
     queue entry and the settings restored when the page opens change nothing.
   - Ticking the new folder before unticking the old one counts as adding a subject, so nothing is cleared then.
@@ -2365,7 +2423,9 @@ point on.
 
 Buckets keep the pixel count of the selected resolution (like ai-toolkit): 0.25 MP is ~512x512 of area, 4 MP
 ~2048x2048, whatever the aspect ratio. `min_bucket_side` / `max_bucket_side` only bite on extreme aspect ratios; the
-minimum is capped at half the resolution and the maximum raised to twice it.
+minimum is capped at half the resolution and the maximum raised to twice it. A bucket is never longer than the model has
+positions for (4096 px on Anima, 8192 px on Z-Image and FIBO 2.0); only resolutions above 4 MP or a raised
+`max_bucket_side` get that far.
 
 </details>
 
@@ -2727,7 +2787,7 @@ All off unless noted.
 | --- | --- | --- |
 | `region_weights` | off | Weights the loss by region: `face_loss_weight` 3.0, `body_loss_weight` 1.5, `background_loss_weight` 0.3; `face_margin` 0.25 (face box growth), `region_feather_cells` 1 (0 = hard edges), `region_prior_weight` 0 (background pulled toward the base model; a fine-tune refuses it). Needs InsightFace. |
 | `background_kept` | `all` | *Reduce the background sent through the model*, with `region_weights`: `half` or `quarter` sends only the person, a ring around it and that share of the rest. 21 to 36% faster steps with a quarter. Details below. |
-| `crop_augment` | `none` | `face` or `face+bust` adds close-up crops of each picture as extra items: `crop_face_scale` 2.5, `crop_bust_scale` 5.0 (times the face size), `crop_augment_min_px` 0 (0 = the training size, never upscaled), `crop_skip_face_frac` 0.15 (already a close-up: no face crop), `crop_skip_cover` 0.70, `crop_augment_weight` 1.0, and the captions `crop_face_caption` ("close-up portrait photo of {caption}") and `crop_bust_caption` ("head and shoulders photo of {caption}"). |
+| `crop_augment` | `none` | `face` or `face+bust` adds close-up crops of each picture as extra items: `crop_face_scale` 2.5, `crop_bust_scale` 5.0 (times the face size), `crop_augment_min_px` 0 (0 = the training size, never upscaled), `crop_skip_face_frac` 0.15 (already a close-up: no face crop), `crop_skip_cover` 0.70, `crop_augment_weight` 1.0, and the captions `crop_face_caption` ("close-up portrait photo of {caption}") and `crop_bust_caption` ("head and shoulders photo of {caption}"). `{trigger}` there is the picture's trigger word: its dataset's own, else the run's. |
 | `id_loss_weight` | 0 | The direct identity loss (needs face references; the applied weight is capped at 0.5). `id_loss_sigma_max` 0.35 (only low-noise steps), `id_loss_every` 1, `id_loss_backend` `arcface` or `facenet`, `id_loss_margin_cells` 2, `id_loss_min_face_cells` 4, `id_loss_random_ref` on. |
 | `look_warmup` | off | Pictures the Dataset tab's look filter flags start at loss weight `look_warmup_start` (0.4) and rise to 1 over `look_warmup_epochs` (4). |
 
@@ -2774,7 +2834,7 @@ All off unless noted.
 | `dop_weight`, `dop_every` | 2.0, 2 | The trigger-free pass that holds the LoRA to the model without it. |
 | `isolation_pairs`, `isolation_pair_weight` | 16, 2.0 | Side-by-side pictures per person, and their weight. |
 | `isolation_balance` | on | Smaller subject datasets repeat so each trains about as often as the largest. |
-| `isolation_class`, `isolation_kind` | empty, `auto` | The kind is `auto`, `person`, `thing` or `style`; a dataset entry has its own `class` and `kind`. |
+| `isolation_class`, `isolation_kind` | empty, `auto` | What the subject of a run with one dataset is, where its row does not say (`class`, `kind`). With several datasets only the rows count. The kind is `auto`, `person`, `thing` or `style`. Before 5.29.0 the two boxes did nothing in a run started from the page. |
 | `likeness_per_person` | `auto` | `auto` or `off`. |
 
 Not with a full fine-tune, a parallel race, clips or Wan 2.2 A14B.

@@ -3,6 +3,7 @@ run by runplan.first_checks, and the optimizer rule in TrainConfig.validate): ea
 start with a message naming its setting, and the working settings next to it are not. CPU only: the layouts are meta
 builds, no weights are read and nothing is downloaded."""
 import copy
+import json
 import logging
 import sys
 import threading
@@ -322,6 +323,108 @@ def test_edit_pictures_need_fibo(ds):
 
 
 # ---------------------------------------------------------------- waiting, speed
+
+
+def _h3_header_file(path, gate=False):
+    """A file with the keys an H3 diffusion model is told by (tiny tensors), and FastH3's extra layer with gate."""
+    import torch
+    from safetensors.torch import save_file
+
+    keys = ["video_patch_proj.weight", "audio_patch_proj.weight", "condition_proj.weight"]
+    if gate:
+        keys.append("blocks.0.attn.to_gate_compress.weight")
+    save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
+    return str(path)
+
+
+def _h3_folder(path, gate=True, sub="transformer"):
+    """A diffusers MiniMax H3 folder down to what tells the family and FastH3 (with gate): sub's config and index."""
+    names = ["patch_embed.weight", "transformer_blocks.0.attn.to_q.weight"]
+    if gate:
+        names.append("transformer_blocks.0.attn.to_gate_compress.weight")
+    (path / sub).mkdir(parents=True)
+    (path / sub / "config.json").write_text('{"_class_name": "MiniMaxH3Transformer3DModel"}', encoding="utf-8")
+    (path / sub / "diffusion_pytorch_model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {k: "diffusion_pytorch_model-00001-of-00001.safetensors" for k in names}}),
+        encoding="utf-8")
+    return str(path)
+
+
+def test_a_fasth3_file_is_refused_before_the_start(ds, tmp_path):
+    """The trainer reads the diffusion model only after the captions and pictures are cached: a FastH3 file (H3 with a
+    sparse-attention layer in every block) is refused by its header at Start instead."""
+    fast = _h3_header_file(tmp_path / "fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors", gate=True)
+    plain = _h3_header_file(tmp_path / "minimax_h3_fl2va_pruned_int8_convrot.safetensors")
+    h3 = dict(model_arch="minimax_h3", model_path="MiniMaxAI/MiniMax-H3")
+    assert refusal(make(ds, transformer_file=plain, **h3)) is None
+    for arch in ("minimax_h3", "auto"):  # auto: the header says H3
+        text = refusal(make(ds, transformer_file=fast, **{**h3, "model_arch": arch}))
+        assert text and text.startswith("transformer_file: ") and "FastH3" in text, text
+    text = refusal(make(ds, transformer_file=plain, sample_model_path=fast, **h3))
+    assert text and text.startswith("sample_model_path: ") and "FastH3" in text, text
+    # with the Hugging Face source the file is not read; a local folder's transformer/ is
+    assert refusal(make(ds, transformer_file=fast, model_source="hf", **h3)) is None
+    folder = _h3_folder(tmp_path / "FastVideo-FastH3-8-Step-V2")
+    for arch in ("minimax_h3", "auto"):  # auto: what the page writes for a folder of one's own
+        text = refusal(make(ds, model_arch=arch, model_path=folder, model_source="hf"))
+        assert text and text.startswith("model_path: ") and "FastH3" in text, (arch, text)
+    # another family's run never reads the file for this
+    assert refusal(make(ds, **KREA)) is None
+
+
+def test_a_fasth3_folder_is_told_when_the_family_is_not_known(ds, tmp_path):
+    """model_arch auto and a folder: the family is known only once the trainer runs, FastH3's own layer already here.
+    An ordinary folder passes, and its index is read once, not at every settings change."""
+    from rulztrainer.h3 import fasth3
+
+    plain = _h3_folder(tmp_path / "my-h3", gate=False)
+    fast = _h3_folder(tmp_path / "FastVideo-FastH3-8-Step-V2")
+    omni = _h3_folder(tmp_path / "FastVideo-FastH3-Omni-8-Step-V1", sub="transformer_ref")  # it has no transformer/
+    hf = dict(model_arch="auto", model_source="hf")
+    assert refusal(make(ds, model_path=plain, **hf)) is None
+    assert refusal(make(ds, model_path=str(tmp_path), **hf)) is None  # (a folder that holds no model)
+    assert refusal(make(ds, model_path="someone/some-model", **hf)) is None
+    for key, kw in (("model_path", dict(model_path=omni)), ("model_path", dict(model_path=omni + "#ref2va")),
+                    ("model_path", dict(model_path=omni, model_arch="minimax_h3")),
+                    ("sample_model_path", dict(model_path=plain, sample_model_path=fast)),
+                    ("sample_model_path", dict(model_path=plain, sample_model_path=omni)),
+                    ("sample_model_path", dict(model_path=plain, sample_model_path=omni, model_arch="minimax_h3"))):
+        text = refusal(make(ds, **{**hf, **kw}))
+        assert text and text.startswith(key + ": ") and "FastH3" in text, (kw, text)
+    # a fine-tune ignores the sampling model
+    assert refusal(make(ds, model_path=plain, sample_model_path=fast, finetune=True, **hf)) is None
+    fasth3._has_gate.cache_clear()
+    for _ in range(3):
+        assert refusal(make(ds, model_path=plain, **hf)) is None
+    assert fasth3._has_gate.cache_info().misses == 1
+
+
+@pytest.mark.parametrize("arch,suffix,sub", [("auto", "", "transformer"), ("minimax_h3", "", "transformer"),
+                                              ("minimax_h3", "#ref2va", "transformer_ref")])
+def test_a_downloaded_fasth3_repo_stops_the_run_before_the_dataset_is_read(ds, tmp_path, monkeypatch, arch, suffix, sub):
+    """A repo id is a folder only once the trainer has downloaded it: refused then, not by the loader after the face
+    analysis and the caching."""
+    from rulztrainer import trainer as T
+
+    class Read(Exception):
+        """The run got as far as the dataset."""
+
+    def scan(*a, **k):
+        raise Read
+
+    cfg = make(ds, model_arch=arch, model_path="someone/few-step" + suffix, model_source="hf", device="cpu",
+               models_dir=str(tmp_path / "models"))
+    assert refusal(cfg) is None
+    monkeypatch.setattr(T, "scan_dataset", scan)
+    family = archs.arch_by_name("moss_image" if arch == "auto" else arch)
+    for name, gate, stop in (("fast", True, ValueError), ("plain", False, Read)):
+        folder = _h3_folder(tmp_path / name, gate=gate, sub=sub)
+        if sub != "transformer":  # the repository's other checkpoint is not the one asked for
+            _h3_folder(tmp_path / name, gate=not gate)
+        monkeypatch.setattr(family._loading, "resolve_model_dir", lambda *a, _dir=folder, **k: Path(_dir))
+        with pytest.raises(stop) as e:
+            T.Trainer(copy.deepcopy(cfg))._run()
+        assert not gate or str(e.value).startswith("model_path: ") and "FastH3" in str(e.value), str(e.value)
 
 
 def test_no_wait_gives_no_refusal_until_built(ds, monkeypatch):

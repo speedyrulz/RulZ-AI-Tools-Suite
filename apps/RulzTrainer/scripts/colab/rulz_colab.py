@@ -448,7 +448,7 @@ def start(root: Path, run_dir: Path, info: dict, resume: Path | None) -> int:
         problem = jobs_train.keep_earlier_logs(run_dir)  # the first session's logs stay beside the new ones
         if problem:
             raise Problem(problem)
-    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):
+    for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW"):
         (run_dir / stale).unlink(missing_ok=True)
     (run_dir / "train.log").write_text("", encoding="utf-8")
     cmd = [sys.executable, "-m", "rulztrainer.train", "--config", str(run_dir / "config.yaml")]

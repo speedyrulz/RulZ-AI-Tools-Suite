@@ -26,6 +26,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from rulztrainer import caption_text, ignoremask
+from rulztrainer.pictures import left_out_note
 
 from .security import ApiError
 from .state import instance_view
@@ -614,10 +615,10 @@ class Datasets:
         return thumbs, videos, recordings
 
     def _media_of(self, entry: dict, cdir: str) -> tuple:
-        """api.media(folder, cdir) (the pictures, the clips, the recordings), the last MEDIA_KEPT datasets' kept while
-        the folder's stamp holds (api.folder_stamp: the name, size and change time of every file under it, so a file
-        added, removed or renamed in any subfolder gives another one). Taken before the walk, so a change during it
-        is seen next time. The lists are copied out, never shared."""
+        """api.media(folder, cdir) (the pictures, the clips, the recordings, the pictures of a type that is not read),
+        the last MEDIA_KEPT datasets' kept while the folder's stamp holds (api.folder_stamp: the name, size and change
+        time of every file under it, so a file added, removed or renamed in any subfolder gives another one). Taken
+        before the walk, so a change during it is seen next time. The lists are copied out, never shared."""
         folder = entry["abs"]
         stamper = getattr(self.api, "folder_stamp", None)
         stamp = stamper(folder) if stamper is not None else None
@@ -775,7 +776,8 @@ class Datasets:
                 api.clean_parts(folder)  # (an upload left unfinished more than 6 h ago, as the classic tab opens it)
             except OSError:
                 pass
-        imgs, vids, *sounds = self._media_of(e, cdir)  # (one walk for the pictures, the clips and the recordings)
+        imgs, vids, *others = self._media_of(e, cdir)  # (one walk for the pictures, the clips and the rest)
+        sounds, unread = (*others, [], [])[:2]
         wins = self.json_wins(side)
         root = real_root(folder)
         from .dsscan import Scans, look_map
@@ -814,7 +816,7 @@ class Datasets:
         pairs = api.edit_pairs(folder, cdir, imgs)
         out = {"total": len(imgs), "matching": len(found), "offset": offset, "pictures": pics,
                "pairs": {k: pairs[k] for k in ("control_dir", "missing", "duplicates")} if pairs else None,
-               "videos": len(vids), "recordings": len(sounds[0]) if sounds else 0, "json_captions": wins, "family": side["family"]}
+               "videos": len(vids), "recordings": len(sounds), "json_captions": wins, "family": side["family"]}
         if note:
             out["control_note"] = note
         # a folder named `control` that is not the control folder set on the row (none, or another folder): its
@@ -823,6 +825,9 @@ class Datasets:
         text = hint(folder, cdir) if callable(hint) else ""
         if text:
             out["control_hint"] = text
+        left = left_out_note([*unread, *imgs]) if unread else ""  # (.heic, .tif ...: nothing else on the page shows them)
+        if left:
+            out["left_out"] = left
         return out
 
     def picture(self, ident: str, name, fresh: bool = False, allow_excluded: bool = False) -> tuple[dict, Path]:

@@ -1282,6 +1282,20 @@ def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str
     return injected
 
 
+def add_layer(model: nn.Module, name: str, rank: int, alpha: float, kind: str = "lora", factor: int = 8,
+              block: int = 32, constraint: float = 0.0, dora: bool = False, stages: int = 2) -> LoRALinear:
+    """One more trainable adapter layer, with no effect yet, on a model whose LoRA is already made. A layer a sampling
+    LoRA sits on has a wrapper that was made for that alone: it takes the settings and keeps the sampling LoRA."""
+    m = model.get_submodule(name)
+    if not isinstance(m, LoRALinear):
+        return _wrap(model, name, rank, alpha, kind=kind, factor=factor, block=block, constraint=constraint, dora=dora,
+                     stages=stages)
+    m.rank, m.alpha, m.factor, m.constraint = int(rank), float(alpha), int(factor), float(constraint)
+    m.set_kind(kind, dora=dora, block=block, stages=stages)
+    m.trainable = True
+    return m
+
+
 @torch.no_grad()
 def mirror_lora(src: dict, dst: dict) -> None:
     """Copy LoRA state from one model's wrappers onto another's with the same module names (a data-parallel replica,
@@ -1944,6 +1958,23 @@ def file_module_names(path) -> set[str]:
                 break
         names.add(stem.replace(".", "_"))
     return names
+
+
+def match_layers(names: Iterable[str], layers: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+    """Which of a model's `layers` (module names) the layers a LoRA file names are: ({its name: the module's name}, [the
+    names no layer has]). The names may be file_module_names' or soup.read_ingredient's: with dots or a kohya file's
+    underscores, without SDXL's unet. or with Ostris MGIT's language_model. in front. A flattened name two layers share
+    is no match."""
+    flat = flattened_module_names(layers)
+    found, missing = {}, []
+    for name in names:
+        key = name.replace(".", "_")
+        hits = next((flat[k] for k in (key, "unet_" + key, key.removeprefix(LM_PREFIX.replace(".", "_"))) if k in flat), [])
+        if name in hits or len(hits) == 1:
+            found[name] = name if name in hits else hits[0]
+        else:
+            missing.append(name)
+    return found, missing
 
 
 def read_peft_metadata(path) -> dict:

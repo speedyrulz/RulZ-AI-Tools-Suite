@@ -189,6 +189,7 @@ def leftovers(job: Path) -> None:
     job.mkdir(parents=True, exist_ok=True)
     for name, text in (("config.yaml", "old: config\n"), ("train.log", "old log"), ("console.log", "old console"),
                        ("status.json", '{"step": 3}'), ("STOP", ""), ("RACE_DROP", "c1\n"), ("RACE_PICK", "c2\n"),
+                       ("SAVE_NOW", ""), ("SAMPLE_NOW", ""),
                        ("per_image_loss.jsonl", "{}\n"), ("oom_recovery.json", "[]"), ("notes.txt", "mine")):
         (job / name).write_text(text, encoding="utf-8")
 
@@ -205,6 +206,29 @@ def test_a_fresh_start_in_a_folder_of_leftovers(ui):
     assert got["train.log"] == b"" and got["console.log"] == b"" and got["notes.txt"] == b"mine"
 
 
+def test_save_now_and_sample_now_leave_their_file_or_say_why_not(ui, monkeypatch):
+    """The Monitor's buttons: the file the trainer takes after its step, only for a run that says it can."""
+    from rulztrainer import livereq
+
+    job = saved_lora(ui["tmp"] / "output" / "live")
+    monkeypatch.setattr(webui, "_job_dir", job)
+    status = {"requests": {"save": "", "sample": livereq.NO_PROMPTS}}
+    monkeypatch.setattr(webui, "read_status", lambda: status)
+    assert webui.ask_training("save") == "No job running." and not (job / "SAVE_NOW").exists()
+    ui["running"] = True
+    assert webui.ask_training("save") == livereq.ASKED["save"] and (job / "SAVE_NOW").is_file()
+    assert webui.ask_training("sample") == f"Sample now: {livereq.NO_PROMPTS}" and not (job / "SAMPLE_NOW").exists()
+    status["finetune"] = {"window": 1}
+    assert webui.ask_training("save") == livereq.ASKED_FINETUNE
+    (job / "SAVE_NOW").unlink()
+    status["requests"] = None  # (still loading, or past its last step)
+    assert webui.ask_training("save") == f"Save now: {livereq.NOT_NOW}"
+    status["requests"] = {"save": "", "sample": ""}
+    (job / "STOP").touch()
+    assert webui.ask_training("sample") == f"Sample now: {livereq.STOPPING}"
+    assert not list(job.glob("*_NOW"))
+
+
 def test_carrying_on_from_its_own_state_keeps_the_earlier_logs_as_segments(ui):
     st = ui
     job = config(st).job_dir()
@@ -217,6 +241,7 @@ def test_carrying_on_from_its_own_state_keeps_the_earlier_logs_as_segments(ui):
     assert got["train_segment1.log"] == b"first" and got["train_segment2.log"] == b"old log"
     assert got["console_segment1.log"] == b"old console" and got["status_segment1.json"] == b'{"step": 3}'
     assert "status.json" not in got and "STOP" not in got and "RACE_DROP" not in got and "RACE_PICK" not in got
+    assert "SAVE_NOW" not in got and "SAMPLE_NOW" not in got
     assert got["train.log"] == b"" and "oom_recovery.json" not in got  # (a start you make: no recovery tries)
 
 

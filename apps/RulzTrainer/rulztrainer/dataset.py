@@ -1,6 +1,7 @@
 """Image/caption dataset with aspect-ratio buckets and on-disk latent + text-embedding cache."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
@@ -9,6 +10,7 @@ import os
 import random
 import re
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -22,10 +24,12 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import AVIF_EXTS, SKIP_DIRS, colour_tag, file_colour_tag, file_has_alpha, has_alpha, skipped, to_rgb  # noqa: F401
+from .pictures import (IMAGE_EXTS, ORIGINAL_EXTS, SKIP_DIRS, UNREAD_EXTS, colour_tag, file_colour_tag,  # noqa: F401
+                       file_has_alpha, has_alpha, left_out_note, originals, originals_note, shared_caption_note,
+                       skipped, to_rgb)
+from .triggers import picture_trigger
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 @dataclass
@@ -81,6 +85,9 @@ class Item:
     # the areas of this photo the user painted out (ignoremask.py): they add nothing to the loss, and follow the photo's
     # crop, bucket and mirroring. Not loss_mask, which is a pair's: high_noise and the pair rules tell the two apart
     ignore_mask: ignoremask.Mask | None = None
+    # its trigger word when that is not its dataset's nor the run's (triggers.picture_trigger): LoRA Isolation's
+    # joined word, a self-training picture's; None: theirs
+    trigger: str | None = None
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -142,10 +149,14 @@ def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tu
     aspect ratio (side defaults to cfg.resolution).
 
     min/max_bucket_side are applied as a uniform rescale first (so the aspect ratio survives the limit) and only
-    as a hard per-side clamp when an extreme aspect ratio cannot satisfy both limits."""
-    m = get_arch(cfg).size_multiple
+    as a hard per-side clamp when an extreme aspect ratio cannot satisfy both limits. A bucket longer than the model
+    has positions for (Arch.max_side) is rescaled to that length the same way: left as it was, the run would stop at
+    its first step, after everything had been cached."""
+    arch = get_arch(cfg)
+    m, longest = arch.size_multiple, arch.max_side or math.inf
     side = int(side or cfg.resolution)
     if not cfg.enable_buckets:
+        side = min(side, longest)
         return side // m * m, side // m * m
     aspect = w / h
     bw = math.sqrt(side * side * aspect)
@@ -155,6 +166,15 @@ def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tu
     # being inflated or shrunk until a fixed limit is met
     lo, hi = min(cfg.min_bucket_side, side // 2 // m * m), max(cfg.max_bucket_side, side * 2)
     lo, hi = -(-lo // m) * m, hi // m * m
+    size = _within(bw, bh, lo, hi, m)
+    if max(size) > longest:
+        top = longest // m * m
+        size = _within(bw, bh, min(lo, top), top, m)
+    return size
+
+
+def _within(bw: float, bh: float, lo: int, hi: int, m: int) -> tuple[int, int]:
+    """bucket_size's limits: bw x bh with both sides in lo..hi and multiples of m."""
     scale = 1.0
     if max(bw, bh) > hi:
         scale = hi / max(bw, bh)
@@ -349,6 +369,143 @@ def load_image_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPi
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
 
+def load_named_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPictures | None = None) -> Image.Image:
+    """load_image_fit() for the caching, whose worker threads would else raise Pillow's own error, which does not say
+    which file it was."""
+    try:
+        return load_image_fit(path, w, h, src_box, pictures)
+    except MemoryError:  # (says nothing about the file)
+        raise
+    except Exception as e:  # noqa: BLE001  (Pillow raises OSError, SyntaxError, ValueError, ... by format and damage)
+        raise OSError(f"The picture {path} cannot be read ({str(e) or type(e).__name__}): remove or replace it, then "
+                      "start again") from e
+
+
+UNREADABLE_NAMED = 10  # files an error about unreadable pictures lists before "and N more" (the log has them all)
+CHECK_THREADS = 8  # pictures decoded at once by the check before a run (never more than the CPU has cores)
+# skip_unreadable_images: what this process has found out about a file (path, date, size): why it cannot be read, or None
+# when it can. The likeness references are mostly pictures of the dataset, and more than one score asks for them
+_judged: dict[str, str | None] = {}
+
+
+def _why_unreadable(path: Path) -> str | None:
+    """Why Pillow cannot read the picture as training does (upright_picture); None when it can: decoded to its end at
+    full size (no JPEG draft mode) and turned by its EXIF, which can be damaged on its own. Nothing is kept. Running out
+    of memory says nothing about the file: the caching judges it."""
+    try:
+        with Image.open(path) as im:
+            ImageOps.exif_transpose(im, in_place=True)  # (loads the pixels first; in place: no copy of them)
+    except MemoryError:
+        return None
+    except Exception as e:  # noqa: BLE001  (Pillow raises OSError, SyntaxError, ValueError, ... by format and damage)
+        return str(e) or type(e).__name__
+    return None
+
+
+def _undecodable(paths: list[Path], progress=None) -> dict[Path, str]:
+    """{file: why} for those of `paths` that cannot be read (_why_unreadable), several decoded at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    bad: dict[Path, str] = {}
+    if not paths:
+        return bad
+    every = max(1, len(paths) // 100)
+    with ThreadPoolExecutor(min(CHECK_THREADS, os.cpu_count() or 1), thread_name_prefix="picture-check") as pool:
+        for i, (path, why) in enumerate(zip(paths, pool.map(_why_unreadable, paths)), 1):
+            if why is not None:
+                bad[path] = why
+            if progress and (i % every == 0 or i == len(paths)):
+                progress(i, len(paths))
+    return bad
+
+
+def _judged_as(path: Path) -> str:
+    """The name _judged keeps a file under; a file that is gone by now has only its path (its decode says so)."""
+    from .regions import _file_key
+
+    try:
+        return _file_key(path)
+    except OSError:
+        return str(path)
+
+
+def unreadable_pictures(items: list["Item"], cfg: TrainConfig, progress=None) -> dict[Path, str]:
+    """{file: why} for the pictures of `items`, their control pictures too, that cannot be decoded to their end. A file
+    cut off halfway (an interrupted copy or upload) has a whole header, so the scan takes it.
+
+    Only a picture without any cached latents is read: the others were decoded to make those, and a file that changed
+    since has another cache name. That costs a first start one more decode per picture, spread over the CPU's cores
+    (measured: a 12 MP JPEG 94 ms, against the 270 ms its decode and resize take in the caching, which also encodes
+    it); a later start only looks which files are there."""
+    wanted, cached = {}, set()  # (a dict: in the scan's order)
+    for it in items:
+        if it.frames > 1 or it.audio_only:  # a clip or a sound recording: no picture
+            continue
+        for path, latent in ((it.image, it.latent_path), (it.ref, it.ref_latent_path)):
+            if path is None:
+                continue
+            wanted[path] = True
+            if latent is not None and not cfg.recache and latent.exists():
+                cached.add(path)
+    bad = _undecodable([p for p in wanted if p not in cached], progress)
+    if cfg.skip_unreadable_images:  # (readable_refs asks about the same files, the cached ones too)
+        _judged.update((_judged_as(p), bad.get(p)) for p in wanted)
+    return bad
+
+
+def drop_unreadable(items: list["Item"], cfg: TrainConfig, broken: dict[Path, str] | None = None,
+                    progress=None) -> list["Item"]:
+    """`items` (the regularisation pictures among them) when all of their pictures can be read. Else every file that
+    cannot is named at once, not one per start, and the run stops; with skip_unreadable_images it goes on without them
+    (a pair goes when either of its pictures is unreadable). broken: what the scan found already (scan_dataset).
+
+    Called right after the scan: all that is made from the items (the face analysis, the crops, the held-out photos, the
+    buckets, the epoch's length, the loss watch, the caches) then only knows the pictures that are left."""
+    broken = {**(broken or {}), **unreadable_pictures(items, cfg, progress)}
+    if not broken:
+        return items
+    for path, why in broken.items():
+        log.warning("Unreadable picture %s: %s", path, why)
+    many = len(broken) > 1
+    count = f"{len(broken)} picture{'s' if many else ''}"
+    if not cfg.skip_unreadable_images:
+        named = ", ".join(f"{p} ({why})" for p, why in list(broken.items())[:UNREADABLE_NAMED])
+        if len(broken) > UNREADABLE_NAMED:
+            named += f" and {len(broken) - UNREADABLE_NAMED} more (the log names them all)"
+        raise OSError(f"{count} cannot be read, often after an interrupted copy or upload: {named}. Please remove or "
+                      f"replace {'them' if many else 'it'}, then start again, or set skip_unreadable_images to train "
+                      f"without {'them' if many else 'it'}")
+    kept = [it for it in items if it.image not in broken and it.ref not in broken]
+    left = {it.dataset for it in kept}
+    reg = str(cfg.reg_dir or "").strip()
+    for root in [spec.path for spec in cfg.dataset_specs()] + ([reg] if reg else []):
+        if str(Path(root)) not in left:  # (an empty dataset is refused, as the scan refuses one)
+            raise ValueError(f"No picture in {root} can be read, so there is nothing to train on: replace them, then "
+                             "start again")
+    log.warning("skip_unreadable_images: %s cannot be read and %s left out of this run (named above). The scan's own "
+                "counts above still include %s", count, "are" if many else "is", "them" if many else "it")
+    return kept
+
+
+def readable_refs(paths: list, cfg: TrainConfig) -> list:
+    """The likeness references (files or folders) a run scores with: `paths` as they are, but with
+    skip_unreadable_images without the photos that cannot be read. They are often the dataset's own, and one such photo
+    turns the whole score off. A picture the dataset check has judged is not read again, nor is any other a second
+    time in this process (the face score, the body score and a run's people each ask)."""
+    if not paths or not getattr(cfg, "skip_unreadable_images", False):
+        return paths
+    from .facesim import expand_refs
+
+    files = {p: _judged_as(p) for p in expand_refs(paths)}
+    new = [p for p, key in files.items() if key not in _judged]
+    bad = _undecodable(new)
+    _judged.update((files[p], bad.get(p)) for p in new)
+    broken = {p: _judged[key] for p, key in files.items() if _judged[key] is not None}
+    for p, why in broken.items():
+        log.warning("Likeness reference %s left out: it cannot be read (%s)", p, why)
+    return [str(p) for p in files if p not in broken] if broken else paths
+
+
 def read_caption(image: Path, cfg: TrainConfig, trigger: str | None = None, edit: bool = False) -> str:
     """The image's caption: the architecture picks the file (FIBO 2.0 prefers a structured <name>.json caption), cleans
     a JSON caption the way the model was trained, and puts the trigger word (its dataset's, else the run's) where it
@@ -414,10 +571,13 @@ def _hash(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
 
 
-def scan_dataset(cfg: TrainConfig) -> list[Item]:
+def scan_dataset(cfg: TrainConfig, broken: dict[Path, str] | None = None) -> list[Item]:
     """Items of every dataset of the run (cfg.dataset_specs()): one per image and training resolution of its dataset,
     carrying the dataset's repeats; latents and region maps in the dataset's own cache (cfg.dataset_cache_dir), named
-    after the file's path, time and size: a picture replaced in place is encoded again."""
+    after the file's path, time and size: a picture replaced in place is encoded again.
+
+    broken: filled with the control pictures whose header cannot be read ({file: why}), whose pairs are then left out:
+    drop_unreadable names them together with the files that are cut off. Without it the first such file raises."""
     specs = cfg.dataset_specs()
     for spec in specs:  # before any cache folder is made: making one would create a missing dataset folder
         if not Path(spec.path).is_dir():
@@ -454,19 +614,31 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         n_skipped_videos = 0
         rec_files: list[tuple[Path, int, str]] = []  # (sound file, folder repeats, folder): decided after the walk
         n_sound_left = 0
+        unread: list[Path] = []  # pictures of a type that is not read (.heic, .tif ...)
         folders: dict[str, list[int]] = {}  # folder_repeats: folder -> [its N, pictures]
         first_item = len(items)
         controls = {}
+        unread_controls: list[Path] = []
+        doubles: list[Path] = []  # the .jfif and .jpe originals of its pictures and control pictures
         if control and control.is_dir():
-            for ref in sorted(control.rglob("*")):
+            refs = sorted(control.rglob("*"))
+            aside = originals(refs)
+            for ref in refs:
                 if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not skipped(ref, control):
+                    if ref in aside:
+                        doubles.append(ref)
+                        continue
                     rel = ref.relative_to(control)
                     controls.setdefault((rel.parent, rel.stem), []).append(ref)
+                elif ref.suffix.lower() in UNREAD_EXTS and ref.is_file() and not skipped(ref, control):
+                    unread_controls.append(ref)
         used = set()
         missing = []
         aspect_mismatch = 0
         masks = _MaskLog(root)
-        for p in sorted(root.rglob("*")):
+        files = sorted(root.rglob("*"))
+        aside = originals(files)
+        for p in files:
             if control and p.resolve().is_relative_to(control):
                 continue
             mult, folder = folder_repeat_of(p, root) if cfg.folder_repeats else (1, "")
@@ -494,6 +666,11 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     n_sound_left += 1
                 continue
             if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
+                if p.suffix.lower() in UNREAD_EXTS and p.is_file() and not skipped(p, root):
+                    unread.append(p)
+                continue
+            if p in aside:
+                doubles.append(p)
                 continue
             ref = None
             if control:
@@ -518,7 +695,13 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 ignore = masks.load(p, (w, h))
             n_images += 1
             if ref:
-                rw, rh = upright_size(ref)
+                try:
+                    rw, rh = upright_size(ref)
+                except Exception as e:  # noqa: BLE001
+                    if broken is None:
+                        raise
+                    broken[ref] = str(e) or type(e).__name__
+                    continue
                 aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
             if colour is None:
                 colour = file_colour_tag(p)
@@ -551,10 +734,20 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         masks.report(cfg, arch)
         if rec_files:
             n_images += _add_recordings(items, rec_files, first_item, cfg, spec, root, cache, tag, arch, folders)
+        left = left_out_note([*unread, *(it.image for it in items[first_item:])]) if unread else ""
+        if left:
+            log.warning("Dataset %s: %s", root, left)
+        if doubles:
+            log.info("Dataset %s: %s", root, originals_note(doubles))
+        shared = shared_caption_note((it.image for it in items[first_item:]), lambda p: arch.caption_file(p, cfg))
+        if shared:
+            log.warning("Dataset %s: %s", root, shared)
         if missing:
+            of_control = left_out_note(unread_controls)
             raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
                              "same subfolder and file name as its picture, letter case included, any image type): "
-                             + ", ".join(map(str, missing[:10])))
+                             + ", ".join(map(str, missing[:10]))
+                             + (f". In the control folder {of_control}" if of_control else ""))
         if control:
             log.info("Dataset %s: %d orphan control picture(s) ignored", root, sum(len(v) for v in controls.values()) - len(used))
             if aspect_mismatch:
@@ -585,7 +778,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             if n_sound_left and rec_family:
                 raise ValueError(f"No images found in {root}: its {n_sound_left} sound recording(s) are left out "
                                  "because audio_loss_weight is 0 (set it above 0 to train a voice from them)")
-            raise ValueError(f"No images found in {root}")
+            raise ValueError(f"No images found in {root}" + (f": {left}" if left else ""))
         if masks.gone and len(items) == first_item:
             raise ValueError(f"Every picture in {root} is painted over completely (Ignore areas), so there is nothing to "
                              "train: clear the ignored areas of the pictures you want to train")
@@ -815,6 +1008,35 @@ class _MaskLog:
                      ignoremask.FOLDER)
 
 
+def _reg_caption(p: Path, cfg: TrainConfig, arch) -> str:
+    """The text of a regularisation picture's own caption file, "" when it has none or it describes nothing."""
+    cap_file = arch.caption_file(p, cfg)  # the file itself: a family with JSON captions wraps an empty one
+    raw = read_caption_text(cap_file).strip() if cap_file.is_file() else ""
+    if raw and cap_file.suffix.lower() == ".json":
+        try:
+            raw = raw if json.loads(raw) else ""  # {} or [] describes nothing
+        except ValueError:
+            pass  # not JSON after all: read as the plain caption it is
+    return raw
+
+
+def reg_new_types_warning(cfg: TrainConfig, files) -> str:
+    """The start warning about the .jfif and .jpe pictures without a caption among the regularisation folder's `files`,
+    "" for none. scan_reg stops the run for any picture without one, and before 5.29.0 it did not read these two types:
+    a folder that trained before would stop a run, a queued one in the middle of the night, with nothing said first."""
+    if str(cfg.reg_caption or "").strip():
+        return ""
+    arch = get_arch(cfg)
+    bare = [p for p in files if p.suffix.lower() in ORIGINAL_EXTS and not _reg_caption(p, cfg, arch)]
+    if not bare:
+        return ""
+    one = len(bare) == 1
+    return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no caption, and the run stops at a "
+            f"regularisation picture without one: {_named(bare)}. Versions before 5.29.0 did not read these types. "
+            f"Caption {'it' if one else 'them'}, move {'it' if one else 'them'} out of the folder, or set reg_caption "
+            "to one caption for all.")
+
+
 def scan_reg(cfg: TrainConfig) -> list[Item]:
     """The regularisation dataset's items (cfg.reg_dir; [] when it is off): one per picture and training resolution of
     the run, marked `reg`, at the loss weight reg_weight, with its own caption and no trigger word, in the folder's own
@@ -840,33 +1062,35 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     items: list[Item] = []
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
+    unread: list[Path] = []  # pictures of a type that is not read (.heic, .tif ...)
+    doubles: list[Path] = []  # the .jfif and .jpe originals of its pictures
     n_images = n_videos = n_fallback = 0
     fallback = str(cfg.reg_caption or "").strip()  # for a picture with no caption of its own
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
                     if s.control_dir and Path(s.path).resolve() == root.resolve()
                     and (root / s.control_dir).resolve() != root.resolve()
                     and (root / s.control_dir).resolve().is_relative_to(root.resolve())]
-    for p in sorted(root.rglob("*")):
+    files = sorted(root.rglob("*"))
+    aside = originals(files)
+    for p in files:
         if skipped(p, root) or any(p.resolve().is_relative_to(d) for d in control_dirs):
             continue
         if p.suffix.lower() in VIDEO_EXTS:
             n_videos += 1
             continue
         if p.suffix.lower() not in IMAGE_EXTS:
+            if p.suffix.lower() in UNREAD_EXTS and p.is_file():
+                unread.append(p)
+            continue
+        if p in aside:
+            doubles.append(p)
             continue
         try:
             w, h, transparent, colour = scan_header(p)
         except Exception as e:  # noqa: BLE001
             log.warning("Skipping unreadable regularisation image %s: %s", p, e)
             continue
-        cap_file = arch.caption_file(p, cfg)  # the file itself: a family with JSON captions wraps an empty one
-        raw = read_caption_text(cap_file).strip() if cap_file.is_file() else ""
-        if raw and cap_file.suffix.lower() == ".json":
-            try:
-                raw = raw if json.loads(raw) else ""  # {} or [] describes nothing
-            except ValueError:
-                pass  # not JSON after all: read as the plain caption it is
-        if not raw:
+        if not _reg_caption(p, cfg, arch):
             if not fallback:
                 uncaptioned.append(p)
                 continue
@@ -897,8 +1121,16 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
                          "Every regularisation picture needs a caption that describes it (and does not use the "
                          "trigger word); caption them, move them out of the folder, or set reg_caption to one caption "
                          "for all of them, e.g. \"a woman\"")
+    left = left_out_note([*unread, *(it.image for it in items)]) if unread else ""
     if not n_images:
-        raise ValueError(f"No images found in the regularisation folder {root}")
+        raise ValueError(f"No images found in the regularisation folder {root}" + (f": {left}" if left else ""))
+    if left:
+        log.warning("Regularisation folder %s: %s", root, left)
+    if doubles:
+        log.info("Regularisation folder %s: %s", root, originals_note(doubles))
+    shared = shared_caption_note((it.image for it in items), lambda p: arch.caption_file(p, cfg))
+    if shared:
+        log.warning("Regularisation folder %s: %s", root, shared)
     if triggered:
         log.warning("Regularisation: %d caption(s) use a trigger word of this run (%s): those pictures teach the "
                     "trigger what they show. Take the word out of their captions", len(triggered), _named(triggered))
@@ -1108,11 +1340,13 @@ def load_clip_fit(path: Path, frames: int, w: int, h: int, cfg: TrainConfig, fps
     return clip if raw else unit_pixels(clip)
 
 
-def crop_caption(template: str, caption: str, cfg: TrainConfig) -> str:
+def crop_caption(template: str, caption: str, cfg: TrainConfig, trigger: str | None = None) -> str:
+    """The caption of a face or bust crop from its template. trigger: the picture's word (None: the run's)."""
+    trigger = cfg.trigger_word if trigger is None else trigger
     raw = caption
-    if cfg.trigger_word and raw.startswith(cfg.trigger_word):
-        raw = raw[len(cfg.trigger_word):].lstrip(", ").strip()
-    return template.format(caption=caption, raw=raw, trigger=cfg.trigger_word).strip()
+    if trigger and raw.startswith(trigger):
+        raw = raw[len(trigger):].lstrip(", ").strip()
+    return template.format(caption=caption, raw=raw, trigger=trigger).strip()
 
 
 def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]) -> list[Item]:
@@ -1166,10 +1400,11 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                     continue
                 if share <= 0:  # (nothing is painted inside it: a crop like any other)
                     ignore = None
-            caption = crop_caption(template, it.caption, cfg)
+            word = picture_trigger(cfg, it)
+            caption = crop_caption(template, it.caption, cfg, word)
             alts = []  # caption_lines: the picture's other lines, each in the crop's template
             for c in getattr(it, "alt_captions", None) or []:
-                c = crop_caption(template, c, cfg)
+                c = crop_caption(template, c, cfg, word)
                 if c != caption and c not in alts:
                     alts.append(c)
             stem = _hash(f"{latent_key(it.image)}|crop{box[0]},{box[1]},{box[2]},{box[3]}") + f"_{bw}x{bh}"
@@ -1184,7 +1419,7 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                 region_path=cache / "regions" / f"{stem}_regions.safetensors",
                 side=it.side, repeats=it.repeats, dataset=it.dataset, repeat_mult=it.repeat_mult,
                 loss_scale=it.loss_scale, alt_captions=alts, alt_text_paths=[text_cache_path(cfg, c) for c in alts],
-                ignore_mask=ignore,
+                ignore_mask=ignore, trigger=it.trigger,
             ))
             added[category] += 1
     log.info("Crop augmentation: +%d face crops, +%d bust crops (%d items total)", added["face_crop"],
@@ -1199,20 +1434,51 @@ def empty_text_path(cfg: TrainConfig) -> Path:
     return text_cache_path(cfg, get_arch(cfg).empty_prompt)
 
 
-def dropout_prompt(cfg: TrainConfig) -> str:
+def dropout_prompt(cfg: TrainConfig, trigger: str | None = None) -> str:
     """What caption dropout trains on: the trigger word alone (caption_dropout_keep_trigger, so the trigger by itself
-    summons the subject, the way the LoRA is prompted), else the empty prompt."""
+    summons the subject, the way the LoRA is prompted), else the empty prompt. trigger: the picture's word (None: the
+    run's)."""
     arch = get_arch(cfg)
-    if cfg.caption_dropout_keep_trigger and cfg.trigger_word:
-        return arch.add_trigger(arch.empty_prompt, cfg.trigger_word)  # FIBO: into the null caption's short_description
+    trigger = cfg.trigger_word if trigger is None else trigger
+    if cfg.caption_dropout_keep_trigger and trigger:
+        return arch.add_trigger(arch.empty_prompt, trigger)  # FIBO: into the null caption's short_description
     return arch.empty_prompt
 
 
-def dropout_text_path(cfg: TrainConfig) -> Path:
-    return text_cache_path(cfg, dropout_prompt(cfg))
+def dropout_text_path(cfg: TrainConfig, trigger: str | None = None) -> Path:
+    return text_cache_path(cfg, dropout_prompt(cfg, trigger))
+
+
+def keeps_caption(it: Item, cfg: TrainConfig) -> bool:
+    """A picture whose caption is never dropped, because the trigger word alone would teach the word something else: a
+    regularisation picture, and LoRA Isolation's side-by-side picture (half of it is a stranger)."""
+    return it.reg or (it.category == "pair" and cfg.caption_dropout_keep_trigger and bool(picture_trigger(cfg, it)))
+
+
+def dropout_texts(items: list[Item], cfg: TrainConfig) -> dict[Path, str]:
+    """{cache path: text} of what these pictures' dropped captions train on, beside the run's own (dropout_prompt(cfg)):
+    each dataset's trigger, LoRA Isolation's joined words. Empty when every picture has the run's word."""
+    if not cfg.caption_dropout_keep_trigger:
+        return {}
+    words = {picture_trigger(cfg, it) for it in items if not keeps_caption(it, cfg)} - {cfg.trigger_word}
+    return {text_cache_path(cfg, text): text for text in (dropout_prompt(cfg, w) for w in sorted(words))}
 
 
 # ---------------------------------------------------------------- caching
+
+
+def save_cache(tensors: dict, path: Path, source, metadata: dict | None = None) -> None:
+    """save_safetensors() for a cache file, refused when a tensor holds a NaN or an infinity (after musubi-tuner). Every
+    step that trained on such a file would be left out, for the whole run and every later one, while the log spoke of
+    the learning rate. source: what the file is made from, for the error (a picture's path, or a function saying it)."""
+    for name, t in tensors.items():
+        if not bool(torch.isfinite(t).all()):
+            made_from = source() if callable(source) else source
+            raise ValueError(f"The {name} cache of {made_from} was not saved: it holds NaN or infinite values, which "
+                             "would spoil every step that trains on it. Start again; if it comes back for this file "
+                             "alone, take it out or replace it, and if it comes back for others too, the VAE or text "
+                             "encoder file (or its precision) is the cause")
+    save_safetensors(tensors, path, metadata=metadata)
 
 
 def condition_path(latent_path: Path) -> Path:
@@ -1335,10 +1601,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         if it.frames > 1:  # a video clip: [3, F, H, W], 8 bit while it waits in the queue
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
                                  sound=bool(getattr(it, "has_audio", False)), raw=True)
-        try:
-            img = load_image_fit(it.image, it.width, it.height, it.src_box, pictures)
-        except OSError as e:  # a truncated file passes the header scan and fails here, inside a worker thread
-            raise OSError(f"The picture {it.image} cannot be read ({e}): remove or replace it, then start again") from e
+        img = load_named_fit(it.image, it.width, it.height, it.src_box, pictures)
         return unit_pixels(torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1))
 
     def enc(v, t):
@@ -1350,7 +1613,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
 
     i2v = wants_condition(arch)
 
-    def condition(v, t, path):
+    def condition(v, t, path, source):
         """An I2V family: the first-frame condition of [3, H, W] or a clip's [3, F, H, W] (its first frame; a picture is
         its own start picture), saved beside the latent (condition_path)."""
         first = t[:, 0] if t.ndim == 4 else t
@@ -1358,7 +1621,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         cond = arch.condition_latent(v, first.unsqueeze(0), frames, t.shape[-2], t.shape[-1])[0].float().cpu()
         if t.ndim == 3:
             cond = cond.squeeze(1)  # a picture: [20, h, w], as its latent is [16, h, w]
-        save_safetensors({"condition": cond.contiguous()}, condition_path(path))
+        save_cache({"condition": cond.contiguous()}, condition_path(path), source)
 
     # a family whose loss reads the real picture's features: one extractor per GPU, only for the length of the caching
     feats = wants_features(arch, cfg)
@@ -1366,11 +1629,11 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     if feats and any(cfg.recache or features_missing(it, cfg, arch) for it in todo):
         extractors = {str(d): arch.feature_extractor(cfg, d) for _, d in workers}
 
-    def features(worker, t, path):
+    def features(worker, t, path, source):
         """The picture's features beside its latent (Arch.feature_path), for the loss to compare the decoded guess
         with."""
         got = extractors[str(worker[1])](t.unsqueeze(0))[0]
-        save_safetensors({"features": got.cpu().contiguous()}, arch.feature_path(path))
+        save_cache({"features": got.cpu().contiguous()}, arch.feature_path(path), source)
 
     @torch.no_grad()
     def encode(worker, i):
@@ -1380,7 +1643,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         if t is not None and t.dtype is torch.uint8:
             t = unit_pixels(t)
         if it.audio_only:  # a sound recording: its audio rows alone (no picture, no flip)
-            save_safetensors({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path)
+            save_cache({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path, it.image)
             return
         if t is not None:  # (None: only the clip's sound is missing: the video latents stay as they are)
             wrote = cfg.recache or not it.latent_path.exists()
@@ -1389,37 +1652,37 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
                 tensors = {"latent": lat.contiguous()}
                 if getattr(it, "has_audio", False) and it.audio_path is None:  # LTX: its sound, beside the video
                     tensors["audio"] = encode_clip_audio(it, v, arch).contiguous()  # latents (load_batch reads it here)
-                save_safetensors(tensors, it.latent_path)
+                save_cache(tensors, it.latent_path, it.image)
             # an I2V condition is encoded with its latent every time that one is (a new source must not keep an old
             # start picture), and alone when only it is missing (a T2V cache of the same latents has none)
             if i2v and (wrote or not condition_path(it.latent_path).exists()):
-                condition(v, t, it.latent_path)
+                condition(v, t, it.latent_path, it.image)
             # (a picture's features do not depend on what made its latent: only a missing file is written)
             if feats and (cfg.recache or not arch.feature_path(it.latent_path).exists()):
-                features(worker, t, it.latent_path)
+                features(worker, t, it.latent_path, it.image)
             if it.latent_flip_path:
                 wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not (i2v or feats)
                 if wrote_flip:  # (re-encoded as before for the others)
                     lat_f = enc(v, t.flip(-1))
-                    save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+                    save_cache({"latent": lat_f.contiguous()}, it.latent_flip_path, it.image)
                 if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
-                    condition(v, t.flip(-1), it.latent_flip_path)
+                    condition(v, t.flip(-1), it.latent_flip_path, it.image)
                 if feats and (cfg.recache or not arch.feature_path(it.latent_flip_path).exists()):
-                    features(worker, t.flip(-1), it.latent_flip_path)
+                    features(worker, t.flip(-1), it.latent_flip_path, it.image)
             if it.small_latent_path is not None:  # high_noise_downscale: the picture scaled down in pixel space, encoded
                 from .high_noise import downscale_pixels  # (a missing flipped one alone is made too)
 
                 for path, flip in ((it.small_latent_path, False), (it.small_latent_flip_path, True)):
                     if path is not None and (cfg.recache or not path.exists()):
                         small = downscale_pixels(t.flip(-1) if flip else t, it.small_width, it.small_height)
-                        save_safetensors({"latent": enc(v, small).contiguous()}, path)
+                        save_cache({"latent": enc(v, small).contiguous()}, path, it.image)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
-                img = load_image_fit(it.ref, it.width, it.height)
+                img = load_named_fit(it.ref, it.width, it.height)
                 ref_tensor = unit_pixels(torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1))
-                save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
+                save_cache({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path, it.ref)
         if it.audio_path is not None and (cfg.recache or not it.audio_path.exists()):
             # MiniMax H3: the clip's sound beside its video latents (written last: the video side is whole when it is there)
-            save_safetensors({"audio": encode_clip_audio(it, v, arch).contiguous()}, it.audio_path)
+            save_cache({"audio": encode_clip_audio(it, v, arch).contiguous()}, it.audio_path, it.image)
 
     count = [0]
 
@@ -1507,6 +1770,8 @@ def text_jobs(items: list[Item], cfg: TrainConfig, extra_prompts: list[str] | No
         if it.dop_text_path is not None and it.dop_caption is not None:  # LoRA Isolation's trigger-free captions
             jobs.setdefault(it.dop_text_path, (it.dop_caption, None))
     jobs.setdefault(dropout_text_path(cfg), (dropout_prompt(cfg), None))
+    for tp, text in dropout_texts(items, cfg).items():
+        jobs.setdefault(tp, (text, None))
     for p in extra_prompts or []:
         jobs.setdefault(text_cache_path(cfg, p), (p, None))
     return {k: v for k, v in jobs.items() if cfg.recache or not k.exists()}, len(jobs)
@@ -1563,19 +1828,27 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
         log.info("Caching text embeddings: %d of %d prompts need encoding%s", len(todo), total,
                  f" (split across {', '.join(str(w[2]) for w in workers)})" if len(workers) > 1 else "")
 
+    def source(path, text) -> str:
+        """What a text's cache belongs to, for an error: its pictures, else the prompt (a sample's, a probe's)."""
+        names = [it.image for it in items if str(path) in it.all_text_paths() or path == it.dop_text_path]
+        return f"the caption of {names[0]}" if names else f"the prompt {text[:200]!r}"
+
     @torch.no_grad()
     def encode(worker, batch):
         try:
             texts = [job[0] for _, job in batch]
             refs = [job[1] for _, job in batch]
             if refs[0] is not None:
-                images = [load_image_fit(*ref) for ref in refs]
+                images = [load_named_fit(*ref) for ref in refs]
                 embs = encode_batch_fn(worker[0], worker[1], texts, cfg.max_token_length, images=images)
             else:
                 embs = encode_batch_fn(worker[0], worker[1], texts, cfg.max_token_length)
         except torch.OutOfMemoryError:
             if len(batch) == 1:
                 raise
+            embs = None
+        if embs is None:  # outside the except block: inside it the error's traceback still held the failed forward's
+            gc.collect()  # hidden states on the GPU, so the halves had less room than the whole batch
             torch.cuda.empty_cache()
             half = len(batch) // 2
             log.info("Text caching: a batch of %d prompts ran out of GPU memory; encoding it in halves", len(batch))
@@ -1583,7 +1856,8 @@ def cache_text(items: list[Item], cfg: TrainConfig, text_encoder, tokenizer,
             encode(worker, batch[half:])
             return
         for (path, (text, _)), emb in zip(batch, embs):
-            save_safetensors({"embeds": emb.contiguous()}, path, metadata={"prompt": text[:2000]})
+            save_cache({"embeds": emb.contiguous()}, path, partial(source, path, text),
+                       metadata={"prompt": text[:2000]})
 
     count = [0]
 
@@ -1754,6 +2028,17 @@ class BucketBatcher:
     def epoch_images(self) -> int:
         """Pictures in one epoch: the subject's (repeats counted) and the epoch's share of regularisation pictures."""
         return sum(self.bucket_sizes.values()) + self.reg_images()
+
+    def samples_per_epoch(self) -> dict[str, float]:
+        """{picture (Item.key): how often an epoch brings it}, for the loss watch: once per resolution and repeat, a
+        capped dataset's pictures as often as its cap allows on average. The subject's pictures alone; sound
+        recordings are left out (the watch never hears of them)."""
+        share = {ds: sum(q for (_, d), q in self.cap_quota.items() if d == ds)
+                 / sum(1 for v in self.buckets.values() for it in v if it.dataset == ds) for ds in self.capped}
+        out: dict[str, float] = {}
+        for it in (it for entries in self.buckets.values() for it in entries if not getattr(it, "audio_only", False)):
+            out[it.key] = out.get(it.key, 0.0) + share.get(it.dataset, 1.0)
+        return out
 
     def _cap_todo(self, key) -> dict[str, int]:
         """{dataset: entries it gives this bucket per epoch} for the capped datasets with entries in the bucket."""
@@ -2003,10 +2288,6 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     want_small = small and float(getattr(cfg, "high_noise_downscale", 0.0) or 0.0) > 0
     i2v = wants_condition(arch)
     feats = wants_features(arch, cfg)
-    empty = dropout_text_path(cfg)
-    # datasets with a trigger of their own: another subject than the run's trigger word, which a dropped caption trains
-    others = {str(Path(s.path)) for s in cfg.dataset_specs() if s.trigger and s.trigger != cfg.trigger_word} \
-        if cfg.caption_dropout > 0 and cfg.caption_dropout_keep_trigger and cfg.trigger_word else set()
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
                     and getattr(arch, "region_maps", True))
@@ -2060,11 +2341,10 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
             if "audio" not in stored:
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
-        # a regularisation picture keeps its caption: a dropped one trains on the trigger word alone
-        # (caption_dropout_keep_trigger), which would teach the trigger that picture; so does one of another subject
+        # (the draw comes before keeps_caption, a pair's too: which pictures drop stays as it was)
         drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout \
-            and it.dataset not in others
-        tp = empty if drop else it.text_path
+            and not keeps_caption(it, cfg)
+        tp = dropout_text_path(cfg, picture_trigger(cfg, it)) if drop else it.text_path
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator
             tp = rng.choice([it.text_path, *alts])

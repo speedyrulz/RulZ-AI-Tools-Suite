@@ -243,3 +243,171 @@ def test_the_civitai_token_never_reaches_a_recipe_or_the_draft(train, home, tmp_
         assert SENTINEL not in p.read_text(encoding="utf-8")
     assert "transformer_link" not in recipes.read("tok")["settings"]
     assert SENTINEL not in (tmp_path / ".webui_draft.json").read_text(encoding="utf-8")
+
+
+SUBJECT = {"isolation_class": "woman", "isolation_kind": "person", "probe_subject": "a young woman with brown hair"}
+
+
+def test_a_recipe_does_not_say_who_the_subject_is(train, home):
+    """The dialog promises a recipe without what belongs to one run: a class, a kind and a description of the last
+    person would train the next one as that person's class, and probe it with a prompt that describes her."""
+    train.change({"isolation": True, "lora_rank": 48, **SUBJECT})
+    assert save(train, "Faces").status_code == 200
+    settings = yaml.safe_load((home / "recipes" / "faces.yaml").read_text(encoding="utf-8"))["settings"]
+    assert settings["isolation"] is True and settings["lora_rank"] == 48 and not set(settings) & set(SUBJECT)
+
+
+@pytest.mark.parametrize("old", [SUBJECT, {}])
+def test_applying_a_recipe_keeps_what_is_typed_for_the_new_person(train, home, old):
+    """Also a recipe file from before, which still holds the last person's."""
+    (home / "recipes").mkdir(parents=True)
+    (home / "recipes" / "faces.yaml").write_text(yaml.safe_dump(
+        {"version": 1, "name": "Faces", "created": 1.0, "settings": {"isolation": True, "lora_rank": 48, **old}}),
+        encoding="utf-8")
+    typed = {"isolation_class": "man", "isolation_kind": "thing", "probe_subject": "a tall man"}
+    train.change({"isolation": True, **typed})
+    r = apply(train, "faces")
+    assert r.status_code == 200, r.text
+    values = r.json()["draft"]["values"]
+    assert values["lora_rank"] == 48 and {k: values[k] for k in typed} == typed
+
+
+# ---------------------------------------------------------------- the trigger word in the prompts
+
+
+def row(name: str, trigger: str = "") -> list[dict]:
+    return [{"path": f"data/{name}", "resolutions": [], "repeats": 1, **({"trigger": trigger} if trigger else {})}]
+
+
+def subject(where: str, name: str, word: str) -> dict:
+    """The trigger word on the run, or on its dataset."""
+    return {"datasets": row(name), "trigger_word": word} if where == "run" else {"datasets": row(name, word)}
+
+
+def saved(home, slug: str) -> dict:
+    return yaml.safe_load((home / "recipes" / f"{slug}.yaml").read_text(encoding="utf-8"))["settings"]
+
+
+def start_config(train):
+    d = train.ui.draft()
+    status, cfg = d.config_checked(d.id, d.rev)
+    assert status == 200
+    return cfg
+
+
+MINE = {"selftrain_prompts": "photo of anna1 at the beach\nphoto of anna1's back --seed 77",
+        "reward_prompts": "anna1 reading, joanna1 beside her", "crop_face_caption": "anna1 up close, {raw}"}
+
+
+@pytest.mark.parametrize("where", ["run", "dataset"])
+@pytest.mark.parametrize("set_up", [True, False])
+def test_a_recipe_does_not_name_the_last_subject(train, home, where, set_up):
+    """A prompt that names the last person probes and samples the next LoRA with a word it never learned."""
+    train.change(subject(where, "anna", "anna1"))
+    assert train.post("/draft/guide/setup", goal="character").status_code == 200
+    train.change(MINE)
+    before = start_config(train)
+    assert save(train, "Faces").status_code == 200
+    settings = saved(home, "faces")
+    assert settings["probe_face_prompt"] == "close-up portrait photo of {trigger}, neutral background, soft light"
+    assert settings["sample_prompts"].startswith("photo of {trigger} smiling in a sunny park, natural light\n")
+    assert settings["selftrain_prompts"] == "photo of {trigger} at the beach\nphoto of {trigger}'s back --seed 77"
+    assert settings["reward_prompts"] == "{trigger} reading, joanna1 beside her"  # (whole words only)
+    assert "anna1" not in json.dumps({k: v for k, v in settings.items() if k != "reward_prompts"})
+
+    assert train.post("/draft/reset").status_code == 200
+    if set_up:
+        assert train.post("/draft/guide/setup", goal="character").status_code == 200
+    train.change(subject(where, "bob", "bob7"))
+    assert apply(train, "faces").status_code == 200
+    cfg = start_config(train)
+    assert (cfg.probe_face_prompt, cfg.probe_body_prompt) == (
+        before.probe_face_prompt.replace("anna1", "bob7"), before.probe_body_prompt.replace("anna1", "bob7"))
+    assert cfg.selftrain_prompts == ["photo of bob7 at the beach", "photo of bob7's back --seed 77"]
+    assert cfg.reward_prompts == ["bob7 reading, joanna1 beside her"]
+    # (a run fills these in by itself when it starts)
+    assert [p.replace("{trigger}", "bob7") for p in cfg.sample_prompts] == [
+        p.replace("anna1", "bob7") for p in before.sample_prompts]
+    assert cfg.crop_face_caption == "{trigger} up close, {raw}"
+    # the app's own prompts are still the app's: they follow the next subject as well
+    fields = train.get()["fields"]
+    assert not fields["probe_face_prompt"]["yours"] and fields["selftrain_prompts"]["yours"]
+    train.change(subject(where, "carol", "carol3"))
+    cfg = start_config(train)
+    assert "carol3" in cfg.probe_face_prompt and "carol3" in cfg.probe_body_prompt
+    assert not any("bob7" in p for p in cfg.sample_prompts)
+
+
+def test_a_recipe_applied_before_the_next_subject_is_named(train, home):
+    train.change(subject("dataset", "anna", "anna1"))
+    assert train.post("/draft/guide/setup", goal="character").status_code == 200
+    train.change({"probe_body_prompt": "full body photo of anna1 in a red coat"})
+    assert save(train, "Faces").status_code == 200
+    assert train.post("/draft/reset").status_code == 200
+    r = apply(train, "faces")
+    assert r.status_code == 200, r.text
+    values = r.json()["draft"]["values"]
+    assert values["probe_face_prompt"] == "close-up portrait photo of the character, neutral background, soft light"
+    assert values["probe_body_prompt"] == "full body photo of the character in a red coat"
+    assert [n["message"] for n in r.json()["draft"]["notices"]] == [
+        "No trigger word is set, so these prompts of the recipe say 'the character' in its place. Change them once you "
+        "have set one: Body probe prompt."]
+    train.change(subject("dataset", "bob", "bob7"))
+    assert start_config(train).probe_face_prompt == "close-up portrait photo of bob7, neutral background, soft light"
+
+
+FACE, BODY = ("close-up portrait photo of {}, neutral background, soft light",
+              "full body photo of {} standing straight facing the camera, arms at sides, plain background, whole body "
+              "visible head to feet")
+SAMPLES = ("photo of {0} smiling in a sunny park, natural light\nclose-up portrait of {0}, studio lighting, plain grey "
+           "background\nfull body photo of {0} walking down a city street at night, neon lights")
+
+
+def older(home, **settings) -> None:
+    (home / "recipes").mkdir(parents=True)
+    (home / "recipes" / "old.yaml").write_text(yaml.safe_dump(
+        {"version": 1, "name": "Old", "created": "", "settings": {"preset_toggle": True, "lora_rank": 48, **settings}}),
+        encoding="utf-8")
+
+
+def applied(train) -> tuple[dict, list[str]]:
+    train.change(subject("dataset", "bob", "bob7"))
+    r = apply(train, "old")
+    assert r.status_code == 200, r.text
+    return r.json()["draft"]["values"], [n["message"] for n in r.json()["draft"]["notices"]]
+
+
+@pytest.mark.parametrize("prompts, word", [
+    ({"probe_face_prompt": FACE, "probe_body_prompt": BODY, "sample_prompts": SAMPLES}, "anna1"),
+    ({"probe_face_prompt": FACE, "probe_body_prompt": BODY}, "zxq woman"),
+    ({"sample_prompts": SAMPLES}, "anna1"),
+    ({"probe_face_prompt": FACE, "probe_body_prompt": BODY}, "the character"),  # (it had none, or one on its dataset)
+])
+def test_an_older_recipe_whose_own_prompts_tell_the_word(train, home, prompts, word):
+    """It does not say which word it was saved with, but two or more of the app's own texts with the same one in the
+    trigger word's place do: prompts of the owner's own that hold it too are read the same way."""
+    mine = {} if word == "the character" else {"selftrain_prompts": f"photo of {word} at the beach"}
+    older(home, **{k: v.format(word) for k, v in prompts.items()}, **mine)
+    values, notices = applied(train)
+    assert notices == []
+    assert word not in "\n".join(values[k] for k in (*prompts, *mine))
+    assert values["probe_face_prompt"] == FACE.format("bob7") and values["probe_body_prompt"] == BODY.format("bob7")
+    assert values["selftrain_prompts"] == ("photo of bob7 at the beach" if mine else "")
+
+
+@pytest.mark.parametrize("prompts, named", [
+    # one text alone, or a description in the word's place: the owner may have written it
+    ({"probe_face_prompt": FACE.format("anna1"), "probe_body_prompt": ""}, "Face probe prompt"),
+    ({"probe_face_prompt": FACE.format("a blonde woman"), "probe_body_prompt": BODY.format("a blonde woman")},
+     "Face probe prompt, Body probe prompt"),
+    ({"probe_face_prompt": FACE.format("anna1"), "probe_body_prompt": BODY.format("mira")},
+     "Face probe prompt, Body probe prompt"),
+    ({"probe_face_prompt": FACE.format("the character"), "sample_prompts": "photo of anna1 at the beach"},
+     "Sample prompts"),
+])
+def test_an_older_recipe_that_does_not_tell_keeps_its_prompts_and_says_so(train, home, prompts, named):
+    older(home, **prompts)
+    values, notices = applied(train)
+    kept = {k: v for k, v in prompts.items() if "the character" not in v}
+    assert {k: values[k] for k in kept} == kept
+    assert len(notices) == 1 and "may still name the last subject" in notices[0] and notices[0].endswith(f": {named}.")

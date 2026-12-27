@@ -263,8 +263,10 @@ def plan(cfg, by_ds: dict, rules, raw_checks) -> list[Person]:
         for root in p.roots:
             owners[root] = p.key
     names = {p.key: p.fused for p in people}
-    face = split_refs(cfg.face_refs, owners, "face", names)
-    body = split_refs(cfg.body_refs, owners, "body", names)
+    from .dataset import readable_refs
+
+    face = split_refs(readable_refs(cfg.face_refs, cfg), owners, "face", names)
+    body = split_refs(readable_refs(cfg.body_refs, cfg), owners, "body", names)
     for p in people:
         p.face_refs, p.body_refs = face.get(p.key, []), body.get(p.key, [])
         if not p.face_refs and not p.body_refs:

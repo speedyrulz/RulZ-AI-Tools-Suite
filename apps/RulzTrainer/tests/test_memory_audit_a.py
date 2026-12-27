@@ -240,7 +240,7 @@ def _deltas():
 
 def _tuner(deltas):
     ft = FT.FineTuner.__new__(FT.FineTuner)
-    ft.device, ft.cycles = "cpu", 0
+    ft.device, ft.cycles, ft.held = "cpu", 0, {}
     ft.slots = {n: SimpleNamespace(delta=d, live=None) for n, d in deltas.items()}
     ft.delta_of = lambda slot, device=None: slot.delta
     return ft
