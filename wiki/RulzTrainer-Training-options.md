@@ -1153,13 +1153,15 @@ It is not added on SFT, when you sample with a separate model, on other models, 
 **None** to preview plain Base, or **A LoRA file** for another one (Kijai's full rank-512 version covers every block);
 **Sampling LoRA strength** sets its weight.
 
-A **Guidance LoRA** (`guidance_lora`, since 5.30.0, Ideogram 4 only, off by default) is on only in the pass without the
+A **Guidance LoRA** (`guidance_lora`, since 5.30.0, Ideogram 4 only) is on only in the pass without the
 prompt, which previews with a CFG above 1 take besides the pass with it.
 
 - **Why:** Ideogram answers that pass with a second, unconditional model. The Trainer has one model, so the model you
   train answers it, and previews can look distorted while the LoRA is fine.
 - **Ostris' unconditional LoRA** (`auto`, 109 MB, downloaded; Ideogram's non-commercial licence) brings the pass closer
   to Ideogram's second model. **A LoRA file** takes one of your own.
+- Since 5.31.0 it is set to Ostris' when you pick Ideogram 4. Choose **None** to switch it off. A saved configuration
+  keeps its own choice, and has none if it was saved before this setting existed.
 - It is never on in the pass with the prompt or in training, and it is not saved.
 - It is an approximation: ostris says the full unconditional model likely gives better results.
 - It changes previews and likeness scores. Do not compare the scores of a run with it and one without.
