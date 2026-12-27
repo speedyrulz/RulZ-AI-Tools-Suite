@@ -110,8 +110,9 @@ Log lines are redacted the same way (keys and tokens, user@host, IP addresses, a
                       "bytes_done", "bytes_total", "kinds", "error", "manual"},
   "stop": null | {"state": "sending" | "sent" | "refused", "error": redacted text | null,
                   "reply": the agent's state ("stopping"...) | null, "at": epoch},   (the last Stop run from this PC)
-  "ask": null | {"what": "save" | "sample", "state": "sending" | "sent" | "refused", "error": redacted text | null,
-                 "at": epoch},                             (the last Save now or Sample now from this PC)
+  "ask": null | {"what": "save" | "sample", "state": "sending" | "sent" | "refused" | "unknown", "note": text | null,
+                 "error": redacted text | null, "at": epoch},
+                                       (the last Save now or Sample now from this PC; null once the run is not running)
   "actions": {"stop": bool, "download": bool}
 }
 ```
@@ -177,8 +178,16 @@ instance is gone, or a stop is on its way; 409 `busy` while the last one is stil
 
 Then **202** `{"ok": true, "started": true, "message"}`, and `rulz_agent ask <what> --job <job>` goes to the instance in
 the background, once, never retried. The agent reads the trainer's `status.requests` there and refuses with the reason
-(no sample prompts, not training its steps, a Trainer that does not know it). The outcome is `remote.ask`. The page's
-buttons follow `status.requests` of the relayed status. Allowed from other devices, behind the page token.
+(no sample prompts, not training its steps, a Trainer that does not know it). The page's buttons follow
+`status.requests` of the relayed status. Allowed from other devices, behind the page token.
+
+The outcome is `remote.ask`:
+
+- `sent`: the instance took it. `note` is its own answer, which says when it is done (a full fine-tune saves at the end
+  of its cycle). The 202's `message` only says that it is asked.
+- `refused`: the instance said no, or there was no way in to it. `error` says why. Nothing was asked of the run.
+- `unknown`: no answer (ssh's exit status 255, a timeout, an exception while it was sent). It may have arrived, and a
+  second one would save or render again: `note` says to look for the new file first, `error` holds ssh's words.
 
 ## POST /runs/{fleet id}/fleet/download
 

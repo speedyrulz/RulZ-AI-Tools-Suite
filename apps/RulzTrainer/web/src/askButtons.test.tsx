@@ -84,10 +84,23 @@ describe('Save now and Sample now', () => {
 describe('what became of one sent to an instance', () => {
   it('says so in words', () => {
     expect(askLine(null, 1)).toBeNull()
-    expect(askLine({ what: 'save', state: 'sending', error: null, at: 1 }, 1)?.text).toContain('Save now')
-    expect(askLine({ what: 'sample', state: 'sent', error: null, at: 1 }, 1)).toMatchObject({ tone: 'info' })
-    const no = askLine({ what: 'sample', state: 'refused', error: 'This run has no sample prompts.', at: 1 }, 1)
+    expect(askLine({ what: 'save', state: 'sending', note: null, error: null, at: 1 }, 1)?.text).toBe('Save now: asking the instance.')
+    const no = askLine({ what: 'sample', state: 'refused', note: null, error: 'This run has no sample prompts.', at: 1 }, 1)
     expect(no?.tone).toBe('err')
     expect(no?.text).toContain('no sample prompts')
+  })
+
+  it("gives the instance's own answer, in words that are still true hours later", () => {
+    // a full fine-tune saves at the end of its cycle: only its instance knows
+    const note = 'The fine-tune will be saved at the end of its cycle, when every window has trained alike.'
+    expect(askLine({ what: 'save', state: 'sent', note, error: null, at: 1 }, 7201)).toEqual({
+      text: `Save now was asked for 2 h 00 min ago. The instance answered: ${note}`, tone: 'info'
+    })
+  })
+
+  it('does not call a lost answer a refusal', () => {
+    const note = 'No answer came back: it may have arrived. Look for the new file before asking again.'
+    const line = askLine({ what: 'sample', state: 'unknown', note, error: 'client_loop: send disconnect', at: 1 }, 7201)
+    expect(line).toEqual({ text: `Sample now was asked for 2 h 00 min ago. ${note} (client_loop: send disconnect)`, tone: 'info' })
   })
 })

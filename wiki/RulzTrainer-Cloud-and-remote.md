@@ -556,7 +556,8 @@ looks at a time, the other shows what it sees.
   are marked.
 - **Stop run** is that instance's Stop.
 - **Save now** and **Sample now** ask its run for one save, or one round of samples, after the current step; the run goes
-  on. The instance's RulZ AI Trainer must be new enough to know them, else the page says so.
+  on. The instance's RulZ AI Trainer must be new enough to know them, else the page says so. Its answer says when it is
+  done. If *No answer came back*, it may have arrived all the same: look for the new file before you press again.
 - **Open WebUI** and the card's **⋮** menu: see below.
 - **Takes queued runs** keeps the queue off an instance when switched off.
 - **Download files** (3.39.0) fetches files of the card's run now (its running run, else its newest).
