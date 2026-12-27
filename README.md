@@ -571,7 +571,10 @@ itself.
   kept and the log says so. A caption file that can't be read is shown in red, skipped by *Caption All* when
   "skip existing" is on, and never replaced by a caption you haven't seen.
 - A caption you typed that could not be saved is kept in its box. Quitting, clearing the list or removing the image
-  tries to save it again first, and asks before it is dropped.
+  tries to save it again first, and asks before it is dropped. Bulk edits, undo and redo leave such a caption alone and
+  say so.
+- The app can be open twice. Each window saves only the settings and prompts that were changed in it, and shows the
+  other window's changes after a restart.
 
 </details>
 
