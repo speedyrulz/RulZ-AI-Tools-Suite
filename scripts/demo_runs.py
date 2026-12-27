@@ -1440,7 +1440,9 @@ def demo_fleet(root: Path, world=None):
     vast = str(APP / "scripts" / "vast")
     if vast not in sys.path:
         sys.path.insert(0, vast)
+    import rulz_drive
     import rulz_fleet
+    from rulztrainer import drivelib
 
     def refuse(*a, **k):
         raise rulz_fleet.Refused("Demo: vast.ai is not contacted.")
@@ -1457,14 +1459,17 @@ def demo_fleet(root: Path, world=None):
             return True
 
     root = Path(root)
+    # (never this PC's own Google sign-in, nor its list of what is in Google Drive)
+    own = {"drive": rulz_drive.Drive(root / "vast" / "google_drive.json"),
+           "library": drivelib.Library(root / "vast" / "drive_library.json")}
     if world is not None:
         import demo_vast
 
-        return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet",
+        return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet", **own,
                          connect=lambda inst: demo_vast.instance_remote(world, inst),
                          list_instances=world.list_instances, fetch=demo_fleet_fetch, send=demo_vast.demo_send,
                          vast=refuse)
-    return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet",
+    return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet", **own,
                      connect=lambda inst: DemoFleetRemote(root, str(inst["id"])), list_instances=lambda: [],
                      fetch=demo_fleet_fetch, send=refuse, vast=refuse)
 

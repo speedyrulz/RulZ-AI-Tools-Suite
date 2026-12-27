@@ -508,7 +508,7 @@ class Drive:
 
         def change(data):
             if data.get("client_id") != client_id:
-                for key in ("refresh_token", "folders", "again"):
+                for key in ("refresh_token", "folders", "again", "account"):
                     data.pop(key, None)
             data.update(client_id=client_id, client_secret=client_secret)
 
@@ -551,7 +551,7 @@ class Drive:
         signed, told = self._signed(self._read()), False
 
         def change(data):
-            for key in ("refresh_token", "folders", "again"):
+            for key in ("refresh_token", "folders", "again", "account"):
                 data.pop(key, None)
 
         with self._ending(leave) if signed else contextlib.nullcontext():
@@ -928,6 +928,41 @@ class Drive:
         except (AttributeError, TypeError, ValueError):
             raise DriveError("offline", "Google's answer could not be used.") from None
 
+    def _account(self) -> str:
+        """Google's id of the account that this PC is signed in to, as kept in the file; "" when it is not known."""
+        found = self._read().get("account")
+        return found if isinstance(found, str) else ""
+
+    def _account_of(self, access: str) -> str:
+        """The account an access token is for; "" when Google does not say it."""
+        try:
+            status, _, raw = self._again(lambda: self._http(
+                "GET", f"{self.google.api}/about?fields=user(permissionId)", {"Authorization": f"Bearer {access}"}, None))
+        except DriveError:
+            return ""
+        user = (_json(raw) or {}).get("user") if status == 200 else None
+        found = user.get("permissionId") if isinstance(user, dict) else None
+        return found if isinstance(found, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", found) else ""
+
+    def _known_account(self) -> str:
+        """_account(), asked of Google when the sign-in is one from before it was kept. A lend needs it: a copy is only
+        ever taken for deleted by the account that has it."""
+        found = self._account()
+        if found:
+            return found
+        access = self.token()
+        refresh, found = self._read().get("refresh_token"), self._account_of(access)
+        if not found:
+            raise DriveError("offline", "Google did not say which account this is: try again.")
+
+        def change(data):
+            if data.get("refresh_token") != refresh:
+                return False
+            data["account"] = found
+
+        self._change(change)
+        return found
+
     def _need_room(self, size: int, what: str) -> None:
         left = self.room()
         if left is not None and left < size:
@@ -1157,8 +1192,10 @@ class Drive:
     def lending(self) -> bool:
         """Whether this program has a lend open, or a copy it could not delete yet: the sweep then belongs in every
         minute. Asks nothing of Google."""
-        with _LOANS_LOCK:
-            return any(loan.drive.path == self.path for loan in _LOANS)
+        account = self._account()
+        with _LOANS_LOCK:  # (a copy left in an account that was signed out cannot be deleted by asking more often)
+            return any(loan.drive.path == self.path and (not loan.left.is_set() or loan.account == account)
+                       for loan in _LOANS)
 
     def lent(self) -> list[dict]:
         """The copies that are in Drive now, oldest first: [{"name", "since" (None when Google does not say it),
@@ -1219,7 +1256,9 @@ class Drive:
 
     def _delete_lent(self, fid: str, when: Callable[[str, dict], bool] = lambda fid, marks: True) -> bool:
         """Delete one copy for good: only when Google, asked again about this id, says that its mark is LENT, and
-        when(fid, its marks). False: it was not there, or is not to be deleted."""
+        when(fid, its marks). False: it was not there, or is not to be deleted. "Not there" is only believed of the
+        account that made the copy: any other one never sees it."""
+        account = self._account()
         row = self._row(fid, ",appProperties")
         if row is not None:
             marks = _marks(row)
@@ -1230,9 +1269,11 @@ class Drive:
             except DriveError as e:
                 if e.kind != "gone":
                     raise
+        same = account == self._account()
         with _LOANS_LOCK:
             for loan in list(_LOANS):
-                loan.forget(fid)
+                if row is not None or (same and loan.account == account):
+                    loan.forget(fid)
         return row is not None
 
     def _this_pc(self, make: bool = True) -> str:
@@ -1278,8 +1319,10 @@ class Drive:
         """Delete every copy, a running download's and another PC's too. DriveError "lent" with the names of those that
         are left. A PC that never lent a file does not depend on Google's list here: none of its own can be there."""
         self._swept = True
+        account = self._account()
         with _LOANS_LOCK:  # (known by id: a listing may not show a copy that was made a moment ago)
-            names = {fid: loan.entry["name"] for loan in _LOANS if loan.drive.path == self.path for fid in loan.copies}
+            names = {fid: loan.entry["name"] for loan in _LOANS
+                     if loan.drive.path == self.path and loan.account == account for fid in loan.copies}
         left, trouble = [], None
         try:
             names.update({row["id"]: _seen(row)["name"] for row, _ in self._lent_rows()})
@@ -1338,6 +1381,7 @@ class _Loan:
         self.lock = threading.RLock()  # held while a copy is made, opened or deleted
         self.left = threading.Event()  # the block was left
         self.copies: set[str] = set()  # every id that may be a copy in Drive, from before it is asked for
+        self.account = ""  # the Google account they are in, from before the first is made
         self.copy, self.shared, self.watched = "", False, False
         with _LOANS_LOCK:
             _LOANS.add(self)
@@ -1358,6 +1402,7 @@ class _Loan:
         """See Drive.lend."""
         with self.lock:
             self.check()
+            self.same_account()
             if self.copy:
                 row = self.drive._row(self.copy)
                 if row is None or _seen(row)["trashed"]:
@@ -1367,6 +1412,13 @@ class _Loan:
             self.open()
             self.check()
             return lent_address(self.copy)
+
+    def same_account(self) -> None:
+        """DriveError when this PC is no longer signed in to the account that this lend began in."""
+        now = self.drive._account()
+        if self.account and now != self.account:
+            raise DriveError("signed_out", "Google Drive was connected to another account during the download."
+                             if now else NOT_CONNECTED)
 
     def make(self) -> str:
         """A new copy's id: private, marked, and its size and checksum the file's."""
@@ -1379,8 +1431,10 @@ class _Loan:
         marks = {"rulz": LENT, "until": str(self.until), "pc": drive._this_pc(), "pid": str(os.getpid()),
                  "began": _process(os.getpid())[1]}
         try:
-            with drive._lend_lock():
+            with drive._lend_lock():  # (no sign-in ends or changes while it is held)
                 self.check()
+                self.account = self.account or drive._known_account()
+                self.same_account()
                 drive._need_room(entry["size"], "the temporary copy a rental downloads")
                 for attempt in range(2):
                     parent = drive.folder(LENT_NAME)
@@ -1478,7 +1532,9 @@ class _Loan:
             copies, trouble = list(self.copies), None
         for fid in copies:
             try:
+                self.same_account()
                 self.drive._delete_lent(fid)
+                self.same_account()  # (it changed meanwhile: "not there" said nothing)
                 self.forget(fid)
             except DriveError as e:
                 trouble = e
@@ -1646,13 +1702,19 @@ class _Listener(ThreadingHTTPServer):
         pass  # (the default prints a traceback)
 
 
+MAY_BE_SHARED = ("Connected. The sign-in before this one was for another Google account, or it cannot be told, and Google no "
+                 "longer accepts it. If a rental was downloading from Google Drive when it ended, a temporary copy may "
+                 f"still be open to anyone with its link: delete what is in the folder {ROOT_NAME} > {LENT_NAME} in "
+                 "that account.")
+
+
 class SignIn:
     """One sign-in in the user's browser: Google sends the browser back to a listener on 127.0.0.1 that lives for this
     one answer (PKCE S256, a random state). address: Google's page, to open. state: "waiting", "done" or "failed"
-    (error: why, safe to show). It ends by itself after SIGN_IN_LIMIT seconds; close() ends it now."""
+    (error: why, safe to show). note: what the user has to know about a sign-in that is done, or "". It ends by itself after SIGN_IN_LIMIT seconds; close() ends it now."""
 
     def __init__(self, drive: Drive, client_id: str, client_secret: str, limit: float | None = None):
-        self.state, self.error = "waiting", ""
+        self.state, self.error, self.note = "waiting", "", ""
         self._drive, self._client = drive, (client_id, client_secret)
         self._limit = SIGN_IN_LIMIT if limit is None else limit
         self._verifier, self._state = secrets.token_urlsafe(64), secrets.token_urlsafe(32)
@@ -1744,7 +1806,8 @@ class SignIn:
                 raise DriveError("refused", "Access to Google Drive was not allowed in the browser.")
             self._exchange(query.get("code", [""])[0])
             self._end("done")
-            self._page(request, 200, "RulZ AI Trainer is connected to Google Drive. You can close this tab.")
+            self._page(request, 200, f"{self.note or 'RulZ AI Trainer is connected to Google Drive.'} "
+                                     "You can close this tab.")
             self._drive._sweep_once()  # copies of a program that ended while nobody was signed in
         except DriveError as e:
             self._end("failed", e.message)
@@ -1755,7 +1818,8 @@ class SignIn:
             self._over.set()
 
     def _exchange(self, code: str) -> None:
-        """The code for tokens; the refresh token is kept in the file."""
+        """The code for tokens; the refresh token is kept in the file. What is lent in another account is deleted first,
+        with the sign-in that can still do it; in the same account the downloads go on."""
         if not code:
             raise DriveError("refused", "Google's answer could not be used.")
         client_id, client_secret = self._client
@@ -1772,15 +1836,31 @@ class SignIn:
         if SCOPE not in str(answer.get("scope") or "").split():
             raise DriveError("refused", "The box for Google Drive was not ticked in the browser: try again and tick it.")
 
+        drive, access = self._drive, answer.get("access_token")
+        account = drive._account_of(access) if isinstance(access, str) and re.fullmatch(r"[!-~]{1,8192}", access) else ""
+
         def change(data):
             if self._closed or data.get("client_id") != client_id:
                 return False
-            data.update(client_id=client_id, client_secret=client_secret, refresh_token=refresh, folders={})
+            data.update(client_id=client_id, client_secret=client_secret, refresh_token=refresh, folders={},
+                        account=account)
             data.pop("again", None)
 
-        self._drive._change(change)
-        if self._drive._read().get("refresh_token") != refresh:
+        with drive._lend_lock():
+            before, note = drive._read(), ""
+            signed = drive._signed(before)
+            if signed and signed[2] != refresh and not (account and before.get("account") == account):
+                try:
+                    drive._delete_all_lent()
+                except DriveError as e:
+                    if not drive._read().get("again"):  # the earlier sign-in still works: it is not given up
+                        raise DriveError("lent", "Still connected as before, because a file may be shared with a rental "
+                                                 f"from there. {e.message} Try again, or press Disconnect first.") from None
+                    note = MAY_BE_SHARED
+            drive._change(change)
+        if drive._read().get("refresh_token") != refresh:
             raise DriveError("refused", "The sign-in was cancelled.")
+        self.note = note
         with self._drive._token_lock:
             self._drive._fresh, self._drive._swept = {}, False
             self._drive._keep_access(refresh, answer)
