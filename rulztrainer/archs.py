@@ -211,6 +211,10 @@ class Arch:
         """A prompt as a render (or a training clip) of `frames` frames reads it."""
         return prompt
 
+    def preview_prompt(self, cfg: TrainConfig, prompt: str) -> str:
+        """The prompt of a sample, probe or LoRA test as the text encoder is given it (and the text cache holds it)."""
+        return prompt
+
     def preview_negative(self, cfg: TrainConfig, frames: int = 1) -> str:
         """The negative prompt of a sample or probe: the config's (sample_negative), else the preview recipe's, else
         the family's own (of the render's length)."""
@@ -2757,6 +2761,10 @@ class SdxlArch(Arch):
 
         kw.pop("skip_layer", None)  # sample_skip_layer is MOSS-Image's (default 22); like the other families, unused
         return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def preview_prompt(self, cfg, prompt):
+        """Read whole under a preview recipe, as preview_negative (a training caption keeps its one 77-token window)."""
+        return self._loading.chunked(prompt) if cfg.preview_recipe == "fizgig" and prompt else prompt
 
     def preview_negative(self, cfg, frames=1):
         """Under a preview recipe the negative is read whole, in 77-token chunks, as Fizgig encodes it: the marked text

@@ -111,7 +111,10 @@ def render_frames(trainer, what: str = "still") -> int:
 def render_prompt(trainer, prompt: str, what: str = "still") -> str:
     """The prompt as a sample / probe render reads it and the text cache holds it (a clip's carries its length)."""
     frames = render_frames(trainer, what)
-    return trainer.arch.render_prompt(prompt, frames) if frames > 1 and prompt else prompt
+    prompt = trainer.arch.render_prompt(prompt, frames) if frames > 1 and prompt else prompt
+    if not getattr(getattr(trainer, "cfg", None), "preview_recipe", ""):
+        return prompt
+    return trainer.arch.preview_prompt(trainer.cfg, prompt)
 
 
 def render_negative(trainer, what: str = "still") -> str:
