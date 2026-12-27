@@ -6788,6 +6788,14 @@ the same moment, both run the same `probe_every` steps, and each is probed at th
 - Manual drops, the gallery and the race table work as before (the table marks every configuration that is training).
   A three-configuration test on an RTX 5060 Ti and an RTX 4060 Ti ran two at once at about 6.6 s per step each,
   against about 13 s one after the other.
+- **Up to 5.27.0 the configurations could lose their weights to each other.** When one was loaded for a probe, for
+  samples or for a region sweep, its weights were copied over those that the configurations on the other GPUs were
+  training. It took LoRA parts of the same shape: the same kind and rank, as in a race over learning rates or seeds
+  (with DoRA the magnitudes at any rank). The first GPU's configuration kept its own.
+  - With two GPUs the second one's went on from its own weight average instead of its weights. With more GPUs all but
+    the first's went on from the last GPU's average, after every round.
+  - With `lora_ema: 0` they went on from another configuration's LoRA, and were probed, sampled and saved with it too.
+  - Run such a race again before you trust its winner. The fix was tested on a CPU with stand-in GPUs, not on real ones.
 
 </details>
 
