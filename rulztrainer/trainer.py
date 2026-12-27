@@ -5996,6 +5996,7 @@ class Trainer(RaceParallelMixin):
 
     def _race_follow(self, win) -> None:
         """A relay race's round is over (everyone parked): every other configuration continues from the winner."""
+        self.sampled_moment = None  # other weights at the same step: the final samples render again (_final_samples)
         for v in self.race.variants:
             if v is not win and v.alive and v.started:
                 for note in race_mod.follow_leader(win, v):
