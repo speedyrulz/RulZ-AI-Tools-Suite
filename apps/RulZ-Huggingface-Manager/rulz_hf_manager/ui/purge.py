@@ -15,8 +15,9 @@ from .. import hub, purge, storage, vast
 from ..jobs import Job, JobCancelled, manager, own_thread
 from ..purge import NoAnswer, NothingSent, Order, Result, amount, count
 from ..storage import BigFile
-from .bulk import running_change, when_connected
-from .common import SIZE_FORMAT_JS, OnceGuard, await_dialog, delete_when_hidden, fmt_date, storage_url, warning_row
+from .bulk import running_change
+from .common import (SIZE_FORMAT_JS, OnceGuard, await_dialog, delete_when_hidden, fmt_date, storage_url, warning_row,
+                     when_connected)
 from .follows import _key
 
 log = logging.getLogger('rulz_hf_manager')

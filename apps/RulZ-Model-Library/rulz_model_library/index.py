@@ -92,6 +92,7 @@ BOOL_COLUMNS = ('header_ok', 'is_link')
 LIGHT_COLUMNS = ('key', 'side', 'path', 'name', 'root_id', 'size', 'mtime', 'header_ok', 'error', 'is_link', 'real_path',
                  'sha256', 'hash_state', 'sha_size', 'sha_mtime', 'run')
 _UNREAD = object()
+LINK_LOST = 'the link points to a file that was renamed, moved or deleted'  # see Index.links_lost
 MTIME_TOLERANCE = 0.002
 ROOT_READ = 'root_read:'  # meta keys: the source (side and path) whose last scan saw the whole folder
 HASH_MTIME_TOLERANCE = 1e-3
@@ -688,6 +689,32 @@ class Index:
             cur = conn.execute('DELETE FROM files WHERE key=?', (key,))
         self._bump()
         return cur.rowcount
+
+    def links_lost(self, side: str, real_path: str) -> None:
+        """A file action took this real file away: its listed links are broken from now on, as the next scan would store
+        them (size 0, an error, no current hash). Their header data stays for links_back; a link whose file was already
+        damaged gets another error, so that links_back never makes it look healthy."""
+        conn = self._conn()
+        with conn:
+            n = conn.execute("UPDATE files SET size=0, error=CASE WHEN header_ok=1 THEN ? ELSE 'the link points to a "
+                             "missing file' END, header_ok=0, hash_state=CASE WHEN sha256<>'' THEN 'stale' ELSE 'none' "
+                             'END WHERE side=? AND real_path=? AND is_link=1 AND size>0',
+                             (LINK_LOST, side, real_path)).rowcount
+        if n:
+            self._bump()
+
+    def links_back(self, side: str, real_path: str, size: int, mtime: float) -> None:
+        """The file links_lost took from its links is at this place again (a restore, a rename back). Another file there
+        (another mtime) changes nothing: the next scan reads it."""
+        conn = self._conn()
+        with conn:
+            n = conn.execute("UPDATE files SET size=?, error='', header_ok=1, hash_state=CASE WHEN sha256<>'' AND "
+                             "sha_size=? AND ABS(sha_mtime-?)<? THEN 'done' ELSE hash_state END "
+                             'WHERE side=? AND real_path=? AND is_link=1 AND size=0 AND error=? AND ABS(mtime-?)<?',
+                             (size, size, mtime, MTIME_TOLERANCE, side, real_path, LINK_LOST, mtime,
+                              MTIME_TOLERANCE)).rowcount
+        if n:
+            self._bump()
 
     # ---- reading
 

@@ -34,7 +34,7 @@ from .review import (
     CAPPED_MESSAGE, NEAR_MISSES_FILE, REVIEW_DIR, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path,
     measure_marks, public_near_miss, read_near_misses, scan_root_of, wrong_examples,
 )
-from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
+from .runs import BROWSER_DOWN_MESSAGE, FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
 from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
 from .storage import (
@@ -573,11 +573,11 @@ def create_app(
         if b is None:
             from playwright.async_api import async_playwright
 
-            pw = await async_playwright().start()
-
             async def launch_chromium():
                 nonlocal pw
                 try:
+                    if pw is None:
+                        pw = await async_playwright().start()
                     return await pw.chromium.launch(headless=settings.headless)
                 except Exception as e:  # noqa: BLE001 - perhaps only Playwright's driver process has died
                     log.warning("Chromium did not start (%s); trying with a new Playwright driver", type(e).__name__)
@@ -590,11 +590,15 @@ def create_app(
                     await close_quietly("Playwright driver", fresh.stop)
                     raise
                 old, pw = pw, fresh
-                await close_quietly("old Playwright driver", old.stop)
+                if old is not None:
+                    await close_quietly("old Playwright driver", old.stop)
                 return started
 
             relaunch = launch_chromium
-            b = await relaunch()
+            try:
+                b = await relaunch()
+            except Exception as e:  # noqa: BLE001 - folder scans, past searches and exports need no browser
+                log.error("Chromium could not be started; the next website search tries again: %s", e)
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
 
         async def model_up() -> bool:
@@ -617,7 +621,8 @@ def create_app(
                 await close_quietly("sign-in window", signin.aclose)
             await app.state.manager.shutdown()
             if pw is not None:
-                await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
+                if app.state.manager.browser is not None:  # a hung Chromium must not hold up shutdown
+                    await close_quietly("browser", app.state.manager.browser.close)
                 await close_quietly("Playwright driver", pw.stop)
             if service is None:
                 await svc.aclose()
@@ -759,7 +764,11 @@ def create_app(
         if (await mgr.svc.health())["server"] != "up":
             raise ModelServerDown("health check failed")
         if not opts.folder and opts.recheck_from is None:
-            await mgr.ensure_browser()
+            try:
+                await mgr.ensure_browser()
+            except Exception as e:  # noqa: BLE001 - Playwright's own text is only for the log
+                log.error("Chromium could not be started: %s", e)
+                raise HTTPException(500, BROWSER_DOWN_MESSAGE)  # not 503: the page takes that for the model
         # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
         # during a slow start would otherwise start a second run on the same GPUs.
         if queue_start and (queue_store.paused or any(r.status not in FINAL_STATUSES for r in mgr.runs.values())):

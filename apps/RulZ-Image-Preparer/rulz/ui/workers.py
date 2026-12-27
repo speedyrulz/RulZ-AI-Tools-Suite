@@ -221,7 +221,7 @@ def _fingerprint(img: np.ndarray, thumb: np.ndarray, side: int, width: int, heig
 
 
 class ThumbLoad(QRunnable):
-    """A picture's thumbnail for the grid. Its full size and fingerprint, and whether it is a HEIC or AVIF with
+    """A picture's thumbnail for the grid. Its full size and fingerprint, and whether it is saved as PNG for its
     transparency, are noted on the item on the way, before the thumbnail is sent, so no file is read for them again."""
 
     def __init__(self, item: ImageItem, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
@@ -304,6 +304,12 @@ def problem_list(errors: list[tuple[str, str]]) -> str:
     return text + (f"\n…and {len(errors) - 10} more" if len(errors) > 10 else "")
 
 
+# How long closing the window waits for pictures still being read. A read on a drive that has just gone hangs for up to a
+# minute, and the window hung with it. One left running is waited for by its pool, when the window is already off the
+# screen and freed; what it sends is still received until then.
+CLOSE_WAIT_MS = 2000
+
+
 def make_emitter(parent: QObject | None = None) -> _Emitter:
     return _Emitter(parent)
 
@@ -360,8 +366,8 @@ def source_keys(items: list[ImageItem], others, folders: dict) -> tuple[set[str]
 
 def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP,
                  as_png=()) -> list[Path]:
-    """Same file names in out_dir, with the extension `file_types` asks for, or .png for those of `as_png` (the HEIC and
-    AVIF pictures with transparency, also ones named .jpg: see naming.py); never overwrite any picture in the
+    """Same file names in out_dir, with the extension `file_types` asks for, or .png for those of `as_png` (the
+    pictures whose transparency would be lost under their name: see naming.py); never overwrite any picture in the
     batch or in `others` (the rest of the list: paths, or ImageItems).
 
     An ImageItem in `others` whose file isn't there now may come back, so its name is kept free as if it were. Its disk

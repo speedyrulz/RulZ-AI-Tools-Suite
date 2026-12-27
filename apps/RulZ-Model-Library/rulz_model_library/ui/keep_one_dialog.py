@@ -12,7 +12,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, page_slot
+from .common import Pages, fmt_size, page_slot
 
 RULES: dict[str, str] = {
     'folder': 'Keep the copy in a folder',
@@ -67,6 +67,7 @@ class KeepOneDialog:
         self.open_error: Any = None  # why the batch dialog could not open (0.9.0): shown above the buttons
         self.on_closed: Callable[[KeepOneDialog], None] | None = None
         self._token = 0
+        self._pages = Pages()
 
     @property
     def is_open(self) -> bool:
@@ -188,8 +189,7 @@ class KeepOneDialog:
                     ui.label(self.refusal).classes('text-sm')
             elif not self.groups:
                 ui.label('There are no duplicate files.').classes('text-sm rulz-muted')
-            for g in self.groups:
-                self._render_group(g)
+            self._pages.draw(self.groups, self._render_group)  # the total above counts every group
         self._update_buttons()
 
     def _render_group(self, g: dict[str, Any]) -> None:

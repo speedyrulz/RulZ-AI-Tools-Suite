@@ -41,8 +41,7 @@ HOLD_SHARE = 0.20
 HOLD_ALL = 10
 
 
-class Cancelled(Exception):
-    pass
+Cancelled = clustering.Cancelled  # what stops the grouping is a stopped scan like any other
 
 
 # What RulZ keeps pictures in, in its data folder: its own, and what a backup or a restore puts there (backup.py).
@@ -103,6 +102,16 @@ def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | Non
             if unreadable is not None:
                 unreadable.add(d)
             continue
+
+
+def _storable(path: str) -> bool:
+    """Can the library hold this path? Windows and Linux allow file names that aren't valid text: half an emoji, where
+    a program cut a long title. SQLite refuses those."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _under(path: str, roots: set[str]) -> bool:
@@ -753,11 +762,12 @@ def _folder_over(db: Database, root: str) -> int | None:
 
 
 def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool],
-               rewritten: Rewritten | None = None) -> int:
+               rewritten: Rewritten | None = None, bad_names: list[str] | None = None) -> int:
     """Bring the photos table in line with what's on disk. Returns number of new/changed photos.
 
     ``rewritten`` hears the ids of deleted photos and faces: new rows may get those ids, and their cached
-    thumbnails must not show up for them."""
+    thumbnails must not show up for them. ``bad_names`` gets the files that were left out because the library can't hold
+    their name (``_storable``), as paths below their library folder."""
     # First, photos a stopped RulZ left on their way to the Recycle Bin get their names back. The rows of the ones that
     # can't be sorted out now are left alone, whatever is under their names.
     held = recycle.recover_guards(db)
@@ -782,7 +792,13 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
         known = rows_now()
         found: dict[str, tuple[int, float]] = {}
         unreadable: set[str] = set()
+        unsure_sizes: set[int] = set()  # sizes of files that can't be read or taken in: a missing photo may be one
         for path, size, mtime in _walk(root, should_stop, unreadable):
+            if not _storable(path):
+                unsure_sizes.add(size)
+                if bad_names is not None:
+                    bad_names.append(os.path.relpath(path, root))
+                continue
             found[path] = (size, mtime)
             if len(found) % 500 == 0:
                 progress(0, 0, f"Looking for photos and videos… {len(found):,} found")
@@ -838,7 +854,6 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             for p, (size, _) in found.items():
                 if p not in known and p not in settled:
                     new_names.setdefault(os.path.basename(p).lower(), []).append((p, size))
-        unsure_sizes: set[int] = set()  # sizes of files that couldn't be read: a missing photo may be one
         updated: list[tuple[int, int, float, str]] = []  # (photo id, size, mtime, fp) of changed files
         touched: list[tuple[float, int]] = []            # (mtime, photo id): new date, same content
         moved: list[tuple[str, float, int]] = []
@@ -910,8 +925,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             if len(updated) + len(touched) + len(moved) + len(new_rows) >= BATCH:
                 flush()
         flush()
-        # A moved file keeps its size: a missing photo the size of an unreadable (new or changed) file may just have
-        # moved.
+        # A moved file keeps its size: a missing photo the size of an unreadable (new or changed) file, or of one with a
+        # name the library can't hold, may just have moved.
         gone = {r["id"]: p for p, r in missing.items() if r["size"] not in unsure_sizes}
         free = own | (gone.keys() & left_out)
         # Looked at once more: the files above can take minutes to check, and a copy or a drive may have gone on
@@ -1305,7 +1320,7 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
             progress(seen, total, f"Analyzing photos… {seen:,} of {total:,}")
             now = time.monotonic()
             if now - last_group > group_every:  # group periodically so People fills in during long scans
-                clustering.cluster(db)
+                clustering.cluster(db, should_stop=should_stop)
                 took = time.monotonic() - now
                 # Grouping reads every face, so it slows down as the library grows: never let it take
                 # more than about a fifth of the scan.
@@ -1938,7 +1953,7 @@ def process_videos(db: Database, progress: Progress, changed: Callable[[], None]
                     rewritten([], new_faces)
                 if ungrouped and time.monotonic() - last_group > group_every:
                     began = time.monotonic()
-                    clustering.cluster(db)
+                    clustering.cluster(db, should_stop=should_stop)
                     last_group, ungrouped = time.monotonic(), False
                     group_every = max(VIDEO_GROUP_EVERY, 5 * (last_group - began))
                 changed()
@@ -1951,14 +1966,15 @@ def process_videos(db: Database, progress: Progress, changed: Callable[[], None]
 def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progress: Progress,
               changed: Callable[[], None], should_stop: Callable[[], bool],
               rewritten: Rewritten | None = None) -> str:
-    n_changed = sync_files(db, progress, should_stop, rewritten)
+    bad_names: list[str] = []
+    n_changed = sync_files(db, progress, should_stop, rewritten, bad_names)
     if n_changed:
         changed()
     n = process_pending(db, progress, changed, should_stop, rewritten=rewritten)
     if backfill_attributes(db, engine, progress, changed, should_stop):
         changed()
     progress(0, 0, "Grouping faces…")
-    clustering.cluster(db)
+    clustering.cluster(db, should_stop=should_stop)
     changed()
     # Last, so that People never waits for it (an older library has every photo to read once).
     if backfill_meta(db, progress, changed, should_stop):
@@ -1970,7 +1986,7 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     n_videos = process_videos(db, progress, changed, should_stop, engine if callable(engine) else FaceEngine, rewritten)
     if n_videos:
         progress(0, 0, "Grouping faces…")
-        clustering.cluster(db)
+        clustering.cluster(db, should_stop=should_stop)
         changed()
     s = db.stats()
 
@@ -1989,6 +2005,11 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     away = " and ".join(([count(photos, "photo")] if photos else []) + ([count(videos, "video")] if videos else []))
     if away:
         msg += f" · {away} couldn't be opened and will be tried again on the next scan"
+    if bad_names:
+        shown = bad_names[0].encode("utf-8", "replace").decode("utf-8")  # a ? for what can't be shown
+        msg += f" · {count(len(bad_names), 'file')} left out because of a broken character in the name: {shown}" \
+               + (f" and {len(bad_names) - 1:,} more" if len(bad_names) > 1 else "") \
+               + f". Rename {'it' if len(bad_names) == 1 else 'them'} and scan again"
     kept = sum(h.missing for h in held_folders(db))
     if kept:
         msg += f" · {count(kept, 'missing photo')} {'was' if kept == 1 else 'were'} kept until you decide about " \

@@ -175,6 +175,7 @@ def group_similar(
     cache: GroupingCache | None = None,
     token: object = None,
     cancelled: Callable[[], bool] | None = None,
+    most: int | None = None,
 ) -> GroupingResult:
     """Group the results that are nearly the same pose, facing the same way.
 
@@ -190,6 +191,9 @@ def group_similar(
     With a `cache`, `token` must name the set of saved poses the ids belong to (see
     GroupingCache); the result is the same as without one. `cancelled()` is asked before each
     group; when true the function returns at once with `cancelled` set and no groups.
+
+    `most` is for a caller that needs only the best of the first `most` groups: it ends when that many
+    have been started. The last one then holds its best only, and what was in no group yet is left out.
     """
     n = len(ids)
     if len(joints3d) != n or len(conf) != n:
@@ -216,7 +220,7 @@ def group_similar(
         if cancelled is not None and cancelled():
             return GroupingResult(cancelled=True)
         best, others = int(left[0]), left[1:]
-        if not len(others):
+        if not len(others) or len(groups) + 1 == most:
             groups.append((best,))
             break
         if cache is None:

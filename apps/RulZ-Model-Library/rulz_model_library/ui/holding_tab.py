@@ -11,7 +11,7 @@ from nicegui import background_tasks, run, ui
 
 from ..space import not_checked
 from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
-from .common import fmt_date, fmt_size, in_slot, notify_error
+from .common import Pages, fmt_date, fmt_size, in_slot, notify_error
 
 HISTORY_COLUMNS: list[dict[str, Any]] = [
     {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
@@ -108,6 +108,7 @@ class HoldingTab:
         self._history_btn: Any = None
         self._history_dialog: Any = None
         self._history_table: Any = None
+        self._pages = Pages()
 
     def build(self) -> None:
         self._client = ui.context.client
@@ -234,8 +235,7 @@ class HoldingTab:
                     ui.icon('search_off', size='lg').classes('rulz-muted')
                     ui.label('No held file matches the search.').classes('rz-title')
                 return
-            for e in shown:
-                self._render_row(e)
+            self._pages.draw(shown, self._render_row)
 
     def _render_row(self, e: dict[str, Any]) -> None:
         files = e.get('files') or []
@@ -338,6 +338,7 @@ class HoldingTab:
         if text == self.search:
             return
         self.search = text
+        self._pages = Pages()
         self.render()
 
     # ---- history of file actions (read-only dialog)

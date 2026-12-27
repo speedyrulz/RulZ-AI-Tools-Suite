@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from fastapi import Response
-from nicegui import app, run, ui
+from nicegui import app, background_tasks, run, ui
 
 from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 REDRAW_SLOW = 0.2
 REDRAW_SPACING = 5
 REDRAW_WAIT_MAX = 15.0
+PAGE_TIMEOUT = 120.0  # seconds a big library may take to be read before the page is drawn (NiceGUI's own limit is 3)
 
 
 class ModelLibraryPage:
@@ -86,6 +87,9 @@ class ModelLibraryPage:
         self._search_applied = ''
         self._last_view_version: Any = None
         self._redraw_not_before = 0.0  # monotonic: a big library's redraws are spaced out while a job runs
+        self._draw_due = False  # a job or a file action ended: redraw, whatever the pause
+        self._after_action = False  # the next redraw is the one after a file action
+        self._reading = False  # the records of a big library are being read in a worker thread: see _read_then_draw
 
         # 0.12.0: the look (the new one is a preview). The frame of the new look, its running card's Pause button
         self.frame: NewFrame | None = None
@@ -97,6 +101,26 @@ class ModelLibraryPage:
     def build(self, carry: dict[str, Any] | None = None) -> None:
         """Draw the page in the look settings.json names (or the one a switch carried over), then put back what the
         switch carried: the place, the search, the Library's filters and selected file."""
+        self._draw_page(carry)
+        self._start_polling()
+
+    async def build_after_reading(self, carry: dict[str, Any] | None = None) -> None:
+        """build() for a big library whose records must be read first: in a worker thread, so the other browser tabs and
+        the running card are served meanwhile."""
+        version = self._view_version()
+        try:
+            read = await run.io_bound(self.library.read_records)
+        except Exception:
+            log.exception('reading the library failed')
+            self.build(carry)  # says what is wrong, or works by now
+            return
+        with self.library.shown_from(read):
+            self._draw_page(carry)
+        self._last_view_version = version  # not what changed while the records were read: the poll draws that
+        self._start_polling()
+
+    def _draw_page(self, carry: dict[str, Any] | None) -> None:
+        version = self._view_version()
         self.look = PageLook(self.library)
         self._client = ui.context.client
         ui.page_title(APP_NAME)
@@ -113,7 +137,9 @@ class ModelLibraryPage:
         self.holding_tab.refresh(draw=False)
         if carry:
             self._apply_carry(carry)
-        self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
+        self._last_view_version = version  # what is drawn now; the poll redraws when it changes
+
+    def _start_polling(self) -> None:
         self.poll_status()
         ui.timer(1.0, self.poll_status)
 
@@ -138,7 +164,7 @@ class ModelLibraryPage:
         if callable(getattr(self.library, 'backup_look', None)):
             self.backup_tab = BackupTab(self.library, self.actions)
             self.backup_tab.lazy = True
-        self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
+        self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._on_roots_changed)
 
     def _build_old(self) -> None:
         """The old look: top bar, progress strip and tabs, as in 0.11.1, with Try the new UI."""
@@ -1109,6 +1135,18 @@ class ModelLibraryPage:
         except Exception:
             return None
 
+    def _records_to_read(self) -> bool:
+        """A big library whose records must be read again: that freezes the page when it is done here."""
+        ask = getattr(self.library, 'records_to_read', None)
+        return bool(ask()) if callable(ask) else False
+
+    def _on_roots_changed(self) -> None:
+        if self._records_to_read():
+            self._draw_due = True
+            self.poll_status()  # reads them in a worker thread, then draws
+        else:
+            self._refresh_all_data()
+
     def _refresh_all_data(self, force: bool = True) -> None:
         """Redraw the open tab. `force=False` (the status poll): the Library tab redraws only the parts whose data
         changed, so an open list stays open and nothing flickers."""
@@ -1149,7 +1187,9 @@ class ModelLibraryPage:
             self._busy = busy
             self.actions.busy = busy
             if self.library_tab is not None:
-                self.library_tab.set_busy(busy)
+                late = self._records_to_read()
+                self.library_tab.set_busy(busy, redraw=not late)
+                self._draw_due = self._draw_due or late  # its panel is drawn when the records are read
             if self.duplicates_tab is not None:
                 self.duplicates_tab.set_busy(busy)
             if self.holding_tab is not None:
@@ -1268,53 +1308,94 @@ class ModelLibraryPage:
         if self.backup_tab is not None and self.tabs is not None and self.tabs.value == 'backup':
             self.backup_tab.refresh()  # as above: a backup or a check changes it
 
-        # Redraw data only when the Library says what the tabs show may have changed (or a scan or hash just ended).
-        # Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.
-        version = self._view_version()
-        should_refresh = (
-            (self._last_scan_running and not scan_running)
-            or (self._last_hash_running and not hash_running)
-            or version is None
-            or version != self._last_view_version
-        )
+        # Redraw data only when the Library says what the tabs show may have changed (or a job or a file action just
+        # ended). Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.
         job_ended = (self._last_scan_running and not scan_running) or (self._last_hash_running and not hash_running)
         self._last_scan_running = scan_running
         self._last_hash_running = hash_running
-
-        # A running job changes the version all the time (every hashed or moved file). A redraw that took long is then
-        # not repeated on each tick: the version stays "not drawn", so the change is drawn a little later, and at the
-        # latest when the job ends.
-        started = time.monotonic()
-        wait = (scan_running or hash_running or act_running) and not job_ended and started < self._redraw_not_before
-        if should_refresh and not wait:
-            self._last_view_version = version
-            self._refresh_all_data(force=False)
-            ended = time.monotonic()
-            took = ended - started
-            self._redraw_not_before = ended + min(REDRAW_SPACING * took, REDRAW_WAIT_MAX) if took > REDRAW_SLOW else 0.0
 
         # A file action ended (not one that was already over when the page loaded, except the look at unfinished repairs
         # at the start, until the user closes that result): say how it went, redraw
         last = act.get('last') if isinstance(act.get('last'), dict) else None
         last_time = float(last.get('time') or 0) if last else 0.0
+        action_ended = False
         if self._seen_action_time is None:
             self._seen_action_time = last_time
             if last and last.get('at_start'):  # 0.17.0: unfinished repairs, looked at before this page was opened
                 self._show_result(last, str(act.get('error_code') or ''))
         elif last and last_time != self._seen_action_time and not act_running:
+            action_ended = True
             self._seen_action_time = last_time
             self._show_result(last, str(act.get('error_code') or ''))
             # a renamed or moved file has a new key: keep it selected under that key
             if last.get('ok') and last.get('key') and self.library_tab is not None \
                     and self.library_tab.selected_key and self.library_tab.selected_key == last.get('from_key'):
                 self.library_tab.selected_key = str(last['key'])
-            self._refresh_all_data()
-            if self.holding_tab is not None:
-                self.holding_tab.refresh()
+            if self.holding_tab is not None:  # a closed Holding tab only counts them, and draws them when it is opened
+                self.holding_tab.refresh(draw=self.tabs is not None and self.tabs.value == 'holding')
             # a backup action may have found the drive gone, which changes no version: look again
             if str(last.get('op') or '') in BACKUP_OPS and self.backup_tab is not None and self.tabs is not None \
                     and self.tabs.value == 'backup':
                 self.backup_tab.refresh(True)
+        self._draw_due = self._draw_due or job_ended or action_ended
+        self._after_action = self._after_action or action_ended
+
+        # A running job changes the version all the time (every hashed or moved file). A redraw that took long is then
+        # not repeated on each tick: the version stays "not drawn", so the change is drawn a little later, and at the
+        # latest when the job ends.
+        version = self._view_version()
+        started = time.monotonic()
+        wait = (scan_running or hash_running or act_running) and started < self._redraw_not_before
+        if self._draw_due or ((version is None or version != self._last_view_version) and not wait):
+            self._draw_changes(version, started)
+
+    def _draw_changes(self, version: Any, started: float) -> None:
+        """Redraw what changed, once the records of a big library are read again."""
+        if self._reading:
+            return  # the read that runs ends with a redraw
+        if self._records_to_read():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass  # no event loop (a plain call): nothing to freeze
+            else:
+                self._reading = True
+                background_tasks.create(self._read_then_draw(), name='read-records')
+                return
+        self._draw_due = False
+        self._draw_now(version, started)
+
+    async def _read_then_draw(self) -> None:
+        """Have the records read in a worker thread, then redraw from them. The page answers clicks and shows progress
+        meanwhile. What changes during the read is drawn after the next one: a later poll sees another version."""
+        version = self._last_view_version
+        try:
+            while True:
+                self._draw_due = False
+                version, started = self._view_version(), time.monotonic()
+                read = await run.io_bound(self.library.read_records)
+                if self._client is None or getattr(self._client, 'is_deleted', False):
+                    return  # the page was closed meanwhile
+                if not self._draw_due:
+                    break
+                read = None  # a file action or a job ended during the read: these records may not have its result
+            with self._client, self.library.shown_from(read):
+                self._draw_now(version, started)
+        except Exception:
+            log.exception('the page could not be redrawn')
+            self._last_view_version = version  # the next change tries again, not every poll
+        finally:
+            self._reading = False
+
+    def _draw_now(self, version: Any, started: float) -> None:
+        after_action, self._after_action = self._after_action, False
+        self._last_view_version = version
+        self._refresh_all_data(force=False)
+        if after_action and self.library_tab is not None and self.tabs is not None and self.tabs.value == 'library':
+            self.library_tab.refresh_detail()  # also what the file's record does not say
+        ended = time.monotonic()
+        took = ended - started
+        self._redraw_not_before = ended + min(REDRAW_SPACING * took, REDRAW_WAIT_MAX) if took > REDRAW_SLOW else 0.0
 
 
 CARRY: dict[str, dict[str, Any]] = {}  # switching the look: token -> what the page showed (taken once)
@@ -1394,6 +1475,11 @@ def register_pages(library: Any) -> None:
     register_preview_route(library)
     register_picture_route()
 
-    @ui.page('/')
-    def index_page(carry: str = '') -> None:
-        ModelLibraryPage(library).build(carry=CARRY.pop(carry, None) if carry else None)
+    @ui.page('/', response_timeout=PAGE_TIMEOUT)
+    def index_page(carry: str = '') -> Any:
+        page = ModelLibraryPage(library)
+        state = CARRY.pop(carry, None) if carry else None
+        if page._records_to_read():
+            return page.build_after_reading(state)  # NiceGUI waits for it before it answers the browser
+        page.build(state)
+        return None

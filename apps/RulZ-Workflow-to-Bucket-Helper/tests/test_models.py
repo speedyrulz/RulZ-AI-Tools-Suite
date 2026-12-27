@@ -1,4 +1,7 @@
+import os
 from types import SimpleNamespace as NS
+
+import pytest
 
 from wf2bucket.models import CandidateFinder, LocalModels, auto_pick, parse_hf_url, search_terms
 from wf2bucket.parser import ModelRef
@@ -42,6 +45,47 @@ def test_local_models(comfy):
     assert lm.find("ae.safetensors").parent.name == "vae"
     assert lm.folder_of("te.safetensors") == "text_encoders"
     assert lm.find("missing.safetensors") is None
+
+
+def put(comfy, rel, size):
+    p = comfy / "models" / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x" * size)
+    return p
+
+
+def test_another_model_with_the_same_file_name_is_not_taken(comfy):
+    # many repositories call their file model.safetensors or diffusion_pytorch_model.safetensors: a depth ControlNet
+    # was uploaded as the union one the workflow asks for
+    put(comfy, "controlnet/depth/diffusion_pytorch_model.safetensors", 50)
+    put(comfy, "ipadapter/model.safetensors", 60)
+    put(comfy, "loras/one/style.safetensors", 70)
+    put(comfy, "loras/two/style.safetensors", 80)
+    lm = LocalModels(str(comfy))
+    assert lm.find("union/diffusion_pytorch_model.safetensors", "controlnet") is None
+    assert lm.find("diffusion_pytorch_model.safetensors", "controlnet") is None
+    assert lm.find("sdxl/model.safetensors", "clip_vision") is None
+    assert lm.find("model.safetensors", "clip_vision") is None
+    assert lm.find("style.safetensors", "loras") is None                        # two different files: which one?
+    assert lm.find("two/style.safetensors", "loras").stat().st_size == 80
+
+
+def test_a_file_in_another_subfolder_or_the_other_name_of_a_folder_is_found(comfy):
+    put(comfy, "unet/flux/dev.safetensors", 50)
+    put(comfy, "clip_vision/sdxl/model.safetensors", 60)
+    lm = LocalModels(str(comfy))
+    assert lm.find("foo.safetensors", "loras").stat().st_size == 10             # it is in loras/flux
+    assert lm.find("other/foo.safetensors", "loras").stat().st_size == 10
+    assert lm.find("dev.safetensors", "diffusion_models").stat().st_size == 50  # ComfyUI reads unet as well
+    assert lm.find("flux/dev.safetensors", "diffusion_models").stat().st_size == 50
+    assert lm.find("model.safetensors", "clip_vision/sdxl").stat().st_size == 60
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs extra rights on Windows")
+def test_a_link_whose_file_is_gone_is_not_a_local_model(comfy):
+    (comfy / "models" / "loras" / "gone.safetensors").symlink_to(comfy / "deleted.safetensors")
+    lm = LocalModels(str(comfy))
+    assert lm.find("gone.safetensors", "loras") is None and lm.folder_of("gone.safetensors") is None
 
 
 def test_url_candidate_is_auto_selected_without_local_file():

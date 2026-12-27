@@ -18,8 +18,9 @@ Rules:
 * ``search`` is latest-only: the pending search sits in one slot, a newer one replaces it.
   ``score`` is latest-only in the same way.
 * A search that arrives during an index run is served from inside the run: index_library
-  calls ``should_stop`` before each image, and that callback first serves the pending search
-  (same thread, same runner), then answers the stop flag. A failing search never ends the run.
+  calls ``should_stop`` before each image and while it lists the folders, and that callback first
+  serves the pending search (same thread, same runner), then answers the stop flag. A failing
+  search never ends the run.
 * ``unload_now`` and ``set_engine`` act at once for a runner that can be stopped from another
   thread (``is_thread_safe_runner``: the EngineWorker); other runners (InProcessRunner) get
   the call queued for the engine thread, which runs it between images. Ending the
@@ -111,6 +112,10 @@ class _BatchRun:
         self.refset: Any = None  # set once by the engine thread, before the first row
         self.started = time.perf_counter()
         self.seen: Counter = Counter()  # the statuses of the rows given out (UI thread only)
+
+
+class _NotWaitedFor(Exception):
+    """Ends the reading of a library whose answer would be dropped."""
 
 
 class _Observed:
@@ -837,9 +842,18 @@ class EngineHost(QObject):
                 pick = self._picks.pop(next(iter(self._picks)))
         if load is not None:
             token, library, generation, engine_id, has_conf = load
+
+            def tick() -> None:
+                # Every file is looked at, which takes long on a slow drive: another library, another
+                # engine or closing the app does not wait for that.
+                if self._shutdown or generation != self._generation or self._current.get("refs") != token:
+                    raise _NotWaitedFor
+
             try:
-                refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
+                refset = load_reference_set(self._data_dir, library, engine_id, has_conf, tick)
                 self._post("refs", token, generation, "references_ready", refset)
+            except _NotWaitedFor:
+                pass
             except Exception as exc:  # noqa: BLE001
                 self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
         elif score is not None:

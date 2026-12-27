@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.27.1 | The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server. |
 | 5.27.0 | Fleet downloads can go straight from a rented machine to Google Drive, to this PC, or to both. |
 | 5.26.3 | An unexpected error can no longer keep the Trainer from following the stops of rented machines, and groundwork for a second cloud. |
 | 5.26.2 | No change in the app: a trial showed that SaladCloud can end a run by itself at a set time. |

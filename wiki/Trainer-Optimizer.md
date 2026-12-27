@@ -85,6 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.47.1** | **Fixes from an audit.** A run that was resumed, or restarted after a GPU memory error, is read with its earlier logs. RulZ AI Trainer's own best LoRA is offered under best checkpoints. **Propose fixes** no longer offers changes the Trainer would refuse with the run's other settings. Race runs and the time estimate open faster, and the app starts faster on Windows. |
 | **0.47.0** | **Knows RulZ AI Trainer 5.21.0's signal correction noise** (`signal_correction_noise`): race rows and knowledge files can use it. The Optimizer does not recommend it, because it has not been measured yet. |
 | **0.46.0** | **Hints from your other people.** On the **Recommend** tab, **Your runs** now shows settings that your **Good** runs of at least 2 other people share, with the counts, and can copy one run's recipe, with **Undo**. Two people with the same placeholder trigger, such as `ohwx`, are no longer mixed. See [Recommendations](Trainer-Optimizer-Recommendations#hints-from-your-runs-of-other-people) |
 | **0.45.0** | **Ready to train?, and saved people.** The **Recommend** tab sums up all its checks after a scan, says what to fix first and names every check that was not run. The people you train are saved, so picking one fills the page for them. See [Recommendations](Trainer-Optimizer-Recommendations#saved-people) |

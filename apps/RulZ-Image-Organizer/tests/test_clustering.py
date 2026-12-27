@@ -143,3 +143,49 @@ def test_failed_commit_does_not_leave_a_transaction_open(db):
     with db.transaction():  # later writes are saved again, not swallowed by a transaction left open
         db.set_setting("after", 1)
     assert db.get_setting("after") == "1"
+
+
+# ---- stopping -----------------------------------------------------------------------------------------------------
+def _to_place(db):
+    """Mom, 20 faces of hers without a person, and 20 of someone nobody has named yet."""
+    _library(db, 42)
+    rng = np.random.default_rng(5)
+    x, y = rng.normal(size=128), rng.normal(size=128)
+    mom = db.create_person("Mom")
+    for i in range(42):
+        _face(db, i + 1, (x if i < 22 else y) + rng.normal(scale=0.2, size=128), *((mom, "user") if i < 2 else ()))
+    return mom
+
+
+def _placed(db):
+    return db.one("SELECT COUNT(*) FROM faces WHERE assigned_by='auto'")[0]
+
+
+def test_grouping_stops_between_two_blocks_and_goes_on_the_next_time(db, monkeypatch):
+    """Closing RulZ or Pause: with a hundred thousand faces it waited for all of them, the better part of a minute."""
+    _to_place(db)
+    monkeypatch.setattr(clustering, "CHUNK", 8)
+    asked = []
+    clustering.cluster(db, should_stop=lambda: asked.append(_placed(db)))
+    # five blocks of faces to compare with Mom, three of the ones that are left with each other; then it was all saved
+    assert asked == [0] * 8 and _placed(db) == 40
+    db.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE assigned_by='auto'")
+    db.cleanup_people()
+    for n in range(1, 9):
+        asked.clear()
+        with pytest.raises(clustering.Cancelled):
+            clustering.cluster(db, should_stop=lambda: asked.append(1) or len(asked) == n)
+        assert len(asked) == n and _placed(db) == 0 and db.one("SELECT COUNT(*) FROM people")[0] == 1
+    assert clustering.cluster(db) == {"assigned": 40, "new_people": 1}
+
+
+def test_a_scan_that_is_stopped_while_it_groups_stops(db):
+    from rulz import scanner
+
+    _to_place(db)
+    db.x("UPDATE faces SET attrs_done=1, body_done=1")
+    said = []
+    with pytest.raises(scanner.Cancelled):
+        scanner.full_scan(db, lambda: pytest.fail("no photo needs a detector"), lambda _d, _t, msg: said.append(msg),
+                          lambda: None, lambda: "Grouping faces…" in said)
+    assert said[-1] == "Grouping faces…" and _placed(db) == 0

@@ -6,8 +6,15 @@ cd /d "%~dp0"
 set "VENV=.venv"
 set "STAMP=%VENV%\.wf2bucket-requirements"
 
-if exist "%VENV%\Scripts\python.exe" goto have_venv
+if not exist "%VENV%\Scripts\python.exe" goto make_venv
+rem An environment whose making was cut off can have Python but no pip: repair pip, and if that fails make it again.
+"%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul && goto have_venv
+echo The Python environment has no working pip; repairing it ...
+"%VENV%\Scripts\python.exe" -m ensurepip --upgrade --default-pip >nul 2>nul
+"%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul && goto have_venv
+rmdir /s /q "%VENV%"
 
+:make_venv
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
 if not defined PY (
