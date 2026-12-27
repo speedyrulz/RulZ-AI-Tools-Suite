@@ -276,6 +276,25 @@ def test_a_relay_that_waits_for_your_pick_offers_neither(rig, press, monkeypatch
     assert _status(cfg)["requests"] is None
 
 
+def test_a_relay_stopped_after_the_hand_over_samples_the_weights_it_saves(rig, press, monkeypatch):
+    """Everyone took over b's LoRA at an unchanged step, so a's round of that step shows weights that are gone."""
+    cfg, _, _ = rig
+    cfg = _race(cfg, monkeypatch, race_follow=True, race_pick=True, race_pick_minutes=0)
+    monkeypatch.setattr(T.Trainer, "_run_probe", lambda self, model, at, o, s, inj: self._probe_finish(
+        at, 60.0 if self.race.active.name == "b" else 40.0, None, [], None, "0s", o, s, inj))
+    seen, real, sleep = [], T.Trainer.sample_images, T.time.sleep
+
+    def weights(tr):
+        return {n: {k: p.detach().clone() for k, p in m.adapter_params().items()} for n, m in tr.injected.items()}
+
+    monkeypatch.setattr(T.Trainer, "sample_images", lambda self, m, s: (seen.append(weights(self)), real(self, m, s))[1])
+    monkeypatch.setattr(T.time, "sleep",  # Stop, during the wait for the pick
+                        lambda x: (_job(cfg) / "STOP").touch() if x == 2.0 else sleep(x))
+    press[2] = ("sample",)  # (a's last step of the round)
+    end = weights(_go(cfg))
+    assert len(seen) == 2 and all(torch.equal(p, seen[-1][n][k]) for n, m in end.items() for k, p in m.items())
+
+
 def test_a_race_side_by_side_stopped_undecided_promises_no_samples(rig, press, monkeypatch):
     cfg, _, _ = rig
     cfg = _race(cfg, monkeypatch, race_parallel=True, multi_gpu="data_parallel", devices="cpu,cpu")
