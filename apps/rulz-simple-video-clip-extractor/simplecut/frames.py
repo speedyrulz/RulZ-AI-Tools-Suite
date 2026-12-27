@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
+from .cliplist import _file_stamp
 from .export import ExportSettings, frames_file_re, make_frames_job
 from .probe import VideoInfo
 
@@ -120,6 +121,8 @@ class FramesRun(QObject):
         self._queue: deque[FramesItem] = deque(items)
         self.total = len(items)
         self.out_dir = out_dir
+        # (the files as they are now: one that is replaced while the run goes on would give other pictures)
+        self._stamps = {it.info.path: _file_stamp(it.info.path) for it in items}
         self._job = None
         self._folder = ""
         self._stem = ""
@@ -161,8 +164,11 @@ class FramesRun(QObject):
             self._stem = os.path.splitext(os.path.basename(it.info.path))[0]
             self._folder = ""
             try:
-                if not os.path.isfile(it.info.path):
+                now = _file_stamp(it.info.path)
+                if now is None:
                     raise ValueError("The source video is no longer there.")
+                if now != self._stamps[it.info.path]:
+                    raise ValueError("The source video was changed or replaced since the export was started.")
                 self._folder = make_folder(os.path.join(self.out_dir, it.folder))
                 self._job = make_frames_job(it.info, it.start, it.end, self._folder, self._stem, it.s, self)
             except Exception as err:  # noqa: BLE001 - whatever stops one clip must not stop the rest

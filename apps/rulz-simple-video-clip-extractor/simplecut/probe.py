@@ -178,8 +178,9 @@ def is_dash_manifest(path: str) -> bool:
     return b"<mpd" in head.split(b"\0", 1)[0].lower()   # (ffmpeg takes any letter case)
 
 
-def probe_streams(path: str) -> VideoInfo:
-    """Container and stream info (fast: reads the header only)."""
+def probe_streams(path: str, on_start=None) -> VideoInfo:
+    """Container and stream info (fast: reads the header only). on_start: see _run(); a file on a sleeping
+    disk or in a cloud folder can still take many seconds."""
     if is_dash_manifest(path):
         raise ValueError("This is a streaming playlist (DASH) that points to other files, not a video. "
                          "Open the video file itself.")
@@ -188,7 +189,7 @@ def probe_streams(path: str) -> VideoInfo:
     fmt = json.loads(_run([
         "ffprobe", "-v", "error", "-print_format", "json",
         "-show_format", "-show_streams", path,
-    ]))
+    ], on_start))
     info.container = fmt.get("format", {}).get("format_name", "")
     info.fmt_start_time = float(fmt.get("format", {}).get("start_time", 0) or 0)
     info.duration = float(fmt.get("format", {}).get("duration", 0) or 0)

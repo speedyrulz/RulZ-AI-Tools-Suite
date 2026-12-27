@@ -11,7 +11,7 @@ from fractions import Fraction
 import av
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from .framegrid import same_rate
+from .framegrid import rate_text, same_rate
 from .mp4edit import hide_last_frame, last_frame_is_hidden
 from .probe import VideoInfo
 
@@ -96,6 +96,12 @@ def reencode_end(start: float, end: float, s: ExportSettings) -> float:
     frame after start + (frames - 1) / fps. That can let one more through, which -frames:v stops."""
     n = exact_frames(s)
     return end if n is None else start + float((n + Fraction(1, 2)) / Fraction(s.fps))
+
+
+def under_a_frame(length: float, rate: str) -> bool:
+    """Whether a clip of this many seconds is shorter than one frame at an output rate (an ffmpeg one). The
+    frame-rate filter then only writes a frame when its grid happens to have a place in the clip."""
+    return length * float(Fraction(rate)) < 1 - 1e-4
 
 
 def gop_frames(info: VideoInfo, s: ExportSettings) -> int:
@@ -832,15 +838,18 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     rate = output_rate(info, s)
     matrix = colour_matrix(info)
 
-    dec_filters = [] if frames else [trim_before_fps(offset + duration)]
-    fps_early = not frames and adds_no_frames(info, rate)
+    # Every frame of the source as it comes: for PNGs, and for a clip that the frame-rate filter could leave
+    # empty (make_export_job gives such a clip the source's rate, but one with a variable rate has shorter frames).
+    as_is = frames or under_a_frame(duration, rate)
+    dec_filters = [] if as_is else [trim_before_fps(offset + duration)]
+    fps_early = not as_is and adds_no_frames(info, rate)
     if fps_early:
         dec_filters.append(f"fps={rate}")
     if base_rotation:
         dec_filters.append(ROTATE_FILTERS[base_rotation])
     if base_flip:
         dec_filters.append("hflip")
-    if not frames and not fps_early:
+    if not as_is and not fps_early:
         dec_filters.append(f"fps={rate}")
     # The explicit size makes the raw frames exactly what Python expects to read.
     in_range = "full" if full_range(info) else "limited"
@@ -885,8 +894,12 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         # The source's audio counts from the same keyframe (reencode_input) and is trimmed on the
         # output side, like build_command does (so copied audio holds only the clip). The video already starts
         # exactly at the clip start, so it is shifted to begin where that trim begins; the extra
-        # half millisecond keeps its first frame from rounding to just before the trim point.
-        enc += ["-itsoffset", f"{offset + 0.0005:.6f}"]
+        # half millisecond keeps its first frame from rounding to just before the trim point. (Both are rounded
+        # to a whole frame at `rate`: where that half millisecond alone tips the first frame into the next one,
+        # it is left out, or the picture would start a frame late.)
+        frame, tipped = (math.floor(Fraction(f"{t:.6f}") * Fraction(rate) + Fraction(1, 2))
+                         for t in (offset, offset + 0.0005))
+        enc += ["-itsoffset", f"{offset if tipped > frame else offset + 0.0005:.6f}"]
     enc += ["-i", "pipe:0"]
     if audio:
         enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
@@ -912,9 +925,17 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
 def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s: ExportSettings,
                     parent=None):
     """The job for one export: ffmpeg alone, or the piped job when distortion repair is on."""
+    note = ""
+    if s.mode != "lossless" and s.fps and under_a_frame(reencode_end(start, end, s) - start, s.fps):
+        if not same_rate(info.fps, s.fps, 1.0):
+            note = (f"The clip is shorter than one frame at {rate_text(s.fps)} fps, so it was saved at the video's "
+                    f"own frame rate.")
+        s = replace(s, fps=None)
     if s.mode != "lossless" and s.repair is not None:
         from .repair.export import PipedExportJob
-        return PipedExportJob(info, start, end, out_path, s, parent)
+        job = PipedExportJob(info, start, end, out_path, s, parent)
+        job.warning = note
+        return job
     if s.mode == "lossless":
         if s.frames and s.fps:   # (exact_lossless_ok let it through: there is no extra frame to hide)
             finish = lambda: lossless_frames_off(out_path, s.frames)  # noqa: E731
@@ -923,8 +944,9 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
                          retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED, finish=finish)
     n = exact_frames(s)
+    finish = (lambda: frames_off(out_path, n)) if n else (lambda: note) if note else None
     return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s),
-                     finish=(lambda: frames_off(out_path, n)) if n else None)
+                     finish=finish)
 
 
 # What the warning about a clip without the exact frame count it should have starts with: the clip list and
@@ -935,8 +957,23 @@ FRAMES_OFF_PREFIX = "The clip has "
 def count_frames(path: str) -> int:
     """The video frames in a file: as its header says, else (Matroska has no count) its packets."""
     with av.open(path) as c:
+        if not c.streams.video:    # (an MP4 no picture was written to)
+            return 0
         st = c.streams.video[0]
         return st.frames or sum(1 for p in c.demux(st) if p.size)
+
+
+def has_no_picture(path: str) -> bool:
+    """Whether a finished clip surely holds no video frame. ffmpeg calls such a file a success."""
+    try:
+        with av.open(path) as c:
+            st = next(iter(c.streams.video), None)
+            # (up to the first picture: counting them all reads a long Matroska file from end to end)
+            return st is None or not (st.frames or any(p.size for p in c.demux(st)))
+    except EOFError:       # (a Matroska file that ends after its header)
+        return True
+    except Exception:  # noqa: BLE001 - whatever stops the check, the export itself went well
+        return False
 
 
 def frames_off(out_path: str, wanted: int) -> str:
