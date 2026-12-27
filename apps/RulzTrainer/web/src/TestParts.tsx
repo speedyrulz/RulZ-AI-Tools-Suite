@@ -18,7 +18,8 @@ export function StateBadge({ state, text }: { state: string; text: string }) {
 
 const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
 
-/** The side panel of an instance test's file: Download from instance N (with progress), then Download and Copy to ComfyUI. */
+/** The side panel of an instance test's file: Download from instance N, or from Google Drive for a LoRA from there (with
+ *  progress), then Download and Copy to ComfyUI. */
 function InstancePick({ where, id, cid, info, label, slot, note, onUse, onClose }: { where: string; id: string; cid: string; info: PickInfo; label: string; slot: number; note: string; onUse: () => Promise<void>; onClose: () => void }) {
   const box = useRef<HTMLElement>(null)
   useModal(box, onClose)
@@ -26,6 +27,7 @@ function InstancePick({ where, id, cid, info, label, slot, note, onUse, onClose 
   const dl = useDownload(`${where}/${id}/${cid}`, where, id, cid)
   const done = dl.state?.state === 'done' ? dl.state.fetched : null
   const fetched = plan.mode === 'fetched' ? { download: plan.download, comfyui: plan.comfyui } : done
+  const drive = info.source === 'drive' // the copy comes from Google Drive, not from the instance
   const comfy = useComfyCopy('', fetched?.comfyui)
   const [saving, setSaving] = useState(false)
   const copy = async () => {
@@ -51,13 +53,13 @@ function InstancePick({ where, id, cid, info, label, slot, note, onUse, onClose 
           <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
         </div>
         <div className="cp-panel__body">
-          <p className="cp-hint">{note}. The file the test used: {info.file}{info.step != null ? ` (step ${info.step.toLocaleString('en-US')})` : ''}. The run is not renamed.</p>
+          <p className="cp-hint">{note}. The file the test used: {info.file}{info.step != null ? ` (step ${info.step.toLocaleString('en-US')})` : ''}.{info.run_id != null ? ' The run is not renamed.' : ''}</p>
           {!fetched && (
             <>
-              <p className="cp-note"><I.Info className="rz-icon" aria-hidden />The file is on instance {String(info.instance)}. Copy it here first.</p>
+              <p className="cp-note"><I.Info className="rz-icon" aria-hidden />{drive ? 'The file is in Google Drive. Copy it here first.' : `The file is on instance ${String(info.instance)}. Copy it here first.`}</p>
               <div className="cp-actions">
                 <button type="button" className="rz-btn rz-btn--primary" disabled={dl.busy || downloading(dl.state)} onClick={dl.start}>
-                  <I.Download className="rz-icon" aria-hidden />{failed || dl.error ? 'Try again' : `Download from instance ${String(info.instance)}`}
+                  <I.Download className="rz-icon" aria-hidden />{failed || dl.error ? 'Try again' : drive ? 'Download from Google Drive' : `Download from instance ${String(info.instance)}`}
                 </button>
               </div>
               {dl.state && dl.state.state === 'running' && (

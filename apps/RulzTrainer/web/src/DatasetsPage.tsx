@@ -8,7 +8,8 @@ import { toast } from './toast'
 import { Dialog } from './ui'
 import { FolderBox, ItemBadges } from './DatasetPage'
 import { DatasetPage } from './DatasetPage'
-import { NETWORK_NOTE, canOpen, parseDatasetPath, plural, thumbUrl, type DatasetItem } from './datasetModel'
+import { NETWORK_NOTE, bytesText, canOpen, parseDatasetPath, plural, thumbUrl, type DatasetItem } from './datasetModel'
+import { useDriveZip } from './DriveDatasetZip'
 import { HfDialog } from './HfDialog'
 import { useDatasetList, useLocalViewer } from './useDatasets'
 
@@ -74,7 +75,7 @@ function Card({ d, onAdd }: { d: DatasetItem; onAdd: (d: DatasetItem) => void })
     <>
       <div className="ds-card__thumbs" aria-hidden>
         {d.thumbs.slice(0, 4).map((t) => <img key={t} src={thumbUrl(d.id, t)} alt="" loading="lazy" />)}
-        {d.thumbs.length === 0 && <span className="ds-card__none"><I.Image className="rz-icon" aria-hidden /></span>}
+        {d.thumbs.length === 0 && <span className="ds-card__none">{d.source === 'drive' ? <I.Cloud className="rz-icon" aria-hidden /> : <I.Image className="rz-icon" aria-hidden />}</span>}
       </div>
       <b className="ds-card__name">{d.name}</b>
     </>
@@ -84,12 +85,13 @@ function Card({ d, onAdd }: { d: DatasetItem; onAdd: (d: DatasetItem) => void })
       {open
         ? <AppLink href={datasetHref(d.id)} className="ds-card__link" label={`Open ${d.name}`}>{body}</AppLink>
         : <div className="ds-card__link ds-card__link--off">{body}</div>}
-      <p className="rz-muted ds-card__counts rz-tnum">{d.exists && d.images != null ? `${plural(d.images, 'picture')}, ${(d.captions ?? 0).toLocaleString('en-US')} captioned` : d.exists ? '' : 'The folder is not on this PC'}</p>
+      <p className="rz-muted ds-card__counts rz-tnum">{d.exists && d.images != null ? `${plural(d.images, 'picture')}, ${(d.captions ?? 0).toLocaleString('en-US')} captioned` : d.exists ? '' : d.source === 'drive' && d.drive ? `In Google Drive (${bytesText(d.drive.size)}). The folder is not on this PC.` : 'The folder is not on this PC'}</p>
       <div className="ds-badges">
         <ItemBadges d={d} />
         {d.training && <span className="rz-badge rz-badge--sm rz-badge--accent"><I.Check className="rz-icon" aria-hidden />Training</span>}
         {d.in_use && <span className="rz-badge rz-badge--sm"><I.Clock className="rz-icon" aria-hidden />{d.in_use}</span>}
       </div>
+      {d.drive?.missing_password && <p className="ds-note ds-note--warn"><I.Warn className="rz-icon" aria-hidden />This PC does not have the zip's password: open it and give it.</p>}
       {!open && (
         <div className="ds-card__foot">
           <p className="ds-note">{d.note ?? (d.network ? NETWORK_NOTE : 'Only in the settings: add it to the list to use it.')}</p>
@@ -106,6 +108,7 @@ export function DatasetsPage() {
   const [dialog, setDialog] = useState<'create' | 'folder' | 'hf' | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { document.title = 'Datasets - RulZ AI Trainer' }, [])
+  const zip = useDriveZip(lst, local.local)
   const addDraft = async (d: DatasetItem) => {
     setError(null)
     const r = await lst.add(d.path)
@@ -120,7 +123,9 @@ export function DatasetsPage() {
         <button type="button" className="rz-btn rz-btn--primary" onClick={() => setDialog('create')}><I.Plus className="rz-icon" aria-hidden />Create dataset</button>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('folder')}><I.FolderOpen className="rz-icon" aria-hidden />Add a folder</button>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('hf')}><I.Cloud className="rz-icon" aria-hidden />Add from Hugging Face zip</button>
+        {zip.button}
       </div>
+      {zip.below}
       {error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
       {lst.error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{lst.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={lst.reload}>Try again</button></p>}
       {lst.loading && !lst.list && <p className="rz-muted" role="status">Looking at your datasets.</p>}
