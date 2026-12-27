@@ -9,12 +9,13 @@ Library can run the WSL agent for them.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, in_slot, notify_error, page_slot
+from .common import PAGE_SIZE, Pages, fmt_size, in_slot, notify_error, page_slot
 
 POLL_SECONDS = 0.5
 CHANGED_TEXT = 'The files changed since this list was made'
@@ -50,6 +51,15 @@ def last_copy_lines(items: list[dict[str, Any]]) -> list[str]:
         out.append(f'{unknown:,} file{" has" if unknown == 1 else "s have"} no current hash, so the app cannot tell '
                    f'whether another copy of {"it" if unknown == 1 else "them"} exists.')
     return out
+
+
+def worst_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The files to look at before moving them come first in a list too long to be drawn at once: the last known copies,
+    then those the app cannot tell of, then any other warning. A shorter list keeps the plan's order."""
+    if len(items) <= PAGE_SIZE:
+        return items
+    rank = {'only': 0, 'last': 0, 'unknown': 1}
+    return sorted(items, key=lambda i: rank.get(i.get('last_copy') or '', 2 if i.get('warnings') else 3))
 
 
 def ref_name(ref: Any) -> str:
@@ -113,6 +123,7 @@ class BatchDialog:
         self._progress_label: Any = None
         self._progress_sub: Any = None
         self._progress_bar: Any = None
+        self._pages: dict[str, Pages] = defaultdict(Pages)  # how much of each list is drawn
 
     @property
     def is_open(self) -> bool:
@@ -291,41 +302,50 @@ class BatchDialog:
                         ui.label(line).classes('text-sm')
         if included:
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-72 overflow-auto'):
-                for item in included:
-                    keeper = self._keeper_text(item['keeper_key']) if item.get('keeper_key') else ''
-                    with ui.column().classes('w-full gap-0 rz-file-row'):
-                        self._file_line(str(item.get('name') or ''), str(item.get('path') or ''), item.get('size'),
-                                        keeper)
-                        for w in item.get('warnings') or []:
-                            with ui.row().classes('w-full items-start gap-2 no-wrap pb-1'):
-                                ui.icon('warning_amber').classes('rz-warn text-base')
-                                ui.label(str(w)).classes('text-xs rz-warn')
+                self._pages['included'].draw(worst_first(included), self._included_line)
         if links:
             with ui.column().classes('w-full gap-1 rz-banner info'):
                 ui.label(f'Hard links of the kept copy ({len(links)})').classes('text-sm font-semibold')
                 ui.label('They are the same data on disk as the kept copy, so moving them frees no space. Tick one '
                          'to move it anyway.').classes('text-xs')
-                for item in links:
-                    key = str(item.get('key') or '')
-                    with ui.row().classes('w-full items-start gap-2 no-wrap'):
-                        ui.checkbox(value=key in self.include_no_space,
-                                    on_change=lambda e, k=key: self._on_link_tick(k, bool(e.value))) \
-                            .props('dense').classes('link-tick')
-                        with ui.column().classes('gap-0 min-w-0 flex-1'):
-                            ui.label(str(item.get('name') or '')).classes('text-sm font-medium break-all')
-                            ui.label(str(item.get('path') or '')).classes('text-xs rulz-mono rulz-muted break-all')
-                            ui.label('Frees no space').classes('text-xs rz-warn')
-                            for w in item.get('warnings') or []:
-                                ui.label(str(w)).classes('text-xs rz-warn')
+                self._pages['links'].draw(links, self._link_line)
         if refused:
             with ui.column().classes('w-full gap-1 rz-banner info'):
                 ui.label(f'Left as they are ({len(refused)})').classes('text-sm font-semibold')
-                for item in refused:
-                    with ui.column().classes('w-full gap-0'):
-                        ui.label(str(item.get('name') or '')).classes('text-xs font-medium break-all')
-                        ui.label(str(item.get('refusal') or '')).classes('text-xs rz-warn')
+                self._pages['refused'].draw(refused, self._refused_line)
         if not included and not self.pending:
             ui.label('Nothing is left to move.').classes('text-sm rulz-muted')
+
+    def _included_line(self, item: dict[str, Any]) -> None:
+        keeper = self._keeper_text(item['keeper_key']) if item.get('keeper_key') else ''
+        with ui.column().classes('w-full gap-0 rz-file-row'):
+            self._file_line(str(item.get('name') or ''), str(item.get('path') or ''), item.get('size'), keeper)
+            for w in item.get('warnings') or []:
+                with ui.row().classes('w-full items-start gap-2 no-wrap pb-1'):
+                    ui.icon('warning_amber').classes('rz-warn text-base')
+                    ui.label(str(w)).classes('text-xs rz-warn')
+
+    def _link_line(self, item: dict[str, Any]) -> None:
+        key = str(item.get('key') or '')
+        with ui.row().classes('w-full items-start gap-2 no-wrap'):
+            ui.checkbox(value=key in self.include_no_space,
+                        on_change=lambda e, k=key: self._on_link_tick(k, bool(e.value))) \
+                .props('dense').classes('link-tick')
+            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                ui.label(str(item.get('name') or '')).classes('text-sm font-medium break-all')
+                ui.label(str(item.get('path') or '')).classes('text-xs rulz-mono rulz-muted break-all')
+                ui.label('Frees no space').classes('text-xs rz-warn')
+                for w in item.get('warnings') or []:
+                    ui.label(str(w)).classes('text-xs rz-warn')
+
+    @staticmethod
+    def _refused_line(item: dict[str, Any]) -> None:
+        with ui.column().classes('w-full gap-0'):
+            ui.label(str(item.get('name') or '')).classes('text-xs font-medium break-all')
+            ui.label(str(item.get('refusal') or '')).classes('text-xs rz-warn')
+
+    def _ref_lines(self, name: str, refs: list[Any]) -> None:
+        self._pages[name].draw(refs, lambda ref: self._file_line(ref_name(ref), ref_path(ref)))
 
     def _render_running(self) -> None:
         self._progress_label = ui.label('Moving files to Holding').classes('text-sm font-medium break-all')
@@ -352,8 +372,7 @@ class BatchDialog:
         ui.label(f'Moved to Holding ({len(done)})').classes('text-xs font-semibold rulz-muted uppercase')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if done:
-                for ref in done:
-                    self._file_line(ref_name(ref), ref_path(ref))
+                self._ref_lines('done', done)
             else:
                 ui.label('No file was moved.').classes('text-xs rulz-muted')
         if done:
@@ -362,15 +381,13 @@ class BatchDialog:
         if unchecked:
             ui.label(f'Not checked ({len(unchecked)})').classes('text-xs font-semibold rz-warn uppercase not-checked')
             with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
-                for ref in unchecked:
-                    self._file_line(ref_name(ref), ref_path(ref))
+                self._ref_lines('unchecked', unchecked)
             ui.label('Their kept copy could not be confirmed: they show as Not checked on the Holding tab and are '
                      'never emptied automatically.').classes('text-xs rz-warn')
         ui.label(f'Not moved ({len(not_done)})').classes('text-xs font-semibold rulz-muted uppercase')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:
-                for ref in not_done:
-                    self._file_line(ref_name(ref), ref_path(ref))
+                self._ref_lines('not_done', not_done)
             else:
                 ui.label('Every file was moved.').classes('text-xs rulz-muted')
 

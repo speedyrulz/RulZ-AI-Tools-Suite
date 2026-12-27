@@ -268,6 +268,8 @@ class Library:
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
         self._cache_lock = threading.Lock()
+        self._read_lock = threading.RLock()  # one thread at a time reads the list: see _assemble
+        self._view = threading.local()  # .records: what this thread is shown instead, see shown_from
         # derived from the records of _assemble() on demand: (the records, the result), valid while those are current
         self._dup_cache: tuple | None = None
         self._real_cache: tuple | None = None
@@ -1416,15 +1418,54 @@ class Library:
                 self._extra_rev, self._workflow_ids(), self._updates_on(), self._overrides.revision,
                 self._keeps.revision)
 
+    def _records_sig(self) -> tuple:
+        return (self._index.revision, self._enabled_ids(), self._active,
+                tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on(),
+                self._overrides.revision, self._keeps.revision)
+
+    # A list this long takes a noticeable part of a second to read (1 to 2 s for 20,000 files). The page has it read in
+    # a worker thread first, so it does not freeze on every change of the index.
+    READ_AHEAD_FILES = 2000
+
+    def records_to_read(self) -> bool:
+        """The next look at the list (files(), file(), facets(), ...) reads all of it again, and it is a long one: call
+        read_records() in a worker thread first, then draw inside shown_from()."""
+        cache = self._cache
+        return not (cache and cache[0] == self._records_sig()) and self._index.count() >= self.READ_AHEAD_FILES
+
+    def read_records(self) -> tuple[list[dict], dict[str, dict]]:
+        """The list as it is now, for shown_from(). Slow for a long list: off the UI loop."""
+        return self._assemble()
+
+    @contextlib.contextmanager
+    def shown_from(self, read: tuple[list[dict], dict[str, dict]]):
+        """Until the end of the `with`, this thread is answered from these records, also when the index has changed
+        since: a running job changes it all the time, and each change would have the whole list read again here."""
+        self._view.records = read
+        try:
+            yield
+        finally:
+            self._view.records = None
+
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
-        sig = (self._index.revision, self._enabled_ids(), self._active,
-               tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on(),
-               self._overrides.revision, self._keeps.revision)
+        shown = getattr(self._view, 'records', None)
+        if shown is not None:
+            return shown
+        sig = self._records_sig()
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
-            # let the old records go before the new ones are read, or both are in memory at once
-            self._cache = self._dup_cache = self._real_cache = None
+        with self._read_lock:  # a second thread waits for the first one's answer: reading at once takes twice as long
+            sig = self._records_sig()
+            with self._cache_lock:
+                if self._cache and self._cache[0] == sig:
+                    return self._cache[1], self._cache[2]
+                # let the old records go before the new ones are read, or both are in memory at once
+                self._cache = self._dup_cache = self._real_cache = None
+            return self._read_all(sig)
+
+    def _read_all(self, sig: tuple) -> tuple[list[dict], dict[str, dict]]:
+        """(Inside _assemble.) Read every record and keep them under `sig`."""
         enabled = set(sig[1])
         root_kinds = dict(sig[3])
         rows = [r for r in self._index.all_files() if r['root_id'] in enabled]
@@ -3797,12 +3838,48 @@ class Library:
             log.exception('the index row could not be updated after a file action')
             raise OpFailed('index', '%sthe library list could not be updated (%s): rescan its folder.' % (done, e))
 
+    @staticmethod
+    def _link_names(side: str, real_path: str) -> list[tuple]:
+        """(side, real path) as the links to this file have it on either side: a link in WSL to a file on a Windows
+        drive has /mnt/<d>/... ."""
+        other = wsl.to_wsl_path(real_path) if side == 'win' else wsl.mnt_to_win(real_path)
+        if not other or (side == 'win' and not other.startswith('/mnt/')):
+            return [(side, real_path)]
+        return [(side, real_path), ('wsl' if side == 'win' else 'win', other)]
+
+    def _links_follow(self, row: dict, now: str = '') -> None:
+        """The file of `row` left its place (now: the real path of its new one on the same side): the links to it in the
+        list are broken from now on, not only after the next rescan. Until then they would count as a healthy copy of
+        the file: a false duplicate, and its size twice in the totals."""
+        if row.get('is_link'):
+            return  # only the link went: what it points to is where it was
+        side, old = row['side'], row['real_path']
+        if now and batch.physical(side, old, (self._active,), long_names=False) == \
+                batch.physical(side, now, (self._active,), long_names=False):
+            return  # only the case of the name changed, and this file system does not tell them apart
+        try:
+            for where in self._link_names(side, old):
+                self._index.links_lost(*where)
+        except Exception:  # the file action itself worked: the next scan sets the links right
+            log.exception('the links to %s could not be updated', row['path'])
+        if now:
+            self._links_back(side, now, row['size'], row['mtime'])
+
+    def _links_back(self, side: str, real_path: str, size: int, mtime: float) -> None:
+        """A file is at this place again: the links to it that _links_follow marked as broken lead to it."""
+        try:
+            for where in self._link_names(side, real_path):
+                self._index.links_back(*where, size, mtime)
+        except Exception:
+            log.exception('the links to %s could not be updated', real_path)
+
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['root'], row, res.get('real_path'))
         self._forget_restored(row['side'], row['path'])
         self._index_row('The file was renamed to %s, but ' % res['path'], self._index.move_row, row['key'], fields)
+        self._links_follow(row, fields['real_path'])
         return {'path': res['path'], 'key': fields['key']}, \
             'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
 
@@ -3812,6 +3889,7 @@ class Library:
         fields = self._row_fields(info['side'], res['path'], info['dest'], row, res.get('real_path'))
         self._forget_restored(row['side'], row['path'])
         self._index_row('The file was moved to %s, but ' % res['path'], self._index.move_row, row['key'], fields)
+        self._links_follow(row, fields['real_path'])
         return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
     def _do_hold(self, info: dict) -> tuple:
@@ -3828,6 +3906,7 @@ class Library:
         # (a batch says itself that the file was moved)
         self._index_row('' if info.get('hold_nonce') else 'The file is in the holding folder (%s), but '
                         % res.get('holding'), self._index.delete_key, row['key'])
+        self._links_follow(row)
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
         if res.get('warning'):
@@ -3931,6 +4010,7 @@ class Library:
         self._forget_restored(side, row['path'])
         self._index_row('The file was copied, verified and moved to %s, and the original is in the holding folder, but '
                         % target, self._index.move_row, row['key'], fields, carry_verify=False)
+        self._links_follow(row)
         result = {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}
         msg = 'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
         if held.get('warning'):
@@ -4004,6 +4084,12 @@ class Library:
                 for f in res['files']:
                     if f['path'].lower().endswith(workflows.MODEL_EXTENSIONS):  # not the side files
                         self._restored[(info['side'], f['path'])] = root_id
+        for f in res['files']:
+            mtime_ns = (f.get('ident') or {}).get('mtime_ns')
+            if mtime_ns is not None:
+                here = info['side'] == 'win' or not fsops.IS_WINDOWS
+                self._links_back(info['side'], fsops.resolved_path(f['path']) if here else f['path'],
+                                 int(f['size'] or 0), mtime_ns / 1e9)
         msg = 'Restored %s. Rescan to list it again.' % ', '.join(
             (posixpath if info['side'] == 'wsl' else ntpath).basename(f['path']) for f in res['files'])
         if res.get('warning'):

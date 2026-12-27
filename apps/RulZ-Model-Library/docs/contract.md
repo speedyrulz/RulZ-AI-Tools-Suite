@@ -119,7 +119,9 @@ Flags:
 A broken symlink (an unfinished download) is listed with `header_ok` False, size 0 and an `error` that says the link
 points to a missing file; the hash queue skips it (there are no bytes to read), so it has no hash and no
 `hash_error`. A link to an indexed file is hashed once: the hash goes to every
-row with the same real path.
+row with the same real path. When a file action takes a file from its place, the links to it that are in the index become
+broken in the same step (size 0, `header_ok` False, `error` `index.LINK_LOST`), and whole again when a file of that size
+and time comes back there (`Library._links_follow`): not only at the next rescan, or the link would count as a copy.
 
 Model file extensions: `.safetensors .sft .gguf .ckpt .pt .pth .bin .onnx`. `.bin`/`.pt`/`.pth` under 1 MB are
 skipped (configs, optimizer bits). Folders skipped everywhere: `.git`, `__pycache__`, `node_modules`, `.venv*`,
@@ -1373,12 +1375,20 @@ records the request; the next start that holds the instance lock acts on it, bef
   per part, each compared with what is drawn: source and kind chips, the base-model select (replaced only when its
   options change; its value follows the filter), flag chips and *Clear filters*, the table rows (sent only when they
   differ), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
-  open drop-down list stays open while files are hashed. An explicit refresh (a filter, an ended action, a source
-  change, `LibraryTab.refresh()`) redraws all parts as before. (0.13.3) Opening the Library tab, saving a note, tag or
+  open drop-down list stays open while files are hashed. An explicit refresh (a filter, a source change,
+  `LibraryTab.refresh()`) redraws all parts as before. An ended file action redraws once: the parts that differ, and the
+  detail panel. (0.13.3) Opening the Library tab, saving a note, tag or
   favourite, a Civitai lookup of one file and closing the sheet send the table only when its rows differ. While a scan,
   hashing or a file action runs, a poll redraw that took over 0.2 s is followed by a pause of 5 times its length (at
   most 15 s) before the next one; the last change is always drawn, at the latest when the job ends. A rescan bumps the
   index revision only for rows that differ. The Duplicates and Problems cards are drawn when their tab is opened.
+- **A big library is read off the UI loop.** From `Library.READ_AHEAD_FILES` files on, `records_to_read()` is true when
+  the next look at the list would read all records again. The page then calls `read_records()` in a worker thread and
+  redraws inside `shown_from(records)`, which answers that thread from these records, also when a running job has changed
+  the index since. A smaller library is read and drawn in the same poll. One thread at a time reads the records.
+- **Long lists are drawn 100 at a time** (`ui/common.py` `Pages`, *Show more*): the lists of the batch and Keep one copy
+  dialogs, the Holding, Duplicates and Problems tabs. Counts, sizes and the action always cover the whole list. When the
+  batch dialog or the Problems tab has more than 100 entries, those that need a look come first.
 - **Search** applies 0.35 s (`actions.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
   starts the wait again); Enter and an emptied box apply at once.
 - ***Clear filters*** shows whenever any filter or a search is set and clears all of them, the search box included.
