@@ -479,7 +479,15 @@ class RaceParallelMixin:
                 self._refresh_batcher_weights()
         if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # 0: the final save only
             with self._rp_bound(v):
-                self.save(self._rp_view(v), step)
+                # each configuration counts its own failed checkpoints: a wave saves several at one step, and together
+                # they would reach the limit there
+                self.save_fails = st.get("save_fails", 0)
+                try:
+                    self._periodic_save(self._rp_view(v), step)
+                finally:
+                    st["save_fails"] = self.save_fails
+            if st["save_fails"]:
+                log.warning("Race: the checkpoint of %s at step %d was not saved", v.name, step)
         if cfg.sample_prompts and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:
             with self._rp_bound(v):
                 self._rp_load_render(v)
@@ -522,7 +530,7 @@ class RaceParallelMixin:
             if rr.schedule.done:
                 break
         if names:
-            self._race_report()
+            self._rp_report()
         return changed
 
     # ------------------------------------------------------------ the race
@@ -608,7 +616,7 @@ class RaceParallelMixin:
                     self._rp_park(v)
             self.rp_lanes = []
             free_cuda()
-            self._race_report()
+            self._rp_report()
         if stopped:
             self._rp_stop_save(lanes)
             self.crash_save = None
@@ -617,6 +625,10 @@ class RaceParallelMixin:
             return
         self._rp_winner(rr.variants[rr.schedule.alive[0]], model)
 
+    def _rp_report(self) -> None:
+        """race.json while the race runs: it is written again after every round, so a failed write does not end it."""
+        self._side_job("Writing race.json", self._race_report)
+
     def _rp_log_round(self, rr) -> None:
         if rr.schedule.history and getattr(self, "_rp_logged_rounds", 0) < len(rr.schedule.history):
             self._rp_logged_rounds = len(rr.schedule.history)
@@ -624,11 +636,14 @@ class RaceParallelMixin:
 
     def _rp_crash_save(self) -> None:
         """After an error: the configurations training now, each in its usual checkpoint file (a race keeps no
-        states)."""
+        states). One whose file cannot be written does not keep the others from theirs."""
         for v, _ in self.rp_lanes:
-            if v.state["step"] > 0:
-                with self._rp_bound(v):
-                    self._emergency_save(self._rp_view(v), v.state["params"], v.state["step"])
+            if v.alive and v.state["step"] > 0:  # (one dropped by hand has its _dropped file)
+                try:
+                    with self._rp_bound(v):
+                        self._emergency_save(self._rp_view(v), v.state["params"], v.state["step"])
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not save %s after the error", v.name)
 
     def _rp_stop_save(self, lanes) -> None:
         log.warning("Stopped before the race was decided; the final saves are the configurations that were training "
