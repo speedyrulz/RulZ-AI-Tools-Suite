@@ -55,12 +55,16 @@ export interface PreviewFile {
 
 export interface PreviewDataset {
   name: string
-  path: string
+  /** Null for a zip of Google Drive whose folder is not on this PC. */
+  path: string | null
   files: number | null
   bytes: number | null
   kind: 'folder' | 'hf_zip'
-  source: { repo_type?: string; repo_id?: string; path?: string; commit?: string; size?: number } | null
+  /** `store` "drive": a zip in Google Drive, with `encrypted` and `cache` (a saved cache comes with it). */
+  source: { repo_type?: string; repo_id?: string; path?: string; commit?: string; size?: number; store?: 'drive'; uid?: string; name?: string; encrypted?: boolean; cache?: boolean } | null
   uploads: boolean | number | null
+  /** The server's words for where a zip of Google Drive comes from. */
+  label?: string
 }
 
 export interface AfterOption { key: 'stop' | 'destroy' | 'leave' | string; label: string; available: boolean; why: string }
@@ -222,12 +226,25 @@ export function sendRoute(p: SendPreview): { path: string; local: boolean; kind:
 
 /** Why the Send button is off (empty: it can be pressed), in the order the person can fix them. */
 /** The planner's blocker reasons (shared with the classic page) in the new UI's words; others are shown as given. */
+/** The reasons the plan words for a zip of Google Drive: it sends them under the setting that named the dataset. */
+const ZIP_REASON = /Google Drive zip|zip in Google Drive/
+
+/** Where the send dialog also shows a blocker: at a dataset or at the LoRA to continue from, both named by its path (a
+ *  path of this PC is not such a name). Null: only in the list at the top. */
+export function blockerPlace(b: { key: string; path: string; reason: string }): 'dataset' | 'lora' | null {
+  const named = !!b.path && !/[\\/]/.test(b.path)
+  if (b.key === 'datasets' || (named && ZIP_REASON.test(b.reason))) return 'dataset'
+  return b.key === 'resume_from' && named ? 'lora' : null
+}
+
 export function blockerText(b: { key: string; path: string; reason: string }): string {
   const r = b.reason || ''
   if (r === 'empty path') return b.key === 'dataset_dir' ? 'No dataset is picked. Pick one on the Train page first.' : `${b.key} is empty.`
   if (r === 'missing dataset folder') return `The dataset folder is not on this PC (${b.key}).`
   if (r === 'missing file or folder') return `A file or folder in the settings is not on this PC (${b.key}).`
   if (r === 'model link not checked yet') return 'The model link has not been checked yet. Check it on the Train page first.'
+  // a dataset or the LoRA to continue from: the reason is about the one that path names
+  if (blockerPlace(b) && b.path && r) return `${b.path}: ${r}`
   return r || 'Something in the settings blocks the send.'
 }
 
@@ -382,7 +399,7 @@ export function pollDelay(sends: Send[] | null, hidden: boolean): number | null 
 }
 
 export const STEP_LABEL: Record<string, string> = {
-  rent: 'Rent', boot: 'Boot', reach: 'Reach', setup: 'Set up', update: 'Update the Trainer', files: 'Files', datasets: 'Datasets', check: 'Check', queue: 'Queue', run: 'Run', download: 'Download', after: 'After the run'
+  rent: 'Rent', boot: 'Boot', reach: 'Reach', setup: 'Set up', update: 'Update the Trainer', files: 'Files', datasets: 'Datasets', check: 'Check', queue: 'Queue', run: 'Run', download: 'Download', cache: 'Save dataset caches', after: 'After the run'
 }
 
 /** The step to show on one line: the one going, else the first waiting, else the last. */

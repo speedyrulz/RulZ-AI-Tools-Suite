@@ -329,6 +329,220 @@ def _same(cfgs: list[tuple[str, dict]], keys, what: str) -> None:
                                 f"({_layout_get(first, key)!r} against {_layout_get(cfg, key)!r})")
 
 
+# ---------------------------------------------------------------- settings of a LoRA without its run's folder
+
+# A LoRA kept in Google Drive is tested where nothing of its run may be left. Its settings come from the run's record,
+# or from what the file says of itself, and are made into a config file here; the rest of the test is as always.
+
+MOVED_TEXT_CACHE = "output/_test_text"  # (its run's dataset folder is not made on a machine that lacks it, and a folder
+#                                         in output/_tests would count as a test that goes on)
+RENDER_FILES = ("model_path", "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file",
+                "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora")  # loaded by path
+REPO_KEYS = ("model_path", "sample_model_path", "tokenizer_path")  # those of them that may name a Hugging Face repo
+REPO_RE = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+(?:#\w+)?")
+OWN_FOLDERS = ("models", "output", "datasets")  # the install folder's own: "models/x" is a path, not a repo
+NO_SETTINGS = "Its settings are not known: neither its run's record nor the file itself has them."
+HEADER_MAX = 100 * 1024 * 1024  # bytes: safetensors' own limit
+FETCH_KEY = "test_fetches_models"  # in a config file made here: with_downloads() (no setting of a run)
+
+
+@dataclass(frozen=True)
+class MovedSettings:
+    """cfg: the settings. needs: the files a render reads that the machine must have. wants: the reference photos and
+    dataset folders, which a test does without."""
+    cfg: dict
+    needs: tuple[str, ...] = ()
+    wants: tuple[str, ...] = ()
+    from_file: bool = False
+
+
+def recorded_settings(path) -> dict:
+    """What a saved LoRA file says of its own run, for the record of its upload: {"config" (its rulztrainer_config),
+    "base_model" (its ss_base_model, "" when unknown), "merged" (other LoRAs were merged into its base model)}.
+    {} for a file that names no settings or cannot be read. Never a path (savemeta.public_config). No torch."""
+    try:
+        with open(path, "rb") as f:
+            size = int.from_bytes(f.read(8), "little")
+            if not 2 <= size <= HEADER_MAX:
+                return {}
+            meta = json.loads(f.read(size)).get("__metadata__")
+        config = json.loads(meta["rulztrainer_config"])
+        merged = json.loads(meta.get(MERGED_KEY) or "[]") != []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+    if not isinstance(config, dict) or not config:
+        return {}
+    return {"config": config, "base_model": str(meta.get("ss_base_model") or "")[:300], "merged": merged}
+
+
+def is_repo(value) -> bool:
+    """A Hugging Face repo id, not a path of this app's folders or a file name."""
+    return isinstance(value, str) and bool(REPO_RE.fullmatch(value)) and value.split("/")[0] not in OWN_FOLDERS
+
+
+def official_model(file: str, family: str) -> str | None:
+    """The model_path whose single-file download (config.COMFY_DIFFUSION_FILES) has this file name; None for a file that
+    is no such download, or that two different models share."""
+    from .config import (COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_QUANT_NAMES, WAN22_14B_FAMILIES,
+                         family_named_in)
+
+    if family in WAN22_14B_FAMILIES:  # (two files each, and not for a test)
+        return None
+    spelled = COMFY_QUANT_NAMES.get(family, {})
+    found = []
+    for path, pattern in COMFY_DIFFUSION_FILES.items():
+        if family_named_in(path) != family:
+            continue
+        names = ([f for _, f in pattern.values()] if isinstance(pattern, dict) else
+                 [pattern.format(quant=spelled.get(q, q)) for q in COMFY_DIFFUSION_QUANTS.get(family, ())])
+        if file in {n.rsplit("/", 1)[-1] for n in names}:
+            found.append(path)
+    # a gated repo and its open mirror (Ideogram 4) name one download: the mirror, which comes last, needs no access
+    same = all(COMFY_DIFFUSION_FILES[path] == COMFY_DIFFUSION_FILES[found[0]] for path in found)
+    return found[-1] if found and same else None
+
+
+def _file_settings(cfg: dict, about: dict) -> dict:
+    """The settings a file records, which hold no path at all, with the base model put back by its name."""
+    from .config import (ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, WAN22_14B_FAMILIES, TrainConfig,
+                         family_named_in)
+
+    if about.get("merged") or cfg.get("merge_loras"):
+        raise SpecError("Other LoRAs were merged into its base model, and the file does not say where they are.")
+    if cfg.get("race"):
+        raise SpecError("It is of a race, and the file does not say of which configuration.")
+    base = str(about.get("base_model") or "").strip()
+    if not base:
+        raise SpecError("The file does not say which base model it was trained on.")
+    family = str(cfg.get("model_arch") or "auto")
+    family = family if family != "auto" else family_named_in(base) or ""
+    model = base if is_repo(base) else official_model(base, family)
+    if model is None and family not in WAN22_14B_FAMILIES:
+        raise SpecError(f"It was trained on a model file of your own ({base}), and the file does not say where that "
+                        "is.")
+    cfg = {**cfg, "model_path": model or base, "model_arch": family or "auto", "dataset_dir": "", "datasets": [],
+           "face_refs": [], "body_refs": []}  # (a default folder's name could be another person's here)
+    tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    # which model rendered its samples is a path too, so the file never says it. Without guidance they came from a
+    # distilled one: a turbo LoRA (auto), or the family's own sampling model
+    if (float(tc.sample_cfg) <= 1 < ARCH_FULL_SAMPLE.get(family, (0, 1.0))[1] and family not in ARCH_TURBO
+            and not tc.samples_on_distilled_model()):
+        usual = {**{k: v["path"] for k, v in ARCH_SAMPLE_MODEL.items()}, "anima": "circlestone-labs/Anima-Turbo"}
+        if family not in usual:
+            raise SpecError("The file does not say which distilled model its samples were made with.")
+        cfg["sample_model_path"] = usual[family]
+    return cfg
+
+
+def _race_settings(cfg: dict, name: str, job: str) -> dict:
+    """The settings of the race configuration that a file of the race is of. After a race the names say no more: then
+    any configuration's, when they differ in nothing that a test reads."""
+    from . import race
+    from .app import subruns
+
+    names = subruns.clean_names([n for n, _, _ in race.variant_configs(subruns._train_config(cfg))])
+    owner = subruns.adapter_owner(name, job, names)
+    made = [subruns.config_settings(cfg, n) for n in ([owner] if owner in names else names)]
+    if not made or None in made or any(m.get(k) != made[0].get(k) for m in made[1:] for k in set(m) | set(made[0])
+                                       if not subruns.test_ignores(k)):
+        raise SpecError("It is of a race whose configurations have different models or LoRA layouts, and which one it "
+                        "is of is not known.")
+    return made[0]
+
+
+def moved_settings(about: dict, name: str) -> MovedSettings:
+    """The settings to test the LoRA file `name` with, away from its run. about: {"config": its run's config.yaml, or
+    what recorded_settings() gives of the file, "base_model" included; "job", "merged"}. SpecError says why there are
+    none that a test could render with. Nothing is read from a disk or asked of a machine: see settings_there()."""
+    from .config import ARCH_NAMES, WAN22_14B_FAMILIES, TrainConfig
+
+    raw = about.get("config") if isinstance(about, dict) else None
+    if not isinstance(raw, dict) or not raw:
+        raise SpecError(NO_SETTINGS)
+    cfg = {k: v for k, v in raw.items() if isinstance(k, str) and "password" not in k.lower()}
+    # a run's config that names no model had the default one; a file's record never names it, and must not get that
+    from_file = about.get("base_model") is not None or ("model_path" not in cfg and not about.get("job"))
+    try:
+        if from_file:
+            cfg = _file_settings(cfg, about)
+        elif cfg.get("race"):
+            cfg = _race_settings(cfg, name, str(about.get("job") or ""))
+        tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+        family = tc.arch_name()
+        frames, *_ = [float(getattr(tc, k)) for k in ("probe_frames", "sample_steps", "sample_cfg", "sample_width",
+                                                      "sample_height", "lora_rank", "lora_alpha")]
+        merges = [row[0] for row in merge_rows(cfg, "its settings")]
+        folders = [spec.path for spec in tc.dataset_specs() if spec.path]
+        refs = [str(p) for key in ("face_refs", "body_refs") for p in cfg.get(key) or []]
+    except SpecError:
+        raise
+    except Exception as e:  # noqa: BLE001 - (they may come from an instance or another version: any shape)
+        raise SpecError("Its settings cannot be read by this version.") from e
+    if tc.finetune:
+        raise SpecError("It is of a fine-tune, which is a whole model and not a LoRA.")
+    if family in WAN22_14B_FAMILIES:
+        raise SpecError("Not available for Wan 2.2 A14B yet (two-expert LoRA pairs).")
+    if family not in ARCH_NAMES:
+        raise SpecError("Its settings name a model this version does not know.")
+    if frames > 1:
+        raise SpecError("Its probes render clips, and a LoRA test renders single pictures only.")
+    if str(tc.transformer_link or "").strip() and not tc.transformer_file:
+        raise SpecError("Its base model is a link, which a test does not download.")
+    needs = list(merges)
+    for key in RENDER_FILES:
+        value = str(cfg.get(key) or "").strip()
+        if value and value.lower() != "auto" and not (key in REPO_KEYS and is_repo(value)):
+            needs.append(value)
+    cfg.update(cache_dir=MOVED_TEXT_CACHE, models_dir="models")
+    return MovedSettings(cfg, tuple(dict.fromkeys(needs)), tuple(dict.fromkeys(refs + folders)), from_file)
+
+
+def settings_there(found: MovedSettings, there) -> tuple[dict, str]:
+    """(the config for a machine that has the paths `there`, what the test does without). SpecError names the model
+    files it lacks. Reference photos that are not there are left out: the scorer reads them after every picture is
+    rendered, and would fail the test on them."""
+    missing = [re.split(r"[\\/]", p.rstrip("\\/"))[-1] for p in found.needs if p not in there]
+    if missing:
+        raise SpecError(f"Its settings use model files that are not on this instance: {', '.join(missing[:4])}"
+                        + (f" and {len(missing) - 4} more." if len(missing) > 4 else "."))
+    cfg = dict(found.cfg)
+    for key in ("face_refs", "body_refs"):
+        cfg[key] = [p for p in cfg.get(key) or [] if str(p) in there]
+    folders = [d.get("path") if isinstance(d, dict) else d for d in cfg.get("datasets") or []]
+    folders = folders or [cfg.get("dataset_dir")]
+    if not all(p and str(p).strip() in there for p in folders):
+        cfg.update(datasets=[], dataset_dir="")
+    cfg[FETCH_KEY] = True
+    notes = []
+    if found.from_file:
+        notes.append("Its settings are the file's own, which name no files: a turbo LoRA or sampling model of your own "
+                     "is not used.")
+    if not cfg["face_refs"] and not cfg["body_refs"]:
+        notes.append("Its reference photos are not on this instance, so its pictures get no likeness scores.")
+    return cfg, " ".join(notes)
+
+
+def with_downloads(cfg: dict, say: Callable) -> dict:
+    """cfg with the model files it leaves to a download (an empty file, an "auto" turbo LoRA) fetched and named, as the
+    trainer does before it loads. Without them the renderer takes the whole model repo and no turbo LoRA. Only for
+    settings that settings_there() made: a run's own config.yaml is rendered as it always was. say(text, share)."""
+    if cfg.get(FETCH_KEY) is not True:
+        return cfg
+    from .comfy_files import resolve_downloads
+    from .config import TrainConfig
+
+    asked = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    before, after = asked.to_dict(), resolve_downloads(asked, progress=say).to_dict()
+    return {**cfg, **{k: v for k, v in after.items() if v != before.get(k)}}
+
+
+def settings_file(cfg: dict) -> bytes:
+    """A config file's bytes for settings: the same settings always give the same bytes."""
+    import yaml
+
+    return yaml.safe_dump(cfg, sort_keys=True, allow_unicode=True).encode("utf-8")
+
+
 # ---------------------------------------------------------------- the spec
 
 
@@ -1538,6 +1752,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     runner = None
     if any(todo(cid) for cid in order):  # (every picture kept: no model is loaded)
+        cfg = with_downloads(cfg, lambda text, share=None: status.update(state="loading", current=str(text)))
         status.update(state="loading", current="caching the prompts' text")
         h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
         status.update(state="loading", current="loading the model")

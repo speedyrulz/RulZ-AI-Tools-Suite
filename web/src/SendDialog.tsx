@@ -12,7 +12,7 @@ import { SETTINGS_HREF } from './route'
 import { getRentLock, searchOffers, setRentLock, useRentLock } from './useGpus'
 import {
   bucketCheckText, bucketValid, hfSignInNote, type HfState,
-  blockerText, chooseOfferGate, clampIdle, isRentTarget, timerLine, fmtBytes, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
+  blockerPlace, blockerText, chooseOfferGate, clampIdle, isRentTarget, timerLine, fmtBytes, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
   sendCalls, sendResult, sendRoute, type InstancePreviewTarget, type SendChoice, type SendPreview, type SendResult, type SendTarget, type SendTargets
 } from './sendModel'
 import { SendCard } from './SendProgress'
@@ -319,6 +319,17 @@ function BucketBox({ c, set, signedHint, local }: { c: SendChoice; set: (patch: 
   )
 }
 
+const DRIVE_ZIP = 'Google Drive zip, downloaded by the instance'
+const DRIVE_LORA = 'Google Drive, downloaded by the instance'
+type Blocker = SendPreview['blockers'][number]
+
+/** A blocker under the row (or in the section) of what it names: the name is there already, so only its reason. */
+function RowBlocker({ b }: { b: Blocker }) {
+  const text = blockerText(b)
+  const why = b.path && text.startsWith(`${b.path}: `) ? text.slice(b.path.length + 2) : text
+  return <span className="sd-err sd-small" data-blocker={b.key}><I.Error className="rz-icon" aria-hidden />{why.charAt(0).toUpperCase() + why.slice(1)}</span>
+}
+
 function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPreview; c: SendChoice; onChange: (c: SendChoice) => void; blocked: string; result: SendResult | null; local: boolean }) {
   const set = (patch: Partial<SendChoice>) => onChange({ ...c, ...patch })
   const bucketUsed = p.files.some((f) => c.choices[f.key] === 'bucket')
@@ -327,13 +338,19 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
   // The server's upload_text already names the assumed speed ("... at 100 Mbit/s ..."): say it once.
   const timer = timerLine(p, c)
   const uploadsLine = useMemo(() => p.upload_text || (p.assumed_mbps && (p.datasets_upload_bytes || p.files_bytes) ? `Speed assumed: about ${p.assumed_mbps} Mbit/s.` : ''), [p])
+  // blockers of a dataset or of the LoRA to continue from stand in their section too: a blocked one may have no row
+  const datasetBlockers = p.blockers.filter((b) => blockerPlace(b) === 'dataset')
+  const loraBlockers = p.blockers.filter((b) => blockerPlace(b) === 'lora')
+  const otherDatasetBlockers = datasetBlockers.filter((b) => !p.datasets.some((d) => d.name === b.path))
+  const continued = (f: SendPreview['files'][number]) => Array.isArray(f.keys) && f.keys.includes('resume_from')
+  const otherLoraBlockers = p.files.some(continued) ? [] : loraBlockers
   return (
     <div className="sd-prev">
       {result && result.kind !== 'changed' && <p className={`sd-note${result.kind === 'refused' || result.kind === 'local_only' ? ' sd-note--err' : ''}`} role="alert">{result.text}</p>}
       {p.blockers.length > 0 && (
         <div className="sd-block" role="alert">
           <b>This cannot be sent yet</b>
-          <ul>{p.blockers.map((b, i) => <li key={i}>{blockerText(b)}{b.path ? <span className="rz-faint"> {b.path}</span> : null}</li>)}</ul>
+          <ul>{p.blockers.map((b, i) => <li key={i}>{blockerText(b)}{b.path && !blockerText(b).startsWith(`${b.path}: `) ? <span className="rz-faint"> {b.path}</span> : null}</li>)}</ul>
         </div>
       )}
       {[...p.warnings, ...(rentTarget?.warnings ?? [])].length > 0 && <ul className="sd-warn">{[...p.warnings, ...(rentTarget?.warnings ?? [])].map((w, i) => <li key={i}><I.Warn className="rz-icon" aria-hidden />{w}</li>)}</ul>}
@@ -346,21 +363,25 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
         </details>
       )}
 
-      {p.datasets.length > 0 && (
+      {(p.datasets.length > 0 || otherDatasetBlockers.length > 0) && (
         <section aria-label="Datasets">
           <h3 className="sd-h">Datasets</h3>
           <ul className="sd-list">
             {p.datasets.map((d) => (
               <li key={d.path || d.name}>
-                <b>{d.name}</b> <span className="rz-faint sd-small">{d.kind === 'hf_zip' ? `Hugging Face zip${d.source?.repo_id ? ` ${d.source.repo_id}` : ''}${d.source?.commit ? ` @ ${d.source.commit.slice(0, 8)}` : ''}` : `${d.files ?? '?'} files, ${fmtBytes(d.bytes)}`}{d.uploads ? ' · uploaded' : ''}</span>
+                <b>{d.name}</b> <span className="rz-faint sd-small">{d.source?.store === 'drive' ? `${d.label || DRIVE_ZIP} · ${fmtBytes(d.source.size ?? d.bytes)}` : d.kind === 'hf_zip' ? `Hugging Face zip${d.source?.repo_id ? ` ${d.source.repo_id}` : ''}${d.source?.commit ? ` @ ${d.source.commit.slice(0, 8)}` : ''}` : `${d.files ?? '?'} files, ${fmtBytes(d.bytes)}`}{d.uploads ? ' · uploaded' : ''}</span>
+                {d.source?.store === 'drive' && d.source.encrypted && <> <span className="rz-badge rz-badge--sm">Encrypted</span></>}
+                {d.source?.store === 'drive' && d.source.cache && <> <span className="rz-badge rz-badge--sm">Saved cache</span></>}
+                {datasetBlockers.filter((b) => b.path === d.name).map((b, i) => <RowBlocker key={i} b={b} />)}
               </li>
             ))}
+            {otherDatasetBlockers.map((b, i) => <li key={`blocked${i}`}><b>{b.path}</b><RowBlocker b={b} /></li>)}
           </ul>
         </section>
       )}
       {p.zip_notes.length > 0 && <ul className="sd-notes">{p.zip_notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
 
-      {p.files.length > 0 && (
+      {(p.files.length > 0 || otherLoraBlockers.length > 0) && (
         <section aria-label="Model files">
           <h3 className="sd-h">Model files: how each gets there</h3>
           <ul className="sd-list">
@@ -368,7 +389,8 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
               <li key={f.key} className="sd-file" data-file={f.key}>
                 <span className="sd-inst__main">
                   <b>{f.name}</b>
-                  <span className="rz-faint sd-small">{f.kind === 'link' ? `Model link${f.source?.repo_id ? ` ${String(f.source.repo_id)}` : ''}${f.source?.commit ? ` @ ${String(f.source.commit).slice(0, 8)}` : ''}${f.source?.version ? ` v${String(f.source.version)}` : ''}` : f.kind}{f.bytes ? ` · ${fmtBytes(f.bytes)}` : ''}</span>
+                  <span className="rz-faint sd-small">{f.source?.store === 'drive' ? DRIVE_LORA : f.kind === 'link' ? `Model link${f.source?.repo_id ? ` ${String(f.source.repo_id)}` : ''}${f.source?.commit ? ` @ ${String(f.source.commit).slice(0, 8)}` : ''}${f.source?.version ? ` v${String(f.source.version)}` : ''}` : f.kind}{f.bytes ? ` · ${fmtBytes(f.bytes)}` : ''}</span>
+                  {continued(f) && loraBlockers.map((b, i) => <RowBlocker key={i} b={b} />)}
                 </span>
                 <select className="rz-select" aria-label={`How ${f.name} gets there`} value={c.choices[f.key] ?? ''} onChange={(e) => set({ choices: { ...c.choices, [f.key]: e.target.value } })}>
                   {!c.choices[f.key] && <option value="">Choose...</option>}
@@ -376,6 +398,7 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
                 </select>
               </li>
             ))}
+            {otherLoraBlockers.map((b, i) => <li key={`blocked${i}`} className="sd-file"><span className="sd-inst__main"><b>{b.path}</b><RowBlocker b={b} /></span></li>)}
           </ul>
           {bucketUsed && (
             <BucketBox c={c} set={set} signedHint={p.bucket.signed_in} local={local} />

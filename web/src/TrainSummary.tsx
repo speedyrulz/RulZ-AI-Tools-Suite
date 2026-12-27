@@ -18,6 +18,7 @@ import { folderName, runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import { SendDialog } from './SendDialog'
+import { driveLoraText } from './driveLibraryModel'
 import { ColabDialog } from './ColabDialog'
 import type { Summary, SummaryIssue } from './trainTypes'
 
@@ -158,7 +159,7 @@ export function changeText(v: unknown): string {
   if (Array.isArray(v) && v.length > 0 && v.every((r) => r != null && typeof r === 'object' && typeof (r as { path?: unknown }).path === 'string' && (r as { path: string }).path !== '')) {
     return v.length === 1 ? folderName((v[0] as { path: string }).path) : `${v.length} folders`
   }
-  return valueText(v)
+  return driveLoraText(v) ?? valueText(v)
 }
 
 function Changes({ s }: { s: Summary }) {

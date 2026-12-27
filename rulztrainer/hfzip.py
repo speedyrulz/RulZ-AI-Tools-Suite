@@ -27,6 +27,7 @@ Standard library at import time; pyzipper (AES and ZipCrypto), py7zr (7z) and hu
 optional."""
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import importlib
@@ -58,6 +59,7 @@ TIMEOUT = 60.0
 BLOCK = 1024 * 1024
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 _lock = threading.RLock()
+_password_locks: dict = {}  # path of the password file -> its QueueLock: password_lock()
 _busy: set[str] = set()  # dataset names being fetched, and "zip:<.part path>" of the downloads under way
 _fetching: set[tuple[str, str]] = set()  # (datasets folder's _path_key, name) of each fetch_here under way: fetching()
 
@@ -335,6 +337,27 @@ def _save_passwords(passwords: dict) -> None:
     _write(PASSWORDS, {"version": 1, "passwords": {str(k): str(v) for k, v in passwords.items() if v}}, private=True)
 
 
+def password_lock():
+    """Held around a change of the password file, by one program on this PC at a time: it is read, changed and written
+    whole, so two at once would lose a password. Taken after _lock."""
+    from .train_queue import QueueLock  # (standard library only, as this module)
+
+    with _lock:
+        path = Path(PASSWORDS)
+        return _password_locks.setdefault(str(path), QueueLock(path.with_suffix(".lock")))
+
+
+@contextlib.contextmanager
+def edit_passwords():
+    """The saved passwords ({key: password}), written back when the block ends without an error and changed them."""
+    with _lock, password_lock():
+        passwords = _passwords_for_write()
+        before = dict(passwords)
+        yield passwords
+        if passwords != before:
+            _save_passwords(passwords)
+
+
 def password_for(repo_type: str, repo_id: str, path: str) -> str | None:
     """The saved password of that zip, or None. Read it at the moment it is used; keep it nowhere."""
     value = _passwords().get(password_key(repo_type, repo_id, path))
@@ -443,15 +466,19 @@ def source_containing(path: str, root: Path | None = None) -> dict | None:
     file inside it): relative to the WebUI folder, or absolute; case-insensitive on Windows. Else None. The quick view
     of list_sources (digests=False: no folder walk). source_for_path matches the folder itself only."""
     root = _root(root)
+    sources = _sources(root)
+    name = containing((n for n, e in sources.items() if isinstance(e, dict)), path, root)
+    return None if name is None else _view(name, sources[name], root, _passwords(), digests=False)
+
+
+def containing(names, path: str, root: Path) -> str | None:
+    """Which of these names is the dataset folder (root/<name>) that is that path or contains it, else None."""
     if not path:
         return None
     p = Path(str(path)).expanduser()
     if not p.is_absolute():
         p = root.parent / p
-    for name, entry in _sources(root).items():
-        if isinstance(entry, dict) and holds(root / name, p):
-            return _view(name, entry, root, _passwords(), digests=False)
-    return None
+    return next((name for name in names if holds(root / name, p)), None)
 
 
 def fetching(root: Path | None = None) -> set[str]:
@@ -477,8 +504,9 @@ def name_error(name: str, root: Path | None = None) -> str | None:
 
 def add_source(link: str, name: str, password: str, root: Path | None = None, check: bool = True) -> dict:
     """Save a source and its password. The name follows webui.dataset_name_error's rules; one used by another source
-    or by an ordinary dataset folder is refused. With check, Hugging Face is asked for the file's size, sha256 and
-    commit first (ValueError on 401/403/404 or a file not on LFS/Xet). Returns the source as list_sources shows it."""
+    or by an ordinary dataset folder is refused, as is one of a Google Drive zip (drivezip.py). With check, Hugging
+    Face is asked for the file's size, sha256 and commit first (ValueError on 401/403/404 or a file not on LFS/Xet).
+    Returns the source as list_sources shows it."""
     root = _root(root)
     name = (name or "").strip()
     err = name_error(name, root)
@@ -486,7 +514,9 @@ def add_source(link: str, name: str, password: str, root: Path | None = None, ch
         raise ValueError(err)
     info = parse_link(link)
     remote = check_remote(info) if check else {}
-    with _lock:
+    from . import drivezip  # (it imports this module)
+
+    with drivezip.not_in_drive(name, root), _lock, password_lock():
         sources = _sources_for_write(root)
         old = sources.get(name)
         same = isinstance(old, dict) and (old.get("repo_type"), old.get("repo_id"), old.get("path")) == (
@@ -519,7 +549,7 @@ def add_source(link: str, name: str, password: str, root: Path | None = None, ch
 def set_password(name: str, password: str, root: Path | None = None) -> None:
     """Replace the saved password of that source's zip (an empty one forgets it)."""
     root = _root(root)
-    with _lock:
+    with _lock, password_lock():
         entry = _get(name, root)
         passwords = _passwords_for_write()
         key = password_key(entry["repo_type"], entry["repo_id"], entry["path"])
@@ -535,7 +565,7 @@ def remove_source(name: str, root: Path | None = None, delete_folder: bool = Fal
     delete_folder also delete datasets/<name>, only when it was unpacked by this source (it has the source's unpack
     record). Returns whether a folder was deleted."""
     root = _root(root)
-    with _lock:
+    with _lock, password_lock():
         sources = _sources_for_write(root)
         entry = sources.pop(name, None)
         if not isinstance(entry, dict):

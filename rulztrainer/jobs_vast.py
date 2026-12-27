@@ -181,7 +181,7 @@ def check(request: dict, source) -> rj.Check:
     problems = jt.start_problems(cfg, files=False)
     v = jr.modules()
     config = {k: x for k, x in cfg.to_dict().items() if k not in ("datasets", "dataset_dir")}
-    plan = v.plan.plan_send(config, jc.ROOT, gpus=1, links={})
+    plan = v.plan.plan_send(config, jc.ROOT, gpus=1, links={}, drive=False)
     problems += reasons(plan, but=v.plan.LINK_KEYS) + upload_names(v, plan)  # (a link is asked when the step runs)
     size, pictures, captions = 0, 0, 0
     for i in source.items if source is not None else ():
@@ -625,7 +625,7 @@ class Rented(jt.Train):
         for found in links.values():
             if found.get("error"):
                 raise rj.JobError("missing", f"The model link of the training settings cannot be used: {found['error']}")
-        plan = v.plan.plan_send(config, jc.ROOT, gpus=1, links=links)
+        plan = v.plan.plan_send(config, jc.ROOT, gpus=1, links=links, drive=False)
         need = sizes(cfg, plan, len(job.source.items))
         for code, message in reasons(plan) + upload_names(v, plan) + room_problem(need, self.approval["diskGb"]):
             raise rj.JobError(code, message)

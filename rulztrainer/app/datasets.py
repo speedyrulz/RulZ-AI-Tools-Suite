@@ -29,6 +29,7 @@ from rulztrainer import caption_text, ignoremask
 from rulztrainer.pictures import left_out_note
 
 from .security import ApiError
+from .state import instance_view
 
 IS_WINDOWS = os.name == "nt"  # (tests set it to try the network-path rule on any system)
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -49,14 +50,19 @@ NOT_ADDED = "Add this folder to the list first."
 NO_DATASET = "No such dataset."
 NOT_HERE = "This dataset's folder is not on this PC."
 BAD_NAME = "Not a file name in this dataset."
-WHAT = {"copy": "A copy", "hf": "A Hugging Face download", "delete": "Deleting", "check": "A check",
+NO_DRIVE = "Google Drive is set up in the RulZ AI Trainer on your own PC."
+DRIVE_FAILED = "That did not work on this PC."
+WHAT = {"copy": "A copy", "hf": "A Hugging Face download", "drive": "A save to Google Drive", "delete": "Deleting",
+        "check": "A check",
         "look": "A look scan", "bulk": "A bulk caption change", "move": "A move out of the dataset",
         "marks": "Saving the look marks"}
 # What may run on one dataset together (section B): an exclusive kind runs alone; two of one kind never run together;
-# a copy and a check never run together (the check reads the pictures the copy adds); a look scan runs beside a copy
-# or a check, never beside a write of the look marks (a scan starts its marks afresh).
+# a copy and a check never run together (the check reads the pictures the copy adds), nor a copy and a save to Google
+# Drive (which wants a folder that does not change); a look scan runs beside a copy or a check, never beside a write of
+# the look marks (a scan starts its marks afresh).
 EXCLUSIVE = frozenset({"delete", "hf", "move", "bulk"})
-PAIRS = frozenset({("copy", "check"), ("check", "copy"), ("look", "marks"), ("marks", "look")})
+PAIRS = frozenset({("copy", "check"), ("check", "copy"), ("copy", "drive"), ("drive", "copy"), ("look", "marks"),
+                   ("marks", "look")})
 SHARED = frozenset({"marks"})  # (two marks writes may overlap: the write guard puts them one after the other)
 LINK_OUT = "The caption file is a link out of the dataset: it is not read or written."
 MASK_LINK = "The ignored areas of this picture are a link out of the dataset: they are not read or written."
@@ -422,7 +428,9 @@ class Datasets:
             return None
 
     def _owned(self) -> list[dict]:
-        """The datasets folder's sub-folders, the registry's folders, the Hugging Face zips (here or not)."""
+        """The datasets folder's sub-folders, the registry's folders, the zips on Hugging Face and in Google Drive (here
+        or not). A folder of this PC with a zip in Google Drive stays a "folder" and has its row as "drive"; "drive" as
+        the source is one that is not on this PC."""
         base, api = self.base, self.api
         out: list[dict] = []
         seen: set[str] = set()
@@ -435,6 +443,7 @@ class Datasets:
             out.append(_entry(path, source, True, base, key, **extra))
 
         hf = {path_key(api.hf_path(s["name"]), base): s for s in api.hf_list(digests=False)}
+        drive = {path_key(api.hf_path(s["name"]), base): s for s in self.drive_rows()}
         root = Path(api.root())
         try:
             children = sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")),
@@ -446,13 +455,22 @@ class Datasets:
             if key in hf:
                 src = hf[key]
                 add(api.hf_path(src["name"]), "hf", hf=src)
+            elif key in drive:
+                add(_rel(str(p), base), "folder", drive=drive[key])
             else:
                 add(_rel(str(p), base), "folder")
         for p in api.registered():
             add(p, "registry")
         for key, src in hf.items():
             add(api.hf_path(src["name"]), "hf", hf=src)
+        for src in drive.values():
+            add(api.hf_path(src["name"]), "drive", drive=src)
         return out
+
+    def drive_rows(self, digests: bool = False) -> list[dict]:
+        """The datasets with a zip in Google Drive (drivezip.list_sources); none for an api without them."""
+        fn = getattr(self.api, "drive_list", None)
+        return fn(digests=digests) if callable(fn) else []
 
     def known(self, side: dict | None = None, fresh: bool = False) -> list[dict]:
         """Every dataset today, without counts: the owned ones (kept KNOWN_SECONDS while the datasets folder's change
@@ -547,7 +565,7 @@ class Datasets:
         except self.api.slot_gone:
             raise busy(WHAT["delete"]) from None
 
-    def start_job(self, entry: dict, kind: str, work, text: str = "", before=None) -> dict:
+    def start_job(self, entry: dict, kind: str, work, text: str = "", before=None, about: dict | None = None) -> dict:
         """Start `work` as a job of `kind` on the dataset: its mark is taken first (atomic against every other mark and
         job of this service), the classic side is checked after it, `before()` runs (a GPU claim), then the job
         starts; the mark is let go when the work ends, before the job's state leaves "running"."""
@@ -568,7 +586,7 @@ class Datasets:
                     self.locks.drop(entry["id"], kind)
 
             try:
-                return self.jobs.start(entry["id"], kind, run, text=text)
+                return self.jobs.start(entry["id"], kind, run, text=text, about=about)
             except Busy:
                 raise busy(WHAT.get(kind, kind)) from None
         except BaseException:
@@ -636,6 +654,7 @@ class Datasets:
                 by_key[path_key(str(r["path"]), base)] = cdir
         extra = [e["raw"] for e in safe if not e["owned"]]
         rows = {path_key(r["path"], base): r for r in api.listing(extra, cdirs)}
+        drives = {s["name"]: s for s in self.drive_rows(digests=True)} if any(e.get("drive") for e in entries) else {}
         out = []
         for e in entries:
             network = not plain_drive(e["raw"], base)
@@ -663,10 +682,36 @@ class Datasets:
                            "save_cache": bool(src.get("save_cache")), "cache": hf_cache_view(src.get("cache"))}
                     if src else None,
                     "in_use": None, "note": NETWORK_NOTE if (network and not e["owned"]) else ""}
+            zipped = e.get("drive")
+            item.update(self._drive_item(e, drives.get(zipped["name"], zipped) if zipped else None, bool(exists)))
             using = self.in_use(e)
             item["in_use"] = WHAT.get(using[0], using[0]) if using else None
             out.append(item)
         return out
+
+    def _in_root(self, e: dict) -> bool:
+        """A folder directly in the datasets folder: the only ones that can have a zip in Google Drive."""
+        return e["source"] == "folder" and path_key(str(Path(e["abs"]).parent), self.base) == \
+            path_key(str(self.api.root()), self.base)
+
+    def _drive_item(self, e: dict, src: dict | None, exists: bool) -> dict:
+        """What the list says of a dataset and Google Drive: {"drive": its zip or null, "drive_save": what saving would
+        be: "save" (there is no zip yet), "again" (the folder changed since), "same" (nothing changed; another password,
+        perhaps), null (not offered)}."""
+        save = "save" if exists and self._in_root(e) else None
+        if src is None:
+            return {"drive": None, "drive_save": save}
+        note = ""
+        if save:
+            save = "again" if src["changed_here"] else "same"
+            if not (e["drive"]["here"] or src["here"]):
+                save, note = None, "The zip in Google Drive was not made from this folder."
+        cache = src.get("cache")
+        return {"drive_save": save, "drive": {
+            "name": src["name"], "uid": src["uid"], "size": int(src["size"]), "encrypted": src["encrypted"],
+            "has_password": src["has_password"], "missing_password": src["missing_password"], "packed": src["packed"],
+            "changed_here": bool(src["changed_here"]), "save_cache": bool(src["save_cache"]),
+            "cache": {"size": cache["size"], "saved": cache["saved"]} if cache else None, "note": note}}
 
     # ---- pictures and captions
     def caption_of(self, img: Path, json_wins: bool, folder: str, root: str | None = None) -> dict:
@@ -1302,6 +1347,11 @@ class Datasets:
         else:
             words = (f"This machine has no Recycle Bin (Linux, Docker, vast.ai): the folder {e['path']} is deleted "
                      "for good.")
+        if e.get("drive"):
+            row = next((s for s in self.drive_rows(digests=True) if s["name"] == e["drive"]["name"]), e["drive"])
+            words += (" Its zip stays in Google Drive, and the dataset stays in the list." +
+                      (" The folder changed since that zip was made: those changes are only in the folder."
+                       if row["changed_here"] else ""))
         plan = {"images": int(info.get("images") or 0), "captions": int(info.get("captioned") or 0),
                 "bytes": int(info.get("bytes") or 0), "disposal": "recycle" if recycle else "permanent", "why": words}
         digest, _ = folder_digest(e["abs"])
@@ -1317,7 +1367,8 @@ class Datasets:
         e = self.resolve(ident, fresh=True)
         if e["source"] != "folder":
             raise ApiError(409, "refused", "Only a dataset made in the datasets folder can be deleted; a folder added "
-                                           "with Add a folder only leaves the list, a Hugging Face zip has Forget.")
+                                           "with Add a folder only leaves the list, a zip on Hugging Face or in Google "
+                                           "Drive has a button of its own.")
         if not apply:
             using = self.in_use(e)
             if using:
@@ -1593,6 +1644,233 @@ class Datasets:
                 self.invalidate()
         rev = untick(self.ui, {e["key"]}, self.base) if deleted else None
         return {"name": name, "deleted_folder": deleted, "draft_rev": rev}
+
+
+    # ---- zips in Google Drive (docs/drive-to-rentals-contract.md, sections 6 and 14; as above, a password stays in
+    # the request)
+    def _fleet_drive(self):
+        """The one Fleet, whose Google Drive is connected; ApiError else."""
+        hooks = self.ui.hooks
+        fleet = hooks.fleet() if hooks.fleet is not None else None
+        if fleet is None or getattr(fleet, "library", None) is None:
+            raise ApiError(503, "unavailable", NO_DRIVE)
+        now = self.drive_view()
+        if not now["connected"]:
+            raise ApiError(409, "not_connected", now["line"])
+        return fleet
+
+    def drive_view(self) -> dict:
+        """{"available", "connected", "line", "jobs" (the saves, newest first)} for the page: whether a dataset can go
+        to Google Drive now. Asks nothing of Google."""
+        hooks = self.ui.hooks
+        try:
+            fleet = hooks.fleet() if hooks.fleet is not None and instance_view(hooks) is None else None
+            state = fleet.drive.status()["state"] if fleet is not None else ""
+        except Exception as err:  # noqa: BLE001  (the list is shown all the same)
+            print(f"[new ui] google drive: reading the settings: {type(err).__name__}", flush=True)
+            state = ""
+        line = {"ready": "", "": NO_DRIVE,
+                "again": "Google no longer accepts the sign-in: connect Google Drive again."}
+        return {"available": bool(state), "connected": state == "ready",
+                "line": line.get(state, "Google Drive is not connected: connect it on the GPUs page first."),
+                "jobs": [j for j in self.jobs.all() if j["kind"] == "drive"]}
+
+    def _drive_entry(self, ident: str) -> dict:
+        e = self.resolve(ident, here=False, fresh=True)
+        if not e.get("drive"):
+            raise ApiError(404, "drive", "This dataset has no zip in Google Drive.")
+        return e
+
+    def _drive_job(self, e: dict, name: str, work, text: str, password: str | None) -> dict:
+        """work(progress, cancel) -> a row of drivezip, as the dataset's "drive" job. Its errors are answered with their
+        own texts and "error_kind" ("password", "disk", "zip", or a DriveError's), never with the password."""
+        from rulztrainer import drivelib
+
+        from .dsjobs import Cancelled
+
+        trouble = drivelib._rulz_drive().DriveError
+
+        class Failed(RuntimeError):
+            def __init__(self, text: str, kind=None):
+                super().__init__(text)
+                self.kind = kind
+
+        def run(ctx):
+            try:
+                row = work(lambda said, part=None: ctx.progress(part, self.hf_text(said, password)), ctx.cancel)
+            except trouble as err:
+                if err.kind == "cancelled":
+                    raise Cancelled("Cancelled: nothing was changed.") from None
+                raise Failed(self.hf_text(err.message, password), err.kind) from None
+            except ValueError as err:
+                raise Failed(self.hf_text(err, password), getattr(err, "kind", None)) from None
+            except Exception as err:  # noqa: BLE001  (its text may quote anything)
+                print(f"[new ui] google drive: a dataset: {type(err).__name__}", flush=True)
+                raise Failed(DRIVE_FAILED) from None
+            finally:
+                self.invalidate()
+            return {"name": name, "id": e["id"], "size": int(row["size"]), "encrypted": bool(row["encrypted"])}
+
+        return self.start_job(e, "drive", run, text=text, about={"name": name})
+
+    def drive_save(self, ident: str, body) -> dict:
+        """The folder of a dataset as a zip in Google Drive, new or once more."""
+        if not isinstance(body, dict) or set(body) - {"password"} or \
+                not isinstance(body.get("password"), (str, type(None))):
+            raise ApiError(400, "bad_request", 'The body is {"password"?: <text>}: "" for none, left out to keep it.')
+        password = body.get("password")
+        e = self.resolve(ident, fresh=True)
+        if e["source"] == "hf":
+            raise ApiError(409, "refused", "This dataset has its zip on Hugging Face already.")
+        if not self._in_root(e):
+            raise ApiError(409, "refused", "Only a dataset in the datasets folder can be saved to Google Drive: make "
+                                           "one and copy the pictures into it.")
+        name = Path(e["abs"]).name
+        why = hfzip_name_error(name)
+        if why:
+            raise ApiError(409, "refused", f"Rename the dataset folder first. {why}")
+        fleet = self._fleet_drive()
+        return {"job": self._drive_job(e, name, lambda progress, cancel: self.api.drive_save(
+            name, password, drive=fleet.drive, library=fleet.library, progress=progress, cancel=cancel,
+            in_use=self._send_uses()), f"Zipping {name}...", password)}
+
+    def drive_add(self, body) -> dict:
+        """A zip of this PC as a new dataset in Google Drive."""
+        if not isinstance(body, dict) or set(body) - {"path", "name", "password"} or \
+                not {"path", "name"} <= set(body) or not all(isinstance(v, str) for v in body.values()) or \
+                not body["path"].strip() or "\x00" in body["path"]:
+            raise ApiError(400, "bad_request", 'The body is {"path": <a .zip file of this PC>, "name", "password"?}.')
+        path, name, password = Path(body["path"].strip()), body["name"].strip(), body.get("password", "")
+        path = path if path.is_absolute() else Path(self.base) / path
+        why = hfzip_name_error(name)
+        if why:
+            raise ApiError(400, "name", why)
+        if path.suffix.lower() != ".zip" or not path.is_file():
+            raise ApiError(400, "file", "Choose a .zip file of this PC.")
+        if (Path(self.api.root()) / name).exists() or any(
+                str(s["name"]).casefold() == name.casefold() for s in self.api.hf_list(digests=False)):
+            raise ApiError(409, "name", f"There is already a dataset called {name}.")
+        fleet = self._fleet_drive()
+        e = self.hf_entry(name, fresh=True)
+        return {"id": e["id"], "job": self._drive_job(e, name, lambda progress, cancel: self.api.drive_add(
+            path, name, password, drive=fleet.drive, library=fleet.library, progress=progress, cancel=cancel),
+            f"Reading {path.name}...", password)}
+
+    def _send_uses(self):
+        """in_use(uid) of drivezip: whether a send may still fetch that file; None when nobody can say it."""
+        try:
+            sends = self.ui.hooks.send.manager()
+        except Exception:  # noqa: BLE001  (no such service, or one that did not start)
+            sends = None
+        return sends.drive_in_use if sends is not None else None
+
+    def _drive_change(self, e: dict, fn, *args, secret: str | None = None):
+        """One short change of a dataset's record."""
+        try:
+            return fn(e["drive"]["name"], *args)
+        except ValueError as err:
+            raise ApiError(409, "drive", self.hf_text(err, secret)) from None
+        except OSError as err:
+            raise ApiError(500, "drive", f"Could not save it ({type(err).__name__}).") from None
+        finally:
+            self.invalidate()
+
+    def drive_save_cache(self, ident: str, body) -> dict:
+        """"Save cache for reuse" of a dataset with a zip in Google Drive: hf_save_cache's."""
+        if not isinstance(body, dict) or set(body) != {"on"} or not isinstance(body.get("on"), bool):
+            raise ApiError(400, "bad_request", 'The body is {"on": true | false}.')
+        e = self._drive_entry(ident)
+        row = self._drive_change(e, self.api.drive_save_cache, body["on"])
+        return {"id": e["id"], "name": row["name"], "save_cache": bool(row["save_cache"])}
+
+    def drive_password(self, ident: str, body) -> dict:
+        """The saved password of the zip (empty forgets it). The zip itself does not change."""
+        if not isinstance(body, dict) or set(body) != {"password"} or not isinstance(body.get("password"), str):
+            raise ApiError(400, "bad_request", 'The body is {"password": <text; empty forgets it>}.')
+        e, password = self._drive_entry(ident), body["password"]
+        self._drive_change(e, self.api.drive_password, password, secret=password)
+        return {"id": e["id"], "name": e["drive"]["name"], "has_password": bool(password)}
+
+    def _drive_remove_plan(self, e: dict, row: dict) -> dict:
+        here, cache = Path(e["abs"]).is_dir(), row.get("cache")
+        words = ("The dataset's folder stays on this PC and in the list." if here else
+                 "The dataset leaves the list: it is not on this PC.")
+        if row["encrypted"]:
+            words += " The zip's saved password is deleted from this PC, and without it nobody can open the zip."
+        words += " With Delete the file too, the zip"
+        words += f"{' and the saved cache are' if cache else ' is'} deleted from Google Drive for good; else it stays "
+        words += "there and in the list of files in Google Drive."
+        plan = {"id": e["id"], "name": row["name"], "folder": here, "size": int(row["size"]),
+                "cache_size": int(cache["size"]) if cache else None, "changed_here": bool(row["changed_here"]),
+                "message": words}
+        seen = json.dumps([plan, row["uid"], cache and cache["uid"]])
+        plan["token"] = hashlib.sha256(seen.encode()).hexdigest()[:32]
+        return plan
+
+    def drive_remove(self, ident: str, body) -> dict:
+        """Forget the zip of a dataset, and with delete_file delete it and the saved cache in Google Drive. The folder
+        of this PC is never touched."""
+        if not isinstance(body, dict) or set(body) - {"delete_file", "apply", "token"}:
+            raise ApiError(400, "bad_request", 'The body is {"delete_file", "apply", "token"?}.')
+        drop, apply, token = body.get("delete_file", False), body.get("apply", False), body.get("token")
+        if not isinstance(drop, bool) or not isinstance(apply, bool) or (apply and not isinstance(token, str)):
+            raise ApiError(400, "bad_request", "delete_file and apply are true or false; apply needs the plan's token.")
+
+        def look() -> tuple[dict, dict]:
+            e = self._drive_entry(ident)
+            row = next((s for s in self.drive_rows(digests=True) if s["name"] == e["drive"]["name"]), None)
+            if row is None:
+                raise ApiError(404, "drive", "This dataset has no zip in Google Drive.")
+            uids = [row["uid"], *([row["cache"]["uid"]] if row.get("cache") else [])]
+            try:
+                needed = self.ui.hooks.send is not None and any(map(self._send_uses(), uids))
+            except Exception as err:  # noqa: BLE001  (not known is not "no")
+                print(f"[new ui] google drive: asking the sends: {type(err).__name__}", flush=True)
+                raise ApiError(409, "in_use", "It is not known whether a send to vast.ai still needs the zip, so nothing "
+                                              "was removed. Try again.") from None
+            if needed:
+                raise ApiError(409, "in_use", f"A send to vast.ai may still need the zip of {row['name']}: wait for it "
+                                              "to end, or cancel it.")
+            return e, row
+
+        e, row = look()
+        if not apply:
+            if "drive" in self.in_use(e):
+                raise busy(WHAT["drive"])
+            return self._drive_remove_plan(e, row)
+        with self.locks.claim(e["id"], "drive"):
+            e, row = look()
+            if self._drive_remove_plan(e, row)["token"] != token:
+                raise ApiError(409, "changed", "The dataset changed since the plan: look at it again.")
+            fleet = self._fleet_drive() if drop else None  # (before anything is forgotten)
+            self._drive_change(e, self.api.drive_remove)
+            deleted, told = [], []
+            if drop:  # (the record first: the library removes no file that a dataset uses)
+                for uid in [row["uid"], *([row["cache"]["uid"]] if row.get("cache") else [])]:
+                    try:
+                        text, gone = self.ui.drive_remove(fleet, uid)
+                    except ApiError as err:
+                        text, gone = err.message, False
+                        if err.code != "not_found":
+                            text = f"The file in Google Drive could not be deleted: {text} It is still in the Google " \
+                                   "Drive list."
+                    if gone and uid == row["uid"]:
+                        text = f"The zip of {row['name']} is deleted from Google Drive."
+                    deleted.append(gone)
+                    told.append(text)
+        gone = not Path(e["abs"]).is_dir()
+        rev = untick(self.ui, {e["key"]}, self.base) if gone else None
+        said = f"{row['name']} no longer uses its zip. The file stays in Google Drive."
+        if drop:
+            said = told[0] if all(deleted) else " ".join(told)
+        return {"id": e["id"], "name": row["name"], "deleted_file": drop and all(deleted), "message": said,
+                "draft_rev": rev}
+
+
+def hfzip_name_error(name: str) -> str | None:
+    from rulztrainer import hfzip
+
+    return hfzip.name_error(name)
 
 
 def hf_cache_view(cache) -> dict | None:

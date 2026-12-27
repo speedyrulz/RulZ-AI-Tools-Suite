@@ -19,6 +19,8 @@ export interface SavedForm { ids: string; step: number; target: string; state: P
 let form: SavedForm | null = null
 export const savedForm = (): SavedForm | null => form
 export const saveForm = (f: SavedForm): void => { form = f }
+/** A start that ended later (one that fetched from Google Drive first) takes the form too. */
+export const dropForm = (): void => { form = null }
 export const formFits = (f: SavedForm | null, ids: string[], step: number): f is SavedForm => !!f && f.ids === ids.join(',') && f.step === step
 
 export interface StartNote {

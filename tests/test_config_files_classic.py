@@ -70,7 +70,7 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
     # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to;
     # 416 before 4.170.0's automagic_momentum; 417 before 5.20.0's cep_gamma; 418 before 5.21.0's signal_correction_noise;
-    # 419 before 5.28.0's skip_unreadable_images and sample_sigmas
+    # 419 before 5.29.0's skip_unreadable_images and sample_sigmas
     assert ". 421 newer options use their defaults: preset, experiment," in s["status"]
     assert s["status"].endswith(" and 409 more")
 

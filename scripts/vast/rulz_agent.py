@@ -1522,7 +1522,11 @@ FETCH_PROGRAM = r'''#!/usr/bin/env python3
 The job (address, size, sha256, destination, state file) arrives as one JSON line on stdin: the address is never on a
 command line or on disk. 16 connections fetch 16 MB ranges into a preallocated .fpart; a sidecar .fmap says which
 ranges are whole, so a restart goes on. Every hop of a redirect must be an allowed host. A 401 or 403 ends it with the
-state "expired": the PC asks for a fresh address and starts it again."""
+state "expired": the PC asks for a fresh address and starts it again.
+A file lent by Google Drive has one form of address (lent_address_ok), at most 8 connections, and an end of its own: a
+file that is not shared (any more) answers 200 with a web page, so for that address a page, a 401, 403 or 404 is
+"withheld". It is seen before a byte is written: what has arrived stays, and the PC lends the file again. The id in that
+address is as good as the address, so no text here names it."""
 import hashlib
 import json
 import os
@@ -1537,14 +1541,22 @@ import urllib.request
 
 CHUNK = 16 * 1024 * 1024
 CONNECTIONS = 16
+LENT_CONNECTIONS = 8  # for a file lent by Google Drive
 TRIES = 6
 ALLOW_LOOPBACK = False  # tests only
 SLEEP = time.sleep
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
+# rulz_drive.lent_address's one form, nothing around it and nothing in another order (a test holds the two together)
+LENT = re.compile(r"https://drive\.usercontent\.google\.com(?::443)?/download"
+                  r"\?id=[A-Za-z0-9_-]{8,200}&export=download&confirm=t")
 
 
 class Expired(Exception):
     pass
+
+
+class Withheld(Expired):
+    """Google Drive did not hand out a lent file. Ends the download as Expired does, under a name of its own."""
 
 
 class Failed(Exception):
@@ -1561,6 +1573,15 @@ def host_allowed(url):
     if re.fullmatch(r"civitai-delivery-worker-[a-z0-9-]+\.[a-z0-9]+\.r2\.cloudflarestorage\.com", host):
         return True  # Civitai's download bucket: a model link's file (rulztrainer.modellink.R2_HOST)
     return host == "huggingface.co" or host.endswith(".huggingface.co") or host.endswith(".hf.co")
+
+
+def lent_address_ok(url):
+    """The address of a file lent by Google Drive, in exactly the form this app makes it."""
+    if not isinstance(url, str):
+        return False
+    if ALLOW_LOOPBACK:
+        url = re.sub(r"^http://127\.0\.0\.1:[0-9]+/", "https://drive.usercontent.google.com/", url)
+    return LENT.fullmatch(url) is not None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1588,24 +1609,64 @@ def replace(src, dst):
             SLEEP(0.025)
 
 
+def is_page(headers):
+    """The answer is a web page (Google's way to say no, whatever the status): never a file this app lends."""
+    return ((headers.get("Content-Type") if headers else None) or "").split(";")[0].strip().lower() == "text/html"
+
+
 def open_url(url, headers=None, timeout=60):
-    """GET with redirects followed by hand, each hop host-checked. Returns (response, final address)."""
+    """GET with redirects followed by hand, each hop host-checked: from a lent address to a lent address only, and from
+    the other hosts never to one. Returns (response, final address). Withheld: Google's no to a lent address."""
+    lent = lent_address_ok(url)
+    allowed = lent_address_ok if lent else host_allowed
     for _ in range(8):
-        if not host_allowed(url):
+        if not allowed(url):
             raise Failed("The address leads to a host that is not allowed.")
         try:
-            return OPENER.open(urllib.request.Request(url, headers=headers or {}), timeout=timeout), url
+            resp = OPENER.open(urllib.request.Request(url, headers=headers or {}), timeout=timeout)
+            if lent and is_page(resp.headers):
+                resp.close()
+                raise Withheld("Google did not hand out the file.")
+            return resp, url
         except urllib.error.HTTPError as e:
             where = e.headers.get("Location") if e.headers else None
-            code = e.code
+            code, page = e.code, is_page(e.headers)
             e.close()
             if code in (301, 302, 303, 307, 308) and where:
-                url = urllib.parse.urljoin(url, where)
-                continue
+                where = urllib.parse.urljoin(url, where)
+                if not (lent and page) or lent_address_ok(where):  # (a page that leads to a sign-in is a no)
+                    url = where
+                    continue
+            if lent and (page or code in (401, 403, 404)):
+                raise Withheld("Google did not hand out the file.")
             if code in (401, 403):
                 raise Expired("The address has expired.")
             raise Failed("HTTP error %s" % code)
     raise Failed("Too many redirects.")
+
+
+def probe(url):
+    """The first look: one byte of the file. For a lent address a dropped or late answer is asked again, as a range is
+    (a new address means another copy in the user's Drive)."""
+    tries = TRIES if lent_address_ok(url) else 1
+    for attempt in range(tries):
+        try:
+            return open_url(url, {"Range": "bytes=0-0"})
+        except Expired:
+            raise
+        except Exception:
+            if attempt == tries - 1:
+                raise
+            SLEEP(min(30, 2 ** attempt))
+
+
+def error_text(e, url):
+    """What the state file says of an error. http.client's own can hold the path of the address, so for a lent one only
+    this program's words and the system's are used."""
+    if isinstance(e, Failed) or not lent_address_ok(url):
+        return scrub(e) or type(e).__name__
+    said = getattr(e, "strerror", None)
+    return said[:300] if isinstance(said, str) and said else type(e).__name__
 
 
 class Progress:
@@ -1727,7 +1788,8 @@ def ranged(job, url, part, mapf, size, progress):
                         return
                     SLEEP(min(30, 2 ** attempt))
 
-    threads = [threading.Thread(target=worker, daemon=True) for _ in range(min(CONNECTIONS, max(1, len(todo))))]
+    most = LENT_CONNECTIONS if lent_address_ok(url) else CONNECTIONS
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(min(most, max(1, len(todo))))]
     for t in threads:
         t.start()
     for t in threads:
@@ -1735,7 +1797,7 @@ def ranged(job, url, part, mapf, size, progress):
     os.close(fd)
     os.close(mfd)
     if errors:
-        raise errors[0]
+        raise next((e for e in errors if isinstance(e, Withheld)), errors[0])
 
 
 def ceil_div(a, b):
@@ -1744,14 +1806,18 @@ def ceil_div(a, b):
 
 def single(url, part, size, progress):
     resp, _ = open_url(url)
-    with resp, open(part, "wb") as f:
-        while True:
-            data = resp.read(1024 * 1024)
-            if not data:
-                break
-            f.write(data)
-            progress.add(len(data))
-            progress.write()
+    with resp:
+        # opening the part empties it, so an answer that is not the lent file for sure is refused before that
+        if lent_address_ok(url) and resp.headers.get("Content-Length") != str(size):
+            raise Failed("Google's answer is not the file.")
+        with open(part, "wb") as f:
+            while True:
+                data = resp.read(1024 * 1024)
+                if not data:
+                    break
+                f.write(data)
+                progress.add(len(data))
+                progress.write()
 
 
 def run(job):
@@ -1766,7 +1832,7 @@ def run(job):
         if size == 0:
             open(part, "wb").close()
         else:
-            resp, final = open_url(url, {"Range": "bytes=0-0"})
+            resp, final = probe(url)
             with resp:
                 status = getattr(resp, "status", 200)
                 total = (resp.headers.get("Content-Range") or "").rpartition("/")[2]
@@ -1799,11 +1865,14 @@ def run(job):
         progress.done = size
         progress.write("done", force=True)
         return "done"
+    except Withheld as e:
+        progress.write("withheld", str(e), force=True)
+        return "withheld"
     except Expired:
         progress.write("expired", "The address has expired.", force=True)
         return "expired"
     except Exception as e:
-        progress.write("failed", scrub(e) or type(e).__name__, force=True)
+        progress.write("failed", error_text(e, job["url"]), force=True)
         return "failed"
 
 
@@ -1844,7 +1913,8 @@ def fetch_paths(rel: str) -> tuple[Path, Path]:
 
 
 def fetch_status(rel: str, size=None, again: bool = True) -> dict:
-    """{"dest", "state": none | starting | running | done | failed | expired | interrupted, "done", "size", "error"}."""
+    """{"dest", "state": none | starting | running | done | failed | expired | withheld (Google Drive did not hand out
+    the lent file) | interrupted, "done", "size", "error"}."""
     rec = sent_record(rel)
     if rec and not rec.get("tree") and Path(rel).is_file() and Path(rel).stat().st_size == rec.get("size"):
         return {"dest": rel, "state": "done", "done": rec["size"], "size": rec["size"]}
@@ -1884,9 +1954,9 @@ def cmd_file_fetch(args) -> int:
     if size < 0 or not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise Refused("file-fetch needs a size and a 64 digit sha256.")
     fetcher = embedded(FETCH_PROGRAM, "rulz_fetch")
-    if not fetcher.host_allowed(url):
+    if not (fetcher.host_allowed(url) or fetcher.lent_address_ok(url)):
         raise Refused("That address is not on an allowed host (huggingface.co, *.huggingface.co, *.hf.co, Civitai's "
-                      "R2 bucket).")
+                      "R2 bucket) and not a file lent by Google Drive.")
     if sent_complete(rel, size):
         show(fetch_status(rel, size))
         return 0
@@ -1926,7 +1996,7 @@ def cmd_fetch_state(args) -> int:
     return 0
 
 
-# ---------------------------------------------------------------- drive-put: a run's file sent to Google Drive from here
+# ---------------------------------------------------------------- drive-put: a file or cache pack sent to Google Drive
 
 DRIVE_PROGRAM = r'''#!/usr/bin/env python3
 """Sends one file to an upload session of Google Drive, detached from the agent that started it (rulz_agent.py
@@ -2217,7 +2287,8 @@ def drive_rel(d: Path, rel) -> tuple[str, ...]:
     """The parts below job folder d of a path as `files` gives it (<job>/<path>), or a refusal."""
     parts = tuple(rel.split("/")) if isinstance(rel, str) else ()
     if (len(parts) < 2 or parts[0] != d.name or any(p in ("", ".", "..") for p in parts)
-            or any(c in rel for c in "\\\0\n\r") or (os.name == "nt" and ":" in rel)):
+            or any(c in rel for c in "\\\0\n\r") or (os.name == "nt" and ":" in rel)
+            or rel.startswith(CACHEPACK_DIR.as_posix() + "/")):  # (a job called "output": its state would be a pack's)
         raise Refused(f"Not a file of {d.name}: {str(rel)[:200]!r}")
     return parts[1:]
 
@@ -2231,6 +2302,37 @@ def drive_file(d: Path, rel) -> Path | None:
     if not no_links_below(root, parts) or not full.resolve().is_relative_to(root):
         raise Refused(f"Not a file of {d.name} (a link): {rel[:200]!r}")
     return full if full.is_file() else None
+
+
+def drive_pack_rel(name: str, rel) -> None:
+    """Refused unless rel is the one path cache-pack-state gives for the pack of dataset `name`."""
+    if rel != cachepack_zip(name).as_posix():
+        raise Refused(f"Not the cache pack of {name}: {str(rel)[:200]!r}")
+
+
+def drive_pack_file(name: str, rel) -> Path | None:
+    """The finished cache pack of dataset `name`; None when there is none (never packed, removed, being made again).
+    Refused: another path, and a symbolic link on the way to it."""
+    drive_pack_rel(name, rel)
+    root = Path.cwd().resolve()
+    parts = cachepack_zip(name).parts
+    full = root.joinpath(*parts)
+    if not no_links_below(root, parts) or not full.resolve().is_relative_to(root):
+        raise Refused(f"Not the cache pack of {name} (a link).")
+    return full if full.is_file() and cachepack_status(name)["state"] == "done" else None
+
+
+def drive_source(args):
+    """What a drive command is about, a job or the cache pack of a dataset (--cachepack), exactly one of them: (check,
+    find). check(rel) refuses a path that is not its own; find(rel) does too and gives the file, None when it is not
+    there."""
+    if bool(args.name) == bool(args.cachepack):
+        raise Refused(f"{args.command} needs a job's name or --cachepack.")
+    if args.cachepack:
+        name = unzip_name(args.cachepack)
+        return lambda rel: drive_pack_rel(name, rel), lambda rel: drive_pack_file(name, rel)
+    d = job_dir(args.name)
+    return lambda rel: drive_rel(d, rel), lambda rel: drive_file(d, rel)
 
 
 def drive_hash(path: Path) -> dict | None:
@@ -2252,16 +2354,17 @@ def drive_hash(path: Path) -> dict | None:
 
 
 def cmd_drive_hash(args) -> int:
-    """Hash files of a job. In the sent config: {"paths": [<job>/<path>, as `files` gives them]}. Answers {"files":
-    [{"path", "size", "mtime", "sha256"}], "missing": [paths not there any more], "changed": [paths written while they
-    were read]}: every path asked for is in exactly one of the three."""
-    d = job_dir(args.name)
+    """Hash files of a job. In the sent config: {"paths": [<job>/<path>, as `files` gives them]}; with --cachepack the
+    pack's path as cache-pack-state gives it. Answers {"files": [{"path", "size", "mtime", "sha256"}], "missing": [paths
+    not there any more], "changed": [paths written while they were read]}: every path asked for is in exactly one of the
+    three."""
+    _, find = drive_source(args)
     paths = drive_job("drive-hash").get("paths")
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         raise Refused("drive-hash needs {paths} in the sent config.")
     out = {"files": [], "missing": [], "changed": []}
     for rel in dict.fromkeys(paths):
-        path = drive_file(d, rel)
+        path = find(rel)
         try:
             row = drive_hash(path) if path is not None else None
         except FileNotFoundError:
@@ -2329,12 +2432,13 @@ def drive_tidy() -> None:
 
 
 def cmd_drive_put(args) -> int:
-    """Start (or find already going) a detached upload of one file of a job to Google Drive. In the sent config: {"path"
-    (<job>/<path>), "size", "mtime", "sha256" (all as drive-hash gave them), "id" (the Google file it becomes),
-    "address" (its upload session)}; the child gets the address through a pipe. One upload per file at a time: while
-    another one goes, its state is the answer (its "id" is another). The same id and address again go on where Google
-    has got to. Answers drive-state's shape."""
-    d = job_dir(args.name)
+    """Start (or find already going) a detached upload of one file of a job, or of a dataset's cache pack (--cachepack),
+    to Google Drive. In the sent config: {"path" (<job>/<path>, or cache-pack-state's path of the pack), "size",
+    "mtime", "sha256" (all as drive-hash gave them), "id" (the Google file it becomes), "address" (its upload
+    session)}; the child gets the address through a pipe. One upload per file at a time: while another one goes, its
+    state is the answer (its "id" is another). The same id and address again go on where Google has got to. Answers
+    drive-state's shape."""
+    _, find = drive_source(args)
     job = drive_job("drive-put")
     rel, size, mtime, sha, fid, address = (job.get(k) for k in ("path", "size", "mtime", "sha256", "id", "address"))
     if (type(size) is not int or size < 0 or type(mtime) is not int or not isinstance(sha, str)
@@ -2343,7 +2447,7 @@ def cmd_drive_put(args) -> int:
     if not embedded(DRIVE_PROGRAM, "rulz_drive_put").address_allowed(address):
         raise Refused("That address is not an upload session of Google Drive (https://www.googleapis.com"
                       "/upload/drive/v3/files).")
-    path = drive_file(d, rel)
+    path = find(rel)
     end = time.monotonic() + DRIVE_LOCK_WAIT
     lock = hold_lock(DRIVE_LOCK)
     while lock is None and time.monotonic() < end:
@@ -2385,10 +2489,10 @@ def cmd_drive_put(args) -> int:
 
 
 def cmd_drive_state(args) -> int:
-    """How an upload of drive-put stands. In the sent config: {"path": <job>/<path>}. See drive_status."""
-    d = job_dir(args.name)
+    """How an upload of drive-put stands. In the sent config: {"path": as for drive-put}. See drive_status."""
+    check, _ = drive_source(args)
     rel = drive_job("drive-state").get("path")
-    drive_rel(d, rel)
+    check(rel)
     show(drive_status(rel))
     return 0
 
@@ -4929,11 +5033,14 @@ def parser() -> argparse.ArgumentParser:
     p = command("fetch-state", cmd_fetch_state)
     p.add_argument("path")
     p = command("drive-hash", cmd_drive_hash)
-    p.add_argument("name", help="the job; {paths} come in the sent config")
+    p.add_argument("name", nargs="?", help="the job; {paths} come in the sent config")
+    p.add_argument("--cachepack", metavar="NAME", help="instead of a job: the finished cache pack of datasets/NAME")
     p = command("drive-put", cmd_drive_put)
-    p.add_argument("name", help="the job; {path, size, mtime, sha256, id, address} come in the sent config")
+    p.add_argument("name", nargs="?", help="the job; {path, size, mtime, sha256, id, address} come in the sent config")
+    p.add_argument("--cachepack", metavar="NAME", help="instead of a job: the finished cache pack of datasets/NAME")
     p = command("drive-state", cmd_drive_state)
-    p.add_argument("name", help="the job; {path} comes in the sent config")
+    p.add_argument("name", nargs="?", help="the job; {path} comes in the sent config")
+    p.add_argument("--cachepack", metavar="NAME", help="instead of a job: the finished cache pack of datasets/NAME")
     p = command("dataset-unzip", cmd_dataset_unzip)
     p.add_argument("--zip", required=True, help="the zip below models/sent/<12 hex>/; {password, mark} in the sent config")
     p.add_argument("--name", required=True, help="the dataset folder it becomes: datasets/<name>")
