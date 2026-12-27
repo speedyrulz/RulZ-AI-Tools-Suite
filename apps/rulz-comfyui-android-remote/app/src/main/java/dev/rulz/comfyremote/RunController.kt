@@ -59,6 +59,8 @@ data class PhoneRun(
     val frames: Int = 0,
     /** The server has taken the job. Until then it is not an error for the server not to know it. */
     val accepted: Boolean = false,
+    /** The socket was away during the run, so some of its results may be known only to the server. */
+    val missedEvents: Boolean = false,
 )
 
 /**
@@ -172,6 +174,10 @@ class RunController(
     private val clipDir = File(previewCache, storeFile(previewCache, session.serverKey, path).nameWithoutExtension)
     private var shown = 0
     private var saveJob: Job? = null
+    /** Values changed since the last save, still waiting out the pause of [scheduleSave]. */
+    private var unsaved: List<StoredValue>? = null
+    /** Counts the past runs whose settings were loaded, to notice one that came while a run was being sent. */
+    private var pastLoads = 0
     /** Runs this phone asked the server to cancel. When the server then no longer knows one, that is no surprise. */
     private val cancelledHere = HashSet<String>()
     /** How often the socket has opened, to notice a reconnect that happened while a request was under way. */
@@ -247,6 +253,9 @@ class RunController(
                 (workflow.source["id"] as? JsonPrimitive)?.content?.let(onWorkflowId)
                 base = workflow
                 definitions = defs
+                // What was typed a moment ago is not in the file yet, and the file is what counts now.
+                // A full disk must not stop the workflow from opening.
+                try { saveNow() } catch (_: java.io.IOException) {}
                 val (kept, prefs) = withContext(disk) { store.load(session.serverKey, path, workflow) to layoutStore.load(session.serverKey, path) }
                 stored = LinkedHashMap(kept)
                 val values = stored.mapValues { (_, v) -> v.value }
@@ -380,6 +389,7 @@ class RunController(
             pendingPast = graph to queuedAt
             return
         }
+        pastLoads++
         stored.clear()
         for ((key, value) in result.values) stored[key] = StoredValue.of(key, value, WorkflowEditor.valueOf(workflow, key) ?: JsonNull)
         // The next run is the past run itself: "before" mode must not move its seeds first.
@@ -441,26 +451,27 @@ class RunController(
 
     /**
      * Uploads files picked on the phone to the server's input folder, in name order (as the desktop
-     * does for several files), then hands their server paths to [then].
+     * does for several files), then hands their server paths to [then]. When one fails the rest is
+     * not sent; [then] gets the files that did arrive, with their server paths.
      */
-    fun upload(uris: List<android.net.Uri>, then: (List<String>) -> Unit) {
+    fun upload(uris: List<android.net.Uri>, then: (sent: List<android.net.Uri>, paths: List<String>) -> Unit) {
         if (uris.isEmpty() || _state.value.uploading != null) return
         scope.launch {
-            val done = ArrayList<String>()
             try {
                 val picked = withContext(Dispatchers.IO) { uris.map { files.describe(it) } }.sortedWith(compareBy(NaturalOrder) { it.name })
-                for ((index, file) in picked.withIndex()) {
+                val result = sendInOrder(picked) { index, file ->
                     _state.update { it.copy(uploading = "Uploading ${index + 1} of ${picked.size}…", notice = null) }
                     // Length unknown (-1): a provider that reports a wrong size would otherwise break the upload.
-                    done += session.api.uploadInput(file.name, file.mimeType, -1) { files.open(file.uri) }
+                    session.api.uploadInput(file.name, file.mimeType, -1) { files.open(file.uri) }
                 }
+                result.notice?.let { text -> _state.update { it.copy(notice = text) } }
+                if (result.sent.isNotEmpty()) then(result.sent.map { it.uri }, result.paths)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 _state.update { it.copy(notice = "Upload failed: ${friendlyError(e)}") }
             } finally {
                 _state.update { it.copy(uploading = null) }
-                if (done.isNotEmpty()) then(done)
             }
         }
     }
@@ -471,11 +482,18 @@ class RunController(
 
     private fun scheduleSave() {
         saveJob?.cancel()
-        val snapshot = stored.values.toList()
-        saveJob = scope.launch(disk) {
+        unsaved = stored.values.toList()
+        saveJob = scope.launch {
             delay(400)
-            store.save(session.serverKey, path, snapshot)
+            saveNow()
         }
+    }
+
+    private suspend fun saveNow() {
+        val snapshot = unsaved ?: return
+        withContext(disk) { store.save(session.serverKey, path, snapshot) }
+        // Still set when a newer change came meanwhile; that one has its own save on the way.
+        if (unsaved === snapshot) unsaved = null
     }
 
     // endregion
@@ -503,6 +521,8 @@ class RunController(
             val current = Workflow.parse(WorkflowEditor.apply(workflow.source, _state.value.values))
             setValues(AfterQueue.changes(current, form))
         }
+        val loadsBefore = pastLoads
+        val valuesBefore = _state.value.values
         val (patched, result) = withContext(Dispatchers.Default) { convert() } ?: return false
         val prompt =
             when (result) {
@@ -519,7 +539,7 @@ class RunController(
         }.toMap()
         val run = PhoneRun(++runNumber, JobProgress(promptId, queueRemaining = _state.value.runs.firstOrNull()?.progress?.queueRemaining), titles, prompt.size)
         // Registered before the request, so no event for this prompt can arrive unnoticed.
-        _state.update { it.copy(runs = (listOf(run) + it.runs).take(MAX_RUNS)) }
+        _state.update { it.copy(runs = kept(listOf(run) + it.runs)) }
         val opensBefore = opens
         var uncertain = false
         try {
@@ -535,10 +555,16 @@ class RunController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            // A dropped connection does not prove the server never got the request; ask it.
-            val queuedAnyway =
-                e !is ComfyHttpException && e !is PromptRejectedException &&
-                    runCatching { session.api.job(promptId) }.getOrNull() != null
+            // A dropped connection does not prove the server never got the request; ask it. Twice,
+            // because it checks the prompt first and lists the job only after that.
+            var queuedAnyway = false
+            if (e !is ComfyHttpException && e !is PromptRejectedException) {
+                queuedAnyway = knowsJob(promptId)
+                if (!queuedAnyway) {
+                    delay(1_500)
+                    queuedAnyway = knowsJob(promptId)
+                }
+            }
             if (!queuedAnyway) {
                 // A problem with a value goes on that value; the rest (a missing link, a node as a whole) is listed.
                 val placed = LinkedHashMap<ValueKey, String>()
@@ -564,12 +590,30 @@ class RunController(
         _state.update { s -> s.copy(runs = s.runs.map { if (it.progress.promptId == promptId) it.copy(accepted = true) else it }) }
         // A reconnect during the request skipped this run, as it was not accepted yet; its events may have been missed.
         if (uncertain || opens != opensBefore) reconcile()
-        controlUsed = true
         val used = form.fields.filter { it.control != null }.mapNotNull { f -> WorkflowEditor.valueOf(patched, f.key)?.let { f.key to it } }
         _state.update { it.copy(lastUsed = it.lastUsed + used) }
-        if (!settings.controlBefore) setValues(AfterQueue.changes(patched, form))
+        // Settings of a past run that were loaded meanwhile are for the next run, exactly as they are.
+        if (pastLoads != loadsBefore) return true
+        controlUsed = true
+        if (!settings.controlBefore) {
+            // The form stays usable while the request is under way: go on from what it shows now.
+            val now = if (_state.value.values == valuesBefore) patched else current() ?: return true
+            setValues(AfterQueue.changes(now, _state.value.form ?: form, sent = patched))
+        }
         return true
     }
+
+    private suspend fun knowsJob(promptId: String): Boolean =
+        try {
+            session.api.job(promptId) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            false
+        }
+
+    /** [runs] (newest first) without the oldest ones that are over. A run that is not over is never dropped: nothing would follow it. */
+    private fun kept(runs: List<PhoneRun>): List<PhoneRun> = runs.filterIndexed { index, run -> index < MAX_RUNS || !run.progress.isFinished }
 
     private fun describe(problem: InputProblem, titles: Map<String, String>): ShownProblem {
         val title = titles[problem.nodeId] ?: problem.classType ?: "Node ${problem.nodeId}"
@@ -617,8 +661,9 @@ class RunController(
                 val now = System.currentTimeMillis()
                 val after = before.map { it.copy(progress = it.progress.reduce(event, now)) }
                 _state.update { s -> s.copy(runs = s.runs.map { run -> after.firstOrNull { it.number == run.number } ?: run }) }
-                // A run served entirely from the cache can end without any `executed` event.
-                after.filter { run -> run.progress.phase == JobProgress.Phase.SUCCEEDED && run.progress.outputs.isEmpty() &&
+                // A run served entirely from the cache can end without any `executed` event, and those
+                // of a run during which the socket was away are not sent again.
+                after.filter { run -> (run.progress.phase == JobProgress.Phase.SUCCEEDED && run.progress.outputs.isEmpty() || run.missedEvents && run.progress.isFinished) &&
                     before.any { it.number == run.number && !it.progress.isFinished } }
                     .forEach { fillOutputs(it.progress.promptId) }
             }
@@ -632,6 +677,7 @@ class RunController(
             // Events are not replayed after a disconnect: ask the server how unfinished runs ended.
             SocketEvent.Opened -> {
                 opens++
+                _state.update { s -> s.copy(runs = s.runs.map { if (it.progress.isFinished) it else it.copy(missedEvents = true) }) }
                 reconcile()
             }
             else -> {}
@@ -640,7 +686,13 @@ class RunController(
 
     private fun fillOutputs(promptId: String) {
         scope.launch {
-            val history = runCatching { session.api.history(promptId) }.getOrNull() ?: return@launch
+            var history = runCatching { session.api.history(promptId) }.getOrNull()
+            if (history != null && history[promptId] == null) {
+                // The history entry is written a moment after the event that ends the run.
+                delay(1_500)
+                history = runCatching { session.api.history(promptId) }.getOrNull()
+            }
+            if (history == null) return@launch
             _state.update { s ->
                 s.copy(runs = s.runs.map { if (it.progress.promptId == promptId) it.copy(progress = it.progress.withHistoryOutputs(history)) else it })
             }
@@ -710,6 +762,9 @@ class RunController(
 
     fun close() {
         scope.cancel()
+        // The save that was waiting went with the scope; this one does not depend on it.
+        unsaved?.let { snapshot -> CoroutineScope(disk + unexpected).launch { store.save(session.serverKey, path, snapshot) } }
+        unsaved = null
         runCatching { clipDir.deleteRecursively() }
     }
 

@@ -288,7 +288,8 @@ class PromptBuilder(
                 report(
                     Kind.UNKNOWN_NODE_TYPE,
                     node,
-                    "${node.describe()} has type \"$type\", which is not installed on the server and is not a node this app knows how to skip.",
+                    if (type in definitions.broken) "${node.describe()} has type \"$type\", which the server could not describe: the node's own code failed. The ComfyUI console says why."
+                    else "${node.describe()} has type \"$type\", which is not installed on the server and is not a node this app knows how to skip.",
                 )
                 return null
             }

@@ -88,11 +88,14 @@ private fun numberJson(field: FormField, number: BigDecimal): JsonPrimitive =
 private fun stepOf(field: FormField): BigDecimal =
     option(field, "step")?.takeIf { it.signum() > 0 } ?: if (field.kind == FieldKind.INT) BigDecimal.ONE else BigDecimal("0.01")
 
-/** Snaps [raw] to `min + k * step` and to the step's decimals, so a slider gives 0.35, not 0.3500001. */
-private fun snap(field: FormField, raw: BigDecimal, min: BigDecimal): BigDecimal {
+/**
+ * Snaps [raw] to `min + k * step` and to the step's decimals, so a slider gives 0.35, not 0.3500001.
+ * The step nearest to [max] can lie above it, when the range is not a whole number of steps.
+ */
+internal fun snap(field: FormField, raw: BigDecimal, min: BigDecimal, max: BigDecimal? = null): BigDecimal {
     val step = stepOf(field)
     val k = raw.subtract(min).divide(step, 0, RoundingMode.HALF_UP)
-    return min.add(step.multiply(k)).setScale(maxOf(step.stripTrailingZeros().scale(), 0), RoundingMode.HALF_UP)
+    return min.add(step.multiply(k)).setScale(maxOf(step.stripTrailingZeros().scale(), 0), RoundingMode.HALF_UP).let { if (max != null && it > max) max else it }
 }
 
 /** A slider with exact entry when the range is short (denoise, CFG, strength); steppers otherwise. */
@@ -109,7 +112,7 @@ internal fun NumberControl(field: FormField, value: JsonElement, onValue: (JsonE
             val steps = span!!.divide(stepOf(field), 0, RoundingMode.DOWN).toInt().let { if (it in 2..200) it - 1 else 0 }
             Slider(
                 value = position,
-                onValueChange = { onValue(numberJson(field, snap(field, BigDecimal(it.toDouble()), min))) },
+                onValueChange = { onValue(numberJson(field, snap(field, BigDecimal(it.toDouble()), min, max))) },
                 valueRange = min.toFloat()..max.toFloat(),
                 steps = steps,
                 modifier = Modifier.weight(1f),
@@ -221,7 +224,7 @@ internal fun SizeControl(
 internal fun PromptField(field: FormField, label: String, value: JsonElement, onValue: (JsonElement) -> Unit) {
     val external = (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content.orEmpty()
     val (text, setText) = rememberSyncedText(field.key, external)
-    var full by remember { mutableStateOf(false) }
+    var full by rememberOverlay<Boolean>(field.key.toString())
     OutlinedTextField(
         value = text,
         onValueChange = {
@@ -233,7 +236,7 @@ internal fun PromptField(field: FormField, label: String, value: JsonElement, on
         trailingIcon = { IconButton(onClick = { full = true }) { Icon(Icons.Filled.Edit, "Edit in full screen") } },
         modifier = Modifier.fillMaxWidth(),
     )
-    if (full) {
+    if (full == true) {
         Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().imePadding().padding(16.dp)) {
@@ -411,7 +414,7 @@ private fun rememberPhonePicker(kind: MediaKind, multiple: Boolean, onPicked: (L
 internal fun MediaField(controller: RunController, field: FormField, value: JsonElement, images: ImageLoader?, uploading: Boolean, onValue: (JsonElement) -> Unit) {
     val kind = mediaKind(field)
     var browsing by remember { mutableStateOf(false) }
-    val pick = rememberPhonePicker(kind, multiple = false) { uris -> controller.upload(uris) { paths -> onValue(JsonPrimitive(paths.first())) } }
+    val pick = rememberPhonePicker(kind, multiple = false) { uris -> controller.upload(uris) { _, paths -> onValue(JsonPrimitive(paths.first())) } }
     val path = display(value)
     Row(verticalAlignment = Alignment.CenterVertically) {
         InputThumb(images, path, 72.dp)
@@ -436,7 +439,7 @@ internal fun MediaField(controller: RunController, field: FormField, value: Json
 @Composable
 internal fun ImageBatchField(controller: RunController, field: FormField, value: JsonElement, queue: List<String>, images: ImageLoader?, uploading: Boolean) {
     var browsing by remember { mutableStateOf(false) }
-    val pick = rememberPhonePicker(MediaKind.IMAGE, multiple = true) { uris -> controller.upload(uris) { paths -> controller.addToBatch(field, paths) } }
+    val pick = rememberPhonePicker(MediaKind.IMAGE, multiple = true) { uris -> controller.upload(uris) { _, paths -> controller.addToBatch(field, paths) } }
     val current = display(value)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

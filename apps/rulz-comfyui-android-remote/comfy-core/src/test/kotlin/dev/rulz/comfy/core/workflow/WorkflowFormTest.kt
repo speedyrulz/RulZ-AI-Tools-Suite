@@ -188,6 +188,80 @@ class WorkflowFormTest {
     private val fixtures = File(System.getProperty("comfy.fixtures") ?: "../fixtures")
     private val fixed = PromptOptions(random = Random(0), now = { LocalDateTime.of(2026, 1, 2, 3, 4, 5) })
 
+    /** A primitive that feeds the seed of node 2, as "convert widget to input" on the desktop makes it. */
+    private fun primitiveSeed(control: String, targetMode: Int = NodeMode.ALWAYS) =
+        workflow {
+            node(1, "PrimitiveNode", outputs = listOf(output("INT", "INT")), widgets = linkedMapOf("value" to 42, "control_after_generate" to control))
+            node(2, "Sampler", inputs = listOf(socket("model", "MODEL"), widgetSocket("seed", "INT", 1)), widgets = samplerWidgets(), mode = targetMode)
+            link(1, 1, 0, 2, 1, "INT")
+        }
+
+    @Test
+    fun aSeedFromAPrimitiveNodeIsAFieldAndMovesOnAfterEachRun() {
+        val workflow = primitiveSeed("increment")
+        val form = WorkflowForm.build(workflow, sampler)
+        val seed = form.fields.first()
+        assertEquals("seed", seed.name)
+        assertEquals(ValueKey(null, "1", "value"), seed.key)
+        assertEquals(ValueKey(null, "1", "control_after_generate"), seed.control)
+        assertEquals(1, form.fields.count { it.name == "seed" }, "the sampler's own seed is fed by the link")
+        assertEquals("seed", form.fieldFor("2", "seed")?.name, "a problem the server has with the sampler's seed goes on the primitive's value")
+        assertNull(form.fieldFor("3", "seed"))
+
+        val next = AfterQueue.changes(workflow, form)
+        assertEquals(mapOf(seed.key to JsonPrimitive(43)), next)
+        val second = Workflow.parse(WorkflowEditor.apply(workflow.source, next))
+        assertEquals(JsonPrimitive(43), PromptBuilder(sampler).build(second).promptOrFail().inputsOf("2")["seed"])
+    }
+
+    @Test
+    fun aPrimitiveInsideASubgraphFindsItsTargetInEveryInstance() {
+        val workflow =
+            workflow {
+                node(7, "sub")
+                node(8, "sub")
+                subgraph("sub") {
+                    node(1, "PrimitiveNode", outputs = listOf(output("INT", "INT")), widgets = linkedMapOf("value" to 42, "control_after_generate" to "fixed"))
+                    node(2, "Sampler", inputs = listOf(widgetSocket("seed", "INT", 1)), widgets = samplerWidgets())
+                    link(1, 1, 0, 2, 0, "INT")
+                }
+            }
+        val form = WorkflowForm.build(workflow, sampler)
+        assertEquals(ValueKey("sub", "1", "value"), form.fieldFor("7:2", "seed")?.key)
+        assertEquals(ValueKey("sub", "1", "value"), form.fieldFor("8:2", "seed")?.key)
+        assertNull(form.fieldFor("2", "seed"))
+    }
+
+    @Test
+    fun aPrimitiveThatFeedsNothingThatRunsIsNotShown() {
+        assertTrue(WorkflowForm.build(primitiveSeed("randomize", targetMode = NodeMode.NEVER), sampler).fields.isEmpty())
+    }
+
+    @Test
+    fun aValueEditedWhileTheRunWasBeingSentIsKept() {
+        val sent = workflow { node(1, "Sampler", widgets = samplerWidgets(5)) }
+        val form = WorkflowForm.build(sent, sampler)
+        val seed = ValueKey(null, "1", "seed")
+        assertEquals(mapOf(seed to JsonPrimitive(6)), AfterQueue.changes(workflow { node(1, "Sampler", widgets = samplerWidgets(5)) }, form, sent = sent))
+        assertTrue(AfterQueue.changes(workflow { node(1, "Sampler", widgets = samplerWidgets(77)) }, form, sent = sent).isEmpty())
+        assertTrue(AfterQueue.changes(workflow { node(1, "Sampler", widgets = samplerWidgets(5, "fixed")) }, form, sent = sent).isEmpty(), "the mode counts as it is now, as on the desktop")
+    }
+
+    @Test
+    fun imagesAddedWhileTheRunWasBeingSentStayInTheList() {
+        val classes = definitions { node("LoadImageBatchHEIC", required = listOf("image" to combo("a.png", "b.png", "c.png"))) }
+        fun batch(queue: List<String>, spent: Boolean = false) =
+            workflow {
+                node(1, "LoadImageBatchHEIC", widgets = mapOf("image" to (queue.firstOrNull() ?: "a.png")), properties = mapOf("rulz_queue" to queue, "rulz_spent" to spent))
+            }
+        val queue = ValueKey(null, "1", "rulz_queue", ValueKey.Kind.PROPERTY)
+        fun after(sent: Workflow, now: Workflow) = AfterQueue.changes(now, WorkflowForm.build(now, classes), sent = sent)
+        assertEquals(json(listOf("b.png", "c.png")), after(batch(listOf("a.png", "b.png")), batch(listOf("a.png", "b.png", "c.png")))[queue])
+        assertEquals(json(listOf("b.png")), after(batch(listOf("a.png")), batch(listOf("a.png", "b.png")))[queue], "not marked as spent: there is one more")
+        assertTrue(after(batch(listOf("a.png", "b.png")), batch(listOf("c.png", "a.png"))).isEmpty(), "another list was picked")
+        assertTrue(after(batch(listOf("a.png"), spent = true), batch(listOf("a.png", "b.png"))).isEmpty(), "images picked after the list was spent are a new list")
+    }
+
     @Test
     fun syntheticFormsReachThePrompt() {
         assertTrue(checkForms(File(fixtures, "synthetic")) > 0)
@@ -228,8 +302,10 @@ class WorkflowFormTest {
                     }
                     // A value typed on an instance may feed several inner nodes, under their own input names.
                     // A save node's file name can quote other widgets (`%KSampler.seed%`), so it may change too.
+                    // A primitive node is not in the prompt itself; its value goes to exactly the inputs it is wired to.
                     val stray =
-                        if (field.promoted) changed.filter { (node, input) -> input != "filename_prefix" && section.nodeIds.none { node.startsWith("$it:") } }
+                        if (field.wiredTo.isNotEmpty()) changed.filter { (node, input) -> form.fieldFor(node, input) !== field }
+                        else if (field.promoted) changed.filter { (node, input) -> input != "filename_prefix" && section.nodeIds.none { node.startsWith("$it:") } }
                         else changed.filter { (node, input) -> input != "filename_prefix" && (node !in section.nodeIds || input != field.name) }
                     if (stray.isNotEmpty()) failures += "$where also changes $stray"
                 }

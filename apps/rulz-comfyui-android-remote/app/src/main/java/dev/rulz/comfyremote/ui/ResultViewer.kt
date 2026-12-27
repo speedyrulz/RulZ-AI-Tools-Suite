@@ -205,7 +205,10 @@ private fun ImagePage(loader: ImageLoader?, file: OutputFile) {
         // Null while loading; then the bytes if they hold an animation, or an empty array if not.
         val animation by produceState<ByteArray?>(null, file) {
             val bytes = loader.bytes(loader.fullUrl(file))
-            value = bytes?.takeIf { withContext(Dispatchers.Default) { decodeDrawable(it) is AnimatedImageDrawable } } ?: ByteArray(0)
+            val animated = bytes != null && withContext(Dispatchers.Default) { decodeDrawable(bytes) is AnimatedImageDrawable }
+            // The zoomable view below shows a still one; without this it would download it again.
+            if (bytes != null && !animated) loader.offer(loader.fullUrl(file), bytes)
+            value = bytes?.takeIf { animated } ?: ByteArray(0)
         }
         val bytes = animation
         when {

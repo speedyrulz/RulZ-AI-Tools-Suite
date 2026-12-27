@@ -38,6 +38,12 @@ android {
         compose = true
     }
 
+    testOptions {
+        // The unit tests run without Android. RunController and ImageLoader only touch a few of its
+        // classes in passing; those then answer null or 0 instead of throwing.
+        unitTests.isReturnDefaultValues = true
+    }
+
     packaging {
         resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
     }

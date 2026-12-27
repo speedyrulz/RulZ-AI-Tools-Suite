@@ -44,9 +44,14 @@ class ComfyApi(
 
     /** Saved workflows from the server's user data folder, newest first. */
     suspend fun listWorkflows(): List<WorkflowFile> =
-        getJson<List<WorkflowFile>>("userdata?dir=workflows&recurse=true&split=false&full_info=true")
-            .filter { it.path.endsWith(".json", ignoreCase = true) }
-            .sortedByDescending { it.modified }
+        try {
+            getJson<List<WorkflowFile>>("userdata?dir=workflows&recurse=true&split=false&full_info=true")
+                .filter { it.path.endsWith(".json", ignoreCase = true) }
+                .sortedByDescending { it.modified }
+        } catch (e: ComfyHttpException) {
+            // ComfyUI makes the workflows folder with the first save; until then it answers 404 here.
+            if (e.code == 404) emptyList() else throw e
+        }
 
     /** Raw graph-format workflow JSON. [path] is relative to the workflows folder. */
     suspend fun workflowJson(path: String): JsonObject = getJson("userdata/" + pathSegment("workflows/$path"))
@@ -80,13 +85,24 @@ class ComfyApi(
     /**
      * Node definitions for [classes], one `GET /object_info/<class>` each, a few at a time. The full
      * `/object_info` is several megabytes, so it is never fetched. Classes the server does not
-     * know are simply missing from the result; the converter then names them.
+     * know are simply missing from the result; the converter then names them. So is a class whose own
+     * code fails while the server describes it (500), listed in [NodeDefinitions.broken]: the desktop
+     * opens such a workflow too, and it still runs when that node is switched off.
      */
     suspend fun nodeDefinitions(classes: Collection<String>, parallel: Int = 6): NodeDefinitions = coroutineScope {
         val gate = Semaphore(parallel)
         classes.distinct().map { name ->
-            async { gate.withPermit { getJson<JsonObject>("object_info/" + pathSegment(name)) } }
-        }.awaitAll().fold(NodeDefinitions(emptyMap())) { all, one -> all + NodeDefinitions.parse(one) }
+            async {
+                gate.withPermit {
+                    try {
+                        NodeDefinitions.parse(getJson<JsonObject>("object_info/" + pathSegment(name)))
+                    } catch (e: ComfyHttpException) {
+                        // Only 500: 502 to 504 come from a proxy in front of a server that is away.
+                        if (e.code == 500) NodeDefinitions(emptyMap(), broken = setOf(name)) else throw e
+                    }
+                }
+            }
+        }.awaitAll().fold(NodeDefinitions(emptyMap())) { all, one -> all + one }
     }
 
     /** One job by id, or null when the server does not know it (`GET /api/jobs/<id>` answers 404). */
@@ -114,6 +130,11 @@ class ComfyApi(
      * lets the caller know the id before the server answers, so no early event is missed.
      *
      * A prompt the server rejects throws [PromptRejectedException] with its `node_errors`.
+     *
+     * The request is sent once. When a connection breaks, OkHttp by itself sends a request again,
+     * also when the server already had it, and the server then runs the job twice; it does not look
+     * for a prompt id it already has. A one-shot body stops that, and the caller, who knows
+     * [promptId], can ask the server what became of it.
      */
     suspend fun queuePrompt(
         prompt: JsonObject,
@@ -132,7 +153,10 @@ class ComfyApi(
             })
         }
         return try {
-            postJson("prompt", body)
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder().url(address.http("prompt")).post(OneShot(body.toString().toRequestBody(JSON))).build()
+                ComfyJson.decodeFromString<QueueResponse>(execute(request))
+            }
         } catch (e: ComfyHttpException) {
             throw PromptRejectedException.from(e) ?: e
         }
@@ -261,6 +285,17 @@ class ComfyApi(
             currentCoroutineContext().ensureActive()
             throw e
         }
+
+    /** [body], which OkHttp may send only once. */
+    private class OneShot(private val body: okhttp3.RequestBody) : okhttp3.RequestBody() {
+        override fun contentType() = body.contentType()
+
+        override fun contentLength() = body.contentLength()
+
+        override fun isOneShot() = true
+
+        override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+    }
 
     companion object {
         @PublishedApi internal val JSON = "application/json".toMediaType()

@@ -113,6 +113,24 @@ class JobProgressTest {
         assertEquals("boom", running.reconcile(errored, 5).error?.message)
     }
 
+    /** The phone may come back hours after the run ended; the server's own times say how long it took. */
+    @Test
+    fun aRunThatEndedWhileThePhoneWasAwayTookWhatTheServerSays() {
+        val id = "p"
+        fun ended(how: String) =
+            jsonObjectOf(
+                """{"$id":{"outputs":{},"status":{"status_str":"${if (how == "execution_success") "success" else "error"}","completed":${how == "execution_success"},
+                   "messages":[["execution_start",{"timestamp":5000000}],["$how",{"timestamp":5060000}]]}}}""",
+            )
+        val twoHours = 7_200_000L
+        for (how in listOf("execution_success", "execution_error", "execution_interrupted")) {
+            val seen = JobProgress(id, phase = JobProgress.Phase.RUNNING, startedAtMs = 1_000).reconcile(ended(how), 1_000 + twoHours)
+            assertEquals(60_000L, seen.finishedAtMs!! - seen.startedAtMs!!, how)
+            val unseen = JobProgress(id).reconcile(ended(how), twoHours)
+            assertEquals(60_000L, unseen.finishedAtMs!! - unseen.startedAtMs!!, "$how, never seen running")
+        }
+    }
+
     @Test
     fun rejectedPromptsNameTheNodeAndInput() {
         val body =
