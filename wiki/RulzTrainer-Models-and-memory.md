@@ -150,6 +150,10 @@ attention results, so the backward's recompute skips attention; the results are 
   faster at 2 MP (+2.6 GB).
 - With automatic kept blocks at 1 MP it gained nothing, because its memory costs one kept block.
 - Turn it on when most blocks are checkpointed (large images, small cards).
+- With activation offloading on too, the attention results stay on the GPU and only the blocks' inputs go to RAM.
+- Block-swapped blocks use plain checkpointing: they recompute attention.
+- Without compile it ended a run at its first step together with activation offloading (PyTorch 2.16) or with two or
+  more swapped blocks (PyTorch 2.13 and newer). Both are fixed, tested on the CPU and not run on a GPU.
 - Not for SDXL.
 
 **Feed-forward chunk tokens** (`ffn_chunk_rows`, v4.158.0, experimental, MiniMax H3, P-H3-Image and MiniMax-H3-Image

@@ -21,11 +21,13 @@ import pytest
 import torch
 from torch import nn
 from torch.multiprocessing.reductions import StorageWeakRef
+from torch.utils.checkpoint import checkpoint
 from torch.utils._python_dispatch import TorchDispatchMode, _disable_current_modes
 from torch.utils._pytree import tree_leaves
 
 from simgpu import GIB, SimEvent, SimGPU, SimStream
-from test_activation_offload import KIB, Block, Stack, grads, inputs, offloaded, same
+from test_activation_offload import KIB, Attention, Block, Stack, grads, inputs, offloaded, same
+from test_selective_checkpoint import Counter
 from rulztrainer import actoffload, blockswap
 from rulztrainer.checkpointing import checkpointed, set_kept_blocks
 
@@ -385,11 +387,11 @@ def _twice(model, x, rope):
 class Tree(nn.Module):
     """A checkpoint inside a checkpoint, beside a second branch."""
 
-    def __init__(self):
+    def __init__(self, block=Block):
         super().__init__()
         torch.manual_seed(0)
-        self.trunk = Block(64)
-        self.left, self.right = (nn.ModuleList(Block(64) for _ in range(4)) for _ in range(2))
+        self.trunk = block(64)
+        self.left, self.right = (nn.ModuleList(block(64) for _ in range(4)) for _ in range(2))
 
     def _left(self, x, rope):
         for b in self.left:
@@ -436,6 +438,36 @@ def test_no_two_uses_of_the_same_memory_race(line, step):
     off = offloaded(model)
     assert all(same(want, run(model, *s)) for want, s in zip(plain, steps))
     assert off.take_bytes() > 0
+
+
+class Chunked(Attention):
+    """A plain checkpoint inside the block, as MiniMax H3's ffn_chunk_rows makes."""
+
+    def forward(self, x, rope):
+        x = super().forward(x, rope)
+        return x + torch.cat([checkpoint(self.a, part, use_reentrant=False) for part in x.split(200)])
+
+
+@pytest.mark.parametrize("step", ["plain", "kept", "accumulation", "sizes", "nested", "chunks"])
+def test_the_same_with_the_attention_outputs_kept(line, step):
+    """activation_offload with checkpoint_save_attention, not compiled (PyTorch 2.16 refused the pair): the numbers of
+    a step without either, attention runs once per block, and only the blocks' inputs go to RAM."""
+    model = Tree(Attention) if step == "nested" else Stack(9, block=Chunked if step == "chunks" else Attention)
+    if step == "kept":
+        set_kept_blocks(model, [6, 7, 8])
+    batches = [inputs(INPUT, seed=k) for k in range(3)]
+    if step == "sizes":
+        batches = [inputs(kib, seed=kib) for kib in (INPUT, 260, 33)]
+    steps = [batches] * 2 if step == "accumulation" else [[b] for b in batches * 2]
+    plain = [grads(model, *s) for s in steps]
+    model.save_attention = True
+    off = offloaded(model)
+    calls = {"kept": 6, "nested": 10}.get(step, 9)  # checkpoint() calls of one forward, each with one input
+    for want, s in zip(plain, steps):
+        with Counter() as attention:
+            assert same(want, grads(model, *s))
+        assert attention.n == 9 * len(s)
+        assert off.take_bytes() == calls * sum(x.numel() * x.element_size() for x, _ in s)
 
 
 @pytest.mark.parametrize("wait", ["ready", "after_alloc", "loaded", "tag_out", "tag_unused"])
@@ -524,9 +556,13 @@ def test_a_graph_that_waits_through_other_steps(line):
     assert same(plain_first, [p.grad for p in model.parameters()])
 
 
-def test_beside_block_swap(line):
-    """Both copy on side streams of their own, and both take the memory of what they copy in from the compute stream."""
-    model, batch = Stack(9), inputs(INPUT)
+@pytest.mark.parametrize("offload, keep", [(True, False), (False, True), (True, True)])
+def test_beside_block_swap(line, offload, keep):
+    """Both copy on side streams of their own, and both take the memory of what they copy in from the compute stream.
+    keep: with checkpoint_save_attention, not compiled. The swap's hooks run inside the checkpoint, and a recompute
+    copies in weights the forward found copied ahead: from PyTorch 2.13 on a selective checkpoint refuses work its
+    forward did not do, and the first backward raised. So the swapped blocks get the plain one."""
+    model, batch = Stack(9, block=Attention), inputs(INPUT)
     for block in model.layers:
         block.a.requires_grad_(False)
 
@@ -538,11 +574,15 @@ def test_beside_block_swap(line):
     plain = step()
     with _disable_current_modes():  # (setting it up is no work for the timeline)
         swap = blockswap.BlockSwap(model, range(5), GPU0)
-    off = offloaded(model)
+    model.save_attention = keep
+    off = offloaded(model) if offload else None
     for _ in range(3):
-        assert same(plain, step())
-    assert swap.pinned_blocks == set(range(5)) and swap.stream is not off.streams[GPU0]
-    assert held(line, off.streams[GPU0]) == 0 and not swap.ready
+        with Counter() as attention:
+            assert same(plain, step())
+        assert attention.n == 9 + (5 if keep else 9)
+    assert swap.pinned_blocks == set(range(5)) and not swap.ready
+    if offload:
+        assert swap.stream is not off.streams[GPU0] and held(line, off.streams[GPU0]) == 0
 
 
 # ------------------------------------------------------------------ several GPUs
