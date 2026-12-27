@@ -2038,6 +2038,11 @@ class Draft:
 
         return self._checked(ident, rev, inner, answer=False)
 
+    def trigger(self) -> str:
+        """The run's trigger word: its own, else the first one set on a dataset ("" for none)."""
+        with self._request():
+            return form_trigger(self.form.w)
+
     # ---- recipes (release 3a, plan A8): the files are recipes.py's; the draft gives its values and takes a recipe's
     def recipe_values(self, ident=None, rev=None) -> tuple[int, Any]:
         """(200, (the draft's values as served, a fresh draft's values on this machine)) for a recipe's differences;
