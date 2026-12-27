@@ -251,3 +251,175 @@ def test_a_self_training_pictures_dropped_caption_keeps_the_word_of_its_prompt(t
     assert tr._selftrain_trigger("photo of gweltman in a park") == "gweltman"
     D.dropout_text_path(cfg, "gweltman").unlink()  # (never read a text that was not cached)
     assert tr._selftrain_trigger("photo of gweltman in a park") is None
+
+
+# ---------------------------------------------------------------- the prompts the app wrote follow the word
+
+
+def _draft():
+    import webui
+    from rulztrainer.app import draft
+
+    return draft.Draft(webui.headless_form, None, log=lambda _line: None, gpus=lambda: ["cuda:0"])
+
+
+def _patch(d, reset=(), **values):
+    status, out = d.patch({"id": d.id, "rev": d.rev, "set": values, "reset": list(reset)})
+    assert status == 200 and not out["skipped"], out
+    return out
+
+
+def _row(name: str, trigger: str = "") -> list[dict]:
+    return [{"path": f"data/{name}", "resolutions": [], "repeats": 1, **({"trigger": trigger} if trigger else {})}]
+
+
+def _set_up(d, goal="character", focus=None):
+    status, out = d.guide_setup_checked(d.id, d.rev, goal, focus)
+    assert status == 200, out
+    return out
+
+
+def _names(d, word: str, *others: str) -> None:
+    """Every prompt the next run starts with names `word`, and none of them one of the others."""
+    _status, cfg = d.config_checked(d.id, d.rev)
+    said = [cfg.probe_face_prompt, cfg.probe_body_prompt, *cfg.sample_prompts]
+    assert len(said) == 5 and all(word in p for p in said), said
+    assert not any(o in p for p in said for o in others), said
+
+
+def test_the_set_up_first_and_the_dataset_after_it():
+    """The Wizard's own order: the start page sets up, the photos page picks the dataset."""
+    d = _draft()
+    _set_up(d)
+    _names(d, "the character")
+    _patch(d, datasets=_row("anna"))
+    _patch(d, datasets=_row("anna", "anna1"))
+    _names(d, "anna1", "the character")
+
+
+def test_a_dataset_replaced_by_the_next_persons():
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _set_up(d)
+    _names(d, "anna1")
+    _patch(d, datasets=_row("bob", "bob7"))
+    _names(d, "bob7", "anna1")
+    _patch(d, datasets=_row("bob", "bob8"))
+    _names(d, "bob8", "bob7", "anna1")
+    _patch(d, datasets=[])  # (the page unticks one and then ticks the next)
+    _names(d, "the character", "bob8")
+    _patch(d, datasets=_row("carol", "carol3"))
+    _names(d, "carol3", "bob8")
+    _patch(d, trigger_word="mira")  # the run's own word comes first
+    _names(d, "mira", "carol3")
+    app = d.app_values(["probe_face_prompt", "probe_body_prompt", "sample_prompts"])
+    assert app == {k: d.form.w[k].value for k in app}
+
+
+def test_the_identity_preset_switched_on_by_hand_follows_too():
+    """Without the Guide's set-up: the preset wrote its probe prompts for the last person."""
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _patch(d, preset_toggle=True)
+    _patch(d, datasets=_row("bob", "bob7"))
+    assert "bob7" in d.form.w["probe_face_prompt"].value and "bob7" in d.form.w["probe_body_prompt"].value
+
+
+def test_a_prompt_somebody_wrote_or_edited_stays():
+    mine = {"probe_face_prompt": "close-up portrait photo of anna1 in a red coat",  # (starts as the preset's does)
+            "sample_prompts": "photo of anna1 smiling in a sunny park, natural light"}  # (one of the three lines)
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _set_up(d)
+    _patch(d, **mine)
+    _patch(d, datasets=_row("bob", "bob7"))
+    assert {k: d.form.w[k].value for k in mine} == mine
+    assert "bob7" in d.form.w["probe_body_prompt"].value
+
+
+def test_a_prompt_sent_with_the_new_word_is_the_senders():
+    """One PATCH with both (the page sends what was typed together): the text in it is not the app's."""
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _set_up(d)
+    text = d.form.w["sample_prompts"].value
+    _patch(d, trigger_word="bob7", sample_prompts=text)
+    assert d.form.w["sample_prompts"].value == text and "bob7" in d.form.w["probe_face_prompt"].value
+
+
+def test_a_draft_from_before_whose_prompts_name_the_last_person():
+    """5.27.0 left anna1 in them when the dataset became bob's. They are the app's, so the next change puts them right."""
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _set_up(d)
+    stale = {k: d.form.w[k].value for k in ("probe_face_prompt", "probe_body_prompt", "sample_prompts")}
+    _patch(d, datasets=_row("bob", "bob7"))
+    for key, text in stale.items():
+        d.form.w[key].value = text
+    _patch(d, trigger_word="bob8")
+    _names(d, "bob8", "anna1", "bob7")
+
+
+@pytest.mark.parametrize("goal, first", [("style", "a lighthouse on a rocky coast at sunset, bob7 style"),
+                                         ("object", "photo of bob7 on a wooden table, soft daylight")])
+def test_a_styles_and_an_objects_suggested_prompts_follow(goal, first):
+    d = _draft()
+    _set_up(d, goal)
+    _patch(d, datasets=_row("anna", "anna1"))
+    _patch(d, datasets=_row("bob", "bob7"))
+    assert d.form.w["sample_prompts"].value.splitlines()[0] == first
+    assert d.form.w["probe_face_prompt"].value == ""  # (nothing to score: none is written)
+
+
+def test_what_a_focus_put_aside_is_not_the_last_persons_either():
+    """Face only keeps the body probe's prompt and references for when the focus needs them again."""
+    d = _draft()
+    _patch(d, datasets=_row("anna", "anna1"))
+    _set_up(d, focus="face_only")
+    _patch(d, datasets=_row("bob", "bob7"))
+    status, out = d.guide_focus_checked(d.id, d.rev, "face_focus")
+    assert status == 200, out
+    _names(d, "bob7", "anna1")
+    assert (d.form.w["face_refs"].value, d.form.w["body_refs"].value) == ("data/bob", "data/bob")
+
+
+class _Page:
+    """The classic Wizard's own handler over plain controls (its page is played in tests/golden/wizard_guide.py)."""
+
+    def __init__(self):
+        import webui
+
+        self.form = webui.headless_form()
+        self.wizard = webui.Wizard.__new__(webui.Wizard)
+        webui.Guide.__init__(self.wizard, self.form.w, self.form)
+        self.wizard.named = ""
+        self.wizard.set_up = True
+
+    def set(self, key: str, value) -> None:
+        self.form.w[key].value = value
+        self.wizard.trigger_changed()
+
+
+def test_the_classic_wizard_leaves_an_edited_prompt_alone():
+    """It knows no owner of a value: only a text that is word for word the app's follows."""
+    page = _Page()
+    w = page.form.w
+    w["probe_face_prompt"].value = "close-up portrait photo of the character, neutral background, soft light"
+    w["probe_body_prompt"].value = mine = "full body photo of anna1 standing straight in a red coat"
+    page.set("datasets", _row("anna", "anna1"))
+    assert w["probe_face_prompt"].value == "close-up portrait photo of anna1, neutral background, soft light"
+    page.set("datasets", _row("bob", "bob7"))
+    assert w["probe_face_prompt"].value == "close-up portrait photo of bob7, neutral background, soft light"
+    assert w["probe_body_prompt"].value == mine
+
+
+def test_a_load_and_a_page_put_back_keep_their_prompts():
+    page = _Page()
+    w, text = page.form.w, "close-up portrait photo of the character, neutral background, soft light"
+    with page.form.load_scope():
+        w["probe_face_prompt"].value = text
+        page.set("trigger_word", "anna1")
+    assert w["probe_face_prompt"].value == text and page.wizard.named == "anna1"
+    page.wizard.named = None  # (restore_page: a saved page is being put back)
+    page.set("trigger_word", "bob7")
+    assert w["probe_face_prompt"].value == text

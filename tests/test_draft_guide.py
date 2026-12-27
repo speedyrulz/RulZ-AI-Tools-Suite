@@ -195,6 +195,12 @@ class Replay:
             return self.use(["save_every"])
         if label.startswith("extras "):
             return self.ok(self.d.guide_extras_checked(self.d.id, self.d.rev, label.endswith("Yes")))
+        if label.endswith(" ticked alone"):
+            return self.patch({"datasets": [{"path": label[:-len(" ticked alone")]}]})
+        if " trigger " in label:
+            path, word = label.split(" trigger ", 1)
+            rows = copy.deepcopy(self.body["values"]["datasets"])
+            return self.patch({"datasets": [{**r, "trigger": word} if r["path"] == path else r for r in rows]})
         if " kind " in label:
             path, rest = label.split(" kind ", 1)
             return self.kind(path, rest.split()[0])
