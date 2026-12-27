@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -232,6 +233,33 @@ def test_to_gguf_part_rename_and_no_overwrite_with_fake_converter(tiny_model_dir
     assert second == tmp_path / "exp" / "a-2.gguf"
     assert out.read_bytes() == b"precious"  # never overwritten
     assert not list((tmp_path / "exp").glob("*.part"))
+
+
+def _reader_for(monkeypatch, os_module, wanted, seconds=1.2):
+    """The first os.replace of a path `wanted` accepts finds a file of it open for `seconds`, as a scanner has it."""
+    import threading
+    from pathlib import Path
+
+    real, held = os_module.replace, []
+
+    def replace(src, dst):
+        if not held and wanted(str(src)):
+            path = Path(src)
+            held.append(open(next(p for p in sorted(path.rglob("*")) if p.is_file()) if path.is_dir() else path, "rb"))
+            threading.Timer(seconds, held[0].close).start()
+        return real(src, dst)
+
+    monkeypatch.setattr(os_module, "replace", replace)
+    return held
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to rename an open file")
+def test_a_real_reader_of_the_new_file_is_waited_out(tiny_model_dir, tmp_path, monkeypatch):
+    peft = make_peft_adapter(tiny_model_dir, tmp_path / "peft")
+    out = tmp_path / "exp" / "a.gguf"
+    held = _reader_for(monkeypatch, os, lambda src: src.endswith(".part"))
+    assert to_gguf(peft, tiny_model_dir, out, llama_cpp_dir=write_fake_llama(tmp_path / "ll")) == out
+    assert held and out.read_bytes() == b"GGUF-stub" and not list((tmp_path / "exp").glob("*.part"))
 
 
 @pytest.mark.parametrize("fails", [3, 10**6])
