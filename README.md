@@ -5653,6 +5653,9 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
 - **LoRAs:** tick files from Previous Runs (final, `_best` and step saves found in the run's job folder, or in the
   Fleet downloads folder for a vast.ai run). Runs whose files are gone are listed apart. Every LoRA in one test must
   come from the same base model and LoRA layout (type, targets, blocks, rank); the tab says why when they do not.
+  - Every layer in a file is rendered, also those its run's targets and blocks do not name (a fine-tune continued with
+    fewer layers has them). Layers the model does not have are left out, and a note on the test says how many. With two
+    or more GPUs such a file stops the test instead.
 - **Prompts, seeds, strengths:** probe presets or typed prompts, each marked face, body or both (which likeness score
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
