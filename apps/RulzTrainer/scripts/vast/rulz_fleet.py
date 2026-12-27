@@ -2115,7 +2115,8 @@ class Fleet:
 
         def standard(readers: list, key: str, path: Path):
             if rulz_plan._standard_of(readers, key, path, lexical):
-                return "auto" if key in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter") else ""
+                return "auto" if key in ("turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora",
+                                         "training_adapter") else ""
             return None
 
         def stage_one(value, key: str, readers: list, label: str, mode: str):

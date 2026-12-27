@@ -1153,6 +1153,19 @@ It is not added on SFT, when you sample with a separate model, on other models, 
 **None** to preview plain Base, or **A LoRA file** for another one (Kijai's full rank-512 version covers every block);
 **Sampling LoRA strength** sets its weight.
 
+A **Guidance LoRA** (`guidance_lora`, since 5.30.0, Ideogram 4 only, off by default) is on only in the pass without the
+prompt, which previews with a CFG above 1 take besides the pass with it.
+
+- **Why:** Ideogram answers that pass with a second, unconditional model. The Trainer has one model, so the model you
+  train answers it, and previews can look distorted while the LoRA is fine.
+- **Ostris' unconditional LoRA** (`auto`, 109 MB, downloaded; Ideogram's non-commercial licence) brings the pass closer
+  to Ideogram's second model. **A LoRA file** takes one of your own.
+- It is never on in the pass with the prompt or in training, and it is not saved.
+- It is an approximation: ostris says the full unconditional model likely gives better results.
+- It changes previews and likeness scores. Do not compare the scores of a run with it and one without.
+- The likeness reward stage renders its own pictures without it.
+- It has not been compared on a GPU yet.
+
 </details>
 
 <details><summary>MiniMax-H3-Image: INT8 attention, speed boost, big renders and the sampler</summary>
@@ -1222,6 +1235,7 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 | `turbo_lora`, `turbo_lora_strength` | `auto`, 1.0 | A LoRA used only while sampling: `auto` is the model's own, empty means none, or a `.safetensors` path. Since 4.63.0 a path that is no longer on disk stops Start. |
 | `turbo_lora_2` | `auto` | Wan 2.2 A14B: the low-noise expert's Lightning LoRA (`turbo_lora` is the high-noise one's). |
 | `sample_lora`, `sample_lora_strength` | `auto`, 1.0 | The Sampling LoRA described above. |
+| `guidance_lora` | empty | The Guidance LoRA described above (Ideogram 4 only): empty means none, `auto` is ostris' unconditional LoRA, or a `.safetensors` path. |
 | `training_adapter`, `training_adapter_strength` | `auto`, 1.0 | The training adapter described under [Adapter](#adapter). |
 | `sample_model_path`, `sample_model_quant` | empty, `auto` | A different model that renders the samples and probes (a `.safetensors`, a diffusers folder or a repo id), and its quantization (`auto`, `none`, `int8`, `int8_convrot`, `nvfp4`). |
 | `remote_render` | `auto` | `auto` or `off`: a run on a rented instance hands samples and probes to a render helper on your PC when one is connected; nothing happens without a helper. Not in a race, a fine-tune or with several GPUs. See [Cloud and remote](RulzTrainer-Cloud-and-remote). |

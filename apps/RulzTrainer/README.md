@@ -9331,8 +9331,18 @@ yet. Samples here only approximate Ideogram's pipeline: judge final checkpoints 
     own to use it. A config saved earlier keeps its own Turbo LoRA setting.
   - Ideogram's guidance g * cond + (1 - g) * uncond is this trainer's CFG g.
   - The trainer has no unconditional model: the guidance pass runs the image alone (the empty negative) on the model
-    you train, as ai-toolkit does, so samples are close to, not the same as, the official pipeline's, and
-    community reports say they can look distorted while the LoRA is fine.
+    you train, so samples are close to, not the same as, the official pipeline's, and community reports say they can
+    look distorted while the LoRA is fine.
+  - **Guidance LoRA** (`guidance_lora`, since 5.30.0, off by default; as ai-toolkit samples): `auto` downloads ostris'
+    [unconditional LoRA](https://huggingface.co/ostris/ideogram_4_unconditional_lora) (rank 16, 109 MB, Ideogram's
+    non-commercial licence) and switches it on in that pass alone, never in the pass with the prompt or in training. It
+    brings the trained model closer to Ideogram's unconditional one there. A path takes a file of your own.
+    - It is an approximation. On eight layers compared (published fp8 weights), its change points the same way as the
+      real difference between Ideogram's two models (cosine 0.15 to 0.62, where a rank-16 file could reach 0.22 to
+      0.64), but it holds only part of that difference.
+    - It changes samples and likeness scores: do not compare the scores of a run with it and one without.
+    - The likeness reward stage renders its own pictures without it.
+    - Not yet compared on a GPU.
   - Judge final checkpoints in ComfyUI with the LoRA on both the conditional and the unconditional model (main 1.0,
     unconditional about 0.2-0.5).
 

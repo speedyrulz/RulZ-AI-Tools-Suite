@@ -13,7 +13,7 @@ import dataclasses
 import logging
 from pathlib import Path
 
-from .config import (ARCH_SAMPLE_LORA, ARCH_SAMPLE_MODEL, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
+from .config import (ARCH_GUIDANCE_LORA, ARCH_SAMPLE_LORA, ARCH_SAMPLE_MODEL, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
 from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, MGIT_FILE, MGIT_REPO,
                      WAN22_14B_FAMILIES, training_adapter_for, training_adapter_in_finetune)
@@ -201,6 +201,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         out.append(("turbo_lora_2", *turbo))
     if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
         out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
+    if cfg.guidance_lora == "auto" and fam in ARCH_GUIDANCE_LORA:
+        out.append(("guidance_lora", ARCH_GUIDANCE_LORA[fam]["repo"], ARCH_GUIDANCE_LORA[fam]["file"]))
     if (cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER
             and (not cfg.finetune or training_adapter_in_finetune(fam, cfg))):  # ("finetune" in its ARCH_TRAINING_ADAPTER entry)
         adapter = training_adapter_for(fam, cfg.model_path, cfg)
@@ -239,6 +241,8 @@ def resolve_downloads(cfg: TrainConfig, progress=None) -> TrainConfig:
         changes["turbo_lora_2"] = ""  # the low-noise Lightning file: none (turbo_lora "" or a distilled sampling model)
     if cfg.sample_lora == "auto" and "sample_lora" not in changes:
         changes["sample_lora"] = ""  # samples render another model than the family's base checkpoint (SFT, Turbo)
+    if cfg.guidance_lora == "auto" and "guidance_lora" not in changes:
+        changes["guidance_lora"] = ""  # another family than Ideogram 4
     if cfg.training_adapter == "auto" and "training_adapter" not in changes:
         changes["training_adapter"] = ""  # a family without a training adapter (or a fine-tune of one that drops it)
     return dataclasses.replace(cfg, **changes) if changes else cfg

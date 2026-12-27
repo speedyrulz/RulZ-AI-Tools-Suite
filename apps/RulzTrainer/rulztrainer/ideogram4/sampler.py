@@ -14,13 +14,17 @@ Guidance: Ideogram blends v = g * v_cond + (1 - g) * v_uncond, which is this tra
 uncond + cfg * (cond - uncond) with cfg = g (7 for the presets). Its unconditional pass runs a second, separately
 trained transformer (unconditional_transformer, the same size) on the image tokens alone; the trainer has the
 conditional model only, so the negative pass here is the conditional model (with the LoRA) on the image tokens alone
-(the empty negative prompt has no tokens), as ai-toolkit samples. That is an approximation of Ideogram's guidance:
-expect samples a little off the official pipeline's. The last steps run at min(cfg, 3), the presets' polish."""
+(the empty negative prompt has no tokens). That is an approximation of Ideogram's guidance: expect samples a little
+off the official pipeline's. With guidance_lora, ostris' unconditional LoRA is on for that pass alone
+(lora.guidance_pass) and brings the conditional model near the unconditional one, as ai-toolkit samples. The last
+steps run at min(cfg, 3), the presets' polish."""
 from __future__ import annotations
 
 import math
 
 import torch
+
+from ..lora import guidance_pass
 
 LOGSNR_MIN, LOGSNR_MAX = -15.0, 18.0
 BASE_PIXELS = 512 * 512
@@ -107,7 +111,8 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
         x = latents.to(torch.bfloat16)
         pred = model(x, t, pos_embeds, pos_mask).float()
         if gw[i] != 1.0 and neg_embeds is not None:
-            uncond = model(x, t, neg_embeds, neg_mask).float()
+            with guidance_pass(model):
+                uncond = model(x, t, neg_embeds, neg_mask).float()
             pred = uncond + gw[i] * (pred - uncond)
         latents = latents + (sigma_next - sigma) * pred
         if progress:

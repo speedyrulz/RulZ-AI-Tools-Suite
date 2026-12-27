@@ -463,6 +463,8 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
       _only("sample_skip_layer", "skip-layer guidance is MOSS-Image only", 22, ignored=True)], ("moss_image",)),
     ([_only("sdxl_prediction", "only SDXL has an epsilon / v-prediction choice", "auto", ignored=True),
       _only("sdxl_zero_terminal_snr", "only SDXL has a zero terminal SNR option", False, ignored=True)], ("sdxl",)),
+    ([_only("guidance_lora", "only Ideogram 4 guides its samples with a second model's pass", "", ignored=True)],
+     ("ideogram4",)),
     ([_only("zimage_variant", "only Z-Image has a Base / Turbo variant choice", "auto", ignored=True)], ("zimage",)),
     ([_only("mgit_first_step_chance", "only Ostris MGIT hides image codes (the chance a picture hides all of them)", 0.1,
             ignored=True),

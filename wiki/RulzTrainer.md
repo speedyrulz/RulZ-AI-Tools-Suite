@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
 | 5.29.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |
 | 5.28.0 | A rented machine can download datasets, LoRAs and saved caches from your Google Drive. |
 | 5.27.1 | The app starts faster on Windows: its tray icon no longer waits about 2.5 seconds before starting the server. |
@@ -126,6 +127,10 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.30.0: Guidance LoRA for Ideogram 4 previews.**
+  - Ideogram guides its samples with a second model that sees no prompt. The Trainer has one model, so the model you train did that pass, and previews could look distorted while the LoRA was fine.
+  - The new **Guidance LoRA** setting (`guidance_lora`, advanced) can switch ostris' unconditional LoRA (109 MB, downloaded) or a file of your own on in that pass alone. It is never on in training.
+  - It is off by default, because it changes previews and likeness scores. Not compared on a GPU yet.
 - **5.29.0: A race fix, Save now and Sample now, and fixes found by comparing with six other trainers.**
   - **Races with one configuration per GPU (`race_parallel`) before 5.29.0 are not reliable. Please repeat them.** Each round of probes or samples overwrote the weights of every configuration except the one on the first GPU, when their LoRAs had the same kind and rank. That changed the scores of later rounds and the saved files. Relay races and races that train one configuration at a time were not affected.
   - **New:** *Save now* and *Sample now* on a running job, here and on vast.ai. `sample_sigmas` sets the noise levels of the sample pictures. `skip_unreadable_images` leaves broken pictures out of a run; without it, all of them are named before the model loads.

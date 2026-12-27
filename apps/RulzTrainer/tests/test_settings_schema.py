@@ -353,7 +353,7 @@ def test_the_schema_describes_every_control_of_the_form():
     assert {k for k, v in kinds.items() if v == "folder"} == {"output_dir", "tokenizer_path", "resume_state", "reg_dir"}
     assert {k for k, v in kinds.items() if v == "file"} == {
         "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "training_adapter", "resume_from",
-        "turbo_lora", "turbo_lora_2", "sample_model_path", "sample_lora", "cfg_path"}
+        "turbo_lora", "turbo_lora_2", "sample_model_path", "sample_lora", "guidance_lora", "cfg_path"}
     assert (kinds["datasets"], kinds["race_configs"], kinds["merge_loras"]) == ("datasets", "race_rows", "merge_rows")
     merge = served["merge_loras"]["rows_of"]
     assert merge["strength"] == {"kind": "number", "label": "Strength", **rules.MERGE_STRENGTH}
