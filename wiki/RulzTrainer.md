@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.29.3 | The ComfyUI likeness node keeps its body model on the GPU for a whole batch instead of moving it for each picture. |
 | 5.29.2 | Fixes from an audit: rented machines that kept billing after a Stop, one failed save that ended a whole run or race, and faster uploads. |
 | 5.29.1 | Two fixes: test images with a LoRA from Google Drive work, and a run whose Training GPU was left empty starts instead of ending at once. |
 | 5.29.0 | **Repeat races that ran side by side** on several GPUs with an older version: their results are not reliable. Also new: *Save now* and *Sample now*, your own noise levels for sample pictures, and leaving out pictures that cannot be read. Many fixes. |

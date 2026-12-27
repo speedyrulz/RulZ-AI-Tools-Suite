@@ -6,6 +6,10 @@ live sampling preview and progress, then the results.
 
 ## Recent versions
 
+- **0.1.1**: fixes from an audit. After a short loss of Wi-Fi the app notices the silence and reconnects. A run is sent
+  once, also when the connection breaks as you tap **Run**, and **Run** x32 keeps every run. A seed from a separate
+  Primitive node shows and changes after each run. What you type while a run is being sent stays. Turning the phone keeps
+  the full-screen picture or prompt open.
 - **0.1.0**: first release in the suite (`RulZ-ComfyUI-Remote-0.1.0.apk`). The QR code is on RulZ ComfyUI Launcher's
   page and behind the **ComfyUI Remote for Android** button on the launcher's home page (launcher 1.38.0).
 

@@ -38,6 +38,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.107.3** | **Stop using it** on your own vast.ai instance switches auto-stop off on that instance first, and tells you if it could not. |
 | **0.107.2** | Fixes from an audit: **Read aloud** can be heard again, long cloud replies in Russian, Greek or Arabic arrive whole, a half-written message stays when you change pages, and prices no longer turn into maths. |
 | **0.107.1** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data)**: exports say which program each practice sample is from. |
 | **0.107.0** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer)**: practice answers in bold or quotes count, and the calculator can do more. |

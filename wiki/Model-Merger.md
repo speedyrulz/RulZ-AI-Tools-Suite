@@ -774,6 +774,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.37.2:** The quantize engine has the fixes of Model Quantization Optimizer 0.4.5: recipes on vast.ai, and the original model is
+  never overwritten.
 - **0.37.1:** Fixes from an audit. When the app or the PC stops during a job, the unfinished files of that job no longer
   stay on the drive: the next start removes them. A finished model that was not moved yet is kept, and the job says where it
   is. The weight and strength fields always show the value that is used.

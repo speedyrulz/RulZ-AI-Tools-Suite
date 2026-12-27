@@ -8,6 +8,12 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.5**: Fixes from an audit.
+  - vast.ai: a job that builds your own recipe gets that recipe on the rented machine. **End at once** also finds a machine
+    with a label of your own, goes on looking after a restart of the app, and leaves a new run's machine alone. One slow
+    answer from a new machine no longer ends the run, and errors say why.
+  - The original model is never overwritten by a result with the same name and folder.
+  - A mistake in a job or recipe is reported before the measuring starts. Folder names with any letters work.
 - **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the job
   is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does not
   answer), not at the time or spend cap. A model file that is damaged or whose download
@@ -85,7 +91,8 @@ renting says so when a model needs a token the rental would not get.
 
 - **Stop** works like Ctrl+C. A vast.ai run destroys its instance first, so it costs nothing more.
 - **End at once** is for a job that does not stop. For a vast.ai run the app then looks for the job's instance on your
-  account for about 3 minutes and destroys it. Check the **vast.ai** page afterwards.
+  account for about 3 minutes and destroys it. If you quit during that time, the search goes on at the next start. Check
+  the **vast.ai** page afterwards.
 - Starting a vast.ai run, or running one again, asks first and shows the job's spend and time limits. The same job
   cannot run twice at once.
 
