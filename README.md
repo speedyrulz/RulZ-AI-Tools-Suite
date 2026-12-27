@@ -709,9 +709,10 @@ goes on.
   likeness scores of the samples, and a save counts for *Checkpoints to keep* (`keep_checkpoints`).
 - The training itself stays the same: the run draws the same pictures and the same noise as without them.
 - Pressed for a step that saves or samples anyway, nothing is done twice. After the last step, or after *Stop*, the
-  final save and the final samples follow by themselves.
+  final save and the final samples follow by themselves. A race side by side on several GPUs that you stop before it is
+  decided is the exception: it saves each configuration that was training, and renders no samples.
 - *Sample now* needs sample prompts; without them it is off, or says so. Both work only while the run trains its steps:
-  not while it loads or caches, and not in the likeness reward stage.
+  not while it loads or caches, not while a relay race waits for your pick, and not in the likeness reward stage.
 - A full fine-tune saves at the end of its cycle, when every window has trained alike.
 - A race saves and samples the configuration that trains now. A race side by side on several GPUs does it for each one
   that trains at that moment.
@@ -6829,6 +6830,14 @@ the same moment, both run the same `probe_every` steps, and each is probed at th
 - Manual drops, the gallery and the race table work as before (the table marks every configuration that is training).
   A three-configuration test on an RTX 5060 Ti and an RTX 4060 Ti ran two at once at about 6.6 s per step each,
   against about 13 s one after the other.
+- **Up to 5.27.0 the configurations could lose their weights to each other.** When one was loaded for a probe, for
+  samples or for a region sweep, its weights were copied over those that the configurations on the other GPUs were
+  training. It took LoRA parts of the same shape: the same kind and rank, as in a race over learning rates or seeds
+  (with DoRA the magnitudes at any rank). The first GPU's configuration kept its own.
+  - With two GPUs the second one's went on from its own weight average instead of its weights. With more GPUs all but
+    the first's went on from the last GPU's average, after every round.
+  - With `lora_ema: 0` they went on from another configuration's LoRA, and were probed, sampled and saved with it too.
+  - Run such a race again before you trust its winner. The fix was tested on a CPU with stand-in GPUs, not on real ones.
 
 </details>
 

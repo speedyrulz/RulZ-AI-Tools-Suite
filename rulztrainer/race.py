@@ -898,7 +898,8 @@ def swap_out(v: Variant, wrappers: dict) -> None:
 def attach(v: Variant, wrappers: dict) -> None:
     """Make the wrappers of one model copy carry `v`'s weights again (race_parallel, after an optimizer step or an
     event that loaded other weights): the same storage as the configuration's parameters on the copy's own device,
-    a copy on another. The layers' settings (kind, rank, scale, enabled layers) are those swap_in already set."""
+    a copy on another. So nothing may copy into the wrappers' tensors in place: a render binds others (swap_in). The
+    layers' settings (kind, rank, scale, enabled layers) are those swap_in already set."""
     for name in v.names:
         m = wrappers[name]
         dev = m.lora_down.weight.device

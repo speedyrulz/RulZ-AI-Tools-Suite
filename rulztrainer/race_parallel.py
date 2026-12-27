@@ -8,8 +8,9 @@ faster, else on the first GPU. The winner then trains on alone the same way.
 
 Every configuration owns its parameters (race.Variant.build_master); the copies' wrappers carry (race.attach) the
 weights of the configuration that trains there, the same storage on the GPU it lives on. Rendering (probes, samples,
-saves) goes through the shared code: the configuration's weight average is loaded into the first copy's wrappers and
-mirrored to the others (_rp_load_render), and the trainer's per-run attributes are bound to it (_rp_bound).
+sweeps) goes through the shared code: every copy's wrappers are pointed at the configuration's weight average
+(_rp_load_render), and the trainer's per-run attributes are bound to it (_rp_bound). Nothing here may copy into the
+wrappers in place (DataParallelLoRA.sync_weights, lora.mirror_lora): what they carry are the lanes' own parameters.
 
 Region sweeps and held-out photos work here as in a one-at-a-time race (report only): every configuration has its own
 sweep (_race_make_sweep), run on its own step count after a step of its lane, and once before it trains (its step 0);
@@ -213,13 +214,16 @@ class RaceParallelMixin:
 
     @torch.no_grad()
     def _rp_load_render(self, v) -> None:
-        """Put the configuration's (averaged) weights in the first copy's wrappers and mirror them to the others,
-        for a probe, a sample or a save."""
+        """Make every copy's wrappers carry the configuration's (averaged) weights, for a probe, samples or a sweep.
+        Each copy is given tensors to hold, as _rp_place does, and nothing is copied into the ones it holds: those are
+        the parameters of the configuration that trains there. (dp.sync_weights did that: the other lanes went on from
+        this one's weights, and without a weight average their own probes and saves were of them too.) The caller
+        places the lanes again before they train."""
         src = {name: dict(ns.adapter_params()) for name, ns in self._rp_view(v).items()}
         tmp = SimpleNamespace(weights=src, names=v.names, kind=v.kind, rank=v.rank, alpha=v.alpha, factor=v.factor,
                               scale=v.scale, dropout=v.dropout, block=v.block, stages=v.stages, constraint=v.constraint, dora=v.dora)
-        race_mod.swap_in(tmp, self.race.wrappers)
-        self.dp.sync_weights()
+        for _, wrappers, _ in self.replicas:
+            race_mod.swap_in(tmp, wrappers)
 
     def _rp_place(self, lanes) -> None:
         """Bring each lane's configuration to its GPU (its parameters, optimizer state and weight average), start it on
@@ -635,7 +639,7 @@ class RaceParallelMixin:
             free_cuda()
             self._race_report()
         if stopped:
-            self._offer_requests(False)
+            self._offer_requests(False, final_samples=False)
             self._rp_stop_save(lanes)
             self.crash_save = None
             self._race_report()

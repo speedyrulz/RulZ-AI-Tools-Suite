@@ -247,6 +247,50 @@ def test_a_full_fine_tune_saves_at_the_end_of_its_cycle(rig, press, monkeypatch)
     assert saves == [(cycle, False), (run.steps, True)] and tr.ft_pending_save is False
 
 
+def _race(cfg, monkeypatch, **kw):
+    """The run as a race of two, probed every second step (no face libraries here: the rig's scores)."""
+    monkeypatch.setattr(T.Trainer, "_check_face_scoring", lambda self: None)
+    return dataclasses.replace(cfg, race=True, race_configs=[{"name": "a"}, {"name": "b", "learning_rate": 5e-4}],
+                               sample_prompts=["a cat"], sample_before_training=False, face_refs=["ref.png"],
+                               probe_every=2, probe_face_prompt="a face", probe_at_start=False, likeness_patience=0,
+                               **{"multi_gpu": "off", **kw})
+
+
+def test_a_relay_that_waits_for_your_pick_offers_neither(rig, press, monkeypatch):
+    """It trains no steps while it waits, so what is asked then would come one step after the pick."""
+    cfg, _, scores = rig
+    cfg = _race(cfg, monkeypatch, race_follow=True, race_pick=True, race_pick_minutes=0)
+    scores.update({2: (50.0, None), 4: (55.0, None), 6: (60.0, None)})
+    waiting, real = [], T.time.sleep
+
+    def sleep(seconds):
+        if seconds != 2.0:  # (not the wait for the pick)
+            return real(seconds)
+        waiting.append([livereq.refusal(_status(cfg), what) for what in livereq.FILES])
+        (_job(cfg) / "RACE_PICK").write_text("a\n", encoding="utf-8")
+
+    monkeypatch.setattr(T.time, "sleep", sleep)
+    _go(cfg)
+    assert waiting == [["The race waits for your pick."] * 2] * 3  # (after each round, the last one too)
+    assert press["offered"][3] == press["offered"][5] == {"save": "", "sample": ""}  # (the steps after a pick)
+    assert _status(cfg)["requests"] is None
+
+
+def test_a_race_side_by_side_stopped_undecided_promises_no_samples(rig, press, monkeypatch):
+    cfg, _, _ = rig
+    cfg = _race(cfg, monkeypatch, race_parallel=True, multi_gpu="data_parallel", devices="cpu,cpu")
+    press[1], real = ("save", "sample"), T.Trainer._take_requests
+    monkeypatch.setattr(T.Trainer, "_take_requests",  # Stop, right after the two
+                        lambda self, more: self.stop_file.touch() or real(self, more))
+    _go(cfg)
+    log = (_job(cfg) / "train.log").read_text(encoding="utf-8")
+    assert _names(cfg) == ["job_a.safetensors", "job_b.safetensors"] and not (_job(cfg) / "samples").exists()
+    assert "Save now came after the last step: the final save is next" in log
+    assert "the final samples come next" not in log
+    assert "Sample now came too late: a race side by side stopped before it is decided renders no final samples" in log
+    assert not list(_job(cfg).glob("*_NOW"))
+
+
 # ---------------------------------------------------------------- taking the files
 
 
