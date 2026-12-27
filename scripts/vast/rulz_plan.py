@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
              "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
-             "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from",
+             "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora", "training_adapter", "resume_from",
              "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs",
              "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images", "merge_loras"}
 NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "holdout_percent",
@@ -33,7 +33,7 @@ _PAIRED = {"transformer_file": "transformer_file_2", "transformer_file_2": "tran
 _FAMILY_NAMES = ("model_path", "transformer_file")
 # settings whose "auto" also hangs on a variant told by the model's names (Turbo, Base: samples_on_distilled_model,
 # samples_on_base_model, zimage_variant_resolved), the sampling model's included
-_VARIANT_KEYS = {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"}
+_VARIANT_KEYS = {"turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora", "training_adapter"}
 _VARIANT_NAMES = _FAMILY_NAMES + ("sample_model_path",)
 # a model given as a Civitai / Hugging Face link (rulztrainer.modellink): not a path of this PC, so in neither PATH_KEYS
 # nor NOT_PATHS (its name ends in none of the path suffixes). plan_send gives it a files entry of kind "link" (the
@@ -852,7 +852,8 @@ def apply(plan: SendPlan, choices: dict) -> dict:
             if choice["how"] == "standard":
                 if not entry["standard"]:
                     raise ValueError(f"No standard file for {path}")
-                target = "auto" if loc[-1] in ("turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter") else ""
+                target = "auto" if loc[-1] in ("turbo_lora", "turbo_lora_2", "sample_lora", "guidance_lora",
+                                                "training_adapter") else ""
             else:
                 target = choice.get("remote", "")
                 if not remote_ok(target):

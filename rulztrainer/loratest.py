@@ -337,7 +337,8 @@ def _same(cfgs: list[tuple[str, dict]], keys, what: str) -> None:
 MOVED_TEXT_CACHE = "output/_test_text"  # (its run's dataset folder is not made on a machine that lacks it, and a folder
 #                                         in output/_tests would count as a test that goes on)
 RENDER_FILES = ("model_path", "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file",
-                "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora")  # loaded by path
+                "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora",
+                "guidance_lora")  # loaded by path
 REPO_KEYS = ("model_path", "sample_model_path", "tokenizer_path")  # those of them that may name a Hugging Face repo
 REPO_RE = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+(?:#\w+)?")
 OWN_FOLDERS = ("models", "output", "datasets")  # the install folder's own: "models/x" is a path, not a repo

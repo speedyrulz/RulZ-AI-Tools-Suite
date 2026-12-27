@@ -831,6 +831,10 @@ VISIBILITY_SITES = {
         ('sample_lora',),
     "train tab | w['sample_lora_strength'].bind_visibility_from(w['sample_lora_mode'], 'value', lambda x: x != 'none')":
         ('sample_lora_strength',),
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'ideogram4')":
+        ('guidance_lora', 'guidance_lora_mode'),
+    "train tab | f.w['guidance_lora'].parent_slot.parent.bind_visibility_from(w['guidance_lora_mode'], 'value', lambda x: x == 'file')":
+        ('guidance_lora',),
     "train tab | w['nlf_model'].bind_visibility_from(w['body_score'], 'value', lambda x: x in ('smplx', 'smplx_ratio'))":
         ('nlf_model',),
     "train tab | w['sam3_model'].bind_visibility_from(w['body_backend'], 'value', lambda x: x == 'mediapipe+sam3')":

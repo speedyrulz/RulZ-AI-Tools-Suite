@@ -552,7 +552,7 @@ def _hfzip():
 # reference file or a subfolder may lie inside a Hugging Face zip dataset's folder.
 _PATH_SETTINGS = ("dataset_dir", "reg_dir", "model_path", "transformer_file", "transformer_file_2", "text_encoder_file",
                   "vae_file", "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora",
-                  "training_adapter", "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model",
+                  "guidance_lora", "training_adapter", "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model",
                   "soup_files", "noise_files", "face_refs", "body_refs", "sample_start_images", "sample_end_images",
                   "sample_reference_images", "merge_loras")
 _JOINED_SETTINGS = ("sample_reference_images",)  # each item: up to 2 paths separated by ";" (rulz_plan._JOINED)

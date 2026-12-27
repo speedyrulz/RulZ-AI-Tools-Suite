@@ -189,6 +189,8 @@
    "fused_lora": false,
    "gradient_accumulation": 1,
    "gradient_checkpointing": true,
+   "guidance_lora": "",
+   "guidance_lora_mode": "none",
    "high_noise_downscale": 0.0,
    "high_noise_from": 0.25,
    "high_noise_sigma": 0.5,

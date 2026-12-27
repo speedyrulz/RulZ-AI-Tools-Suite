@@ -252,6 +252,7 @@
   "turbo_lora_strength": ["turbo_lora_strength"],
   "sample_lora": ["sample_lora_mode", "sample_lora"],
   "sample_lora_strength": ["sample_lora_strength"],
+  "guidance_lora": ["guidance_lora_mode", "guidance_lora"],
   "training_adapter": ["adapter_mode", "training_adapter"],
   "training_adapter_strength": ["training_adapter_strength"],
   "merge_loras": ["merge_loras"],

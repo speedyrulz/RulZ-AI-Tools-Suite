@@ -8,6 +8,7 @@ settings:
 - trigger_word
 - max_token_length
 - batch_size
+- guidance_lora
 replaces:
 - Ideogram 4
 dropped: []
@@ -63,6 +64,8 @@ Community reports, not run in RulZ AI Trainer:
 Previews start as Ideogram's V4_DEFAULT_20 preset: 20 steps at CFG 7 with the last 2 at 3, no turbo LoRA. Community reports say ostris' **TurboTime LoRA**, 8 steps at CFG 1, wrecks character LoRAs. Set *Turbo LoRA* to the model's own to use it.
 
 Ideogram's pipeline guides with a second, separately trained *unconditional* model on the image alone. The trainer has one model, so its guidance pass runs the image without text on the model you train. Previews only approximate the official pipeline's and can look distorted while the LoRA is fine.
+
+**Guidance LoRA** ([guidance_lora](setting:guidance_lora), advanced, off by default) can bring that pass closer to Ideogram's second model: set it to *Ostris' unconditional LoRA*. It is on only in the pass without the prompt, never in training. It changes previews and likeness scores, so keep it the same between runs you compare. Not yet compared on a graphics card here.
 
 Judge final checkpoints in ComfyUI with the LoRA on both the conditional and the unconditional model (main 1.0, unconditional about 0.2-0.5).
 

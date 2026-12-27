@@ -664,6 +664,11 @@ ARCH_SAMPLE_DEFAULTS["ideogram4"] = (ARCH_TURBO["ideogram4"]["steps"], ARCH_TURB
 # exists: community reports say Ideogram 4's TurboTime LoRA at CFG 1 wrecks character LoRAs. A saved config's own
 # turbo_lora ("auto" or a file) is never changed, and the LoRA stays one pick away (Turbo LoRA: auto).
 ARCH_TURBO_DEFAULT_OFF = ("ideogram4",)
+# Ideogram 4's guidance pass (guidance_lora: auto downloads it). Ideogram's pipeline answers the text-free pass with a
+# second 9B transformer; ostris' rank-16 LoRA (109 MB, no alpha: strength 1) turns the conditional model into an
+# approximation of it, on in that pass alone. 4.6 samples without guidance and needs none.
+ARCH_GUIDANCE_LORA = {"ideogram4": {"repo": "ostris/ideogram_4_unconditional_lora",
+                                    "file": "ideogram_4_unconditional_lora_r16.safetensors"}}
 COMFY_REPOS["ideogram4"] = "Comfy-Org/Ideogram-4"
 COMFY_DIFFUSION_FILES["ideogram-ai/ideogram-4-fp8"] = "diffusion_models/ideogram4_{quant}.safetensors"
 COMFY_DIFFUSION_FILES["unsloth/ideogram-4-fp8"] = "diffusion_models/ideogram4_{quant}.safetensors"
@@ -1798,6 +1803,9 @@ class TrainConfig:
     #   the family's (ARCH_SAMPLE_LORA, downloaded) while samples render its base checkpoint (MOSS-Image Base: the
     #   SFT LoRA), "" = none, or a .safetensors path
     sample_lora_strength: float = 1.0
+    guidance_lora: str = ""  # Ideogram 4 only: a LoRA applied only in the text-free guidance pass of samples and probes
+    #   (CFG above 1), in place of Ideogram's separate unconditional model: "" = none (the trained model answers that
+    #   pass), auto = ostris' unconditional LoRA (ARCH_GUIDANCE_LORA, downloaded), or a .safetensors path
     training_adapter: str = "auto"  # a LoRA on while training and off while sampling, never saved (ARCH_TRAINING_ADAPTER;
     #   Qwen-Image 2.1: Fizgig's): auto = the model family's (downloaded; the others have none), "" = none, or a path
     training_adapter_strength: float = 1.0
@@ -2226,7 +2234,8 @@ class TrainConfig:
         "field: value" lines."""
         family = self.arch_name()
         out = []
-        for key in ("sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"):
+        keys = ("sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter")
+        for key in keys + (("guidance_lora",) if family in ARCH_GUIDANCE_LORA else ()):  # (the others ignore it)
             value = getattr(self, key) or ""
             named = sampling_file_family(key, value)
             if named is not None and named != family:
@@ -2235,11 +2244,13 @@ class TrainConfig:
 
     def missing_turbo_lora_files(self) -> list[str]:
         """The Turbo LoRA files of the user's own (turbo_lora, and turbo_lora_2 on Wan 2.2 A14B, whose Lightning LoRA is a
-        pair) that are not on this PC, as "setting: path" lines. "auto" and "" are never missing. Not a validate() rule:
+        pair) and the guidance LoRA's (guidance_lora on Ideogram 4) that are not on this PC, as "setting: path" lines. "auto" and "" are never missing. Not a validate() rule:
         validate() also runs where the paths are the other machine's (a config the job on a vast.ai instance reads), so
         the WebUI's Start and Check settings call this (webui._start_training, review_issues) the way they check the
         model files; a Send to vast.ai uploads these files from this PC, so the same check holds for it."""
-        keys = ["turbo_lora"] + (["turbo_lora_2"] if self.arch_name() in WAN22_14B_FAMILIES else [])
+        family = self.arch_name()
+        keys = (["turbo_lora"] + (["turbo_lora_2"] if family in WAN22_14B_FAMILIES else [])
+                + (["guidance_lora"] if family in ARCH_GUIDANCE_LORA else []))
         out = []
         for key in keys:
             value = str(getattr(self, key) or "").strip()

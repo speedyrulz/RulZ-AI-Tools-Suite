@@ -332,9 +332,11 @@ def family_blocks(preset: str, model_path: str = "", family: str | None = None) 
 
 # capabilities.py names TrainConfig fields; where the form's control has another name or holds a mode instead of the
 # value (the three LoRA files: a mode select plus a path field), these map one to the other
-FAMILY_FORM_KEYS = {"turbo_lora": "turbo_mode", "sample_lora": "sample_lora_mode", "training_adapter": "adapter_mode"}
+FAMILY_FORM_KEYS = {"turbo_lora": "turbo_mode", "sample_lora": "sample_lora_mode",
+                    "guidance_lora": "guidance_lora_mode", "training_adapter": "adapter_mode"}
 _LORA_MODE_VALUES = {"auto": "auto", "none": "", "file": "a_file.safetensors"}  # the mode's value in the config
 FAMILY_MODE_VALUES = {"turbo_mode": _LORA_MODE_VALUES, "sample_lora_mode": _LORA_MODE_VALUES,
+                      "guidance_lora_mode": _LORA_MODE_VALUES,
                       "adapter_mode": _LORA_MODE_VALUES}
 FORM_FAMILY_KEYS = {v: k for k, v in FAMILY_FORM_KEYS.items()}
 _LABELS: dict[str, str] | None = None
@@ -857,6 +859,8 @@ VISIBLE: dict[str, dict] = {
     "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
     "sample_frames": _VIDEO,
     "sample_lora": _IN("sample_lora_mode", "file"),
+    "guidance_lora_mode": {"family": ["ideogram4"]},
+    "guidance_lora": _ALL({"family": ["ideogram4"]}, _IN("guidance_lora_mode", "file")),
     # (the sampler, speed boost and int8 attention switches act for MiniMax-H3-Image alone: trainer.py reads them there)
     **{k: _H3_IMAGE for k in ("sample_int8_attention", "sample_speed_boost", "sample_sampler")},
     "sample_lcm_noise": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
