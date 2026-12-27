@@ -42,6 +42,7 @@ const api: FileManagerApi = {
   recycle: call('recycle'),
   cancelOperation: call('cancelOperation'),
   onProgress: (listener) => subscribe('progress', listener),
+  onProblems: (listener) => subscribe('problems', listener),
   searchStart: call('searchStart'),
   searchStop: call('searchStop'),
   onSearch: (listener) => subscribe('search', listener),

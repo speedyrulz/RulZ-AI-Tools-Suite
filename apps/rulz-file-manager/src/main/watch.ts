@@ -11,6 +11,8 @@ export interface WatchDeps {
   watch: (folder: string, changed: () => void) => WatcherLike
   /** Tells one window that this folder changed. */
   notify: (owner: number, folder: string) => void
+  /** Fails while the folder cannot be reached. Without waiting on the main thread, as opening a watcher does. */
+  reach?: (folder: string) => Promise<unknown>
 }
 
 const QUIET_MS = 250
@@ -26,6 +28,8 @@ interface Watched {
   quiet?: NodeJS.Timeout
   firstChange?: number
   retry?: NodeJS.Timeout
+  /** `reach` has not answered yet. */
+  reaching?: boolean
 }
 
 export class FolderWatchers {
@@ -108,12 +112,32 @@ export class FolderWatchers {
 
   private retry(owner: number, w: Watched): void {
     clearTimeout(w.retry)
-    w.retry = setTimeout(() => {
-      if (this.windows.get(owner) !== w || w.held > 0) return
-      this.take(owner, w)
-      if (w.watcher) this.changed(owner, w) // it is back
-    }, RETRY_MS)
+    w.retry = setTimeout(() => void this.tryAgain(owner, w), RETRY_MS)
     w.retry.unref?.()
+  }
+
+  private async tryAgain(owner: number, w: Watched): Promise<void> {
+    const wanted = (): boolean => this.windows.get(owner) === w && w.held === 0 && !w.watcher
+    if (!wanted() || w.reaching) return
+    if (this.deps.reach) {
+      // a server that went away answers only after many seconds, and all windows would stand still for so long
+      w.reaching = true
+      const there = await this.deps.reach(w.folder).then(
+        () => true,
+        () => false
+      )
+      w.reaching = false
+      if (!wanted()) return
+      if (!there) return this.retry(owner, w)
+    }
+    this.take(owner, w)
+    if (w.watcher) this.changed(owner, w) // it is back
+  }
+
+  /** The folder changed before the window began to watch it. */
+  missed(owner: number, folder: string): void {
+    const w = this.windows.get(owner)
+    if (w && w.folder === folder) this.changed(owner, w)
   }
 
   private changed(owner: number, w: Watched): void {

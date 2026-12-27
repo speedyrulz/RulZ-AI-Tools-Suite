@@ -19,7 +19,7 @@ These come before speed and before convenience.
    refuses, with the reason, when the setting is on, the item (a folder: all of it) is larger than the limit, or its size could
    not be counted completely. Without a stored limit for a fixed drive, 4% of the drive's size is taken, which is under
    Windows' own default. A drive whose volume cannot be found is refused. Afterwards the path is looked at again: only a path
-   that is gone counts as recycled.
+   that is gone counts as recycled. What is in a drive's `$RECYCLE.BIN` already is refused, and a search does not go in there.
    Nothing in the app deletes for good, except rule 5 and unfinished copies that the running operation itself made with
    exclusive create. Files are never removed by a name pattern, and there is no clean-up after a crash.
 2. **Nothing is replaced without a question.** Node's `rename` replaces an existing file silently, so the target is looked up
@@ -45,7 +45,8 @@ These come before speed and before convenience.
 8. **Cancel** stops between files, or inside a big file. Only the unfinished temporary copy is removed; finished ones stay.
 9. One problem does not stop the rest; each is listed at the end with the file and a plain reason.
 10. Source and target are checked again before each step that replaces or removes. A clash that was not in the question the
-    user answered is left out and reported, never replaced.
+    user answered is left out and reported, never replaced. Several sources with the same name are part of the question; what the
+    paste itself has put there is never replaced.
 11. Paths must be absolute. Drive roots, share roots and an empty path cannot be renamed, moved or recycled. A new name is one
     name: no `\ / : * ? " < > |`, no control characters, not `.` or `..`, no reserved name (CON, NUL, COM1, ...), no space or
     dot at the end.
@@ -56,7 +57,7 @@ Copying into the same folder makes "Name - Copy", then "Name - Copy (2)". "Keep 
 Every copy is made under a temporary name first. Files under 64 MB are copied with `copyFile`; larger ones in 4 MB pieces, for
 the progress bar and Cancel, with the modified time and the `Zone.Identifier` stream (Windows' "came from the internet" mark)
 kept. Other extra streams, attributes and the creation time of such a large file are not kept. One operation runs at a time; others
-wait. Closing the last window during an operation asks first.
+wait. Closing the last window during an operation asks first; when another window is open, that one shows what did not work.
 
 ## Windows parts
 
@@ -65,6 +66,7 @@ wait. Closing the last window during an operation asks first.
   never into the command line. After a move that was pasted completely, the clipboard is emptied if it is still the same.
 - **Hidden files:** Node does not know the Hidden attribute. `cmd.exe /d /u /c dir /a:h /b` runs with the folder as its working
   directory (no path in the command) and gives the names. Skipped for network paths, where cmd cannot work.
+  A search asks this way for the first 16 folders with results, and for all others together with one PowerShell call at a time.
 - **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
   tiles in view, kept in memory (limited). Asked for in three sizes (128, 256, 512), whatever the size slider says, so that moving
