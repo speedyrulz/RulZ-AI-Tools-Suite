@@ -7809,8 +7809,9 @@ preview size. Sample sizes stay this trainer's own.
   trainer's default is SDXL Base 1.0.
 - **Without a turbo LoRA or sampling model:** Qwen-Image 2.1 25 steps at CFG 3, MiniMax H3 20 at CFG 1, Z-Image Base 25 at
   CFG 4.
-- The maths was checked against Fizgig's code on the CPU with small stand-in models. Pictures from the real models have
-  not been compared yet.
+- The maths was checked against Fizgig's code on the CPU with small stand-in models. SDXL, MOSS-Image, MiniMax H3,
+  Z-Image Base, Anima and Krea 2 also rendered clean samples on the real models (27 December 2026, a rented A100, runs of
+  2 steps). Not tested: FLUX 3 Klein on the real model, 16 GB cards, and the same picture side by side with Fizgig's.
 
 </details>
 
