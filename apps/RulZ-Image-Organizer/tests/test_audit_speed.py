@@ -785,3 +785,65 @@ def test_a_word_and_its_plural_find_the_same_tags(db):
                         [(t, i + 1) for i, t in enumerate(tags)])
     assert db.ai_tag_matches("dog") == db.ai_tag_matches("dogs") == {1, 2, 4}
     assert db.ai_tag_matches("boss") == {5} and db.ai_tag_matches("dog_") == {6}
+
+
+# ---- audit of 2.11.0 ----------------------------------------------------------------------------------------------
+def test_comparing_faces_gives_the_lock_back_in_between(db, monkeypatch):
+    """np.maximum.reduceat keeps Python's lock, so the window stood still for each whole block."""
+    people, faces, to_place = 40, 6000, 500
+    rng = np.random.default_rng(8)
+    who = _unit(rng.normal(size=(people, 128)))
+    vecs = _unit(who[np.arange(faces) % people] + rng.normal(scale=.03, size=(faces, 128))).astype(np.float32)
+    _rows(db, 1)
+    db.conn.executemany("INSERT INTO people(id, name) VALUES(?,?)", [(p + 1, f"P{p}") for p in range(people)])
+    db.conn.executemany("INSERT INTO faces(photo_id, x, y, w, h, score, embedding, person_id, assigned_by) "
+                        "VALUES(1,.1,.1,.2,.2,.9,?,?,?)",
+                        [(v.tobytes(), *((None, None) if i < to_place else (i % people + 1, "user")))
+                         for i, v in enumerate(vecs)])
+    cells = []
+
+    class Maximum:
+        def __call__(self, *a, **kw):
+            return np.maximum(*a, **kw)
+
+        def reduceat(self, a, *rest, **kw):
+            cells.append(a.size)
+            return np.maximum.reduceat(a, *rest, **kw)
+
+    class Numpy:
+        maximum = Maximum()
+
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+    with monkeypatch.context() as m:
+        m.setattr(clustering, "np", Numpy())
+        assert clustering.cluster(db) == {"assigned": to_place, "new_people": 0}
+    assert sum(cells) == to_place * (faces - to_place) and max(cells) <= 1 << 20, cells
+    assert [r[0] for r in db.q("SELECT person_id FROM faces ORDER BY id LIMIT ?", (to_place,))] == \
+        [i % people + 1 for i in range(to_place)]
+
+
+def test_the_best_match_does_not_depend_on_the_slices(monkeypatch):
+    rng = np.random.default_rng(4)
+    known, block = _unit(rng.normal(size=(300, 128))), _unit(rng.normal(size=(37, 128)))
+    starts = np.array([0, 1, 7, 200, 299])
+    want = np.maximum.reduceat(block @ known.T, starts, axis=1)
+    for cells in (1, 300, 2999, 1 << 20):
+        monkeypatch.setattr(clustering, "LOCK_CELLS", cells)
+        got = clustering._best_single(block, known, starts)
+        assert np.array_equal(got, want) and got.dtype == want.dtype
+
+
+def test_a_new_group_is_looked_up_by_its_faces(db):
+    """And not by going through every face without a person, for each group again while the library is locked."""
+    _rows(db, 90)
+    [_face(db, i + 1, np.eye(128)[i // 30]) for i in range(90)]
+    seen = []
+    db.conn.set_trace_callback(seen.append)
+    assert clustering.cluster(db)["new_people"] == 3
+    db.conn.set_trace_callback(None)
+    looked = [s for s in seen if s.startswith("SELECT id FROM faces WHERE id IN")]
+    assert len(looked) == 3
+    for s in looked:
+        assert "PRIMARY KEY" in " ".join(r["detail"] for r in db.q("EXPLAIN QUERY PLAN " + s))
