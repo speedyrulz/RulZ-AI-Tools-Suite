@@ -1409,6 +1409,8 @@ def apply_preset(data: dict, name: str) -> dict:
         raise ValueError(f"Unknown preset {name!r}; available: {sorted(PRESETS)}")
     out = dict(data)
     out.update(PRESETS[name])
+    if data.get("preview_recipe"):  # its probes render as its samples do: the steps and CFG the config names stay
+        out.update({k: data[k] for k in ("probe_steps", "probe_cfg") if k in data})
     face_p, body_p = PRESET_PROBE_PROMPTS.get(name, ("", ""))
     subject = run_trigger(out) or "the character"
     if not out.get("probe_face_prompt"):

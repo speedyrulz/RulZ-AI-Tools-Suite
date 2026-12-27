@@ -152,6 +152,9 @@ Some rows follow from the model or the optimizer:
 - **Timestep shift by image size** (`resolution_shift`) is on for Krea 2, Qwen-Image 2.1, FLUX.3 Klein, MOSS-Image,
   Ideogram 4 and FIBO 2, unless the timestep sampling is `reference`, which already carries the shift.
 - **Model source** is `hf` for LTX-2.5, which reads only its Hugging Face repository.
+- **Preview recipe** (`preview_recipe`) is Fizgig's since 0.48.0, when your RulZ AI Trainer is 5.32.0 or newer: it sets the
+  steps, CFG, LoRA strengths, sampling model and probe size [listed here](RulzTrainer-Training-options#samples), over the two
+  points below.
 - **Preview helper (turbo LoRA)** starts as `auto` for the models that have one, so previews run fast. A model's recipe
   can leave it empty instead (for example MOSS-Image and FLUX.2 Klein 9B).
 - **Sampling model** (`sample_model_path`) is the distilled model for FLUX.2 Klein 9B since 0.40.0, with samples and

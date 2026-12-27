@@ -220,6 +220,21 @@ def test_sdxl_chunked_negative():
     assert embeds.shape == (1, 155, 2048) and mask.all()
 
 
+def test_sdxl_prompts_are_read_whole_under_the_recipe_only():
+    from types import SimpleNamespace
+
+    from rulztrainer import loratest as LT
+    from rulztrainer.sdxl.loading import chunked
+    from rulztrainer.trainer import render_prompt
+
+    for family, recipe, want in (("sdxl", "fizgig", chunked("a man")), ("sdxl", "", "a man"),
+                                 ("krea2", "fizgig", "a man")):
+        cfg = cfg_for(family, recipe)
+        trainer = SimpleNamespace(cfg=cfg, arch=get_arch(cfg))
+        assert render_prompt(trainer, "a man", "probe") == render_prompt(trainer, "a man", "sample") == want
+        assert LT.render_text(cfg.to_dict(), "a man") == want  # a LoRA test asks for the text it cached
+
+
 def h3_render(recipe, steps=6, cfg=1.0):
     from rulztrainer.h3 import sampler as HS
 
@@ -363,3 +378,13 @@ def test_the_recipes_own_settings_are_not_warned_about(recipe, kw, warns, caplog
     with caplog.at_level("WARNING", logger="rulztrainer"):
         trainer._check_sample_settings()
     assert len(caplog.records) == warns
+
+
+def test_the_command_line_preset_keeps_the_recipes_probe_values():
+    from rulztrainer.config import apply_preset
+
+    saved = {"probe_steps": 10, "probe_cfg": 2.0}
+    new = apply_preset({**saved, "preview_recipe": "fizgig"}, "identity")
+    assert (new["probe_steps"], new["probe_cfg"]) == (10, 2.0)
+    old = apply_preset(dict(saved), "identity")  # a config from before the recipe: the preset's own, as it was
+    assert (old["probe_steps"], old["probe_cfg"]) == (8, 1.0)

@@ -1371,6 +1371,17 @@ def make_job(**fields):
     return RenderJob(**fields)
 
 
+def render_text(cfg: dict, prompt: str) -> str:
+    """A test prompt as prepare_prompts caches it and the Renderer looks it up, under the test's shared config."""
+    if not _cfg_get(cfg, "preview_recipe"):
+        return prompt
+    from .archs import get_arch
+    from .config import TrainConfig
+
+    tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    return get_arch(tc).preview_prompt(tc, prompt)
+
+
 def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     """Cache the prompts' text embeds under the first contestant's config (with_downloads' of it), as the trainer does before probes: the
     Renderer has no text encoder and reads each prompt (and the negative) from the cache. A prompt already there costs
@@ -1385,7 +1396,7 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
-    wanted = list(prompts) + [arch.preview_negative(tc)]
+    wanted = [arch.preview_prompt(tc, p) for p in prompts] + [arch.preview_negative(tc)]
     rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
     if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return
@@ -1839,7 +1850,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                         rel = image_rel(cid, strength, pi, seed)
                         (test_dir / rel).parent.mkdir(parents=True, exist_ok=True)
                         jobs.append(h.make_job(
-                            prompt=plan.prompts[pi], width=int(settings["width"]), height=int(settings["height"]),
+                            prompt=render_text(cfg, plan.prompts[pi]), width=int(settings["width"]), height=int(settings["height"]),
                             steps=int(settings["steps"]), cfg_scale=float(settings["cfg"]), seed=int(seed),
                             out_path=test_dir / rel, label=f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}",
                             kind=plan.kinds[pi] if plan.kinds[pi] != "both" else "sample",

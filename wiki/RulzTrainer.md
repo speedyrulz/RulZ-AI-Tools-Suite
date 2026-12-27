@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.32.0 | **Samples and probes render as Fizgig's previews do** in new setups. Saved setups and resumed runs keep theirs. |
 | 5.31.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
 | 5.31.0 | New Ideogram 4 setups use the **Guidance LoRA** for previews. Saved configurations keep their own choice. |
 | 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
@@ -131,6 +132,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.32.0: Samples and probes render the way Fizgig renders its previews.**
+  - A new setup uses Fizgig's preview models, LoRAs, strengths, steps, CFG and samplers for MOSS-Image, Krea 2, Anima, Z-Image Base, FLUX 3 Klein, MiniMax H3 and SDXL. Likeness probes use the same, at Fizgig's preview size (1024 for most models). The full table is under [Samples](RulzTrainer-Training-options#samples).
+  - **Setups you saved and runs you resume do not change.** A new **Preview recipe** choice in the Samples settings switches between *Fizgig* and *Classic*.
+  - **Slower:** SDXL previews take 30 steps with guidance and no turbo LoRA (8 steps before), and larger probes take longer.
+  - **New downloads at the first preview:** Anima Turbo, Z-Image Turbo or the distilled FLUX 3 Klein (gated: accept its license on Hugging Face once), and new LoRAs for MOSS-Image and MiniMax H3.
+  - Do not compare likeness scores of a run with the new recipe and one without.
+  - Checked against Fizgig's code with small stand-in models; not yet compared on the real models.
 - **5.31.1: Test LoRAs renders with the same model files as training.**
   - When a run left its model files empty and its turbo LoRA on *auto* (the defaults), a test took the whole model repo
     from Hugging Face and left the turbo LoRA out, but still used the few steps and CFG 1 meant for it. Such pictures can look unfinished
