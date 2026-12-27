@@ -70,6 +70,7 @@ from .readings import reader_of
 from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .steptry import StepTry
 from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .triggers import dataset_triggers, run_trigger
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
@@ -3328,6 +3329,7 @@ class Trainer(RaceParallelMixin):
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
             step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
+            tried = StepTry(self)
             redo = False
             try:
                 entries = list(enumerate(per_rep))
@@ -3405,6 +3407,7 @@ class Trainer(RaceParallelMixin):
                 # after the except blocks: inside them the error's traceback still held the failed step's graph and
                 # activations, so emptying the cache gave little back and the retry started with less memory
                 retry_jobs = (per_rep, step_images)  # the same images, not the next ones from the iterator
+                tried.undo()  # the failed batch's taps (they hold its graph), region gains and counts
                 if id_loss_snapshot is not None:
                     self.id_loss.rng.setstate(id_loss_snapshot[0])
                     self.id_loss.n_eligible = id_loss_snapshot[1]
@@ -6778,6 +6781,7 @@ class Trainer(RaceParallelMixin):
                         "the loss watch will only observe", cfg.optimizer)
             cfg.per_image_lr = False
         watch = LossWatch(cfg, items, self.job_dir, cfg.resolved_cache_dir() / "excluded.json")
+        Trainer._loss_watch_epoch(self, watch)
         mode = ("true per-image lr" if cfg.per_image_lr and cfg.batch_size == 1 and cfg.gradient_accumulation == 1
                 else "per-sample loss weights" if cfg.per_image_lr else "observe only")
         log.info("Loss watch on: %d images, %d sigma buckets, %s; exclusion after %s", len(items),
@@ -7429,7 +7433,9 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
-        Trainer._every_to_steps(self, cfg)  # (as a function: tests call _enter_stage on a stand-in)
+        # (as functions: tests call _enter_stage on a stand-in)
+        Trainer._loss_watch_epoch(self, getattr(self, "loss_watch", None))
+        Trainer._every_to_steps(self, cfg)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
             self.status.update(dp_counts=self.balancer.counts)
@@ -7437,6 +7443,13 @@ class Trainer(RaceParallelMixin):
             log.info("Resolution step-up: now training at %s from step %d (%d items)", self._stage_label(), step,
                      len(items))
         self.status.update(resolution=self._stage_label(), res_stage=self.res_stage, res_stages=len(self.sides))
+
+    def _loss_watch_epoch(self, watch) -> None:
+        """The loss watch's epoch is one epoch of the image queue that trains now: every resolution and repeat of a
+        picture, the present stage's resolution alone in a resolution step-up, at most its cap of a dataset that has
+        one."""
+        if watch is not None and getattr(self, "batcher", None) is not None:
+            watch.set_queue(self.batcher.samples_per_epoch())
 
     # ------------------------------------------------------------ block swap (see blockswap.py)
     def _setup_block_swap(self, cfg, model) -> None:

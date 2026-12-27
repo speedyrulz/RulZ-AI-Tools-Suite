@@ -92,6 +92,28 @@ def test_an_epoch_cut_short_starts_over(stuck, tmp_path):
     assert again.stats[items[3].key].seen == watch.stats[items[3].key].seen + 1
 
 
+def test_a_state_saved_while_an_epoch_was_one_sample_per_picture(tmp_path):
+    """Before, a watch epoch at two resolutions ended halfway through the dataset's, so some of its pictures had not
+    come up. Such a state's records go on: the next epoch is a whole one, and each picture is judged once it is shown."""
+    cfg = TrainConfig(loss_watch=True, per_image_lr=True)
+    items = _items(tmp_path, 6)
+    old = LossWatch(cfg, items, tmp_path)  # (one item per picture: the old length)
+    step = _epoch(old, items, 0, rounds=3)
+    old.observe(step + 1, items[1].key, 1.0, 0.5)  # saved in the middle of an epoch
+    both = items + [dataclasses.replace(it, width=768, height=768, side=768) for it in items]
+    again = LossWatch(cfg, both, tmp_path)
+    assert again.load_state_dict(_through_a_file(old.state_dict(), tmp_path)) == 6 and again.epoch == old.epoch
+    st = again.stats[items[0].key]
+    stuck, numbers = st.stuck_epochs, len(st.history)
+    for i, it in enumerate(items[1:] + both[6:]):
+        again.observe(step + i, it.key, 3.0 if it.key == items[0].key else 1.0, 0.5)
+        assert not again.epoch_complete()
+    again.observe(step + 99, items[0].key, 3.0, 0.5)
+    assert again.epoch_complete()
+    again.end_epoch(step + 99)
+    assert (st.verdict, st.stuck_epochs, len(st.history)) == ("stuck", stuck + 1, numbers + 1)
+
+
 def test_an_image_excluded_since_the_state_stays_excluded(stuck, tmp_path):
     cfg, items, watch, _ = stuck
     gone = tmp_path / "excluded.json"
@@ -139,6 +161,15 @@ def test_a_state_without_the_record_and_a_run_without_the_watch(rig, old, caplog
         again = _go(dataclasses.replace(cfg, resume_state=str(state), steps=9, loss_watch=True))
     assert again.loss_watch.epoch == 1 and all(st.seen == 1 for st in again.loss_watch.stats.values())
     assert any("every image starts as new" in r.getMessage() for r in caplog.records)
+
+
+def test_a_run_with_repeats_ends_a_watch_epoch_with_the_datasets(rig):  # noqa: F811
+    cfg, _, _ = rig
+    cfg.loss_watch, cfg.steps = True, 12
+    cfg.datasets = [{"path": cfg.dataset_dir, "repeats": 2}]
+    tr = _go(cfg)
+    assert tr.loss_watch.epoch == 2  # (3 pictures twice: 6 steps an epoch; before, it ended every 3)
+    assert {st.seen for st in tr.loss_watch.stats.values()} == {4}
 
 
 def test_an_image_excluded_earlier_sits_out_from_the_first_epoch(rig, monkeypatch):  # noqa: F811

@@ -3080,6 +3080,11 @@ is named in the log with how many (since 4.47.0).
   - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before. What the
     failed try held is given back first, and its pictures count once in the loss watch and the region watch (before,
     they counted twice). The same goes for a step trained again because cuDNN failed. Checked on CPU only.
+  - Nothing of the failed try acts on the second one: Hull's region gains and the attention read for `attn_localize` are
+    cleared, and the log's averages leave the failed try out. Before, the step's first picture could train with the
+    region gains of the picture that failed.
+  - A `race_parallel` race trains the same pictures again too, with the same noise. Before, it went on with the next ones
+    and left the failed step's out until the next epoch.
   - When a run ends because GPU or system memory ran out anyway, the WebUI starts it again by itself, before the next
     queued run:
 
@@ -3578,13 +3583,22 @@ Never run on a real model here.
 `loss_watch: true` records every image's loss normalised by the expected loss at its noise level (40 sigma buckets,
 kernel-smoothed) and smooths the residual per image.
 
-At each epoch boundary every image gets a verdict relative to the cohort median:
+At each epoch boundary every image shown in the epoch gets a verdict relative to the cohort median:
 
 - *easy*.
 - *healthy*.
 - *suspect* (hard, but still improving or not an outlier).
 - *stuck* (an outlier that has stopped improving).
 - *exhausted* (learned, flat).
+
+An epoch is one pass through the images that train now. Each resolution and each repeat of an image counts (in a
+resolution step-up the present resolution alone), and a dataset with a `samples` cap counts as that many. An image that
+did not come up in the epoch keeps its verdict and its rate.
+
+Before, an epoch ended after as many samples as there are images. With several resolutions or repeats more than a
+quarter of the images had then not come up. They were judged on their old numbers a second time, so they were throttled,
+and excluded, too early. With one resolution and one repeat the verdicts are as before, until an image is excluded or
+sampling weights (the curriculum) leave some out of an epoch. Checked on CPU only.
 
 `per_image_lr: true` acts on the verdicts the way Fizgig's loss watch does: stuck images are throttled x0.5, then x0.25
 (recovering one rung per epoch they are no longer stuck), exhausted ones ease to x0.6, the healthy cohort gets
@@ -3728,7 +3742,9 @@ costs no extra model calls and changes nothing about training.
 
 The loss is read before any region weighting.
 
-Once an epoch the log, the Monitor and `region_watch.jsonl` get:
+Once an epoch the log, the Monitor and `region_watch.jsonl` get the list below. This watch's epoch is one sample per
+picture and resolution: a dataset's repeats are not counted, so with 3 repeats it ends three times per pass through the
+dataset.
 
 - **Learned per region.** The region's loss over a frozen baseline of the run's own start (the mean loss per noise level
   over the first epoch, or the first 64 samples of a smaller set), averaged over the epoch's pictures.
