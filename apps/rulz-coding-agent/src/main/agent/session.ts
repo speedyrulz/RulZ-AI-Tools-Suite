@@ -371,8 +371,14 @@ export function helperNote(unloaded: string[] = []): string {
 
 const UNATTENDED_ANSWER = 'Nobody is watching: this task runs unattended as part of a batch run. Decide this yourself and carry on.'
 
-/** Ends the task without counting as an error (owner chose Stop in a prompt, or pressed Stop). */
+/**
+ * Ends the task without counting as an error (owner chose Stop in a prompt, or pressed Stop). Its message is what the
+ * model is told of the tool call that was at work then; without one, the call had not started.
+ */
 class StopTask extends Error {}
+
+/** The result of a tool call that Stop ended while it ran. */
+const STOPPED_MIDWAY = 'The owner stopped this while it was running, so part of it may have been done.'
 
 /** `promise`, or a StopTask as soon as `signal` aborts (the promise is left to finish on its own, its result unused). */
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -2271,10 +2277,10 @@ export class ProjectSession {
     try {
       report = await this.deps.checkPage!(target, CHECK_WAIT_MS, signal, check.actions, { limitMs })
     } catch (e) {
-      if (signal.aborted) throw new StopTask()
+      if (signal.aborted) throw new StopTask(STOPPED_MIDWAY)
       return { result: 'could-not-run', detail: `the check window could not be set up (${(e as Error).message})` }
     }
-    if (signal.aborted) throw new StopTask()
+    if (signal.aborted) throw new StopTask(STOPPED_MIDWAY)
     // A server page is opened only on an app that answered just before (it was waited for), so an app that then stops
     // answering is broken; a step that used the whole time limit (not one cut short by the run's budget) is too slow.
     return { ...judgeCheck(report, check, target, { appAnswered: check.page.kind === 'server', fullLimit: limitMs >= CHECK_LIMIT_MS }), report }
@@ -2373,7 +2379,7 @@ export class ProjectSession {
     const onOutput = this.liveOutput(step)
     if (install) {
       const r = await budget.paused(() => runCommand('npm install', { cwd: this.root, timeoutMs: 10 * 60_000, signal, onOutput }))
-      if (r.stopped) throw new StopTask()
+      if (r.stopped) throw new StopTask(STOPPED_MIDWAY)
       live()
       if (r.exitCode !== 0) {
         this.updateStep(step, { status: 'error', note: 'Installing failed.' })
@@ -3373,6 +3379,9 @@ export class ProjectSession {
     } catch (e) {
       if (signal.aborted) {
         finish({ text: 'Stopped by the owner.', isError: true }, 'skipped')
+        // Told as it is: "not run" (closeOpenCalls) would make the model do a half-done step a second time.
+        const midway = e instanceof StopTask ? e.message : STOPPED_MIDWAY
+        if (midway) this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: midway })
         throw new StopTask()
       }
       return finish({ text: `The tool failed: ${(e as Error).message}`, isError: true })
@@ -3504,7 +3513,7 @@ export class ProjectSession {
       if (signal.aborted) throw new StopTask()
       const timeoutMs = this.deps.settings().commandTimeoutMin * 60_000
       const r = await runCommand(command, { cwd: this.root, timeoutMs, signal, onOutput: this.liveOutput(step) })
-      if (r.stopped) throw new StopTask()
+      if (r.stopped) throw new StopTask(`The app was not tried out: it had to be built first (${command}), and the owner stopped that. ${commandReport(r, timeoutMs).text}`)
       if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
       const report = commandReport(r, timeoutMs)
       end(report.isError ? 'error' : 'done', r.output || report.text)
@@ -3579,7 +3588,7 @@ export class ProjectSession {
     }
     if (report.leftRunning) this.notice(report.leftRunning, 'warn', task.id)
     step.output = ownerReport(report, signal.aborted)
-    if (signal.aborted) throw new StopTask()
+    if (signal.aborted) throw new StopTask(STOPPED_MIDWAY)
     const { note, screenshot } = await this.keepScreenshot(shot, report, report.title || 'your app')
     return { text: formatDesktopReport(report) + note, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
   }
@@ -3685,7 +3694,7 @@ export class ProjectSession {
         const seconds = typeof args.timeout_seconds === 'number' && args.timeout_seconds > 0 ? args.timeout_seconds : minutes * 60
         const timeoutMs = Math.min(seconds, 60 * 60) * 1000
         const r = await runCommand(command, { cwd: root, timeoutMs, signal, onOutput })
-        if (r.stopped) throw new StopTask()
+        if (r.stopped) throw new StopTask(commandReport(r, timeoutMs).text)
         const report = commandReport(r, timeoutMs)
         report.text += commandHints(r.output, this.background.running())
         step.output = r.output
@@ -3730,7 +3739,7 @@ export class ProjectSession {
         const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
         const shot = this.screenshotWish(args)
         const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined, shot.take ? { screenshot: true } : undefined)
-        if (signal.aborted) throw new StopTask()
+        if (signal.aborted) throw new StopTask(STOPPED_MIDWAY)
         const { note, screenshot } = await this.keepScreenshot(shot, report, report.title || target.url)
         return { text: formatPageReport(report) + note, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
       }
@@ -3908,7 +3917,7 @@ export class ProjectSession {
     }
     if (!this.loaded.has(tool.qualifiedName)) this.loadTools([tool])
     const result = await this.deps.toolServers!.call(tool, args, signal)
-    if (signal.aborted) throw new StopTask()
+    if (signal.aborted) throw new StopTask(STOPPED_MIDWAY)
     return { text: headTail(result.text), isError: result.isError }
   }
 

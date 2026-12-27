@@ -39,6 +39,8 @@ static class TournamentTests
         return _failures == 0 ? 0 : 1;
     }
 
+    static bool Undone(Tournament t, Tournament.Snapshot before) { t.Restore(before); return true; }
+
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--exe") return CheckExe(args[1]);
@@ -194,6 +196,37 @@ static class TournamentTests
                           && t.AliveImages().Distinct().Count() == t.Remaining, "membership after restore, trial " + trial);
                 }
             }
+        }
+
+        // Decide later, Keep both, Cull, the shuffle and an undo, made on a copy that shares its lists: the same as on a full copy,
+        // and the tournament it came from and every undo snapshot stay as they were, whether the change is used or dropped.
+        rng = new Random(17);
+        Func<Tournament, string> text = x => { var written = new StringWriter(); x.Save(written); return written.ToString(); };
+        for (int trial = 0; trial < 60; trial++)
+        {
+            t = new Tournament();
+            t.Start(Images(rng.Next(3, 30)));
+            var steps = new List<KeyValuePair<Tournament.Snapshot, string>>();
+            bool same = true;
+            for (int step = 0; step < 120; step++)
+            {
+                int roll = rng.Next(12), seed = rng.Next();
+                if (roll < 3 && t.HasMatch) { steps.Add(new KeyValuePair<Tournament.Snapshot, string>(t.TakeSnapshot(), text(t))); t.Choose(rng.Next(2) == 0); continue; }
+                if (roll < 4) { steps.Clear(); t.Add(new[] { "n" + trial + "." + step }); continue; } // an undo keeps it, so the texts wouldn't match
+                bool undo = roll >= 10 && steps.Count > 0;
+                Func<Tournament, bool> change = x => undo ? Undone(x, steps[steps.Count - 1].Key) : roll < 6 ? x.DecideLater() : roll < 8 ? x.KeepBoth()
+                    : roll < 9 ? x.Cull(x.AliveImages().Take(1).ToList()) : x.ShuffleBeforeFirstPick(new Random(seed));
+                string was = text(t);
+                Tournament full = t.Clone(), shared = t.CloneForChange();
+                bool changed = change(full);
+                same &= change(shared) == changed && text(shared) == text(full) && text(t) == was;
+                if (undo) same &= text(shared) == steps[steps.Count - 1].Value;
+                if (!changed || rng.Next(3) == 0) continue; // dropped: it couldn't be saved
+                if (undo) steps.RemoveAt(steps.Count - 1);
+                else steps.Add(new KeyValuePair<Tournament.Snapshot, string>(t.TakeSnapshot(), was));
+                t = shared;
+            }
+            Check(same, "a change on a copy that shares its lists, trial " + trial);
         }
 
         // Undoing a pick keeps images added after it.

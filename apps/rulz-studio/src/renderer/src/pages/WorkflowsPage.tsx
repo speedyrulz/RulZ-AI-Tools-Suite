@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { ChangedBar, FormCards, FormHeader, FormNotes } from '../components/workflows/FormCards'
 import { WorkflowBar, WorkflowPreview } from '../components/workflows/Preview'
 import { RefusedView, WorkflowList } from '../components/workflows/WorkflowList'
+import { onCtrlEnter } from '../lib/pageKeys'
 import { selectOnlineIds, useServers } from '../stores/servers'
 import { useWorkflows } from '../stores/workflows'
 
@@ -45,15 +46,9 @@ export function WorkflowsPage() {
 
   useEffect(() => {
     if (!isOpen) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && e.key === 'Enter') {
-        if (e.repeat) return
-        e.preventDefault()
-        if (!useWorkflows.getState().arranging) void generate()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return onCtrlEnter(() => {
+      if (!useWorkflows.getState().arranging) void generate()
+    })
   }, [isOpen, generate])
 
   if (isOpen) return <WorkflowForm />

@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| **0.42.1** | Fixes from an audit. Commands that write Windows paths as Linux tools do (`/mnt/c/…`) are [checked](Coding-Agent-Approvals-and-Safety) like all others. After **Stop**, the model is told what a running command had already done. File searches such as `*.{ts,tsx}` find their files. A reply that loops on dots or dashes no longer freezes the window. A damaged project file is kept as a copy instead of being replaced. |
 | Android 0.28.0 | The [Android app](Coding-Agent-Android-App#notifications) shows a task's time and steps, can **Stop** it from the notification, and lets you **Reply** to a finished task to start the next one. |
 | **0.42.0** | [Point and change](Coding-Agent-Run-and-Share#point-and-change): click a part of your page and say what to change. |
 | **0.41.0** | [Trying out desktop apps](Coding-Agent-Run-and-Share#trying-out-desktop-apps): the agent opens the Electron app it made and uses it, after your OK. |

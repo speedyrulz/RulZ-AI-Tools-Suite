@@ -1,5 +1,5 @@
 import { ArrowUpCircle, Download, FolderSearch, Globe, Loader2, Play, Square, Wrench, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AppView, JobState } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn, formatBytes } from '../lib/format'
@@ -46,6 +46,14 @@ export function AppActions({
   const size = compact ? 'sm' : 'lg'
   const [stopOpen, setStopOpen] = useState(false)
   const [reopenOpen, setReopenOpen] = useState(false)
+  const busy = isActive(job)
+  // A job takes the place of the buttons and of an open question. The question is over then: it must not come back by itself
+  // when the job has ended.
+  useEffect(() => {
+    if (!busy) return
+    setStopOpen(false)
+    setReopenOpen(false)
+  }, [busy])
 
   if (isActive(job)) {
     return (

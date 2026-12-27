@@ -14,6 +14,7 @@ import { SourceCard, TabSettings } from '../components/edit/TabSettings'
 import { Segmented, EmptyState } from '../components/ui'
 import { TAB_LABELS, visibleTabs } from '../lib/edit'
 import { api } from '../lib/api'
+import { onCtrlEnter } from '../lib/pageKeys'
 import { useCatalog } from '../stores/catalog'
 import { useEdit } from '../stores/edit'
 
@@ -50,18 +51,7 @@ export function EditPage() {
     ensureRecipe()
   }, [ensureRecipe, recipes])
 
-  // Ctrl+Enter anywhere on the page, also inside the prompt box.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && e.key === 'Enter') {
-        if (e.repeat) return
-        e.preventDefault()
-        void start()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [start])
+  useEffect(() => onCtrlEnter(() => void start()), [start])
 
   const tabs = visibleTabs(recipes)
 

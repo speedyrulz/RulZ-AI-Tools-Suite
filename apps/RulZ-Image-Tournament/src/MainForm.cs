@@ -32,6 +32,7 @@ namespace RulZ.ImageTournament
             public string Loser; // null: no file was touched (see ChangePair and QuickCull)
             public bool Cull;
             public string MovedTo;
+            public PickEntry Pick; // the pick's journal line, for a loser that was moved (see SaveUndone)
         }
 
         // A pick whose losing file is being handled on a worker thread, and the match it was made on. Done once it
@@ -421,7 +422,7 @@ namespace RulZ.ImageTournament
             string error = null;
             try
             {
-                Tournament next = _t.Clone();
+                Tournament next = _t.CloneForChange();
                 if (!change(next)) return false;
                 if (!_holdState) // while it is held, nothing is journaled either
                 {
@@ -1024,6 +1025,7 @@ namespace RulZ.ImageTournament
         async void FlushState()
         {
             if (_saving != null) return; // it looks at _stateDue when it is done
+            if (_undoing != null) return; // so does the undo: until it is recorded, _t would be written over what SaveUndone saved
             _saveTimer.Stop();
             _stateDue = false;
             string error;
@@ -1075,10 +1077,16 @@ namespace RulZ.ImageTournament
         // A results file written for a tournament.txt that then couldn't be: the next try writes the same one again (a program
         // that holds tournament.txt for long would otherwise leave one file per try). Only saves use it, one at a time.
         static int _resultsUnconfirmed;
+        static readonly object StateGate = new object(); // closing can stop waiting for an undo that is still saving
 
         // Writes tournament.txt; null, or why it couldn't be written. Runs on a worker thread too: touches nothing but t.
         // current: for PickJournal.Prune, false once a pick was undone since t was copied.
         static string WriteState(Tournament t, Func<bool> current)
+        {
+            lock (StateGate) return WriteStateNow(t, current);
+        }
+
+        static string WriteStateNow(Tournament t, Func<bool> current)
         {
             try
             {
@@ -1900,7 +1908,8 @@ namespace RulZ.ImageTournament
             if (!_t.HasMatch || _t.Left != pick.Left || _t.Right != pick.Right) return false;
             if (files.Action == LoserAction.Move || files.Action == LoserAction.Keep)
             {
-                AddUndo(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
+                AddUndo(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo,
+                    Pick = files.MovedTo == null ? null : new PickEntry { Tournament = _t.Id, Played = _t.MatchesPlayed, KeepLeft = pick.KeepLeft, Left = pick.Left, Right = pick.Right } });
             }
             else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft, files.Missing ? LoserFate.Missing : files.MovedTo != null ? LoserFate.Moved
@@ -2030,6 +2039,7 @@ namespace RulZ.ImageTournament
                 UpdateSendButton();
                 _undoing = null;
                 _undoMove = null;
+                if (_stateDue && !_closing && !IsDisposed) SaveStateSoon(); // a save that waited for the undo
                 if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close)); // closed during the undo
             }
         }
@@ -2040,15 +2050,25 @@ namespace RulZ.ImageTournament
             {
                 string from = last.MovedTo, to = last.Loser;
                 bool back;
+                while (_saving != null) { await _saving; await Task.Yield(); } // it has the tournament from before the undo
+                if (IsDisposed || _closing) return;
+                Tournament undone = null; // none while tournament.txt is held: this tournament isn't the one saved there
+                if (!_holdState)
+                {
+                    undone = _t.Clone();
+                    TakeBack(undone, last);
+                }
                 try
                 {
                     _undoing = last;
-                    _undoMove = Task.Run(() => MoveBack(from, to));
+                    _undoMove = Task.Run(() => MoveBack(from, to, () => SaveUndone(undone, last.Pick)));
                     back = await _undoMove;
                 }
                 catch (Exception ex)
                 {
                     if (IsDisposed || _closing) return;
+                    _undoing = null;
+                    SaveStateSoon(); // the pick stands: SaveUndone may have saved the tournament without it
                     Ask(new Notice
                     {
                         Title = "Couldn't move the image back",
@@ -2075,6 +2095,8 @@ namespace RulZ.ImageTournament
                 if (!back)
                 {
                     if (Stopping) return; // closing: the pick stands, without a question
+                    _undoing = null;
+                    if (_stateDue) SaveStateSoon(); // not held up by the question
                     // It used to stay the next pick to undo, so no pick before it could be undone either.
                     var without = Ask(new Notice
                     {
@@ -2097,9 +2119,22 @@ namespace RulZ.ImageTournament
             _view.Focus();
         }
 
+        // Runs on a worker thread, before an undo moves its image back. If the app ended after the move and before the undo was
+        // saved, the saved tournament would still have the pick, and the image would be back in its folder but out of the
+        // tournament. So the tournament with the undo is saved first, and before that the pick's journal line is written again:
+        // if the app ends before the move, resuming finds the loser gone and applies the pick (PickJournal.Reconcile). A failed
+        // write doesn't stop the undo, as with a pick: it is saved after the move.
+        static void SaveUndone(Tournament undone, PickEntry pick)
+        {
+            // The pair can be another one, when the winner is gone since (see _undoneWithout): then the line wouldn't match.
+            if (undone == null || pick == null || undone.MatchesPlayed != pick.Played || undone.Left != pick.Left || undone.Right != pick.Right) return;
+            if (PickJournal.Append(PicksPath, pick)) WriteState(undone, null);
+        }
+
         // Runs on a worker thread. Moves an undone pick's loser back; also true when the user already put it back. False when
-        // the image is gone. Throws when it can't be moved, or when that can't be told (its drive isn't connected).
-        static bool MoveBack(string from, string to)
+        // the image is gone. Throws when it can't be moved, or when that can't be told (its drive isn't connected). save runs
+        // right before the move.
+        static bool MoveBack(string from, string to, Action save)
         {
             if (IsDeleted(from))
             {
@@ -2107,6 +2142,9 @@ namespace RulZ.ImageTournament
                 return false;
             }
             if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
+            // The user may have deleted the emptied folder since. The undo failed then, and so did every one before it.
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            save();
             File.Move(from, to);
             return true;
         }

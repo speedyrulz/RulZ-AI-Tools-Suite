@@ -7,7 +7,7 @@ import type { ConflictChoice, OperationProgress, OperationResult, PasteConflict,
 import { Cancelled, reasonFor, Refused } from './errors'
 import { errorCode, lookUp, type FileSystem, type Stats } from './fileSystem'
 import { copyNames, keepBothNames, newFolderNames, type NameSeries } from './names'
-import { baseName, childOf, fullPath, isAtOrInside, isRoot, isShellSafe, nameProblem, sameText } from './paths'
+import { baseName, childOf, fullPath, isAtOrInsideAny, isInRecycleBin, isRoot, isShellSafe, nameProblem, sameText } from './paths'
 import type { ReadRecycleLimit } from './recycleLimits'
 import { isInsideFolder, isSameFolder, isSameThing } from './sameFile'
 
@@ -119,17 +119,26 @@ export class Engine {
     })
   }
 
-  /** The names in `target` that the sources would clash with. */
+  /** The names in `target` that the sources would clash with, and the names that several of the sources have. */
   async conflicts(sources: readonly string[], target: string): Promise<PasteConflict[]> {
     const found = new Map<string, PasteConflict>()
-    for (const source of sources) {
+    /** The names that are free in `target`, with whether the first source of that name is a folder. */
+    const free = new Map<string, boolean>()
+    for (const source of distinct(sources)) {
       const name = baseName(source)
       if (name === '' || isRoot(source)) continue
       try {
         const from = await lookUp(this.fs, source)
-        const there = from && (await lookUp(this.fs, childOf(target, name)))
-        if (!from || !there || (await isSameFolder(this.fs, win32.dirname(source), target))) continue
+        if (!from) continue
+        const there = await lookUp(this.fs, childOf(target, name))
         const key = name.toLowerCase()
+        if (!there) {
+          const first = free.get(key)
+          free.set(key, first || isFolder(from))
+          if (first !== undefined) found.set(key, { name, isFolder: first || isFolder(from), severalSources: true })
+          continue
+        }
+        if (await isSameFolder(this.fs, win32.dirname(source), target)) continue
         found.set(key, { name, isFolder: isFolder(from) || isFolder(there) || (found.get(key)?.isFolder ?? false) })
       } catch {
         /* the paste itself reports it */
@@ -144,16 +153,16 @@ export class Engine {
 
   async recycle(paths: readonly string[], report: Reporter): Promise<OperationResult> {
     const problems: Problem[] = []
-    const gone: string[] = []
+    const gone = new Set<string>()
     const all = distinct(paths)
     report.progress({ totalFiles: all.length, totalBytes: null })
     for (const [i, path] of all.entries()) {
       if (report.signal.aborted) return { created: [], problems, cancelled: true }
       report.progress({ current: baseName(path), doneFiles: i })
-      if (gone.some((g) => isAtOrInside(path, g))) continue // went along with its folder
+      if (isAtOrInsideAny(path, gone)) continue // went along with its folder
       try {
         const note = await this.recycleOne(path, report.signal)
-        gone.push(path)
+        gone.add(path.toLowerCase())
         if (note) problems.push({ path, reason: note })
       } catch (e) {
         if (e instanceof Cancelled) return { created: [], problems, cancelled: true }
@@ -170,6 +179,7 @@ export class Engine {
     if (!isShellSafe(path)) {
       throw new Refused('Windows cannot recycle something whose name or folder ends with a dot or a space, or has a name that Windows keeps for itself.')
     }
+    if (isInRecycleBin(path)) throw new Refused('This is in the Recycle Bin already. Deleting it there would remove it for good, so nothing was deleted.')
     const st = await this.fs.lstat(path)
     if (st.isSymbolicLink()) throw new Refused('This is a link. Links cannot be deleted in this version.') // rule 6
     if (!st.isFile() && !st.isDirectory()) throw new Refused('This is not an ordinary file or folder.')
@@ -257,6 +267,8 @@ const temporaryIn = (folder: string): string => childOf(folder, `~rulz-${randomU
 class Transfer {
   private readonly fs: FileSystem
   private readonly created: string[] = []
+  /** The same paths in lower case. */
+  private readonly madeHere = new Set<string>()
   private readonly problems: Problem[] = []
   private readonly asked: Set<string>
   private readonly done = { files: 0, bytes: 0 }
@@ -271,6 +283,11 @@ class Transfer {
   ) {
     this.fs = deps.fs
     this.asked = new Set(plan.conflicts.map((n) => n.toLowerCase()))
+  }
+
+  private made(path: string): void {
+    this.created.push(path)
+    this.madeHere.add(path.toLowerCase())
   }
 
   private get moving(): boolean {
@@ -291,16 +308,16 @@ class Transfer {
     if (!(await this.fs.stat(target)).isDirectory()) throw new Refused('The target is not a folder.')
     const sources = distinct(this.plan.sources)
     this.report.progress({ totalFiles: sources.length, totalBytes: null })
-    const moved: string[] = []
+    const moved = new Set<string>()
     try {
       if (!this.moving) await this.count(sources)
       for (const [i, source] of sources.entries()) {
         this.checkCancel()
-        if (moved.some((m) => isAtOrInside(source, m))) continue // went along with its folder
+        if (isAtOrInsideAny(source, moved)) continue // went along with its folder
         this.report.progress({ current: baseName(source) })
         try {
           await this.one(source, sources.slice(i))
-          if (this.moving && (await lookUp(this.fs, source)) === null) moved.push(source)
+          if (this.moving && (await lookUp(this.fs, source)) === null) moved.add(source.toLowerCase())
         } catch (e) {
           if (e instanceof Cancelled) throw e
           this.problem(source, reasonFor(e)) // rule 9
@@ -365,8 +382,8 @@ class Transfer {
     const there = await lookUp(this.fs, final)
     if (!there) return this.put(source, st, null, rest)
 
-    // Rule 10: only a clash that the user was asked about, and never something that this paste has just put there
-    if (!this.asked.has(name.toLowerCase()) || this.created.some((c) => sameText(c, final))) throw clash(name)
+    // Rule 10: only a clash that the user was asked about. What this paste has just put there is never replaced; "Keep both" keeps it.
+    if (!this.asked.has(name.toLowerCase()) || (choice !== 'keep-both' && this.madeHere.has(final.toLowerCase()))) throw clash(name)
     if (choice === 'skip') return
     if (choice === 'replace') {
       if (st.isSymbolicLink() || there.isSymbolicLink()) throw new Refused('A link cannot replace something or be replaced, so this was left out.')
@@ -399,7 +416,7 @@ class Transfer {
     if (this.moving) {
       const restore = this.deps.releaseFolder?.(source)
       try {
-        this.created.push(await this.takeName(source, series, (final) => this.engine.moveIfFree(source, final)))
+        this.made(await this.takeName(source, series, (final) => this.engine.moveIfFree(source, final)))
         return
       } catch (e) {
         if (errorCode(e) !== 'EXDEV') throw e // rule 5: another drive is known by this error only
@@ -420,13 +437,13 @@ class Transfer {
       await this.removeOwn(temp)
       throw e
     }
-    this.created.push(final)
+    this.made(final)
     if (this.moving) await this.removeSourceFile(source, st, final)
   }
 
   private async putFolder(source: string, st: Stats, series: NameSeries | null): Promise<void> {
     const final = await this.takeName(source, series, (path) => this.makeFolder(path))
-    this.created.push(final)
+    this.made(final)
     const restore = this.moving ? this.deps.releaseFolder?.(source) : undefined
     try {
       const complete = await this.copyInto(source, st, final)
@@ -685,7 +702,7 @@ class Transfer {
       const where = renamed ? '' : ' The original is still where it was.'
       throw new Refused(`The old file is in the Recycle Bin, but the new one could not get its name: ${why} The new file is complete, as ${temp}.${where}`)
     }
-    this.created.push(final)
+    this.made(final)
     if (note) this.problem(final, note)
     if (this.moving && !renamed) await this.removeSourceFile(source, st, final)
   }

@@ -38,6 +38,15 @@ export function isRoot(path: string): boolean {
   return p !== null && win32.parse(p).root.length === p.length
 }
 
+/** The folder at the top of each drive in which Windows keeps what was deleted. */
+export const RECYCLE_BIN = '$RECYCLE.BIN'
+
+/** A drive's Recycle Bin folder, or something in it. */
+export function isInRecycleBin(path: string): boolean {
+  const root = win32.parse(path).root
+  return sameText(path.slice(root.length).split('\\')[0], RECYCLE_BIN)
+}
+
 /** null at the top of a drive or share. */
 export function parentOf(path: string): string | null {
   return isRoot(path) ? null : win32.dirname(path)
@@ -62,6 +71,17 @@ export function isAtOrInside(path: string, folder: string): boolean {
   const p = path.toLowerCase()
   const f = folder.toLowerCase()
   return p === f || p.startsWith(f.endsWith('\\') ? f : `${f}\\`)
+}
+
+/** As `isAtOrInside` for many folders (in lower case) in one step, so that 50,000 files take no 50,000 comparisons each. */
+export function isAtOrInsideAny(path: string, folders: ReadonlySet<string>): boolean {
+  if (folders.size === 0) return false
+  for (let at = path.toLowerCase(); ; ) {
+    if (folders.has(at)) return true
+    const up = win32.dirname(at)
+    if (up === at) return false
+    at = up
+  }
 }
 
 /**

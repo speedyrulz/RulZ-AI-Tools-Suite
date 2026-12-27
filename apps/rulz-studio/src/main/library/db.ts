@@ -121,6 +121,16 @@ export class LibraryIndex {
     return db.prepare('SELECT 1 AS x FROM scan_pending LIMIT 1').get() !== undefined
   }
 
+  isPending(): boolean {
+    return LibraryIndex.pendingScan(this.db)
+  }
+
+  /** A rebuild begins to change the index. If the app ends before markScanned, the next start fills it again: it would
+   *  otherwise keep a mix of the old library folder and the new one. */
+  markPending(): void {
+    this.db.exec(PENDING_SCAN)
+  }
+
   /** Called once the index has been filled from a readable library folder: from now on it counts as current. */
   markScanned(): void {
     try {
@@ -149,26 +159,47 @@ export class LibraryIndex {
     }
   }
 
-  private put(item: LibraryItem): void {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO items (id, job_id, batch_id, created_at, family, recipe_id, prompt_lc, loras_lc,
-          models_lc, rating, sidecar, json, kind, test_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(...(itemRow(item) as never[]))
-    this.db.prepare('DELETE FROM tags WHERE id = ?').run(item.id)
-    const ins = this.db.prepare('INSERT OR IGNORE INTO tags (id, tag, tag_lc) VALUES (?, ?, ?)')
-    for (const t of item.tags) ins.run(item.id, t, t.toLowerCase())
+  /** Inside tx(). The statements are prepared once for all items: a rebuild writes tens of thousands. */
+  private putAll(items: LibraryItem[]): void {
+    const row = this.db.prepare(
+      `INSERT OR REPLACE INTO items (id, job_id, batch_id, created_at, family, recipe_id, prompt_lc, loras_lc,
+        models_lc, rating, sidecar, json, kind, test_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    const untag = this.db.prepare('DELETE FROM tags WHERE id = ?')
+    const tag = this.db.prepare('INSERT OR IGNORE INTO tags (id, tag, tag_lc) VALUES (?, ?, ?)')
+    for (const item of items) {
+      row.run(...(itemRow(item) as never[]))
+      untag.run(item.id)
+      for (const t of item.tags) tag.run(item.id, t, t.toLowerCase())
+    }
   }
 
   upsert(item: LibraryItem): void {
-    this.tx(() => this.put(item))
+    this.upsertAll([item])
+  }
+
+  upsertAll(items: LibraryItem[]): void {
+    this.tx(() => this.putAll(items))
   }
 
   replaceAll(items: LibraryItem[]): void {
     this.tx(() => {
       this.db.exec('DELETE FROM items; DELETE FROM tags;')
-      for (const it of items) this.put(it)
+      this.putAll(items)
+    })
+  }
+
+  /** Removes every item whose id is not in `keep`. */
+  removeOthers(keep: Set<string>): void {
+    const gone = (this.db.prepare('SELECT id FROM items').all() as Row[]).map((r) => String(r.id)).filter((id) => !keep.has(id))
+    if (gone.length === 0) return
+    this.tx(() => {
+      const item = this.db.prepare('DELETE FROM items WHERE id = ?')
+      const tags = this.db.prepare('DELETE FROM tags WHERE id = ?')
+      for (const id of gone) {
+        item.run(id)
+        tags.run(id)
+      }
     })
   }
 
@@ -182,6 +213,10 @@ export class LibraryIndex {
   get(id: string): LibraryItem | null {
     const r = this.db.prepare('SELECT json FROM items WHERE id = ?').get(id) as Row | undefined
     return r ? (JSON.parse(String(r.json)) as LibraryItem) : null
+  }
+
+  has(id: string): boolean {
+    return this.db.prepare('SELECT 1 AS x FROM items WHERE id = ?').get(id) !== undefined
   }
 
   hasJob(jobId: string): boolean {

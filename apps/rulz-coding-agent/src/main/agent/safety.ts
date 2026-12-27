@@ -703,6 +703,8 @@ const DELETE = new RegExp(
   String.raw`${START}(remove-item|ri|rm|rmdir|rd|del|erase|rimraf)(?=$|[\s;&|)'"])|\bnpx\s+rimraf\b|\bgit\s+clean\b|\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir)\b|\bfs\.(rm|rmdir|unlink)(sync)?\b|\[(system\.)?io\.(file|directory)\]::delete\b|\brobocopy\b[^\n]*\s\/(mir|purge)\b`,
   'i'
 )
+/** What makes `find` delete: `-delete`, or `-exec /bin/rm` (a plain `-exec rm` is seen by its name). */
+const FIND_DELETES = /\s-(?:delete\b|(?:exec|ok)(?:dir)?\s+\/\S*\/(?:rm|rmdir|unlink)(?=\s))/
 
 /** Windows' variables for folders outside the project; one list for every way to read them. */
 const ENV_NAMES =
@@ -1044,10 +1046,14 @@ function driveExists(letter: string): boolean {
   }
 }
 
+/** `cd..`, `cd\` and `cd/d D:\x`, written without a space: only where a statement can start, so not a path in a folder named `cd`. */
+const CD_JOINED = /((?:^|[;|&({\n]|\s\/[ck]|\s-c\w*)[^\S\n]*(?:["'][^\S\n]*)?(?:cd|chdir))(?=\.\.|[\\/])/gi
+
 /**
  * The command as it is checked (it still runs as written): typographic dashes and quotes become
  * plain ones (PowerShell treats them the same), backtick line continuations are joined, and escape
  * characters and empty quotes that can split a name (shut`down, shut^down, shut""down) are dropped.
+ * `cd..` gets the space the checks look for.
  */
 export function normalizeCommand(command: string): string {
   return command
@@ -1057,6 +1063,34 @@ export function normalizeCommand(command: string): string {
     .replace(/`\r?\n/g, ' ')
     .replace(/[`^]/g, '')
     .replace(/""|''/g, '')
+    .replace(CD_JOINED, '$1 ')
+}
+
+/** A Linux shell named in the command: only then is `/c/Users` a folder on drive C, and not a web route or a switch. */
+const LINUX_SHELL = /(?<![\w.$-])(?:bash|sh|zsh|dash|wsl|busybox)(?:\.exe)?(?=$|["'\s;|&)])/i
+/** How those shells write a Windows drive: `/mnt/c/x` (WSL), `/c/x` (Git Bash), `/cygdrive/c/x`. */
+const LINUX_DRIVE = /(^|[\s'"(=,;:>])\/(?:(?:mnt|cygdrive)\/([a-z])(?=$|[\s'"`;|&)<>,/])|([a-z])(?=\/))((?:\\ |[^\s'"`;|&)<>,])*)/gi
+/** `/c` alone can be a Windows program's switch, so it counts only as the last thing a few commands are given (`rm -rf /c`). */
+const LINUX_DRIVE_ALONE = /(?<![\w.-])((?:rm|ls|cd|find)(?:\s+-[\w-]+){0,9}\s+["']?)\/([a-z])(?=["']?\s*(?:$|[;&|)'"\n]|-))/gi
+/** Linux' own folders. No project is in there, so a delete that one of those shells is given there is outside. */
+const LINUX_FOLDER = /(?:^|[\s'"(=,;>])(\/(?:home|root|etc|var|srv|opt|tmp|mnt|media)(?:\/[^\s'"`;|&)<>,]*)?)(?=$|[\s'"`;|&)<>,])/i
+
+/** A container or another computer (or a Dockerfile's `RUN`): `/tmp` there is not this computer's, so a delete in it is asked about. */
+const ELSEWHERE = /(?<![\w./\\-])(?:docker(?:-compose)?|podman|kubectl|ssh)(?:\.exe)?\s|^\s*RUN\s/m
+
+/** Whether the command names such a shell (the first line of a script it writes, `#!/bin/bash`, is not a call). */
+const usesLinuxShell = (command: string): boolean => LINUX_SHELL.test(command.replace(/#![^\n]*/g, ''))
+
+/** A command for a Linux shell with its drives as Windows writes them (`C:/x`), so the checks see what is inside and outside the project. */
+function withWindowsDrives(command: string): string {
+  if (!usesLinuxShell(command)) return command
+  return command
+    .replace(LINUX_DRIVE, (_whole, before: string, mounted: string | undefined, letter: string | undefined, rest: string) => {
+      const path = `${mounted ?? letter}:${rest || '/'}`
+      // `My\ Project` is one name: put in quotes, it is checked whole.
+      return before + (path.includes('\\ ') ? `'${path.replace(/\\ /g, ' ')}'` : path)
+    })
+    .replace(LINUX_DRIVE_ALONE, '$1$2:/')
 }
 
 /** Stands for a quote or a typographic dash of the project's own path, in the text checked for paths (a private-use character, in no real name). */
@@ -1156,11 +1190,14 @@ const withBareNames = (text: string): string =>
 export function outsidePaths(command: string, root: string): string[] {
   const found: string[] = []
   // Quoted paths may contain spaces; check them whole, then look at the rest.
+  // A second folder of the project in a list (`"C:\My App\lib;C:\My App\out"`): written short, a space in the project's path doesn't cut it.
+  const listed = new RegExp(`;${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\\|\//g, '[\\\\/]')}(?=[\\\\/;]|$)`, 'gi')
   const rest = command.replace(QUOTED_PATH, (_m, _q: string, p: string) => {
     if (!isInside(root, resolve(p))) found.push(p)
-    // What a `$(...)` in it runs is checked too (`"C:\App\$(Remove-Item C:\Windows)"`).
-    const code = p.search(/\$[({]/)
-    return code < 0 ? ' ' : ` ${p.slice(code)} `
+    // What a `$(...)` in it runs is checked too (`"C:\App\$(Remove-Item C:\Windows)"`), and what follows the path when the
+    // quotes hold a whole command: `cmd /c "C:\App\build.bat & del C:\Windows\x"`.
+    const code = p.search(/\$[({]|[;|&]|[\s=,(>][a-z]:[\\/]/i)
+    return code < 0 ? ' ' : ` ${p.slice(code).replace(listed, ';.')} `
   })
   for (const m of rest.matchAll(ABS_PATH)) {
     const p = m[1].replace(/[.:]+$/, '')
@@ -1253,22 +1290,25 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   const mention = SHUTDOWN.test(text) ? shutdownMention(bare ? withBareNames(command) : command) : null
   for (const r of REFUSE) if (hits(r) && !(mention && r.re === SHUTDOWN)) return { verdict: 'refuse', reason: r.reason }
   const findOutside = (parts: string[]): string[] =>
-    outsidePaths(parts.map((s) => normalizeCommand(withOtherDashes(withMarkedRoot(s, root), markRoot(root)))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root)).concat(ENV_IN_CODE.exec(code)?.[0] ?? [])
+    // The drives twice: first so that the project's own path is known in them too, then for a path split by quotes or escapes.
+    outsidePaths(parts.map((s) => withWindowsDrives(normalizeCommand(withOtherDashes(withMarkedRoot(withWindowsDrives(s), root), markRoot(root))))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root)).concat(ENV_IN_CODE.exec(code)?.[0] ?? [])
   let outside = findOutside(scripts)
-  // `git -C sub clean`: with options in between, and not only named in a searched text.
+  // `git -C sub clean` (with options in between) and `find . -delete`, and not only named in a searched text.
   const cleans = gitCommand(code, 'clean')
-  const removes = (t: string): boolean => DELETE.test(t) || (cleans && gitCommand(t, 'clean'))
+  const finds = laterInLine(code, /\bfind\b/, FIND_DELETES)
+  const removes = (t: string): boolean => DELETE.test(t) || (finds && laterInLine(t, /\bfind\b/, FIND_DELETES)) || (cleans && gitCommand(t, 'clean'))
   const split = splitCommand(text, removes)
   let deleting = split.statements.filter((s) => s.deletes)
   // A delete written over more than one statement (`robocopy a "b;c" /MIR`) counts as the whole command.
   if (!deleting.length && removes(text)) deleting = [{ text, code: false, deletes: true }]
   const deletes = deleting.length > 0
   // `cd backend; Remove-Item dist; cd ..`: going back up at the end is not a place it deletes.
-  const withoutCdUp = deletes && outside.length ? withoutLastCdUp(command) : null
+  const withoutCdUp = deletes && outside.length ? withoutLastCdUp(command.replace(CD_JOINED, '$1 ')) : null
   if (withoutCdUp !== null) outside = findOutside([withoutCdUp, ...scripts.slice(1)])
   // `p.parent.mkdir(); p.unlink()`: a one-liner's delete under another name, and the parent of some file. Asked about, not refused.
   const parentOfFile =
     !removes(text) && deleting.every((s) => s.code) && outside.every((p) => /^\.parent$/i.test(p)) && [...text.matchAll(new RegExp(PARENT_LOOKUP, 'gi'))].every((m) => /^\.parent$/i.test(m[0]))
+  if (deletes && !outside.length && usesLinuxShell(code) && !ELSEWHERE.test(code)) outside.push(...(LINUX_FOLDER.exec(withWindowsDrives(code))?.slice(1) ?? []))
   if (deletes && outside.length && !parentOfFile) {
     return { verdict: 'refuse', reason: `It would delete something outside the project folder (${outside[0]}).` }
   }

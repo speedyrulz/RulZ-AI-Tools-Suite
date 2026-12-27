@@ -58,8 +58,10 @@ export class FolderReader {
 
   async list(typed: string): Promise<Listing> {
     const path = await this.folder(typed)
+    // looked up before the names are read: whoever begins to watch the folder later sees whether something came in between
+    const modified = Number((await this.fs.stat(path)).mtimeMs)
     const [dirents, hidden] = await Promise.all([this.fs.readdir(path), this.hiddenNames(path)])
     const entries = await pooled(dirents, AT_ONCE, (d) => readEntry(this.fs, path, d, hidden.has(d.name)))
-    return { path, parent: parentOf(path), entries }
+    return { path, parent: parentOf(path), entries, modified }
   }
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
+import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Problem, Result, SearchBatch } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { dropTarget } from '@renderer/drop'
 import { actionById } from '@renderer/actions'
@@ -69,6 +69,7 @@ function fixture(): Fixture {
     recycle: spy('recycle', async () => ({ ok: true as const, value: { created: [], problems: [], cancelled: false } })),
     cancelOperation: async () => undefined,
     onProgress: () => () => undefined,
+    onProblems: () => () => undefined,
     searchStart: spy('searchStart', async () => undefined),
     searchStop: spy('searchStop', async () => undefined),
     onSearch: (l: (b: SearchBatch) => void) => {
@@ -555,6 +556,167 @@ describe('found in review', () => {
     f.store.answerDialog('ok')
     expect(f.store.getState().dialog).not.toBeNull()
     expect(f.store.getState().dialogNonce).not.toBe(n)
+  })
+})
+
+describe('found in the audit', () => {
+  const plain = { ctrl: false, shift: false }
+  const change = async (f: Fixture): Promise<(path: string) => void> => {
+    let tell: (path: string) => void = () => undefined
+    f.api.onFolderChanged = (l) => ((tell = l), () => undefined)
+    await boot(f)
+    return (path) => tell(path)
+  }
+
+  it('a slow folder that keeps changing is listed once at a time, and the list follows', async () => {
+    const f = fixture()
+    const changed = await change(f)
+    let running = 0
+    let most = 0
+    let n = 0
+    f.api.list = async (path) => {
+      most = Math.max(most, ++running)
+      const entries = [ent(`C:\\a\\${++n}.txt`)]
+      await new Promise((r) => setTimeout(r, 1500))
+      running--
+      return { ok: true, value: { path, parent: 'C:\\', entries } }
+    }
+    const shown = new Set<string>()
+    for (let second = 0; second < 20; second++) {
+      changed('C:\\a')
+      await vi.advanceTimersByTimeAsync(1000)
+      shown.add(f.store.getState().rows[0]?.name ?? '')
+    }
+    expect(most).toBe(1)
+    expect(shown.size).toBeGreaterThanOrEqual(5)
+    expect(n).toBeLessThanOrEqual(8) // it rests as long as it works
+    changed('C:\\a')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(f.store.getState().rows[0]?.name).toBe(`${n}.txt`)
+    expect(running).toBe(0)
+  })
+
+  it('a change is not lost when its listing is overtaken by a folder that cannot be opened, nor does it hold up another folder', async () => {
+    const f = fixture()
+    const changed = await change(f)
+    const hold = (f as unknown as { hold: Set<string> }).hold
+    hold.add('C:\\a')
+    changed('C:\\a')
+    await vi.advanceTimersByTimeAsync(300)
+    await f.store.navigate('C:\\missing')
+    hold.clear()
+    f.folders.set('C:\\a', [ent('C:\\a\\new.txt')])
+    f.gates.get('C:\\a')?.()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.store.getState().rows.map((r) => r.name)).toEqual(['new.txt'])
+
+    hold.add('C:\\a') // never answers again
+    changed('C:\\a')
+    await vi.advanceTimersByTimeAsync(300)
+    await f.store.navigate('C:\\b')
+    f.folders.set('C:\\b', [ent('C:\\b\\new.txt')])
+    changed('C:\\b')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(f.store.getState().rows.map((r) => r.name)).toEqual(['new.txt'])
+  })
+
+  it('the note about a folder that could not be opened stays when the open folder changes', async () => {
+    const f = fixture()
+    const changed = await change(f)
+    await f.store.navigate('C:\\locked')
+    changed('C:\\a')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(f.fn.list).toHaveBeenCalledTimes(3)
+    expect(f.store.getState().error?.path).toBe('C:\\locked')
+    f.store.commands.refresh()
+    expect(f.store.getState().error).toBeNull()
+  })
+
+  it('begins to watch with what the listing said about the folder', async () => {
+    const f = fixture()
+    const watch = vi.fn(async () => undefined)
+    f.api.watch = watch
+    f.api.list = async (path) => ({ ok: true, value: { path, parent: 'C:\\', entries: [], modified: 7 } })
+    await boot(f)
+    expect(watch).toHaveBeenLastCalledWith('C:\\a', 7)
+  })
+
+  it('a name that begins with a space is not changed by looking at it', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a', [ent('C:\\a\\ notes.txt')])
+    await boot(f)
+    f.store.clickItem('C:\\a\\ notes.txt', plain)
+    f.store.startRename()
+    await f.store.commitRename(' notes.txt')
+    expect(f.fn.rename).not.toHaveBeenCalled()
+    expect(f.store.getState().renaming).toBeNull()
+  })
+
+  it('Back goes to a renamed folder under its new name', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a\\sub', [])
+    f.folders.set('C:\\a\\new', [])
+    await boot(f)
+    await f.store.navigate('C:\\a\\sub')
+    await f.store.navigate('C:\\a')
+    f.store.clickItem('C:\\a\\sub', plain)
+    f.store.startRename()
+    await f.store.commitRename('new')
+    f.folders.delete('C:\\a\\sub')
+    f.store.back()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\a\\new'))
+    expect(f.store.getState().error).toBeNull()
+  })
+
+  it('Back and Forward go past a folder that is gone, and Try again keeps the way forward', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a\\sub', [])
+    await boot(f)
+    await f.store.navigate('C:\\a\\sub')
+    await f.store.navigate('C:\\b')
+    f.folders.delete('C:\\a\\sub')
+    f.store.back()
+    await vi.waitFor(() => expect(f.store.getState().error?.path).toBe('C:\\a\\sub'))
+    f.store.dismissError()
+    f.store.back()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\a'))
+    f.store.forward()
+    await vi.waitFor(() => expect(f.store.getState().error?.path).toBe('C:\\a\\sub'))
+    f.store.forward()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\b'))
+    f.store.back()
+    await vi.waitFor(() => expect(f.store.getState().error).not.toBeNull())
+    f.folders.set('C:\\a\\sub', []) // the drive is back
+    f.store.retryError()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\a\\sub'))
+    expect(f.store.actionContext()).toMatchObject({ canBack: true, canForward: true })
+  })
+
+  it('several items with the same name: the question says so, and after Skip the first one is gone from the results', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('x')
+    f.store.submitSearch()
+    const id = f.store.getState().search?.id as string
+    const sources = ['C:\\a\\1\\x.txt', 'C:\\a\\2\\x.txt']
+    f.emitSearch({ id, entries: sources.map((p) => ent(p)), finished: true, limited: false, skippedFolders: 0 })
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { id: 1, mode: 'move', sources, target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false, severalSources: true }] } })
+    f.fn.paste?.mockResolvedValueOnce({ ok: true, value: { created: ['C:\\a\\x.txt'], problems: [{ path: sources[1] as string, reason: 'r' }], cancelled: false } })
+    void f.store.paste()
+    await vi.waitFor(() => expect(f.store.getState().dialog?.title).toBe('Several items have the same name'))
+    expect(f.store.getState().dialog?.buttons.map((b) => b.id)).toEqual(['cancel', 'skip', 'keep-both'])
+    f.store.answerDialog('skip')
+    await vi.waitFor(() => expect(f.store.getState().dialog?.list?.[0]?.primary).toBe(sources[1]))
+    expect(f.store.getState().search?.entries.map((e) => e.path)).toEqual([sources[1]])
+  })
+
+  it('shows what did not work in an operation of a window that is closed', async () => {
+    const f = fixture()
+    let tell: (p: Problem[]) => void = () => undefined
+    f.api.onProblems = (l) => ((tell = l), () => undefined)
+    await boot(f)
+    tell([{ path: 'C:\\x', reason: 'It is in use.' }])
+    expect(f.store.getState().dialog?.list).toEqual([{ primary: 'C:\\x', secondary: 'It is in use.' }])
   })
 })
 

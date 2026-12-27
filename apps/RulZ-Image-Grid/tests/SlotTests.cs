@@ -21,6 +21,7 @@ static class SlotTests
         Exports(dir);
         OnlyGaps(dir);
         LiningUp();
+        TooManySlots();
         Folders(dir);
         PickerInterface();
     }
@@ -175,6 +176,24 @@ static class SlotTests
         Check(g.ColLabels.Count == 2, "file names of up to 24 characters become labels");
         g = FolderGrid.Arrange(new[] { Group("A", "short.png", new string('n', 25) + ".png") }, false, true);
         Check(g.RowLabels.Count == 0 && g.ColLabels.Single() == "A", "longer ones leave their side without labels; the folder names stay");
+    }
+
+    // A grid file holds 10,000 slots, so a grid of more could never be saved.
+    static void TooManySlots()
+    {
+        MatrixGroup<string>[] Folders(int count, int images, bool sameNames) => Enumerable.Range(1, count)
+            .Select(f => Group("f" + f, Enumerable.Range(1, images).Select(k => (sameNames ? "p" : "f" + f + "_") + k + ".png").ToArray())).ToArray();
+        var g = Matrix.Arrange(Folders(100, 100, true), false, true);
+        Check(!g.TooBig && g.SlotCount == 10000 && g.Slots.Length == 10000 && g.EmptySlots == 0, $"100 folders of 100 images fit exactly ({g.SlotCount})");
+        foreach (bool rows in new[] { false, true })
+        {
+            g = Matrix.Arrange(Folders(20, 26, false), rows, true);
+            Check(g.TooBig && g.Slots == null && g.SlotCount == 10400 && g.EmptySlots == 9880 && g.Across == 520, $"520 names in 20 folders take too many slots, which are not made ({g.SlotCount}, {g.EmptySlots})");
+            g = Matrix.Arrange(Folders(20, 26, false), rows, false);
+            Check(!g.TooBig && !g.TooWide && g.Slots.Length == 520, "by position they fit");
+        }
+        g = Matrix.Arrange(Folders(47000, 1, false), true, true);
+        Check(g.TooBig && g.SlotCount == 2209000000, $"more slots than a whole number holds are counted right ({g.SlotCount})");
     }
 
     static void Folders(string dir)

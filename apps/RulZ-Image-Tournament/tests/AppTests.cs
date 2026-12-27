@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, WinsTallied, CullOffered, CullInTheWindow, CullNotSaved, CullWhileAdding, CullThenBlind, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, CrashAfterUndo, UndoNotDone, UndoIntoDeletedFolder, UndoSharesLists, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, WinsTallied, CullOffered, CullInTheWindow, CullNotSaved, CullWhileAdding, CullThenBlind, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -636,6 +636,112 @@ static class AppTests
             Check(PickJournal.Reconcile(resumed, new[] { entry }, PickJournal.FileExists) == 1 && resumed.AliveImages().SequenceEqual(T(form).AliveImages()), "a pick after it is recovered");
             Close(form);
         }
+    }
+
+    // What a start after a crash at this moment would resume.
+    static Tournament AfterACrash()
+    {
+        Tournament t = SavedState();
+        PickJournal.Reconcile(t, PickJournal.Read(DataFile("picks.txt")), PickJournal.FileExists);
+        return t;
+    }
+
+    static bool SameMatches(Tournament a, Tournament b) { return a.MatchesPlayed == b.MatchesPlayed && a.Left == b.Left && a.Right == b.Right && a.AliveImages().SequenceEqual(b.AliveImages()); }
+
+    // An undo is saved before its image moves back: a crash before the next save used to leave the image in its folder, but out
+    // of the tournament, and a new pick of that match was not found again.
+    static void CrashAfterUndo()
+    {
+        string p = Folder("undocrash");
+        var files = Pictures(p, 8);
+        var form = Open("loserAction=0");
+        Add(form, files);
+        Pick(form, true);
+        Pick(form, true);
+        Idle(form);
+        ((Timer)Get(form, "_saveTimer")).Interval = 600000; // no save after a pick or undo from here on
+        form.Undo();
+        Check(Settled(form) && T(form).MatchesPlayed == 1 && File.Exists(files[3]), "undone");
+        Check(SameMatches(AfterACrash(), T(form)), "a crash right after an undo keeps it");
+        form.Undo();
+        Check(Settled(form) && T(form).MatchesPlayed == 0 && SameMatches(AfterACrash(), T(form)), "and after the one before it");
+        Pick(form, false); // 2 beats 1 this time
+        Tournament resumed = AfterACrash();
+        Check(resumed.MatchesPlayed == 1 && resumed.Contains(files[1]) && !resumed.Contains(files[0]) && SameMatches(resumed, T(form)), "and the other pick made right after it");
+
+        // The app ended after the undo was saved and before the image moved.
+        Tournament before = T(form).Clone(), undone = T(form).Clone();
+        object last = ((System.Collections.IEnumerable)Get(form, "_history")).Cast<object>().Last();
+        undone.Restore((Tournament.Snapshot)Get(last, "Before"));
+        Call(form, "SaveUndone", undone, Get(last, "Pick"));
+        Check(SavedState().MatchesPlayed == 0 && SameMatches(AfterACrash(), before), "with the image still in the Losers folder, the pick stands");
+        Close(form);
+        Check(SavedState().MatchesPlayed == 1, "closing saves the tournament as it is");
+    }
+
+    // An undo that can't be carried out leaves the pick, on disk too, also when a save was due.
+    static void UndoNotDone()
+    {
+        string p = Folder("undonot");
+        var files = Pictures(p, 6);
+        var form = Open("loserAction=0");
+        Add(form, files);
+        Pick(form, true);
+        Pick(form, true);
+        Picture(p, "4.png"); // a new file has the old name
+        WithDialog(form.Undo, d => d.DialogResult = DialogResult.OK);
+        Check(Settled(form) && T(form).MatchesPlayed == 2 && File.Exists(Path.Combine(p, "Losers", "4.png")), "the pick stands");
+        Check(Idle(form) && SameMatches(SavedState(), T(form)), "and is saved");
+        File.Delete(files[3]);
+        Directory.CreateDirectory(files[3]); // this is only found by the move itself, once the undo has been saved
+        WithDialog(form.Undo, d => d.DialogResult = DialogResult.OK);
+        Check(Settled(form) && T(form).MatchesPlayed == 2 && Idle(form) && SameMatches(SavedState(), T(form)), "also when the move fails");
+        Directory.Delete(files[3]);
+        form.Undo();
+        Check(Settled(form) && T(form).MatchesPlayed == 1 && File.Exists(files[3]), "once the name is free the undo works");
+        Check(Idle(form) && SameMatches(SavedState(), T(form)), "and is saved too");
+        Close(form);
+    }
+
+    // The folder of the last loser was deleted: that undo failed every time, and no pick before it could be undone.
+    static void UndoIntoDeletedFolder()
+    {
+        string p = Folder("undofolder"), own = Folder("undofolder", "own"), losers = Folder("undofolder", "all losers");
+        var files = Pictures(p, 3).Concat(new[] { Picture(own, "4.png") }).ToArray();
+        var form = Open("loserAction=0", "losersFolder=" + losers);
+        foreach (string f in files) Add(form, f);
+        Settled(form);
+        Pick(form, true);
+        Pick(form, true);
+        Directory.Delete(own, true);
+        using (var timer = new Timer { Interval = 50 }) // the notice of an undo that fails would wait for an answer
+        {
+            timer.Tick += delegate { foreach (var d in Application.OpenForms.Cast<Form>().Where(f => f.GetType().Name == "NewDialog" && f.Visible).ToList()) d.Close(); };
+            timer.Start();
+            form.Undo();
+            Check(Settled(form) && T(form).MatchesPlayed == 1 && File.Exists(files[3]), "undo makes the image's folder again");
+            form.Undo();
+            Check(Settled(form) && T(form).MatchesPlayed == 0 && File.Exists(files[1]), "and the pick before it can be undone");
+        }
+        Close(form);
+    }
+
+    // In a tournament of 20,000 images each list the undo history keeps is 160 KB.
+    static void UndoSharesLists()
+    {
+        string p = Folder("undolists");
+        var form = Open("loserAction=3");
+        Add(form, Pictures(p, 12));
+        Settled(form);
+        for (int i = 0; i < 4; i++) { PastTheGuard(form); if (i < 2) form.KeepBoth(); else form.DecideLater(); Settled(form); }
+        var rounds = ((System.Collections.IEnumerable)Get(form, "_history")).Cast<object>().Select(h => ((Tournament.Snapshot)Get(h, "Before")).Round).ToList();
+        rounds.Add((List<string>)Get(T(form), "_round"));
+        Check(rounds.Count == 5 && ReferenceEquals(rounds[0], rounds[1]) && ReferenceEquals(rounds[1], rounds[2]), "keeping both leaves no copy of the round for undo");
+        Check(!ReferenceEquals(rounds[2], rounds[3]) && !ReferenceEquals(rounds[3], rounds[4]), "putting off does make a new one");
+        Check(rounds[3].Capacity == 12 && rounds[4].Capacity == 12, "of just its size: " + rounds[3].Capacity + ", " + rounds[4].Capacity);
+        for (int i = 0; i < 4; i++) { form.Undo(); Settled(form); }
+        Check(T(form).AliveImages().Select(Path.GetFileName).SequenceEqual(Enumerable.Range(1, 12).Select(n => n + ".png")), "and undo brings the first order back");
+        Close(form);
     }
 
     static void LaterButtons()
@@ -2439,7 +2545,7 @@ static class AppTests
     static void UninstallBat()
     {
         string data = Folder("un", "data"), empty = Folder("un", "none");
-        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "startup.profile", "tournament.txt.unreadable-20260102-030405" })
+        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "startup.profile", "tournament.txt.unreadable-20260102-030405", "results-3.txt", "results-12.txt", "results-4.txt.tmp" })
             File.WriteAllText(Path.Combine(data, f), "x");
         RunCmd("/c \"\"" + Path.Combine(Source, "uninstall.bat") + "\"\"", "RULZ_INSTALL_DIR", empty, "RULZ_START_MENU", empty,
             "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);

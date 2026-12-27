@@ -33,6 +33,8 @@ export interface ComfyClientOptions {
   clientId?: string
   /** Timeout of an ordinary request, ms (default 10 s). */
   timeoutMs?: number
+  /** How long a file on its way may stand still, and the timeout of other long requests, ms (default 60 s). */
+  longTimeoutMs?: number
   /** Reconnect wait: first and longest, ms (default 1 s doubling to 15 s). */
   reconnectMs?: { initial: number; max: number }
 }
@@ -57,14 +59,15 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
   const fetchFn: typeof fetch = opts.fetch ?? ((input, init) => fetch(input, init))
   const WS = opts.WebSocket ?? WsWebSocket
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const longMs = Math.max(timeoutMs, LONG_TIMEOUT_MS)
+  const longMs = opts.longTimeoutMs ?? Math.max(timeoutMs, LONG_TIMEOUT_MS)
   const backoff = opts.reconnectMs ?? { initial: 1000, max: 15_000 }
   let objectInfoCache: Promise<Record<string, unknown>> | undefined
   /** Model names as this server spells them, by their '/' form (see modelNames.ts). */
   const listed = new Map<string, string>()
 
-  /** One request with a timeout that stays armed until `read` is done with the body. */
-  async function call<T>(path: string, init: RequestInit, read: (res: Response) => Promise<T>, ms = timeoutMs): Promise<T> {
+  /** One request with a timeout that stays armed until `read` is done with the body. `read` may call `alive` to start
+   *  the time afresh. */
+  async function call<T>(path: string, init: RequestInit, read: (res: Response, alive: () => void) => Promise<T>, ms = timeoutMs): Promise<T> {
     const url = `${base}${path}`
     const ctrl = new AbortController()
     let timedOut = false
@@ -74,7 +77,7 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
     }, ms)
     try {
       const res = await fetchFn(url, { ...init, signal: ctrl.signal })
-      return await read(res)
+      return await read(res, () => void timer.refresh())
     } catch (e) {
       if (e instanceof ComfyHttpError) throw e
       if (timedOut) throw new ComfyHttpError(`No answer from ${url} after ${Math.round(ms / 1000)} s.`, 0, null)
@@ -339,13 +342,26 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
       return call(
         path,
         {},
-        async (res) => {
+        async (res, alive) => {
           if (res.status === 404) {
             await res.text()
             return null
           }
           if (!res.ok) throw await httpError(res, '/view')
-          return new Uint8Array(await res.arrayBuffer())
+          if (!res.body) return new Uint8Array(await res.arrayBuffer())
+          // a long video over a slow line takes minutes: it is given up only when nothing more arrives
+          const parts: Uint8Array[] = []
+          for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+            alive()
+            parts.push(part)
+          }
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+          let at = 0
+          for (const p of parts) {
+            out.set(p, at)
+            at += p.length
+          }
+          return out
         },
         longMs
       )

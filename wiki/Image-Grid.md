@@ -63,6 +63,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.1** | Fixes from an audit: with two windows open, each keeps the options you changed in the other one. **From folders** no longer makes a grid that is too big to save, and says what to choose instead. Large grids with several lines of text react faster. |
 | **1.14.0** | **Mark a detail…** shows the same area of every picture enlarged. |
 | **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |
 | **1.12.0** | **Arrange** > **Text from generation settings…** writes the seed, steps, model and more under each picture. |

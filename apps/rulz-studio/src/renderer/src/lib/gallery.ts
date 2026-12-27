@@ -102,9 +102,7 @@ export function nextSelection(
     const b = order.indexOf(id)
     if (b >= 0) {
       const range = order.slice(Math.min(a, b), Math.max(a, b) + 1)
-      const merged = mods.ctrl ? [...selected] : []
-      for (const r of range) if (!merged.includes(r)) merged.push(r)
-      return { selected: merged, anchor }
+      return { selected: [...new Set(mods.ctrl ? [...selected, ...range] : range)], anchor }
     }
   }
   const has = selected.includes(id)

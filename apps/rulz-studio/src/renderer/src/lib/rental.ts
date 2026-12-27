@@ -24,12 +24,6 @@ export const VAST_INSTANCES_URL = 'https://cloud.vast.ai/instances/'
 // ---------------------------------------------------------------------------------------------
 // Words and numbers
 // ---------------------------------------------------------------------------------------------
-/** Electron wraps a main-process error as "Error invoking remote method '...': Error: <sentence>": keep the sentence. */
-export function cleanError(e: unknown): string {
-  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : 'Something went wrong'
-  return raw.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '').trim() || 'Something went wrong'
-}
-
 /** The question main asks before it stops or destroys with jobs open or results missing ("... it anyway ..."). */
 export function isForceQuestion(message: string): boolean {
   return /\banyway\b/i.test(message)

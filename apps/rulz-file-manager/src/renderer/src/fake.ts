@@ -416,6 +416,7 @@ export function makeFakeFiles(): FileManagerApi {
       pinListeners.forEach((l) => l([...settings.pinned]))
       return { ok: true, value: null }
     },
+    onProblems: () => () => undefined,
     onPins(listener) {
       pinListeners.add(listener)
       return () => pinListeners.delete(listener)

@@ -27,12 +27,15 @@ namespace RulZImageGrid
     public sealed class MatrixGrid<T> where T : class
     {
         public int Columns, Rows;
-        public T[] Slots;                         // Columns x Rows of them; null is an empty slot
+        public T[] Slots;                         // Columns x Rows of them; null is an empty slot. No array at all when TooBig
         public List<string> ColLabels, RowLabels; // no lines at all on a side that has no names
         public int Across;                        // how many keys (or positions) the groups are lined up by
-        public int EmptySlots => Slots.Count(s => s == null);
+        public long EmptySlots;
+        public long SlotCount => (long)Columns * Rows;
         /// <summary>More columns than a grid can have: the other direction may fit.</summary>
         public bool TooWide => Columns > Limits.Columns;
+        /// <summary>More slots than a grid file can hold. The other direction takes as many.</summary>
+        public bool TooBig => SlotCount > NameParts.MostSlots;
     }
 
     /// <summary>
@@ -72,9 +75,11 @@ namespace RulZImageGrid
                 Rows = groupsAreRows ? groups.Count : across,
                 ColLabels = groupsAreRows ? labels : names,
                 RowLabels = groupsAreRows ? names : labels,
-                Slots = new T[groups.Count * across],
                 Across = across,
+                EmptySlots = (long)groups.Count * across - placed.Count,
             };
+            if (grid.TooBig) return grid; // it can't be used, and its slots could take a lot of memory
+            grid.Slots = new T[grid.SlotCount];
             foreach (var (group, line, item) in placed)
                 grid.Slots[groupsAreRows ? group * across + line : line * groups.Count + group] = item;
             return grid;

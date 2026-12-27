@@ -1,14 +1,20 @@
 // Search by name in a folder and everything below it.
 import type { Dirent } from 'node:fs'
 import { SEARCH_LIMIT, type Entry, type SearchBatch } from '@shared/types'
-import type { FileSystem } from './fileSystem'
-import type { HiddenNames } from './hidden'
+import { pooled, type FileSystem } from './fileSystem'
+import type { HiddenNames, HiddenPaths } from './hidden'
 import { readEntry } from './listing'
-import { childOf } from './paths'
+import { childOf, isRoot, RECYCLE_BIN, sameText } from './paths'
 
 const BATCH_MS = 100
 /** Folders with results whose rows are being read at the same time. */
 const READING = 4
+/** Folders that are looked into at the same time. One of Node's four file threads stays free for the rest of the app. */
+const LOOKING = 3
+/** So many folders with results are each asked for their hidden names; the results of all others are asked about together. */
+const ONE_BY_ONE = 16
+/** Results that are asked about in one go. */
+const TOGETHER = 2000
 
 /** Text anywhere in the name; with * or ? the whole name must fit. Never looks at capitals. */
 export function nameMatcher(query: string): ((name: string) => boolean) | null {
@@ -46,6 +52,8 @@ export function nameMatcher(query: string): ((name: string) => boolean) | null {
 export interface SearchDeps {
   fs: FileSystem
   hiddenNames: HiddenNames
+  /** Which of many paths are hidden, with one program for all of them. */
+  hiddenPaths?: HiddenPaths
   limit?: number
   now?: () => number
 }
@@ -79,33 +87,65 @@ export async function search(
     const hidden = await deps.hiddenNames(folder)
     for (const d of dirents) {
       if (signal.aborted) return
-      ready.push(await readEntry(fs, folder, d, hidden.has(d.name)))
+      // read first: while it waits, a batch may be sent, and `ready` is another list then
+      const row = await readEntry(fs, folder, d, hidden.has(d.name))
+      ready.push(row)
       if (now() - sent >= BATCH_MS) flush(false)
+    }
+  }
+
+  // A program for every folder would mean thousands of them in one search. What is found while one runs waits for the next.
+  let asked = 0
+  let waiting: { folder: string; dirent: Dirent }[] = []
+  let asking: Promise<void> | null = null
+  const readWaiting = async (hiddenPaths: HiddenPaths): Promise<void> => {
+    while (waiting.length > 0 && !signal.aborted) {
+      const these = waiting.slice(0, TOGETHER)
+      waiting = waiting.slice(TOGETHER)
+      const hidden = await hiddenPaths(these.map((w) => childOf(w.folder, w.dirent.name)))
+      await pooled(these, READING, async (w) => {
+        if (signal.aborted) return
+        const row = await readEntry(fs, w.folder, w.dirent, hidden.has(childOf(w.folder, w.dirent.name)))
+        ready.push(row)
+        if (now() - sent >= BATCH_MS) flush(false)
+      })
     }
   }
 
   let level: string[] = matches ? [request.folder] : []
   let rootDev: bigint | undefined
+  /** What is in a folder; nothing for one that is not entered, null for one that cannot be read. */
+  const look = async (folder: string): Promise<Dirent[] | null> => {
+    try {
+      const isStart = rootDev === undefined
+      const st = await (isStart ? fs.stat(folder) : fs.lstat(folder))
+      rootDev ??= st.dev
+      // rule 6: never through a link, nor into another drive that is mounted here
+      if (st.isSymbolicLink() || st.dev !== rootDev) return []
+      return await fs.readdir(folder)
+    } catch {
+      return null
+    }
+  }
   // level by level: what is near comes first
   while (level.length > 0 && !signal.aborted && !limited) {
     const below: string[] = []
+    // the next folders are read ahead, and used in their order
+    const ahead: Promise<Dirent[] | null>[] = []
+    let next = 0
     for (const folder of level) {
       if (signal.aborted || limited) break
-      let dirents: Dirent[]
-      try {
-        const isRoot = rootDev === undefined
-        const st = await (isRoot ? fs.stat(folder) : fs.lstat(folder))
-        rootDev ??= st.dev
-        // rule 6: never through a link, nor into another drive that is mounted here
-        if (st.isSymbolicLink() || st.dev !== rootDev) continue
-        dirents = await fs.readdir(folder)
-      } catch {
+      while (ahead.length < LOOKING && next < level.length) ahead.push(look(level[next++]))
+      const dirents = await ahead.shift()!
+      if (dirents === null) {
         skippedFolders++
         continue
       }
+      const top = isRoot(folder)
       const hits: Dirent[] = []
       for (const d of dirents) {
-        if (d.isDirectory()) below.push(childOf(folder, d.name))
+        // what was deleted is not a result: it would be opened, moved or deleted out of the Recycle Bin
+        if (d.isDirectory() && !(top && sameText(d.name, RECYCLE_BIN))) below.push(childOf(folder, d.name))
         if (limited || !matches!(d.name)) continue
         if (found === limit) limited = true
         else {
@@ -113,7 +153,11 @@ export async function search(
           hits.push(d)
         }
       }
-      if (hits.length > 0) {
+      if (hits.length > 0 && deps.hiddenPaths && asked >= ONE_BY_ONE) {
+        for (const dirent of hits) waiting.push({ folder, dirent })
+        asking ??= readWaiting(deps.hiddenPaths).finally(() => (asking = null))
+      } else if (hits.length > 0) {
+        asked++
         const job: Promise<void> = readRows(folder, hits).finally(() => reading.delete(job))
         reading.add(job)
         if (reading.size >= READING) await Promise.race(reading)
@@ -122,7 +166,9 @@ export async function search(
     }
     level = below
   }
-  await Promise.all(reading)
+  await Promise.all([...reading, asking])
+  // what came in just as the last question ended
+  if (deps.hiddenPaths) await readWaiting(deps.hiddenPaths)
   flush(true)
 }
 

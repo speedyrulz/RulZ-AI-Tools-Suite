@@ -139,8 +139,10 @@ export class MaskBuffer {
     }
   }
 
-  /** Takes back the last stroke, invert or clear. */
+  /** Takes back the last stroke, invert or clear. A stroke that still runs ends here and is the one taken back: the step
+   *  before it flips pixels, which is only right on the mask as that step left it. */
   undo(): boolean {
+    this.endStroke()
     const op = this.undoStack.pop()
     if (!op) return false
     this.undoSize -= opBytes(op)

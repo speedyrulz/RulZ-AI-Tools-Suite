@@ -1,6 +1,6 @@
 // Screens 5 and 6: look at the pictures (untick what does not belong) and at the captions (correct them). The same screen
 // also answers a dataset check that said "look" or "stop". What the user did is sent only by the button at the bottom.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { offersOf } from '@shared/flow/view'
 import { nextStep, type FlowRequest } from '@shared/flow/run'
 import type { ItemView, RunId, RunView } from '@shared/flow/window'
@@ -68,7 +68,25 @@ function useSend(view: RunView): { busy: boolean; error: string | null; send: (r
   return { busy, error, send }
 }
 
+/** The number each picture is called by, by its id. (Looked up once per picture and draw: a search would add up over thousands.) */
+const numbersOf = (pictures: readonly ItemView[]): ReadonlyMap<string, number> => new Map(pictures.map((p, i) => [p.id, i + 1]))
+
 // ---------- pictures ----------
+
+/** One picture. Drawn again only when something of its own changes: a set can have thousands. */
+const Picture = memo(function Picture({ p, n, on, editable, toggle }: { p: ItemView; n: number; on: boolean; editable: boolean; toggle: (id: string) => void }): React.JSX.Element {
+  const m = matchOf(p)
+  return (
+    <button type="button" className="rz-pic" role="checkbox" aria-checked={on} aria-label={`Picture ${n}`} aria-disabled={!editable} onClick={() => toggle(p.id)}>
+      <img className="rz-pic__img" src={p.thumb} alt="" loading="lazy" decoding="async" />
+      <span className="rz-pic__box">{on && <I.Check className="rz-icon" aria-hidden />}</span>
+      <span className="rz-pic__cap">
+        <b>{on ? `Picture ${n}` : 'Left out'}</b>
+        {m !== null && <span>{m}% match</span>}
+      </span>
+    </button>
+  )
+})
 
 export function ReviewPictures({ id, step }: { id: RunId; step: string }): React.JSX.Element {
   const run = useRun(id)
@@ -100,19 +118,22 @@ function Pictures({ view, step, t, items }: { view: RunView; step: string; t: Re
     if (t.editable) writeDraft(store(), key, { out: [...out], typed: {} })
   }, [key, out, t.editable])
   const hasMatch = pictures.some((p) => matchOf(p) !== null)
-  const low = pictures.filter((p) => (matchOf(p) ?? 100) < LOW_MATCH)
-  const shown = pictures.filter((p) => filter === 'all' || (filter === 'left' ? out.has(p.id) : low.includes(p)))
+  const numbers = useMemo(() => numbersOf(pictures), [pictures])
+  const isLow = (p: ItemView): boolean => (matchOf(p) ?? 100) < LOW_MATCH
+  const low = pictures.filter(isLow)
+  const shown = pictures.filter((p) => filter === 'all' || (filter === 'left' ? out.has(p.id) : isLow(p)))
   const kept = pictures.length - pictures.filter((p) => out.has(p.id)).length
   const already = items.length - pictures.length
-  const toggle = (idd: string): void => {
-    if (!t.editable) return
+  const { editable } = t
+  const toggle = useCallback((idd: string): void => {
+    if (!editable) return
     setOut((s) => {
       const n = new Set(s)
       if (n.has(idd)) n.delete(idd)
       else n.add(idd)
       return n
     })
-  }
+  }, [editable])
   const cont = (): void => {
     const c = corrections(pictures, out, {})
     void send({ request: 'continue', step, attempt: t.attempt, leaveOut: c.leaveOut, captions: {} })
@@ -134,21 +155,7 @@ function Pictures({ view, step, t, items }: { view: RunView; step: string; t: Re
       {already > 0 && <p className="fl-hint">{num(already)} more {already === 1 ? 'picture was' : 'pictures were'} left out by the step itself and {already === 1 ? 'is' : 'are'} not shown.</p>}
       {shown.length === 0 && <StatusLine tone="wait">No picture matches this filter.</StatusLine>}
       <div className="rz-pics" role="group" aria-label="Pictures">
-        {shown.map((p) => {
-          const on = !out.has(p.id)
-          const n = pictures.indexOf(p) + 1
-          const m = matchOf(p)
-          return (
-            <button key={p.id} type="button" className="rz-pic" role="checkbox" aria-checked={on} aria-label={`Picture ${n}`} aria-disabled={!t.editable} onClick={() => toggle(p.id)}>
-              <img className="rz-pic__img" src={p.thumb} alt="" loading="lazy" decoding="async" />
-              <span className="rz-pic__box">{on && <I.Check className="rz-icon" aria-hidden />}</span>
-              <span className="rz-pic__cap">
-                <b>{on ? `Picture ${n}` : 'Left out'}</b>
-                {m !== null && <span>{m}% match</span>}
-              </span>
-            </button>
-          )
-        })}
+        {shown.map((p) => <Picture key={p.id} p={p} n={numbers.get(p.id) ?? 0} on={!out.has(p.id)} editable={editable} toggle={toggle} />)}
       </div>
       <div className="rz-donebar fl-foot">
         {error ? <StatusLine tone="error">{error}</StatusLine> : kept === 0 && t.editable ? (
@@ -170,6 +177,43 @@ function Pictures({ view, step, t, items }: { view: RunView; step: string; t: Re
 }
 
 // ---------- captions ----------
+
+type SetTyped = React.Dispatch<React.SetStateAction<Record<string, string>>>
+
+/** One picture with its caption. Drawn again only when something of its own changes: not at each key in another caption. */
+const Caption = memo(function Caption({ p, n, gone, typed, editable, check, setTyped, toggleOut }: {
+  p: ItemView
+  n: number
+  gone: boolean
+  /** What the user typed for this picture; undefined when nothing. */
+  typed: string | undefined
+  editable: boolean
+  check: boolean
+  setTyped: SetTyped
+  toggleOut: (id: string) => void
+}): React.JSX.Element {
+  return (
+    <div className={`rz-cap${gone ? ' fl-cap--out' : ''}`}>
+      <img className="rz-cap__img" src={p.thumb} alt={`Picture ${n}`} loading="lazy" decoding="async" />
+      <div className="rz-cap__body">
+        {problemsOfItem(p).length > 0 && (
+          <div className="fl-row">{problemsOfItem(p).map((x) => <Badge key={x} tone="warn" icon={<I.Warn className="rz-icon rz-icon-sm" aria-hidden />}>{x}</Badge>)}</div>
+        )}
+        <label htmlFor={`cap-${p.id}`}>Picture {n}</label>
+        <textarea
+          id={`cap-${p.id}`} className="rz-cap__text" value={(p.captionCut ? undefined : typed) ?? p.caption ?? ''} readOnly={!editable || gone || p.captionCut}
+          onChange={(e) => setTyped((s) => ({ ...s, [p.id]: e.target.value }))}
+        />
+        {p.captionCut && editable && <p className="fl-hint">This caption is too long to correct here: only its beginning is shown. All of it is used.</p>}
+        {check && editable && (
+          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => toggleOut(p.id)}>
+            {gone ? <><I.Undo2 className="rz-icon" aria-hidden />Put this picture back</> : <><I.X className="rz-icon" aria-hidden />Leave this picture out</>}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+})
 
 export function ReviewCaptions({ id, step }: { id: RunId; step: string }): React.JSX.Element {
   const run = useRun(id)
@@ -199,13 +243,14 @@ function Captions({ view, step, t, items }: { view: RunView; step: string; t: Re
   const fixes = c.leaveOut.length + Object.keys(c.captions).length
   const shown = pictures.filter((p) => filter === 'all' || problemsOfItem(p).length > 0)
   const still = flagged.filter((p) => !out.has(p.id) && typed[p.id] === undefined).length
-  const toggleOut = (idd: string): void =>
+  const numbers = useMemo(() => numbersOf(pictures), [pictures])
+  const toggleOut = useCallback((idd: string): void =>
     setOut((s) => {
       const n = new Set(s)
       if (n.has(idd)) n.delete(idd)
       else n.add(idd)
       return n
-    })
+    }), [])
   const answer = (goOn: boolean): void => void send({ request: 'continue', step, attempt: t.attempt, goOn, leaveOut: c.leaveOut, captions: c.captions })
   const reviewCont = (): void => void send({ request: 'continue', step, attempt: t.attempt, leaveOut: c.leaveOut, captions: c.captions })
   const stepTitle = check ? 'Look at the check' : 'Review the captions'
@@ -224,31 +269,12 @@ function Captions({ view, step, t, items }: { view: RunView; step: string; t: Re
       </div>
       {shown.length === 0 && <StatusLine tone="ok">No caption has a problem.</StatusLine>}
       <div className="rz-caps">
-        {shown.map((p) => {
-          const n = pictures.indexOf(p) + 1
-          const gone = out.has(p.id)
-          return (
-            <div className={`rz-cap${gone ? ' fl-cap--out' : ''}`} key={p.id}>
-              <img className="rz-cap__img" src={p.thumb} alt={`Picture ${n}`} loading="lazy" decoding="async" />
-              <div className="rz-cap__body">
-                {problemsOfItem(p).length > 0 && (
-                  <div className="fl-row">{problemsOfItem(p).map((x) => <Badge key={x} tone="warn" icon={<I.Warn className="rz-icon rz-icon-sm" aria-hidden />}>{x}</Badge>)}</div>
-                )}
-                <label htmlFor={`cap-${p.id}`}>Picture {n}</label>
-                <textarea
-                  id={`cap-${p.id}`} className="rz-cap__text" value={(p.captionCut ? undefined : typed[p.id]) ?? p.caption ?? ''} readOnly={!t.editable || gone || p.captionCut}
-                  onChange={(e) => setTyped((s) => ({ ...s, [p.id]: e.target.value }))}
-                />
-                {p.captionCut && t.editable && <p className="fl-hint">This caption is too long to correct here: only its beginning is shown. All of it is used.</p>}
-                {check && t.editable && (
-                  <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => toggleOut(p.id)}>
-                    {gone ? <><I.Undo2 className="rz-icon" aria-hidden />Put this picture back</> : <><I.X className="rz-icon" aria-hidden />Leave this picture out</>}
-                  </button>
-                )}
-              </div>
-            </div>
-          )
-        })}
+        {shown.map((p) => (
+          <Caption
+            key={p.id} p={p} n={numbers.get(p.id) ?? 0} gone={out.has(p.id)} typed={typed[p.id]} editable={t.editable} check={check}
+            setTyped={setTyped} toggleOut={toggleOut}
+          />
+        ))}
       </div>
       <div className="rz-donebar fl-foot">
         {error ? <StatusLine tone="error">{error}</StatusLine> : check ? (

@@ -7,7 +7,7 @@ import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgr
 import { createFileClipboard } from './clipboard'
 import { createDrives } from './drives'
 import { nodeFileSystem } from './fileSystem'
-import { createHiddenNames } from './hidden'
+import { createHiddenNames, createHiddenPaths } from './hidden'
 import { createHandlers, registerIpc, type Handlers } from './ipc'
 import { FolderReader } from './listing'
 import { OperationQueue } from './operationQueue'
@@ -260,7 +260,8 @@ async function main(): Promise<void> {
   const queue = new OperationQueue({ send: (id, progress) => send(id, 'progress', progress) })
   const watchers = new FolderWatchers({
     watch: (folder, changed) => originalFs.watch(folder, { persistent: false }, changed),
-    notify: (id, folder) => send(id, 'folder', folder)
+    notify: (id, folder) => send(id, 'folder', folder),
+    reach: (folder) => fs.stat(folder)
   })
   const engine = new Engine({
     fs,
@@ -277,7 +278,7 @@ async function main(): Promise<void> {
     queue,
     clipboard: createFileClipboard(powershell),
     watchers,
-    searches: new Searches({ fs, hiddenNames }, (id, batch) => send(id, 'search', batch)),
+    searches: new Searches({ fs, hiddenNames, hiddenPaths: createHiddenPaths(powershell) }, (id, batch) => send(id, 'search', batch)),
     thumbnails: new Thumbnails({
       fs,
       make: async (path, size) => {
@@ -312,6 +313,10 @@ async function main(): Promise<void> {
     },
     pinsChanged: (pinned) => {
       for (const id of windows.keys()) send(id, 'pins', pinned)
+    },
+    problemsLeft: (problems) => {
+      const id = [...windows.keys()].at(-1)
+      if (id !== undefined) send(id, 'problems', problems)
     },
     places,
     drives: createDrives(powershell),

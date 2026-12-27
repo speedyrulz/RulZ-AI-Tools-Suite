@@ -162,6 +162,8 @@ export function MaskPainter() {
 
   const undo = useCallback(() => {
     if (!mask || submitting) return
+    // The button may still be down: undo takes that stroke back, and the rest of the drag paints nothing.
+    last.current = null
     mask.undo()
     setCanUndo(mask.canUndo)
     markMask()

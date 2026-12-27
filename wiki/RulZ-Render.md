@@ -8,6 +8,11 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.1**: fixes from an audit. After a restart, waiting jobs with a combined LoRA are sent with the right loader again
+  (before, only part of the LoRA worked). A finished picture or clip that takes over a minute to download is no longer
+  given up while data still arrives. **Cancel all** and **Cancel batch** stop everything at once, also with hundreds of
+  jobs. Big galleries react much faster when you rate, tag or rebuild. The phone gets much less data while a queue runs
+  (`RulZ-Render-Setup-0.23.1.exe`).
 - **0.23.0**: **Retry** queues a failed or cancelled job again with the same settings and seed, one at a time or a whole
   batch, on the same card or another. **Whole error** shows and copies the full message. **Extend** makes a bigger test
   from a finished one and renders only the new pictures; **Fill the gaps** renders only what failed or is missing

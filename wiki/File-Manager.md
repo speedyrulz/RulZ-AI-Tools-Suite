@@ -8,6 +8,10 @@ yourself.
 
 ## Recent versions
 
+- **0.7.2**: fixes from an audit. A search with many hits no longer leaves out some files, and a search from the top of a
+  drive no longer lists what is in the Recycle Bin. A folder on a slow drive that keeps changing stays up to date, and
+  pasting into it is no longer held up. When several files you paste have the same name, the app asks, and **Keep both**
+  gives them numbers. **Back** no longer gets stuck on a folder that is gone (`RulZ-File-Manager-Setup-0.7.2.exe`).
 - **0.7.1**: the setup no longer crashes now and then right after its start, before it installed anything. The app itself works as before
   (`RulZ-File-Manager-Setup-0.7.1.exe`).
 - **0.7.0**: drop files and folders into the app (`RulZ-File-Manager-Setup-0.7.0.exe`).

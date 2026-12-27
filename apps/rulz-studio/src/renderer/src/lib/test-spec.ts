@@ -49,7 +49,8 @@ export function parseNumberList(text: string, opts: { min?: number; max?: number
     if (opts.integer) n = Math.round(n)
     if (opts.min !== undefined) n = Math.max(opts.min, n)
     if (opts.max !== undefined) n = Math.min(opts.max, n)
-    n = Math.round(n * 1000) / 1000
+    // Not for whole numbers: a seed times 1000 is past what a number holds exactly, so it would come back changed.
+    if (!opts.integer) n = Math.round(n * 1000) / 1000
     if (!out.includes(n)) out.push(n)
   }
   return out

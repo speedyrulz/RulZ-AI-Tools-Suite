@@ -1,13 +1,12 @@
 import { PROMPT_VARIATIONS_MAX, PROMPT_VARIATIONS_MIN, type PromptHelperModel } from '@shared/types'
+import { errorMessage } from './notify'
 
 // Pure parts of the prompt helper buttons (Create and Video pages).
 
 export const CANCELLED = 'Cancelled.'
 
-/** Electron wraps a main-process error as "Error invoking remote method '...': Error: <sentence>": keep the sentence. */
 export function helperErrorText(e: unknown): string {
-  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : 'The prompt helper failed.'
-  return raw.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '').trim() || 'The prompt helper failed.'
+  return errorMessage(e, 'The prompt helper failed.')
 }
 
 export function isCancelled(e: unknown): boolean {

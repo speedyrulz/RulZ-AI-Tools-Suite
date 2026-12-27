@@ -16,6 +16,7 @@ import { create } from 'zustand'
 import { api } from '../lib/api'
 import { familyLabel, loraNote } from '../lib/create'
 import { errorMessage } from '../lib/notify'
+import { dialogOpen as pageDialogOpen } from '../lib/pageKeys'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
 import { currentRecipe, useCreate } from './create'
@@ -45,13 +46,11 @@ interface SendToState {
   dismiss: (id: string) => Promise<void>
 }
 
-/** True while a dialog is open on the page: the user is in the middle of something. */
-let dialogOpen = (): boolean =>
-  typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+let dialogOpen = pageDialogOpen
 
 /** For tests: the page's own DOM is not there. */
 export function setDialogProbe(probe: (() => boolean) | null): void {
-  dialogOpen = probe ?? (() => typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null)
+  dialogOpen = probe ?? pageDialogOpen
 }
 
 /**

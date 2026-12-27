@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { LikenessPhase, LikenessRecord, LikenessResult, Person, PictureScore } from '@shared/likeness'
-import { readJsonFile, removeFile, setAside, writeJsonFile } from './files'
+import { copyAside, readJsonFile, removeFile, setAside, writeJsonFile } from './files'
 
 export const PERSON_NAME_MAX = 60
 export const PHOTOS_MAX = 100
@@ -153,20 +153,35 @@ export interface PeopleStore {
 export function createPeopleStore(appDataDir: string): PeopleStore {
   const file = join(appDataDir, 'likeness-people.json')
   let people: Person[] = []
+  /** The damaged file could not be copied aside: nothing may be written over it until a copy works. */
+  let unsafe = false
   const raw = readJsonFile(file)
   if (raw !== undefined) {
     const list = isObj(raw) ? raw.people : undefined
     if (Array.isArray(list)) {
       const kept: Person[] = []
       for (const p of list) if (isPerson(p)) kept.push(p)
-      // a person that cannot be used is not dropped silently: the whole file is kept aside first
-      if (kept.length !== list.length) setAside(file)
       people = kept
+      // A person that cannot be used is not dropped silently: the whole file is copied aside first. The others are written
+      // back at once, not at the next save, so they are still there at the next start (as in presets/store.ts).
+      if (kept.length !== list.length) {
+        if (copyAside(file)) {
+          try {
+            writeJsonFile(file, { version: 1, people: kept })
+          } catch (e) {
+            console.warn(`RulZ Render: the good people could not be written back at once: ${e instanceof Error ? e.message : String(e)}`)
+          }
+        } else unsafe = true
+      }
     } else setAside(file)
   }
   return {
     list: () => people,
     set(next) {
+      if (unsafe) {
+        if (!copyAside(file)) throw new Error('The people file has an entry that cannot be read and could not be kept safe, so nothing was saved.')
+        unsafe = false
+      }
       writeJsonFile(file, { version: 1, people: next })
       people = next
     }
