@@ -225,8 +225,9 @@ export async function listFiles(root: string, args: { path?: unknown; depth?: un
 function pathMatcher(pattern: string): (name: string, rel: string) => boolean {
   const p = pattern.trim().replace(/\\/g, '/').replace(/^(\.?\/)+/, '').replace(/\/+$/, '')
   if (!p.includes('/')) {
-    const byName = nameMatcher(p)
-    return (name) => byName(name)
+    // "*.{ts,tsx}" is each of its names, and a name that really has the braces in it is still found as written.
+    const names = [p, ...(/\{[^{}]*,[^{}]*\}/.test(p) ? expandBraces(p) : [])].map(nameMatcher)
+    return (name) => names.some((byName) => byName(name))
   }
   if (!/[*?{]/.test(p)) return (_name, rel) => rel.toLowerCase().includes(p.toLowerCase())
   const byPath = globMatcher(p)

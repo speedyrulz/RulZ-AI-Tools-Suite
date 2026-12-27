@@ -2,8 +2,8 @@ import hljs from 'highlight.js/lib/common'
 import { Check, Copy } from 'lucide-react'
 import { Children, isValidElement, memo, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { cn } from '../lib/format'
+import { gfm } from '../lib/gfm'
 import { nestsTooDeep } from '../lib/nesting'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -82,7 +82,7 @@ export const Markdown = memo(function Markdown({ text, className, live = false }
         plain
       ) : (
         <ErrorBoundary resetKey={text} fallback={plain}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={live ? liveComponents : components}>
+          <ReactMarkdown remarkPlugins={[gfm]} components={live ? liveComponents : components}>
             {text}
           </ReactMarkdown>
         </ErrorBoundary>
