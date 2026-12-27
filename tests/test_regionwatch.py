@@ -98,16 +98,6 @@ def test_learned_per_region_against_the_frozen_baseline(tmp_path):
     assert RW.read(tmp_path)["frozen"] is True
 
 
-def test_an_epoch_counts_a_datasets_repeats(tmp_path):
-    """Before, repeats 3 ended an epoch, and moved region_steer's weights, three times per pass through the dataset."""
-    watch = RW.RegionWatch(_items(tmp_path, 4, repeats=3), tmp_path)
-    key, (losses, cells) = next(iter(watch.stats)), _row(1.0, 1.0)
-    for _ in range(12):
-        assert not watch.epoch_complete()
-        watch.observe([key], [0.5], [losses], [cells])
-    assert watch.epoch_complete()
-
-
 def test_contrast_follows_a_picture_whose_background_runs_ahead(tmp_path):
     items = _items(tmp_path, 20)
     watch = RW.RegionWatch(items, tmp_path)

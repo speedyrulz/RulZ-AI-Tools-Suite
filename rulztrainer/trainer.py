@@ -6605,7 +6605,7 @@ class Trainer(RaceParallelMixin):
                         "the loss watch will only observe", cfg.optimizer)
             cfg.per_image_lr = False
         watch = LossWatch(cfg, items, self.job_dir, cfg.resolved_cache_dir() / "excluded.json")
-        Trainer._watch_epochs(self, watch)
+        Trainer._loss_watch_epoch(self, watch)
         mode = ("true per-image lr" if cfg.per_image_lr and cfg.batch_size == 1 and cfg.gradient_accumulation == 1
                 else "per-sample loss weights" if cfg.per_image_lr else "observe only")
         log.info("Loss watch on: %d images, %d sigma buckets, %s; exclusion after %s", len(items),
@@ -7117,7 +7117,6 @@ class Trainer(RaceParallelMixin):
                  f"steering {' and '.join(steer['regions'])}: {', '.join(rules)}, lowest weight {steer['min']:g}, "
                  f"step {steer['step']:g}" if watch.steer else "observe only",
                  "; no saved state for this resume, so it counts from here" if watch.late else "")
-        Trainer._watch_epochs(self, watch)
         if watch.steer_off:
             log.warning("Region steering is off for this run (%s): the watch still observes", watch.steer_off)
         return watch
@@ -7258,7 +7257,8 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
-        Trainer._watch_epochs(self)  # (as functions: tests call _enter_stage on a stand-in)
+        # (as functions: tests call _enter_stage on a stand-in)
+        Trainer._loss_watch_epoch(self, getattr(self, "loss_watch", None))
         Trainer._every_to_steps(self, cfg)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
@@ -7268,16 +7268,12 @@ class Trainer(RaceParallelMixin):
                      len(items))
         self.status.update(resolution=self._stage_label(), res_stage=self.res_stage, res_stages=len(self.sides))
 
-    def _watch_epochs(self, *watches) -> None:
-        """The epoch of the loss watch and the region watch (or of `watches`, one just made) is one epoch of the image
-        queue that trains now: every resolution and repeat of a picture, the present stage's resolution alone in a
-        resolution step-up, at most its cap of a dataset that has one."""
-        if getattr(self, "batcher", None) is None:
-            return
-        per_epoch = self.batcher.samples_per_epoch()
-        for watch in watches or (getattr(self, "loss_watch", None), getattr(self, "region_watch", None)):
-            if watch is not None:
-                watch.set_queue(per_epoch)
+    def _loss_watch_epoch(self, watch) -> None:
+        """The loss watch's epoch is one epoch of the image queue that trains now: every resolution and repeat of a
+        picture, the present stage's resolution alone in a resolution step-up, at most its cap of a dataset that has
+        one."""
+        if watch is not None and getattr(self, "batcher", None) is not None:
+            watch.set_queue(self.batcher.samples_per_epoch())
 
     # ------------------------------------------------------------ block swap (see blockswap.py)
     def _setup_block_swap(self, cfg, model) -> None:

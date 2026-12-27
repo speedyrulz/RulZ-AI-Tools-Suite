@@ -188,8 +188,8 @@ def test_a_picture_left_out_is_not_waited_for(tmp_path):
 
 
 def test_an_epoch_follows_the_image_queue_that_trains(tmp_path):
-    """The region watch's too. A resolution step-up trains one resolution at a time, a dataset can have a cap per
-    epoch, and neither watch hears of a recording."""
+    """A resolution step-up trains one resolution at a time, a dataset can have a cap per epoch, and the watch never
+    hears of a recording."""
     from rulztrainer.trainer import Trainer
 
     big = str(tmp_path / "big")
@@ -201,19 +201,19 @@ def test_an_epoch_follows_the_image_queue_that_trains(tmp_path):
     t.all_items = items = _at_sides(pictures, t.sides) + [voice]
 
     def epochs(stage=0, start=True, samples=0, **kw):
-        t.cfg = TrainConfig(loss_watch=True, region_watch=True, cache_dir=str(tmp_path / "cache"),
+        t.cfg = TrainConfig(loss_watch=True, cache_dir=str(tmp_path / "cache"),
                             datasets=[{"path": str(tmp_path / "small")}, {"path": big, "samples": samples}], **kw)
         if start:
-            t.loss_watch = t.region_watch = None
+            t.loss_watch = None
         t._enter_stage(stage, 0, initial=start)
         if start:
-            t.loss_watch, t.region_watch = t._make_loss_watch(items, None), t._make_region_watch(items, 0)
-        return t.loss_watch.epoch_samples(), t.region_watch.per_epoch
+            t.loss_watch = t._make_loss_watch(items, None)
+        return t.loss_watch.epoch_samples()
 
-    assert epochs() == (80, 80)
-    assert epochs(resolution_step_up=True) == (40, 40)
-    assert epochs(stage=1, start=False) == (80, 80)  # (a queue built during the run)
-    assert epochs(samples=7) == (27, 27)
+    assert epochs() == 80
+    assert epochs(resolution_step_up=True) == 40
+    assert epochs(stage=1, start=False) == 80  # (a queue built during the run)
+    assert epochs(samples=7) == 27
     for st in t.loss_watch.stats.values():
         st.excluded = Path(st.key).parent.name != "big"
     assert t.loss_watch.epoch_samples() == 7
