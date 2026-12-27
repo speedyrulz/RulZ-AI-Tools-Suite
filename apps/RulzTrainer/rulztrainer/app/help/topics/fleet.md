@@ -51,7 +51,7 @@ Rules:
 
 Logs, probe images, sample images, training maps, the best LoRA and every LoRA each have their own rule: **never**, **when the run ends**, or **while it runs**.
 
-**Save to** beside a rule picks where the files go: **This PC**, **Google Drive**, or **Both**. Logs and probe images always stay on this PC. Drive has to be connected first: see [Fleet downloads to Google Drive](topic:google-drive).
+**Save to** beside a rule picks where the files go: **This PC**, **Google Drive**, or **Both**. Logs and probe images always stay on this PC. Drive has to be connected first: see [Google Drive](topic:google-drive).
 
 A run that had already finished when Fleet first saw it is downloaded by the same rules. For example, you opened RulZ AI Trainer after it ended.
 

@@ -396,6 +396,111 @@ def test_a_file_that_is_gone_is_changed_at_once(inst, google, drive, at_once):
     assert Remote().ask("drive-put", **row(), id=up.id, address=up.address)["state"] == "changed" and not at_once
 
 
+# ---------------------------------------------------------------- a dataset's cache pack
+
+PACK = "output/_cachepack/anna set.rulzcache.zip"
+PACKED = ("--cachepack", "anna set")
+
+
+def packed(inst, data=BODY, state="done", name="anna set"):
+    """What cache-pack leaves behind: the pack and its state file."""
+    path = write(inst, f"_cachepack/{name}.rulzcache.zip", data)
+    agent.write_json(agent.cachepack_paths(name)[0], {"name": name, "state": state, "path": PACK, "bytes": len(data),
+                                                      "sha256": sha(data), "pid": None, "updated": time.time()})
+    return path
+
+
+def ask(command, *who, **config):
+    done = Remote().agent(command, *who, config=json.dumps(config).encode())
+    return json.loads(done.stdout) if done.returncode == 0 else done.stderr.decode()
+
+
+def test_a_cache_pack_goes_up_as_a_run_s_file_does(inst, google, drive, at_once):
+    packed(inst)
+    assert ask("drive-hash", *PACKED, paths=[PACK]) == {"files": [row(rel=PACK)], "missing": [], "changed": []}
+    up = drive.begin("Datasets/anna set/cache.zip", len(BODY), sha(BODY))
+    assert ask("drive-put", *PACKED, **row(rel=PACK), id=up.id, address=up.address)["state"] == "done"
+    assert google.files[up.id]["data"] == BODY and at_once[0]["file"] == str((inst / PACK).resolve())
+    there = ask("drive-state", *PACKED, path=PACK)
+    assert (there["state"], there["id"], there["path"]) == ("done", up.id, PACK)
+    for f in inst.rglob("*"):
+        assert not f.is_file() or b"SESSIONVALUE" not in f.read_bytes()
+
+
+def test_a_pack_s_upload_counts_as_one_that_is_going(inst, monkeypatch):
+    packed(inst)
+    monkeypatch.setattr(agent, "pid_running", lambda pid, created=None: pid == 4242)
+    agent.write_json(agent.drive_state_path(PACK), {"path": PACK, "id": "file_id_1", "state": "running", "done": 5,
+                                                    "size": 10, "pid": 4242, "updated": time.time()})
+    assert agent.drive_running_count() == 1 and ask("drive-state", *PACKED, path=PACK)["state"] == "running"
+
+
+@pytest.mark.parametrize("path", [
+    "output/_cachepack/other.rulzcache.zip", PACK + ".part", "output/_cachepack/anna set",
+    "output/_cachepack/../job1/status.json", "output/_cachepack/./anna set.rulzcache.zip", "/" + PACK,
+    "output//_cachepack/anna set.rulzcache.zip", "_cachepack/anna set.rulzcache.zip", "job1/status.json",
+    PACK.replace("/", "\\"), PACK + "\n", PACK.upper(), "", None, 5, [PACK]])
+def test_cachepack_takes_the_one_pack_and_nothing_else(inst, google, path):
+    packed(inst)
+    packed(inst, name="other")
+    address = f"{google.google.upload}?upload_id=SESSIONVALUE"
+    for command, config in (("drive-hash", {"paths": [path]}), ("drive-state", {"path": path}),
+                            ("drive-put", {**row(), "path": path, "id": "file_id_1", "address": address})):
+        assert "[refused]" in ask(command, *PACKED, **config), command
+
+
+def test_a_drive_command_is_about_a_job_or_a_pack(inst):
+    packed(inst)
+    (inst / "output" / "output").mkdir()
+    (inst / "output" / "output" / "status.json").write_text("{}")  # a job called "output": the pack is not a file of it
+    for who in ((), ("",), ("job1", *PACKED), ("--cachepack", ""), ("--cachepack", "../job1"), ("--cachepack", ".x"),
+                ("--cachepack", "a/b"), ("job1",), ("output",), ("_cachepack",)):
+        assert "[refused]" in ask("drive-hash", *who, paths=[PACK]), who
+        assert "[refused]" in ask("drive-state", *who, path=PACK), who
+
+
+@pytest.mark.parametrize("state", ["running", "starting", "failed", None])
+def test_a_pack_that_is_not_finished_is_not_there(inst, google, drive, at_once, monkeypatch, state):
+    monkeypatch.setattr(agent, "pid_running", lambda pid, created=None: True)
+    packed(inst, state=state or "done")
+    if state is None:
+        (inst / PACK).unlink()
+    assert ask("drive-hash", *PACKED, paths=[PACK])["missing"] == [PACK]
+    up = begun(drive)
+    assert ask("drive-put", *PACKED, **row(rel=PACK), id=up.id, address=up.address)["state"] == "changed"
+    assert not at_once
+
+
+def test_a_pack_made_again_after_the_hash_is_changed(inst, google, drive, at_once):
+    packed(inst)
+    file = ask("drive-hash", *PACKED, paths=[PACK])["files"][0]
+    path = packed(inst, BODY[::-1])
+    os.utime(path, (OLD + 60, OLD + 60))
+    up = begun(drive)
+    assert ask("drive-put", *PACKED, **file, id=up.id, address=up.address)["state"] == "changed"
+    assert up.id not in google.files
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_a_pack_behind_a_junction_is_refused(inst, tmp_path):
+    import _winapi
+
+    packed(inst)
+    os.replace(inst / "output" / "_cachepack", tmp_path / "elsewhere")
+    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(inst / "output" / "_cachepack"))
+    assert "[refused]" in ask("drive-hash", *PACKED, paths=[PACK])
+
+
+def test_a_pack_that_is_a_link_is_refused(inst, tmp_path):
+    path = packed(inst)
+    os.replace(path, tmp_path / "secret")
+    try:
+        os.symlink(tmp_path / "secret", path)
+    except OSError:
+        pytest.skip("no symbolic links here")
+    assert "[refused]" in ask("drive-hash", *PACKED, paths=[PACK])
+
+
 # ---------------------------------------------------------------- from this PC
 
 

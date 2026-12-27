@@ -3360,7 +3360,7 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 - The log says which word it read, and the saved config keeps the placeholder, so one prompt list serves every run.
 - The other prompts the app writes for a run read the same word (the run's, else the first dataset's): the automatic
   test, the preset prompts, the default prompts of self-training and of the reward stage, and a workflow's test and
-  training. Before 5.28.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
+  training. Before 5.29.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
   With several datasets that each have a trigger, write self-training and reward prompts of your own to name them all.
 
 </details>
@@ -3373,14 +3373,14 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
   - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
     run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
     word as the app wrote it.
-  - Before 5.28.0 only the **Trigger word** box did this, and only for the probe prompts. With the trigger on the
+  - Before 5.29.0 only the **Trigger word** box did this, and only for the probe prompts. With the trigger on the
     dataset, the next person's run could be scored and sampled with the last person's word.
 - **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
 - **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
   - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
     none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
     and the run fills it in when it starts.
-  - A recipe saved before 5.28.0 holds the word itself. It is replaced when at least two of the prompts the app
+  - A recipe saved before 5.29.0 holds the word itself. It is replaced when at least two of the prompts the app
     wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
     still name the last subject.
 
@@ -6839,7 +6839,7 @@ the same moment, both run the same `probe_every` steps, and each is probed at th
 - Manual drops, the gallery and the race table work as before (the table marks every configuration that is training).
   A three-configuration test on an RTX 5060 Ti and an RTX 4060 Ti ran two at once at about 6.6 s per step each,
   against about 13 s one after the other.
-- **Before 5.28.0 the configurations could lose their weights to each other.** When one was loaded for a probe, for
+- **Before 5.29.0 the configurations could lose their weights to each other.** When one was loaded for a probe, for
   samples or for a region sweep, its weights were copied over those that the configurations on the other GPUs were
   training. It took LoRA parts of the same shape: the same kind and rank, as in a race over learning rates or seeds
   (with DoRA the magnitudes at any rank). The first GPU's configuration kept its own.
@@ -7445,7 +7445,7 @@ Unmeasured here. Its parts:
    held to what the model predicts there with the LoRA at 0, at `dop_weight` (2). Without the trigger the LoRA learns
    to change nothing.
    - A caption that opens with the subject's word (or `photo of` it) and then says what the subject is only loses the
-     word: `gweltman, a young man walking` becomes `a young man walking`. Before 5.28.0 it became `a man, a young man
+     word: `gweltman, a young man walking` becomes `a young man walking`. Before 5.29.0 it became `a man, a young man
      walking`, which names two people. What that did to a finished LoRA is not measured.
    - In doubt the word is swapped as before: `gweltman, an old man behind him` becomes `a man, an old man behind him`, and
      `rexodog, a red dog leash` becomes `a dog, a red dog leash`. A second man the caption does not place (`gweltman, an
@@ -7495,7 +7495,7 @@ Unmeasured here. Its parts:
 </details>
 
 With one dataset, `isolation_class` (**Subject is a**) and `isolation_kind` (**Kind**) say what the subject is, unless
-its row has a class or a kind of its own. With several datasets only the rows count. Before 5.28.0 the two boxes did
+its row has a class or a kind of its own. With several datasets only the rows count. Before 5.29.0 the two boxes did
 nothing in a run started from the page. A resumed run keeps the joined word it was trained on, whatever the boxes say
 now: the log names both, and a new run takes the new one.
 
@@ -7920,7 +7920,7 @@ A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or B
 different things, one of them trains with the wrong caption, so the log, the start warnings and *Check dataset* name such
 pictures (three caption files at most). Nothing is said when there is no `x.txt`.
 
-Versions before 5.28.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
+Versions before 5.29.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
 from it. A `.jfif` or `.jpe` beside a picture of the same name and another type (`x.jfif` beside `x.jpg` or `x.png`) is
 therefore that picture's original. It does not train, is not shown or counted, and one line in the log names such files.
 The same goes for control pictures, the regularisation folder and a folder of likeness references. A copy, a zip or a
@@ -7942,7 +7942,7 @@ which is how a character LoRA is usually prompted. Off, a dropped caption is the
 caption), the base model's unconditional input.
 
 The word is the picture's own: its dataset's trigger, else the run's, and with LoRA Isolation the joined word
-(`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Before 5.28.0
+(`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Before 5.29.0
 only the run's trigger word was read: a trigger set on a dataset gave the empty prompt (or, beside a run's trigger, no
 dropout for that dataset), and Isolation the word before joining. The change was tested on a CPU with small stand-ins;
 its effect on a LoRA was not measured.

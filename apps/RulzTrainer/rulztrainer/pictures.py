@@ -72,7 +72,7 @@ def skipped(path: Path, root: Path | None = None) -> bool:
 def originals(files) -> set[Path]:
     """Of a folder's files (any types), the .jfif and .jpe ones beside a picture of the same name and another type that
     is read: x.jfif beside x.jpg or x.png is what that picture was saved from, not a second picture. The Trainer did not
-    read the two types before 5.28.0, so people saved such a file as JPG and left it where it was: read as a picture, the
+    read the two types before 5.29.0, so people saved such a file as JPG and left it where it was: read as a picture, the
     photo trains twice, an edit pair has two control pictures and a regularisation picture has no caption. One without
     such a picture beside it is a picture."""
     files = [Path(p) for p in files]

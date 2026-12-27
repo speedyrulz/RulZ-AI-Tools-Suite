@@ -1022,7 +1022,7 @@ def _reg_caption(p: Path, cfg: TrainConfig, arch) -> str:
 
 def reg_new_types_warning(cfg: TrainConfig, files) -> str:
     """The start warning about the .jfif and .jpe pictures without a caption among the regularisation folder's `files`,
-    "" for none. scan_reg stops the run for any picture without one, and before 5.28.0 it did not read these two types:
+    "" for none. scan_reg stops the run for any picture without one, and before 5.29.0 it did not read these two types:
     a folder that trained before would stop a run, a queued one in the middle of the night, with nothing said first."""
     if str(cfg.reg_caption or "").strip():
         return ""
@@ -1032,7 +1032,7 @@ def reg_new_types_warning(cfg: TrainConfig, files) -> str:
         return ""
     one = len(bare) == 1
     return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no caption, and the run stops at a "
-            f"regularisation picture without one: {_named(bare)}. Versions before 5.28.0 did not read these types. "
+            f"regularisation picture without one: {_named(bare)}. Versions before 5.29.0 did not read these types. "
             f"Caption {'it' if one else 'them'}, move {'it' if one else 'them'} out of the folder, or set reg_caption "
             "to one caption for all.")
 

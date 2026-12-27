@@ -16,6 +16,7 @@ import { normPath, tickDataset } from './trainModel'
 import { Viewer, type ViewerItem } from './Viewer'
 import { AsideCard, BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
 import { CheckPanel, LookPanel } from './DatasetPanels'
+import { DriveDatasetPanel } from './DriveDatasetPanel'
 import { MaskEditor } from './MaskEditor'
 import {
   COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SHOW_FILTERS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
@@ -40,6 +41,7 @@ function ItemBadges({ d }: { d: DatasetItem }) {
   return (
     <>
       <span className="rz-badge rz-badge--sm">{SOURCE_LABEL[d.source]}</span>
+      {d.drive && d.source !== 'drive' && <span className="rz-badge rz-badge--sm"><I.Cloud className="rz-icon" aria-hidden />In Google Drive</span>}
       {d.hf && <span className="rz-badge rz-badge--sm">{d.hf.downloaded ? <I.Check className="rz-icon" aria-hidden /> : <I.Cloud className="rz-icon" aria-hidden />}Hugging Face: {d.hf.downloaded ? 'on this PC' : 'not downloaded'}</span>}
       {d.check && (d.check.warnings > 0
         ? <span className="rz-badge rz-badge--sm rz-badge--warn"><I.Warn className="rz-icon" aria-hidden />{plural(d.check.warnings, 'warning')}{d.check.stale ? ', old check' : ''}</span>
@@ -349,10 +351,13 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
       if (e instanceof ApiError && e.code === 'changed') throw new ApiError(e.status, e.code, 'The dataset changed since this plan. Close this and press Delete again.')
       throw e
     }
-    toast(`Deleted ${item?.name ?? 'the dataset'}.`)
+    // a dataset with a zip in Google Drive stays in the list: the page stays and shows what is left
+    const stays = !!item?.drive
+    toast(stays ? `Deleted the folder of ${item.name}. Its zip stays in Google Drive.` : `Deleted ${item?.name ?? 'the dataset'}.`)
     setPlan(null)
     void draftStore.load()
-    close()
+    if (stays) lst.reload()
+    else close()
   }
   // the confirms below throw on a refusal: their dialogs show it and stay open
   const doRemove = async () => {
@@ -400,9 +405,9 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
       <header className="ds-head">
         <div className="ds-head__title">
           <h1 className="ds-h1">{item.name}</h1>
-          <p className="ds-path" title={item.path}>{item.path}</p>
+          {item.source !== 'drive' && <p className="ds-path" title={item.path}>{item.path}</p>}
           <div className="ds-badges"><ItemBadges d={item} />{training && <span className="rz-badge rz-badge--sm rz-badge--accent"><I.Check className="rz-icon" aria-hidden />Training</span>}</div>
-          <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}{count(item.recordings) > 0 ? `, ${plural(count(item.recordings), 'recording')}` : ''}</p>
+          {item.source !== 'drive' && <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}{count(item.recordings) > 0 ? `, ${plural(count(item.recordings), 'recording')}` : ''}</p>}
           {inUse && <p className="ds-note" role="status"><I.Clock className="rz-icon" aria-hidden />{inUse}</p>}
           {item.note ? <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{item.note}</p> : item.network && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This is a folder on the network: it can be slow.</p>}
         </div>
@@ -429,10 +434,11 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
         ) : null}
       </header>
       {error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
+      {(item.drive || item.drive_save) && <DriveDatasetPanel key={item.id} item={item} local={local.local} onChanged={lst.reload} onGone={close} />}
       {!usable && (
         <div className="rp-empty rp-empty--page" role="status">
           <I.Info className="rz-icon" aria-hidden />
-          <span>{item.source === 'draft' ? (item.note || (item.network ? NETWORK_NOTE : 'Add this folder to the list first.')) : item.hf && !item.hf.downloaded ? 'Not downloaded yet: press Download here.' : 'This folder is not on this PC any more.'}</span>
+          <span>{item.source === 'draft' ? (item.note || (item.network ? NETWORK_NOTE : 'Add this folder to the list first.')) : item.hf && !item.hf.downloaded ? 'Not downloaded yet: press Download here.' : item.source === 'drive' ? 'This dataset is a zip in Google Drive. Its folder is not on this PC, so there are no pictures to show. When you send it to an instance, the instance downloads the zip.' : 'This folder is not on this PC any more.'}</span>
           {item.source === 'draft' && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => { void lst.add(item.path).then((r) => { if (r.error) setError(r.error) }) }}><I.ListPlus className="rz-icon" aria-hidden />Add to list</button>}
         </div>
       )}

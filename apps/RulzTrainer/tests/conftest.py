@@ -21,6 +21,9 @@ os.environ["RULZ_EVENTS_DIR"] = ""
 # means no folder; a test of Send to points RULZ_SEND_DIR at a folder of its own. Set here, as the conftest is read, so
 # that no module imported later can look at the real one.
 os.environ["RULZ_SEND_DIR"] = ""
+# the library of files in Google Drive (rulztrainer/drivelib.py): never the user's ~/.rulztrainer/drive_library.json,
+# not even for code that runs while the test files are read; _no_real_drive gives each test one of its own
+os.environ["RULZ_DRIVE_LIBRARY_FILE"] = str(Path(os.environ["RULZ_VAST_HOME"]) / "drive_library.json")
 
 
 class StartedExplorer(BaseException):  # not an Exception: send() would turn that into "could not open"
@@ -81,6 +84,24 @@ def _own_vram_record(tmp_path, monkeypatch):
 def _own_trainer_home(tmp_path_factory, monkeypatch):
     """No test reads or writes the real user's storage.json (the chosen save folders, rulztrainer/storage.py)."""
     monkeypatch.setenv("RULZ_TRAINER_HOME", str(tmp_path_factory.mktemp("rulz_trainer_home")))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_drive(tmp_path_factory, monkeypatch):
+    """No test reads or writes the user's Google Drive sign-in, the library of files in Google Drive or the saved zip
+    passwords: each test has a folder of its own for them. (Two of the paths are made when their module is imported.)"""
+    home = tmp_path_factory.mktemp("rulz_own_files")
+    monkeypatch.setenv("RULZ_DRIVE_LIBRARY_FILE", str(home / "drive_library.json"))
+    vast = str(Path(__file__).resolve().parents[1] / "scripts" / "vast")
+    if vast not in sys.path:
+        sys.path.insert(0, vast)
+    import rulz_drive
+
+    from rulztrainer import drivezip, hfzip
+
+    monkeypatch.setattr(rulz_drive, "CONFIG", home / "google_drive.json")
+    monkeypatch.setattr(drivezip, "_roots", {})  # (the datasets folders of the tests before)
+    monkeypatch.setattr(hfzip, "PASSWORDS", home / "zip_passwords.json")
 
 
 @pytest.fixture(autouse=True)

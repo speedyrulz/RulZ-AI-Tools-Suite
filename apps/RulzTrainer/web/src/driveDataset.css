@@ -1,0 +1,19 @@
+/* Datasets in Google Drive: the block of a dataset's page and the dialogs' forms. Tokens only. */
+.dsd { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); min-width: 0; }
+.dsd > .ds-note, .dsd > .ds-err, .dsd__cache .ds-note { margin: 0; }
+.dsd > .ds-job { align-self: stretch; }
+.dsd__title { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+.dsd__line { margin: 0; max-width: 70ch; font: var(--text-ui); overflow-wrap: anywhere; }
+.dsd__row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.dsd__cache { display: flex; flex-direction: column; gap: var(--space-1\.5); }
+.dsd__switch { display: flex; align-items: center; gap: var(--space-2); }
+.dsd-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.dsd-form > .ds-note, .dsd-form > .ds-err { margin: 0; }
+.dsd-job { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.dsd-job > .ds-job { align-self: stretch; }
+.dsd-where { min-width: 0; font: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+
+@media (max-width: 699.98px) {
+  .dsd { padding: var(--space-3); }
+  .dsd__row > .rz-btn { flex: 1 1 100%; min-height: var(--control-lg); }
+}

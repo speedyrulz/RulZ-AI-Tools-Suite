@@ -166,6 +166,11 @@ describe('the Google Drive block', () => {
     expect(tab.close).toHaveBeenCalled()
     expect(text()).toContain('This is a client for a web application.')
   })
+  it('says what is to be known about a sign-in that worked', async () => {
+    serve(() => json(200, { ...drive({ connected: true, state: 'ready', client: true }), note: 'A temporary copy may still be open.' }))
+    await show(createElement(Block))
+    expect(text()).toContain('A temporary copy may still be open.')
+  })
   it('says why a sign-in did not work, and greys the changes on another device', async () => {
     serve(() => json(200, drive({ client: true, local: false, error: 'Access to Google Drive was not allowed in the browser.' })))
     await show(createElement(Block))
@@ -193,6 +198,78 @@ describe('the Google Drive block', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(changed).toHaveBeenCalled()
     expect(text()).toContain('Off')
+  })
+  it('names the datasets and caches in Drive, and disconnects all the same when told to', async () => {
+    let now = ready
+    serve((c) => {
+      if (c.method !== 'DELETE') return json(200, now)
+      if (!c.body) return json(409, { error: 'in_use', message: 'x', uses: [], datasets: ['anna', 'ben'], caches: ['ben'] })
+      now = drive({ client: true })
+      return json(200, { ...now, message: 'Google Drive is disconnected.' })
+    })
+    await show(createElement(Block))
+    await press('Disconnect')
+    const asked = document.querySelector('[role="dialog"]')!.textContent!
+    expect(asked).toContain('Some datasets have their zip in Google Drive.')
+    expect(asked).not.toContain('download rules')
+    expect([...document.querySelectorAll('[role="dialog"] li')].map((l) => l.textContent)).toEqual(['anna', 'ben', 'ben'])
+    await press('Disconnect anyway')
+    expect(changes().at(-1)).toEqual(['DELETE', '/api/v1/fleet/drive', { reset: true }])
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+  it('asks what to do about a copy a rental downloads now, and can leave it', async () => {
+    let now = ready
+    const changed = vi.fn()
+    serve((c) => {
+      if (c.method !== 'DELETE') return json(200, now)
+      const body = c.body as { reset?: boolean; leave?: boolean } | undefined
+      if (!body) return json(409, { error: 'in_use', message: 'x', uses: [{ run: null, job: '', kinds: ['loras'] }], datasets: [], caches: [] })
+      if (!body.leave) return json(409, { error: 'lent', message: 'x', names: ['anna.zip'] })
+      now = drive({ client: true })
+      return json(200, { ...now, message: 'Google Drive is disconnected.' })
+    })
+    await show(createElement(Block, { onChanged: changed }))
+    await press('Disconnect')
+    await press('Set to This PC and disconnect')
+    const asked = document.querySelector('[role="dialog"]')!.textContent!
+    expect(asked).toContain('may stay reachable by its link in Google Drive')
+    expect(asked).toContain('anna.zip')
+    expect(changed).toHaveBeenCalledTimes(1) // the rules are set to This PC by then
+    await press('Cancel')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(text()).toContain('Ready')
+    await press('Disconnect')
+    await press('Set to This PC and disconnect')
+    await press('Leave them and disconnect')
+    expect(changes().at(-1)).toEqual(['DELETE', '/api/v1/fleet/drive', { reset: true, leave: true }])
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(text()).toContain('Off')
+  })
+  it('asks the same when another client is saved, keeps what was typed, and sends it once', async () => {
+    const tab = { opener: null, location: { href: '' }, close: vi.fn() }
+    vi.stubGlobal('open', vi.fn(() => tab))
+    serve((c) => {
+      if (c.method === 'PUT') return (c.body as { leave?: boolean }).leave ? json(200, drive({ client: true })) : json(409, { error: 'lent', message: 'x', names: [] })
+      if (c.method === 'POST') return json(200, { ...drive({ client: true, state: 'waiting' }), address: 'https://accounts.google.com/x' })
+      return json(200, drive())
+    })
+    await show(createElement(Block))
+    await press('Set up Google Drive')
+    await change(field('Client ID'), 'id')
+    await change(field('Client secret'), 'secret')
+    await press('Connect')
+    expect(tab.close).toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Google could not be asked which files are shared.')
+    expect(field('Client ID').value).toBe('id')
+    calls = []
+    const b = button('Leave them and disconnect')!
+    await act(async () => { b.click(); b.click() })
+    await wait()
+    expect(changes()).toEqual([
+      ['PUT', '/api/v1/fleet/drive/client', { client_id: 'id', client_secret: 'secret', leave: true }],
+      ['POST', '/api/v1/fleet/drive/connect', undefined]
+    ])
+    expect(tab.location.href).toContain('accounts.google.com')
   })
 })
 

@@ -1,4 +1,4 @@
-"""A .jfif or .jpe beside a picture of the same name is that picture's original. Before 5.28.0 the Trainer did not read
+"""A .jfif or .jpe beside a picture of the same name is that picture's original. Before 5.29.0 the Trainer did not read
 the two types, so people saved such a file as JPG and left it where it was. Read as a picture of its own, the photo
 trains twice, an edit pair has two control pictures and a regularisation picture has no caption: the last two stop a
 run that worked. So a folder with such originals trains what it trained without them; a lone one is a picture."""

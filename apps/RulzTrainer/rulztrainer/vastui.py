@@ -613,8 +613,14 @@ def refresh_hf_zips(config: dict) -> list[str]:
 
 
 def is_hf_zip(d: dict) -> bool:
-    """A planned dataset the instance downloads itself from Hugging Face (nothing uploads from this PC)."""
+    """A planned dataset the instance downloads itself, from Hugging Face or from Google Drive (nothing uploads from
+    this PC)."""
     return (d or {}).get("kind") == "hf_zip"
+
+
+def from_drive(entry: dict) -> bool:
+    """A planned dataset or file whose source is the user's Google Drive."""
+    return ((entry or {}).get("source") or {}).get("store") == "drive"
 
 
 def dataset_upload_bytes(datasets) -> int:
@@ -630,6 +636,8 @@ def dataset_disk_bytes(datasets) -> int:
 
 def dataset_line(d: dict) -> str:
     """One planned dataset's line in the send dialog."""
+    if is_hf_zip(d) and from_drive(d):
+        return f"{d.get('name')} · Google Drive zip · {size_text(d.get('bytes'))}, downloaded by the instance"
     if is_hf_zip(d):
         repo = (d.get("source") or {}).get("repo_id") or "?"
         return (f"{d.get('name')} · from Hugging Face ({repo}) · {size_text(d.get('bytes'))} zip · "
@@ -671,7 +679,7 @@ def file_options(entry: dict) -> list[tuple[str, str]]:
     """The choices for one local model file: both uploads, and the standard file when there is one. A model link
     (kind "link"): the instance downloads it, the only choice."""
     if entry.get("kind") == "link":
-        return [("link", HOW_LABELS["link"])]
+        return [("link", "The instance downloads it from Google Drive" if from_drive(entry) else HOW_LABELS["link"])]
     out = [("upload", HOW_LABELS["upload"]), ("bucket", HOW_LABELS["bucket"])]
     if entry.get("standard"):
         out.append(("standard", HOW_LABELS["standard"]))
@@ -3041,7 +3049,7 @@ class SendDialog:
                 with ui.element("div").classes("rz-vast-file"):
                     with ui.column().classes("gap-0 min-w-0"):
                         ui.label(e.get("name") or Path(e["path"]).name).classes("rz-setting-title")
-                        ui.label(f"{e['path']} · {size_text(e.get('bytes'))}"
+                        ui.label(f"{'Google Drive' if from_drive(e) else e['path']} · {size_text(e.get('bytes'))}"
                                  + (" · folder" if e.get("kind") == "folder" else "")).classes("rz-hint rz-vast-path")
                         if e.get("standard"):
                             ui.label("Standard file: " + standard_text(e)).classes("rz-hint")

@@ -1,5 +1,7 @@
 // GPUs > Automatic downloads: the Google Drive connection (docs/fleet-drive-contract.md, sections 6 and 7). The client ID and
 // secret, typed or from the file Google gives, go to this PC's server only; the boxes are emptied once they are saved.
+// Below it the list of what is in Google Drive (DriveLibrary). Disconnect and a change of client say first what is in the
+// way: download rules, datasets and caches (409 in_use), or a copy that a rental downloads now (409 lent).
 import { useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError, sendJson } from './api'
@@ -9,11 +11,18 @@ import { openTopic } from './helpStore'
 import { driveBadge, driveUseLine, errorText, LOCAL_REASON } from './gpusModel'
 import type { DriveAnswer, DriveUse } from './gpusModel'
 import { useRoute, type Route } from './useGpus'
+import { DriveLibrary } from './DriveLibrary'
 
 const DRIVE = '/api/v1/fleet/drive'
 const WAITING_EVERY = 2000
 const IDLE_EVERY = 30_000
 export const DRIVE_TOPIC = 'google-drive'
+
+/** 409 in_use of DELETE /fleet/drive: the download rules that name Drive, and the datasets and caches that are there. */
+interface InUse { uses: DriveUse[]; datasets: string[]; caches: string[] }
+/** 409 lent: copies a rental downloads now could not be deleted ([] names: Google could not be asked). The press that
+ * met it is made again with `leave`. */
+interface Lent { names: string[]; press: 'disconnect' | 'connect'; reset: boolean }
 
 /** The connection, read again every 2 s while a sign-in is waiting for Google's page. */
 export function useDrive(): Route<DriveAnswer> {
@@ -26,7 +35,7 @@ export function useDrive(): Route<DriveAnswer> {
 
 /** An answer as it is kept: without the sign-in address or the message of the press that got it. */
 function kept(a: DriveAnswer): DriveAnswer {
-  return { connected: a.connected, state: a.state, client: a.client, folder_url: a.folder_url, local: a.local, line: a.line, error: a.error }
+  return { connected: a.connected, state: a.state, client: a.client, folder_url: a.folder_url, local: a.local, line: a.line, error: a.error, note: a.note }
 }
 
 function SetupSteps() {
@@ -54,7 +63,9 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [address, setAddress] = useState('')
-  const [uses, setUses] = useState<DriveUse[] | null>(null)
+  const [inUse, setInUse] = useState<InUse | null>(null)
+  const [lent, setLent] = useState<Lent | null>(null)
+  const sending = useRef(false) // one press of Connect or Disconnect at a time
   const picker = useRef<HTMLInputElement>(null)
 
   if (!d) {
@@ -75,7 +86,17 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
   const form = !off && d.state !== 'ready' && (setup || (!d.client && d.state !== 'off'))
   const given = file != null || (clientId.trim() !== '' && secret.trim() !== '')
 
-  const connect = async () => {
+  /** A 409 lent of PUT or DELETE: asked about, and true; anything else is false. */
+  const stillLent = (e: unknown, press: Lent['press'], reset: boolean): boolean => {
+    if (!(e instanceof ApiError) || e.code !== 'lent') return false
+    setLent({ names: (e.body as { names?: string[] }).names ?? [], press, reset })
+    return true
+  }
+
+  const connect = async (leave = false) => {
+    if (sending.current) return
+    sending.current = true
+    setLent(null)
     // the tab is opened in the press itself: a browser blocks one opened after the answers came
     const tab = window.open('', '_blank')
     if (tab) tab.opener = null
@@ -84,7 +105,8 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
     setAddress('')
     try {
       if (form) {
-        await sendJson('PUT', `${DRIVE}/client`, file != null ? { file } : { client_id: clientId.trim(), client_secret: secret.trim() })
+        const client = file != null ? { file } : { client_id: clientId.trim(), client_secret: secret.trim() }
+        await sendJson('PUT', `${DRIVE}/client`, leave ? { ...client, leave: true } : client)
         setClientId('') // never kept after it was sent
         setSecret('')
         setFile(null)
@@ -96,27 +118,38 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
       if (tab) tab.location.href = now.address
     } catch (e) {
       tab?.close()
-      setError(errorText(e))
+      if (!stillLent(e, 'connect', false)) setError(errorText(e))
       drive.reload()
     }
+    sending.current = false
     setBusy(false)
   }
 
-  const disconnect = async (reset: boolean) => {
+  const disconnect = async (reset: boolean, leave = false) => {
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
     setError('')
     try {
-      const r = await sendJson<DriveAnswer & { message: string }>('DELETE', DRIVE, reset ? { reset: true } : undefined)
-      setUses(null)
+      const body = { ...(reset ? { reset: true } : {}), ...(leave ? { leave: true } : {}) }
+      const r = await sendJson<DriveAnswer & { message: string }>('DELETE', DRIVE, reset || leave ? body : undefined)
+      setInUse(null)
+      setLent(null)
       setAddress('')
       drive.setData(kept(r))
       toast(r.message)
       onChanged()
     } catch (e) {
-      const rules = e instanceof ApiError && e.code === 'in_use' ? (e.body as { uses?: DriveUse[] }).uses : undefined
-      setUses(rules ?? null)
-      if (!rules) setError(errorText(e))
+      const found = e instanceof ApiError && e.code === 'in_use' ? (e.body as Partial<InUse>) : null
+      setInUse(found ? { uses: found.uses ?? [], datasets: found.datasets ?? [], caches: found.caches ?? [] } : null)
+      setLent(null)
+      if (stillLent(e, 'disconnect', reset)) {
+        // still connected, but the rules are set to This PC by now
+        if (reset) onChanged()
+        drive.reload()
+      } else if (!found) setError(errorText(e))
     }
+    sending.current = false
     setBusy(false)
   }
 
@@ -143,6 +176,7 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
       </div>
       <p className="gp-small rz-muted">{d.line}</p>
       {d.error && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden />{`The sign-in did not work: ${d.error}`}</p>}
+      {d.note && <p className="gp-err" role="alert"><I.Warn className="rz-icon" aria-hidden />{d.note}</p>}
 
       {d.state === 'waiting' && address && (
         <>
@@ -199,17 +233,55 @@ export function DriveBlock({ drive, kinds, onChanged }: { drive: Route<DriveAnsw
       {off && <p className="gp-note"><I.Info className="rz-icon" aria-hidden />{LOCAL_REASON}</p>}
       {error && <p className="gp-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
 
-      {uses && (
+      <DriveLibrary state={d.state} />
+
+      {inUse && (
         <Dialog
           title="Disconnect Google Drive?"
-          desc="These download rules still save to Google Drive. Disconnecting sets them to This PC. Files already in Drive stay there."
-          onClose={() => setUses(null)}
+          desc={[
+            inUse.uses.length ? 'These download rules still save to Google Drive. Disconnecting sets them to This PC.' : '',
+            inUse.datasets.length ? 'Some datasets have their zip in Google Drive. Until you connect again, a rental cannot get them from there.' : '',
+            'Files already in Drive stay there.'
+          ].filter(Boolean).join(' ')}
+          onClose={() => setInUse(null)}
           foot={<>
-            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setUses(null)}>Keep connected</button>
-            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => void disconnect(true)}>Set to This PC and disconnect</button>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setInUse(null)}>Keep connected</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => void disconnect(true)}>{inUse.uses.length ? 'Set to This PC and disconnect' : 'Disconnect anyway'}</button>
           </>}
         >
-          <ul className="gp-list">{uses.map((u, i) => <li key={`${u.run ?? ''}-${i}`}>{driveUseLine(u, kinds)}</li>)}</ul>
+          <div className="gp-dlg">
+            {inUse.uses.length > 0 && <ul className="gp-list" aria-label="Download rules">{inUse.uses.map((u, i) => <li key={`${u.run ?? ''}-${i}`}>{driveUseLine(u, kinds)}</li>)}</ul>}
+            {inUse.datasets.length > 0 && (
+              <>
+                <p className="gp-small rz-muted">Datasets with their zip in Google Drive</p>
+                <ul className="gp-list">{inUse.datasets.map((n) => <li key={n}>{n}</li>)}</ul>
+              </>
+            )}
+            {inUse.caches.length > 0 && (
+              <>
+                <p className="gp-small rz-muted">Of these, with a saved cache there too</p>
+                <ul className="gp-list">{inUse.caches.map((n) => <li key={n}>{n}</li>)}</ul>
+              </>
+            )}
+          </div>
+        </Dialog>
+      )}
+
+      {lent && (
+        <Dialog
+          title="A rental is downloading from Google Drive"
+          desc="The temporary copy it downloads could not be deleted. If you go on, the copy may stay reachable by its link in Google Drive. You can delete it there, in the Lent folder of RulZ AI Trainer."
+          onClose={() => setLent(null)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setLent(null)}>Cancel</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => void (lent.press === 'connect' ? connect(true) : disconnect(lent.reset, true))}>Leave them and disconnect</button>
+          </>}
+        >
+          <div className="gp-dlg">
+            {lent.names.length > 0
+              ? <ul className="gp-list">{lent.names.map((n, i) => <li key={`${n}-${i}`}>{n}</li>)}</ul>
+              : <p className="gp-small rz-muted">Google could not be asked which files are shared.</p>}
+          </div>
         </Dialog>
       )}
     </div>
