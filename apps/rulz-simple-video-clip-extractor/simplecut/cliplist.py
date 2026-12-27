@@ -42,7 +42,7 @@ except ImportError:  # OpenCV missing: clips that need the repair fail with a me
     PRESET_KIND = ""
 
 LIST_KIND = "rulz-clip-list"
-LIST_VERSION = 1
+LIST_VERSION = 2         # (1: every clip held its own copy of the colour tables)
 NOTE_SHOWN = 240         # characters of a note in a clip's tooltip
 STALE_DAYS = 90          # a stored list whose video has been gone this long is deleted
 MISSING = ".missing"     # added to a list's name: a marker dated when its video was first found gone
@@ -56,6 +56,23 @@ def short_time(t: float) -> str:
     """m:ss.mmm for the list's narrow columns (hours are counted in the minutes)."""
     t = max(round(t, 3), 0.0)
     return f"{int(t // 60)}:{t % 60:06.3f}"
+
+
+def _color_table(stored) -> np.ndarray | None:
+    """The colour tables of a stored list as they are used, or None for anything else (the clips that need them
+    are then left out)."""
+    try:
+        t = np.asarray(stored)
+        return t.astype(np.uint8) if t.shape == (3, 256) and t.min() >= 0 and t.max() <= 255 else None
+    except Exception:  # noqa: BLE001 - a hand-edited or damaged file: any shape, any type
+        return None
+
+
+def _hashable(v):
+    """Stored settings (dicts, lists, numbers, texts) as something a set can hold; equal ones give equal values."""
+    if isinstance(v, dict):
+        return tuple((k, _hashable(v[k])) for k in sorted(v))
+    return tuple(map(_hashable, v)) if isinstance(v, (list, tuple)) else v
 
 
 # ------------------------------------------------------------------ entries
@@ -112,23 +129,43 @@ class ClipEntry:
             return False
         return self._repair_dict() == other._repair_dict()
 
-    def to_dict(self) -> dict:
+    def key(self) -> tuple:
+        """What same_clip() compares, exactly and as one value: the same clip read back from the store has the
+        same one."""
+        t = self.color_tables
+        return (self.start, self.end, Fraction(self.out_fps) if self.out_fps else None, self.out_frames,
+                self.rotation, self.hflip, _hashable(self.crop), _hashable(self.out_size),
+                None if t is None else np.asarray(t, dtype=np.uint8).tobytes(), _hashable(self._repair_dict()))
+
+    def stored_state(self) -> tuple:
+        """What can change about a listed clip, as it is stored. A clip that was waiting or being written when the
+        app closed is simply not exported yet."""
+        return self.status if self.status in (DONE, FAILED) else PENDING, self.out_path, self.error, self.note
+
+    def to_dict(self, colors: dict[bytes, int] | None = None) -> dict:
+        """colors: the colour tables of the clips stored before this one, each with its number. The clip then only
+        names its own by number (a new one is added): most clips of a list share one, which is a few KB."""
+        color = None
+        if self.color_tables is not None:
+            t = np.asarray(self.color_tables, dtype=np.uint8)
+            color = ({"tables": t.tolist()} if colors is None
+                     else {"table": colors.setdefault(t.tobytes(), len(colors))}) | {"desc": self.color_desc}
+        status, out_path, error, note = self.stored_state()
         return {
             "start": self.start, "end": self.end, "rotation": self.rotation, "hflip": self.hflip,
             "crop": list(self.crop) if self.crop else None,
             "out_size": list(self.out_size) if self.out_size else None,
-            "color": ({"tables": np.asarray(self.color_tables, dtype=np.uint8).tolist(), "desc": self.color_desc}
-                      if self.color_tables is not None else None),
+            "color": color,
             "repair": self._repair_dict(),
-            # a clip that was waiting or being written when the app closed is simply not exported yet
-            "status": self.status if self.status in (DONE, FAILED) else PENDING,
-            "out_path": self.out_path, "error": self.error,
-            "out_fps": self.out_fps, "out_frames": self.out_frames, "note": self.note,
+            "status": status, "out_path": out_path, "error": error,
+            "out_fps": self.out_fps, "out_frames": self.out_frames, "note": note,
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ClipEntry":
-        """Raises for anything that is not a usable entry: ValueError, TypeError or KeyError,
+    def from_dict(cls, d: dict, colors: dict | None = None) -> "ClipEntry":
+        """colors: the list's colour tables by number (see to_dict).
+
+        Raises for anything that is not a usable entry: ValueError, TypeError or KeyError,
         and OverflowError for a number JSON allows but a frame can't have (Infinity). Callers
         that read stored data catch every Exception."""
         start, end = float(d["start"]), float(d["end"])
@@ -158,10 +195,10 @@ class ClipEntry:
             e.out_size = (w, h)
         color = d.get("color")
         if color is not None:
-            tables = np.asarray(color["tables"])
-            if tables.shape != (3, 256) or tables.min() < 0 or tables.max() > 255:
+            e.color_tables = (_color_table(color["tables"]) if "tables" in color   # (a list of version 1)
+                              else (colors or {}).get(color["table"]))
+            if e.color_tables is None:
                 raise ValueError("bad colour tables")
-            e.color_tables = tables.astype(np.uint8)
             e.color_desc = str(color.get("desc", ""))
         rep = d.get("repair")
         if rep is not None:
@@ -261,8 +298,19 @@ def _file_stamp(path: str) -> tuple[int, float] | None:
     return st.st_size, st.st_mtime
 
 
+def _version(path: str) -> tuple[int, int, int] | None:
+    """Tells one saved version of a stored list from another (None: no file). Each save makes a new file, so its
+    id differs even when two windows save lists of one size within a tick of the clock."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
 class ClipList:
-    """The clips kept for one video. Every change is written to the store at once (save())."""
+    """The clips kept for one video. Every change is written to the store at once (save()), which can also bring
+    in clips that another window of the app has added."""
 
     def __init__(self, video: str):
         self.video = os.path.abspath(video)
@@ -277,6 +325,11 @@ class ClipList:
         # load() left something of the stored file out: the next save() keeps that file as
         # "<name>.old" instead of writing over the only copy.
         self._keep_old = False
+        # The app can be open twice on one video, and each window writes the whole list. So this one remembers
+        # what it last read or wrote, to see what the other has changed since (_take_in):
+        self._stored: tuple[int, int, int] | None = None    # the stored file (_version)
+        self._then: list[tuple[ClipEntry, tuple]] = []      # its clips, each with its stored_state()
+        self._removed: list[ClipEntry] = []                 # clips taken out of the list in this window
 
     def note(self) -> str:
         """What load() could not bring back, for the status bar ('' when everything was read)."""
@@ -304,32 +357,75 @@ class ClipList:
         lst = cls(video)
         if lst.stamp is not None:
             _remove(store_path(video) + MISSING)   # (the video is back)
-        try:
-            with open(store_path(video), encoding="utf-8") as f:
-                d = json.load(f)
-        except FileNotFoundError:
-            return lst   # (nothing kept for this video yet)
-        except (OSError, ValueError, RecursionError):
-            d = None     # damaged, locked or not readable: the next save() keeps it (as .old)
+        stored = _version(store_path(video))   # (before reading: a later change then shows at the next save)
+        lst._read()
+        lst._in_step(stored)
+        return lst
+
+    def _read(self):
+        """Fill the (empty) list with the stored clips."""
+        d = None         # (stays so when it is damaged, locked or not readable: the next save() keeps it, as .old)
+        for tries_left in (2, 1, 0):
+            try:
+                with open(store_path(self.video), encoding="utf-8") as f:
+                    d = json.load(f)
+                break
+            except FileNotFoundError:
+                return   # (nothing kept for this video yet)
+            except (ValueError, RecursionError):
+                break
+            except OSError:     # (Windows refuses while another window replaces the list, for a moment)
+                if tries_left:
+                    time.sleep(0.05)
         if not isinstance(d, dict) or d.get("kind") != LIST_KIND or not isinstance(d.get("clips"), list):
-            lst.unreadable = lst._keep_old = True
-            return lst
-        stamp, meta = lst.stamp, d.get("video")
+            self.unreadable = self._keep_old = True
+            return
+        stamp, meta = self.stamp, d.get("video")
         try:
             same = (stamp is not None and int(meta["size"]) == stamp[0]
                     and abs(float(meta["mtime"]) - stamp[1]) < 2.0)   # (FAT keeps 2 s steps)
         except Exception:  # noqa: BLE001 - a hand-edited or damaged file: any shape, any number
             same = False
         if not same:
-            lst.replaced = lst._keep_old = bool(d["clips"])
-            return lst
+            self.replaced = self._keep_old = bool(d["clips"])
+            return
+        colors = d.get("colors")
+        colors = dict(enumerate(map(_color_table, colors))) if isinstance(colors, list) else {}
         for c in d["clips"]:
             try:
-                lst.entries.append(ClipEntry.from_dict(c))
+                self.entries.append(ClipEntry.from_dict(c, colors))
             except Exception:  # noqa: BLE001 - one unusable entry must not cost the others
-                lst.dropped += 1
-        lst._keep_old = lst.dropped > 0
-        return lst
+                self.dropped += 1
+        self._keep_old = self.dropped > 0
+
+    def _in_step(self, stored: tuple[int, int, int] | None):
+        """The stored file (its _version) and this list are the same now."""
+        here = {id(e) for e in self.entries}
+        self._removed += [e for e, _ in self._then if id(e) not in here]
+        self._stored, self._then = stored, [(e, e.stored_state()) for e in self.entries]
+
+    def _take_in(self):
+        """Another window of the app has written this video's list since this one did: take over the clips it
+        added, and what it changed about a clip that didn't change here (that it was exported, its note).
+        Writing this list then loses nothing. A clip removed here stays removed; one that only the other
+        window removed stays here."""
+        now = ClipList(self.video)
+        now.stamp = self.stamp   # (a list made on another version of the file is set aside, as when it is opened)
+        now._read()
+        self._keep_old = now._keep_old
+        if not now.entries:
+            return
+        here, then = {id(e) for e in self.entries}, {id(e): state for e, state in self._then}
+        removed = {e.key() for e in self._removed + [e for e, _ in self._then if id(e) not in here]}
+        mine = {e.key(): e for e in self.entries}
+        for other in now.entries:
+            key = other.key()
+            e = mine.get(key)
+            if e is None:
+                if key not in removed:
+                    self.entries.append(other)
+            elif e.status not in (QUEUED, RUNNING) and e.stored_state() == then.get(id(e)):
+                e.status, e.out_path, e.error, e.note = other.stored_state()
 
     def save(self) -> bool:
         """Write the list (an empty one removes its file). False when it could not be written;
@@ -338,6 +434,9 @@ class ClipList:
         tmp = f"{path}.{os.getpid()}.tmp"
         self.save_error = ""
         try:
+            stored = _version(path)
+            if stored is not None and stored != self._stored:
+                self._take_in()
             if self._keep_old:
                 if os.path.exists(path):
                     os.replace(path, path + ".old")
@@ -349,16 +448,29 @@ class ClipList:
             if not self.entries:
                 if os.path.exists(path):
                     os.remove(path)
+                self._in_step(None)
                 return True
             stamp = self.stamp
+            colors: dict[bytes, int] = {}
+            clips = [e.to_dict(colors) for e in self.entries]
             data = {"kind": LIST_KIND, "version": LIST_VERSION,
                     "video": {"path": self.video, "size": stamp[0] if stamp else -1,
                               "mtime": stamp[1] if stamp else 0.0},
-                    "clips": [e.to_dict() for e in self.entries]}
+                    "colors": [np.frombuffer(t, np.uint8).reshape(3, 256).tolist() for t in colors],
+                    "clips": clips}
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json.dumps(data))   # (not json.dump: its pure-Python encoder is 5 times slower)
-            os.replace(tmp, path)   # (never a half-written list)
+            stored = _version(tmp)   # (kept by the rename; asked for now, before another window can write)
+            for tries_left in (2, 1, 0):
+                try:
+                    os.replace(tmp, path)   # (never a half-written list)
+                    break
+                except PermissionError:     # (Windows refuses while another window reads the list, for a moment)
+                    if not tries_left:
+                        raise
+                    time.sleep(0.05)
+            self._in_step(stored)
             return True
         except (OSError, TypeError, ValueError) as e:   # (the batch saves between clips: it must go on)
             self.save_error = str(e) or type(e).__name__
@@ -570,29 +682,45 @@ class BatchExport(QObject):
         self.warned = 0
         self._next()
 
-    def _save(self, it: _Item):
+    def _save(self, clips: ClipList):
         """Store the list's statuses; the first failure of the run is kept for its report."""
-        if not it.clips.save() and not self.save_error:
-            self.save_error = it.clips.save_error or "the clip list could not be saved"
+        if not clips.save() and not self.save_error:
+            self.save_error = clips.save_error or "the clip list could not be saved"
+
+    @staticmethod
+    def _source_problem(it: _Item) -> str:
+        if not os.path.isfile(it.info.path):
+            return "The source video is no longer there."
+        if it.clips.stamp is not None and not it.clips.matches_file():
+            return "The source video was changed or replaced since the clip was added."
+        return ""
 
     def _next(self):
+        # When a video is gone, every clip of it that waits fails in this one call. So its file is looked for
+        # once (on a drive that went away that can take seconds), and its list is saved once, afterwards: a save
+        # per clip froze the window for 10 seconds and more with 1800 clips.
+        failed: set[ClipList] = set()
+        gone: dict[ClipList, str] = {}
         while self._queue:
             it = self._item = self._queue.popleft()
             e = it.entry
             self._count += 1
             try:
-                if not os.path.isfile(it.info.path):
-                    raise ValueError("The source video is no longer there.")
-                if it.clips.stamp is not None and not it.clips.matches_file():
-                    raise ValueError("The source video was changed or replaced since the clip was added.")
+                problem = gone.get(it.clips) or self._source_problem(it)
+                if problem:
+                    gone[it.clips] = problem
+                    raise ValueError(problem)
                 s = entry_settings(it.info, e, it.base, it.allow_lossless)
                 s.repair, self._repair_reuse = shared_repair(self._repair_reuse, it.info, e, s.repair)
                 out = entry_output_path(it.info, e, s, it.out_dir)
                 self._job = make_export_job(it.info, e.start, e.end, out, s, self)
             except Exception as err:  # noqa: BLE001 - whatever stops one clip must not stop the rest
                 self._job = None
-                self._fail(it, str(err) or type(err).__name__)
+                self._mark_failed(it, str(err) or type(err).__name__)
+                failed.add(it.clips)
                 continue
+            for clips in failed:
+                self._save(clips)
             self._out = out
             e.status, e.progress = RUNNING, 0.0
             # (bound methods, not a lambda holding this object and the job: that kept each alive
@@ -604,6 +732,8 @@ class BatchExport(QObject):
             self.changed.emit()
             self._job.start()
             return
+        for clips in failed:
+            self._save(clips)
         self._finish_run(False)
 
     def _finish_run(self, cancelled: bool):
@@ -617,12 +747,11 @@ class BatchExport(QObject):
         if cancelled and self._queue and not self.running:
             self._start_run()
 
-    def _fail(self, it: _Item, message: str):
+    def _mark_failed(self, it: _Item, message: str):
         it.entry.status, it.entry.error, it.entry.progress = FAILED, message, 0.0
         self._failed += 1
         if not self.first_failure:
             self.first_failure = message
-        self._save(it)
 
     def _on_progress(self, f: float):
         if self._item is not None:
@@ -645,14 +774,16 @@ class BatchExport(QObject):
             if FRAMES_OFF_PREFIX in e.error:
                 self.warned += 1
                 self.first_warning = self.first_warning or e.error
-            self._save(it)
+            self._save(it.clips)
             self.exported.emit(self._out)
         elif cancelled:
             _remove(self._out)   # no half-written clip left behind
             e.status = PENDING
         else:
             _remove(self._out)
-            self._fail(it, f"{getattr(job, 'reason', '') or 'ffmpeg failed.'}\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}")
+            self._mark_failed(it, f"{getattr(job, 'reason', '') or 'ffmpeg failed.'}\n\nCommand:\n{job.cmd_text}\n\n"
+                                  f"Log:\n{log}")
+            self._save(it.clips)
         job.deleteLater()   # (a repair job holds the full-size remap tables)
         if cancelled:
             self._finish_run(True)

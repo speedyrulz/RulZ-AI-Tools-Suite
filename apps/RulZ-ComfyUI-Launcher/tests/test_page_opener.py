@@ -109,3 +109,13 @@ def test_pending_check(app, server, action):
     server.release.set()
     wait_for(app, lambda: not opener._pending)
     assert urls == ([base + "/rulzflow/"] if action == "double" else [])
+
+
+def test_a_server_that_never_answers_is_given_up(app):
+    with socket.create_server(("127.0.0.1", 0)) as silent:      # accepts, never answers
+        base = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        urls = []
+        opener = PageOpener(lambda url: urls.append(url.toString()), lambda _: None, app)
+        opener.open("id", "Main", base, True, lambda: True)
+        wait_for(app, lambda: bool(urls), timeout=20)
+    assert urls == [base + "/rulzflow/"] and not opener._pending

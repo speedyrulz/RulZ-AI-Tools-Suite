@@ -32,6 +32,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer, QTcpSocket
 
 from . import control
+from .model import try_again
 from .privatefile import PrivateFileError, restrict_to_user, write_private_file  # noqa: F401
 
 MAX_HEAD = 8 * 1024          # request line and headers
@@ -65,10 +66,12 @@ def token_path(config_path: Path) -> Path:
 
 
 def read_token(path: Path) -> str | None:
-    """The saved token, or None when there is none (or the file does not hold a usable one)."""
+    """The saved token, or None when there is none (or the file does not hold a usable one). Raises OSError when
+    the file is there but cannot be read now: that is no reason to make another token, which would shut out every
+    program that has this one."""
     try:
-        text = path.read_text(encoding="ascii").strip()
-    except (OSError, UnicodeDecodeError):
+        text = try_again(lambda: path.read_text(encoding="ascii")).strip()
+    except (FileNotFoundError, UnicodeDecodeError):
         return None
     return text if _TOKEN_RE.fullmatch(text) else None
 
@@ -100,11 +103,12 @@ def save_token(path: Path, token: str) -> str:
 def ensure_token(path: Path) -> str:
     """The saved token, made the first time it is needed. A saved one is made private again each time (the
     file may have been copied or its folder's permissions changed): when that fails this raises
-    PrivateFileError and the token must not be used."""
+    PrivateFileError and the token must not be used. Raises another OSError when a saved one cannot be read, or
+    a new one cannot be saved."""
     token = read_token(path)
     if token is None:
         return new_token(path)
-    restrict_to_user(path)
+    try_again(lambda: restrict_to_user(path))
     return token
 
 

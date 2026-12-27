@@ -713,29 +713,33 @@ class ImageModel(QAbstractListModel):
         return True
 
     # -- undo / redo
-    def undo(self):
+    def undo(self, progress=None):
         """Take back the newest step. Returns (what it was, captions put back, captions left alone), or
         None when there is nothing to undo. A caption is left alone when it is no longer what the step
-        made it (changed on disk since, or its image is off the list)."""
-        return self._replay(self.history.undo, self.history.redo, back=True)
+        made it (changed on disk since, or its image is off the list), or when text typed for it could
+        not be saved yet: that text would be lost. `progress` is called before each caption with how many
+        came before it; it may let events in, so the row is looked up after it."""
+        return self._replay(self.history.undo, self.history.redo, True, progress)
 
-    def redo(self):
-        return self._replay(self.history.redo, self.history.undo, back=False)
+    def redo(self, progress=None):
+        return self._replay(self.history.redo, self.history.undo, False, progress)
 
-    def _replay(self, src, dst, back):
+    def _replay(self, src, dst, back, progress):
         if not src:
             return None
         step = src.pop()
         done, left = [], 0
         self._recording = False
         try:
-            for change in (reversed(step["changes"]) if back else step["changes"]):
+            for n, change in enumerate(reversed(step["changes"]) if back else step["changes"]):
+                if progress:
+                    progress(n)
                 path, before, had_file, after = change[:4]
                 has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
                 now, to = (after, (before, had_file)) if back else (before, (after, has_file))
                 row = self.index_of.get(path)
                 try:
-                    if row is None or not self._holds(row, now):
+                    if row is None or self.items[row].get("unsaved") is not None or not self._holds(row, now):
                         left += 1
                         continue
                     self._put(row, *to)

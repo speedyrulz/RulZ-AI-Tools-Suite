@@ -701,13 +701,17 @@ RAM reading, no status, no log file).
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
 | Inside WSL, `~/.cache/rulz-comfy-launcher/` | One folder for each server that keeps running: its start script, `pid` file and `comfyui.log`. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
-| `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. An unreadable file is renamed to `config.detached.unreadable-<time>.json` and reported. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. A damaged file is renamed to `config.detached.unreadable-<time>.json` and reported. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.rescue-*.jobs` | Jobs saved by **Now, and queue the jobs again** that are not dealt with yet. Readable only by your Windows user. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
 > **If `config.json` cannot be read at start** because another program holds it or its drive is not there, it is left as
 > it is. The launcher shows a default configuration and saves nothing over the file. Close the launcher and start it again
 > once the file can be read.
+
+The other files are treated the same way: each is read again for about a second, and one that stays locked is never
+replaced. The launcher says what is off until the next start: the servers that keep running, phone alerts (a tray message
+says so), the control service or the saved jobs.
 
 ## Code layout
 
