@@ -47,6 +47,8 @@ export const useQueue = create<QueueStore>((set, get) => {
     load: async () => {
       const p = path()
       if (!p) return set({ queue: null })
+      // The queue of the project before this one must not stay while this one's is on its way.
+      if (get().queue && !samePath(get().queue?.projectPath, p)) set({ queue: null })
       try {
         const q = await invoke('queue:state', p)
         if (samePath(path(), q.projectPath)) set({ queue: q })

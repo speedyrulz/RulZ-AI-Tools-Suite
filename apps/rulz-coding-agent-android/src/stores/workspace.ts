@@ -35,6 +35,15 @@ let resyncs = 0
 /** A resync has not been answered yet: a big project over a slow connection takes a while, and asking again would only add to it. */
 export const resyncPending = (): boolean => resyncs > 0
 
+/** A message the computer may or may not have got. */
+export interface UnsureMessage {
+  computerId: string | undefined
+  projectPath: string
+  text: string
+  /** The messages in the chat before it was sent: the same request sent earlier is not this one. */
+  before: ReadonlySet<string>
+}
+
 interface WorkspaceState {
   /** The project open on the computer right now. */
   project: ProjectInfo | null
@@ -53,6 +62,8 @@ interface WorkspaceState {
   selectedTaskId: string | null
   /** Counts finished resyncs: the notifications (stores/alerts.ts) trust this store only after one following a change of computer. */
   synced: number
+  /** The last text-only message that went out without an answer coming back: stores/pdf.ts takes it out of the message box if it shows up in the chat. */
+  unsure: UnsureMessage | null
 
   /** Picks up the project open on the computer (after connecting). */
   resync: () => Promise<void>
@@ -315,9 +326,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     runCommand: null,
     selectedTaskId: null,
     synced: 0,
+    unsure: null,
 
     resync: async () => {
       const seq = changeSeq
+      const computer = link.target?.id
       resyncs++
       try {
         const state = await invoke('projects:current')
@@ -329,7 +342,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         current = true
         set((s) => ({ synced: s.synced + 1 }))
       } catch (e) {
-        toast.error(errorMessage(e))
+        // Another computer was chosen meanwhile (or none): the app closed that connection itself.
+        if (link.target?.id === computer) toast.error(errorMessage(e))
       } finally {
         resyncs--
       }
@@ -394,10 +408,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!project || (!text.trim() && !attachments?.length)) return false
       if (promptId) return get().answer(promptId, { kind: 'question', text: text.trim() })
       if (get().prompt) return false
+      const computerId = link.target?.id
+      const before = new Set(get().timeline.map((i) => i.id))
+      set({ unsure: null })
       try {
         await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined)
         return true
       } catch (e) {
+        // A message with files is known by its files.
+        if (e instanceof UnconfirmedError && !attachments?.length) set({ unsure: { computerId, projectPath: project.path, text, before } })
         toast.error(errorMessage(e))
         return false
       }
@@ -515,10 +534,14 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
   return (selectedId && tasks.find((t) => t.id === selectedId)) || tasks[tasks.length - 1]
 }
 
+/** A "Just ask" or "Plan first" task (started at the computer). */
+const isReadOnlyTask = (task: TaskRecord): boolean => !!task.request?.readOnly
+
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
-  // Same rule as the computer: only the newest task counts. If it has no restore point there is nothing to undo.
-  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+  // Same rule as the computer (ProjectSession.canUndo), which is asked without an id: only the newest task counts. If it
+  // has no restore point there is nothing to undo. "Just ask" and "Plan first" can't change anything: passed over.
+  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running' && !isReadOnlyTask(t))
   return last?.snapshot ? last : undefined
 }
 
@@ -526,5 +549,6 @@ export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
 export function tasksUndoneBy(tasks: TaskRecord[], task: TaskRecord): TaskRecord[] {
   // By id: the list is replaced with fresh copies whenever the project changes.
   const i = tasks.findIndex((t) => t.id === task.id)
-  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && t.outcome !== 'running')
+  // Read-only tasks added nothing, so there is nothing of theirs to remove.
+  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && !isReadOnlyTask(t) && t.outcome !== 'running')
 }

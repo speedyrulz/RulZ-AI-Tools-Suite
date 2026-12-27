@@ -22,6 +22,8 @@ export interface Computer {
    * computer is paired again.
    */
   denied?: string
+  /** The Tailscale name connected the last time, not the address (which may have changed since pairing): it is tried first. */
+  nameFirst?: boolean
 }
 
 /** The entries of a saved list this app can use (what was saved can be damaged). Returns the same array when all are. */

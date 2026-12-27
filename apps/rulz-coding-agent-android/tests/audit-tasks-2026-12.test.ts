@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The task screens and their stores, with the real components run by a small stand-in for React's hooks (no DOM needed):
 // `mount` keeps one component's state and effects between renders, as React does, and gives back what it drew.
@@ -68,6 +68,7 @@ import { Button } from '../src/components/ui'
 import { Workspace } from '../src/pages/Workspace'
 import { alertFor, DEFAULT_ALERT_PREFS, plainText } from '../src/lib/alerts'
 import { formatDuration } from '../src/lib/format'
+import { link, UnconfirmedError } from '../src/lib/remote'
 import { useApp } from '../src/stores/app'
 import { useBrowse } from '../src/stores/browse'
 import { draftOf, useComposer } from '../src/stores/composer'
@@ -258,6 +259,13 @@ describe('13: "Undo last task"', () => {
     expect(undoableTask([task('a'), task('b', { ...none, undone: true }), task('c', { ...none, outcome: 'running' })])?.id).toBe('a')
     expect(undoableTask([task('a'), task('b')])?.id).toBe('b')
     expect(undoableTask([])).toBeUndefined()
+  })
+  it('passes over "Just ask" and "Plan first", like the computer', () => {
+    const read = (id: string, readOnly: 'ask' | 'plan'): TaskRecord => task(id, { snapshot: undefined, request: { text: id, readOnly } })
+    const tasks = [task('a'), read('b', 'ask'), read('c', 'plan')]
+    expect(undoableTask(tasks)?.id).toBe('a')
+    expect(tasksUndoneBy(tasks, tasks[0]).map((t) => t.id)).toEqual(['a'])
+    expect(undoableTask([read('b', 'ask')])).toBeUndefined()
   })
 })
 
@@ -499,5 +507,72 @@ describe('37: the model sheet', () => {
     expect(refreshSettings).toHaveBeenCalledTimes(1)
     button(tree, 'A').props.onClick()
     expect(updateSettings).toHaveBeenCalledWith({ model: 'A' })
+  })
+})
+
+describe('a request whose answer was lost', () => {
+  const request = (id: string, text: string, over: any = {}): any => ({ id, kind: 'user', text, taskId: `t-${id}`, ...over })
+  const lose = async (text: string, timeline: any[] = [], error: Error = new UnconfirmedError('Lost the connection to PC.')): Promise<void> => {
+    changed(state(A, { timeline }))
+    useComposer.getState().setDraft(A, text)
+    answers({ 'task:start': () => Promise.reject(error) })
+    expect(await ws().send(text)).toBe(false)
+    expect(draftOf(A)).toBe(text)
+  }
+  it('leaves the message box once it shows up in the chat', async () => {
+    await lose('Add a dark mode')
+    changed(state(A, { running: true, timeline: [request('u1', 'Add a dark mode')] }))
+    expect(draftOf(A)).toBe('')
+  })
+  it('leaves it too when the task had started before the connection dropped', async () => {
+    changed(state(A))
+    useComposer.getState().setDraft(A, 'Add a dark mode')
+    answers({
+      'task:start': () => {
+        agent({ type: 'task-start', task: task('t-u1', { outcome: 'running' }), item: request('u1', 'Add a dark mode') })
+        return Promise.reject(new UnconfirmedError('Lost the connection to PC.'))
+      }
+    })
+    await ws().send('Add a dark mode')
+    expect(draftOf(A)).toBe('')
+  })
+  it('stays when the chat only has the same request from before, a note, or something else', async () => {
+    const old = request('u0', 'Go on')
+    await lose('Go on', [old])
+    changed(state(A, { timeline: [old, request('u1', 'Go on', { note: 'queued' }), request('u2', 'Other')] }))
+    expect(draftOf(A)).toBe('Go on')
+  })
+  it('stays when the computer refused it, and when it was changed since', async () => {
+    await lose('Go on', [], new Error('A task is running.'))
+    changed(state(A, { timeline: [request('u1', 'Go on')] }))
+    expect(draftOf(A)).toBe('Go on')
+    await lose('Go on')
+    useComposer.getState().setDraft(A, 'Go on, please')
+    changed(state(A, { timeline: [request('u2', 'Go on')] }))
+    expect(draftOf(A)).toBe('Go on, please')
+  })
+})
+
+describe('loading everything from a computer that was left meanwhile', () => {
+  const pc = (id: string): any => ({ id, name: id, host: '127.0.0.1', port: 1, token: 't' })
+  // Both chosen without connecting: a refusal kept from before.
+  const choose = (id: string): void => link.hold(pc(id), 'phone', 'wrong-code')
+  afterEach(() => link.disconnect())
+  it.each([
+    ['the project', 'projects:current', () => ws().resync()],
+    ['the settings', 'server:status', () => useApp.getState().resync()]
+  ])('%s: says nothing about the closed connection, but shows a real failure', async (_name, channel, resync) => {
+    let fail = (_e: Error): void => undefined
+    answers({ [channel]: () => new Promise((_r, reject) => (fail = reject)) })
+    choose('one')
+    let done = resync()
+    choose('two')
+    fail(new UnconfirmedError('The connection was closed.'))
+    await done
+    expect(h.toasts).toEqual([])
+    done = resync()
+    fail(new UnconfirmedError('Lost the connection to two.'))
+    await done
+    expect(h.toasts).toEqual(['Lost the connection to two.'])
   })
 })

@@ -5,6 +5,7 @@ import { invoke } from '../lib/api'
 import { isUnknownChannel } from '../lib/modeLogic'
 import { createPdfStore, TOO_OLD_FOR_PDFS, type PdfSource } from '../lib/pdfUpload'
 import { shrinkPicture } from '../lib/pictureShrink'
+import { samePath } from '../lib/projectState'
 import { link } from '../lib/remote'
 import { computerAtLeast, PICTURES_MIN_VERSION } from '../lib/version'
 import { readableShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
@@ -76,6 +77,17 @@ useWorkspace.subscribe((s, before) => {
   if (sent?.kind !== 'user') return
   clearSent((sent.attachments ?? []).map((a) => a.id))
   if (draftOf(s.project.path).trim() === sent.text.trim()) useComposer.getState().setDraft(s.project.path, '')
+})
+
+// The same for a message of text alone, known by its words: only one that was not in the chat before it was sent.
+useWorkspace.subscribe((s, before) => {
+  const sent = s.unsure
+  if (!sent || (s.timeline === before.timeline && sent === before.unsure)) return
+  if (sent.computerId !== link.target?.id || !samePath(s.project?.path, sent.projectPath)) return
+  if (!s.timeline.some((i) => i.kind === 'user' && !i.note && !i.answer && !sent.before.has(i.id) && i.text.trim() === sent.text.trim())) return
+  useWorkspace.setState({ unsure: null })
+  // Still the same text: what was typed since is something else.
+  if (draftOf(sent.projectPath) === sent.text) useComposer.getState().setDraft(sent.projectPath, '')
 })
 
 /**
