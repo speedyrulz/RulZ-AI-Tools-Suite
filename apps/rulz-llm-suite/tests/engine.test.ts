@@ -58,7 +58,7 @@ describe('buildServerArgs', () => {
     expect(args).toContain('--flash-attn on')
     expect(args).toContain('--cache-type-k q8_0')
     expect(args).not.toContain('--cache-type-v')
-    expect(args).toContain('--no-mmap')
+    expect(args).toContain('--load-mode none')
     expect(args).not.toContain('--mmproj')
     expect(args.endsWith('--override-tensor exps=CPU -v')).toBe(true)
   })

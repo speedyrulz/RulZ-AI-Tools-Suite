@@ -66,8 +66,8 @@ CPU threads, batch sizes, parallel slots, seed and other rarely needed llama.cpp
 | **Batch size / Micro-batch size** | How many prompt tokens are processed at once. Larger values read long prompts faster and use more memory. |
 | **Parallel slots** | How many requests share the context at once (default 1). |
 | **Seed** | Empty means random. |
-| **Memory-map the model file (mmap)** | On by default; loads weights lazily from disk. |
-| **Keep model in RAM (mlock)** | Prevents Windows from paging the model out. |
+| **Memory-map the model file (mmap)** | On by default; loads weights lazily from disk. Off reads the whole file at load. Works with old and recent llama.cpp builds (0.107.3+). |
+| **Keep model in RAM (mlock)** | Prevents Windows from paging the model out. Works with old and recent llama.cpp builds (0.107.3+). |
 | **llama.cpp build** | Pins the model to one build. See [A llama.cpp build per model](#a-llamacpp-build-per-model-0730). (0.73.0+) |
 | **Chat template override** | Path to a Jinja chat template, for models whose built-in one is missing or wrong. |
 | **Tensor overrides** | Custom tensor placement for llama-server's `--override-tensor`: one `pattern=buffer` rule per line, such as `blk\.(3[0-9])\.ffn_.*_exps=CPU` to keep the experts of layers 30–39 on the CPU. (0.14.0+) What CPU rules keep in RAM is left out of the [memory estimate](#tensor-overrides-in-the-estimate-0470)'s VRAM (0.47.0+). |

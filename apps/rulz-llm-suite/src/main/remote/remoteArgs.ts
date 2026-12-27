@@ -3,6 +3,7 @@
 import { NINFER_DEFAULT_CONTEXT, ninferKvOf, type NinferArtifact } from '@shared/remote'
 import type { LoadConfig, ModelEntry, SidecarFile } from '@shared/types'
 import { buildServerArgs } from '../engine/args'
+import { loadModeFromTag } from '../engine/loadMode'
 import { splitArgs } from '../engine/process'
 
 export interface RemotePaths {
@@ -29,6 +30,8 @@ export interface RemoteArgsInput {
   draft?: SidecarFile
   /** The rental's GPUs with their free memory, when known (Inkling loop models with an automatic split use it). */
   gpus?: { index: number; freeBytes: number }[]
+  /** The llama.cpp release on the instance (b12407): older ones take the memory-map setting in another form. */
+  engineTag?: string
 }
 
 /** Settings of the local server that name this PC; refused in the extra arguments. */
@@ -64,7 +67,7 @@ export function extraArgsProblem(text: string): string | undefined {
  * there (a local chat template file, local paths in the extra arguments, a projector or draft that is not on the
  * instance).
  */
-export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus }: RemoteArgsInput): string[] {
+export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus, engineTag }: RemoteArgsInput): string[] {
   // llama-server must never be handed a .ninfer file: those go through buildNinferArgs.
   if (model.remoteEngine === 'ninfer') throw new Error('This model runs on NInfer, not llama-server.')
   if (config.chatTemplateFile.trim()) {
@@ -92,7 +95,7 @@ export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus
     else throw new Error('The draft model is not on the instance. Set the model up there again.')
   }
   const remoteModel: ModelEntry = { ...model, path: paths.main, files: [paths.main], mmproj, ple, draft: useDraft, draftSidecar: undefined }
-  const args = buildServerArgs({ model: remoteModel, config: cfg, port: 0, alias, adapters: paths.adapters.map((path) => ({ path })), gpus })
+  const args = buildServerArgs({ model: remoteModel, config: cfg, port: 0, alias, adapters: paths.adapters.map((path) => ({ path })), gpus, loadMode: engineTag ? loadModeFromTag(engineTag) : undefined })
 
   const at = args.indexOf('--port')
   if (at >= 0) args[at + 1] = String(port)

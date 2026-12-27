@@ -38,7 +38,8 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
-| **0.107.3** | **Stop using it** on your own vast.ai instance switches auto-stop off on that instance first, and tells you if it could not. |
+| **0.107.4** | **Stop using it** on your own vast.ai instance switches auto-stop off on that instance first, and tells you if it could not. |
+| **0.107.3** | Fix: models load again with **Memory-map the model file** off or **Keep model in RAM** on when the llama.cpp build is a recent one. |
 | **0.107.2** | Fixes from an audit: **Read aloud** can be heard again, long cloud replies in Russian, Greek or Arabic arrive whole, a half-written message stays when you change pages, and prices no longer turn into maths. |
 | **0.107.1** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data)**: exports say which program each practice sample is from. |
 | **0.107.0** | **[Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer)**: practice answers in bold or quotes count, and the calculator can do more. |
@@ -49,6 +50,9 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 <details>
 <summary>Versions 0.90 to 0.107 in full</summary>
 
+- **0.107.3** — **[Memory options and recent llama.cpp builds](LLM-Suite-Loading-Models).** llama.cpp b10876 dropped the two
+  options behind **Memory-map the model file** and **Keep model in RAM**, so a model with either one changed did not load.
+  The app now asks the build which form it takes, and older builds keep working. Rentals follow their llama.cpp release.
 - **0.107.2** — **Fixes from an audit.** Chat: the installed app is allowed to play **Read aloud**, and says so when it can't.
   A half-written message and its files stay in the box when you change pages. Two prices or `$VARIABLES` in a paragraph
   are no longer drawn as maths. Long tables, and replies that loop on dots, no longer freeze the window. A message that
