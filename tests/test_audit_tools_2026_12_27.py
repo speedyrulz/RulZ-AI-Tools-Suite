@@ -18,7 +18,6 @@ for folder in (ROOT, ROOT / "comfyui", ROOT / "scripts", ROOT / "scripts" / "pan
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
-from rulztrainer import bodysim  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 from rulztrainer.lora import save_lora  # noqa: E402
 from rulztrainer_likeness import core, nodes  # noqa: E402
