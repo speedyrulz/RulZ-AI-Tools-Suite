@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import quote
 from typing import Any
@@ -65,6 +66,42 @@ FLAG_TONES: dict[str, str] = {
     'copies differ': 'rz-warn',
     'duplicate': 'rz-muted',
 }
+
+
+PAGE_SIZE = 100  # entries of a long list drawn at first, and added by each Show more
+
+
+class Pages:
+    """Draws a long list PAGE_SIZE entries at a time, with a Show more button under them: a list of thousands would
+    freeze the page and send the browser tens of thousands of elements. The next entries are added below the drawn ones,
+    so nothing scrolls away. Keep one per list: a redraw then shows as many entries as before."""
+
+    def __init__(self) -> None:
+        self.shown = PAGE_SIZE
+
+    def draw(self, items: list[Any], draw_one: Callable[[Any], None]) -> None:
+        """The first entries, drawn in the element that is open now."""
+        for item in items[:self.shown]:
+            draw_one(item)
+        self._button(items, draw_one)
+
+    def _button(self, items: list[Any], draw_one: Callable[[Any], None]) -> None:
+        rest = len(items) - self.shown
+        if rest <= 0:
+            return
+        box = ui.context.slot.parent
+
+        def more() -> None:
+            at = self.shown
+            self.shown += PAGE_SIZE
+            btn.delete()
+            with box:
+                for item in items[at:self.shown]:
+                    draw_one(item)
+                self._button(items, draw_one)
+
+        btn = ui.button(f'Show more ({rest:,} not shown)', icon='expand_more', on_click=more, color=None) \
+            .props('outline dense no-caps').classes('self-center')
 
 
 def fmt_size(n: int | float | None) -> str:

@@ -8,8 +8,10 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .common import (copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error, notify_ok, page_slot,
-                     open_in_explorer)
+from .common import (PAGE_SIZE, Pages, copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error,
+                     notify_ok, page_slot, open_in_explorer)
+
+SERIOUS = {'changed on disk': 0, 'hash mismatch': 1, 'unsafe pickle': 1, 'damaged?': 2}  # the order of a long list
 
 
 class ProblemsTab:
@@ -27,6 +29,7 @@ class ProblemsTab:
         self._accept_dialog: Any = None
         self._accept_text: Any = None
         self._accept_key = ''
+        self._pages = Pages()
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -65,75 +68,80 @@ class ProblemsTab:
                         .classes('text-xs rulz-muted')
                 return
 
-            for rec in items:
-                key = rec['key']
-                blocker = str(rec.get('repair_blocker') or '')  # 0.17.0: a repair of it is open
-                problem_flags = [f for f in (rec.get('flags') or []) if f.lower() != 'duplicate']
-                with ui.card().classes('w-full rulz-card p-4 gap-2'):
-                    with ui.row().classes('w-full items-start justify-between gap-2 flex-wrap'):
-                        # the buttons go under the text when there is no room for both side by side
-                        with ui.column().classes('gap-1 min-w-0 flex-1').style('flex-basis: 360px'):
-                            with ui.row().classes('items-center gap-2 flex-wrap'):
-                                for fl in problem_flags:
-                                    ui.label(flag_label(fl)).classes(f'rz-badge {flag_tone(fl)}')
-                                ui.label(rec.get('name', '')).classes('text-sm font-medium') \
-                                    .style('overflow-wrap: anywhere; min-width: 0')
-                                ui.label(kind_label(rec.get('kind', ''))).classes('rz-badge rz-muted')
-                                ui.label(fmt_size(rec.get('size'))).classes('text-xs rulz-mono rulz-muted')
-                                ui.label(rec.get('root_label', '')).classes('text-xs rulz-muted')
-                                if rec.get('mtime'):
-                                    ui.label(fmt_date(rec['mtime'])).classes('text-xs rulz-faint')
+            if len(items) > PAGE_SIZE:  # not all are drawn at once: the most serious ones first
+                items = sorted(items, key=lambda r: min([9] + [SERIOUS.get(f.lower(), 9)
+                                                               for f in r.get('flags') or []]))
+            self._pages.draw(items, self._problem_card)
 
-                            ui.label(rec.get('path', '')).classes('text-xs rulz-mono rulz-muted break-all')
+    def _problem_card(self, rec: dict[str, Any]) -> None:
+        key = rec['key']
+        blocker = str(rec.get('repair_blocker') or '')  # 0.17.0: a repair of it is open
+        problem_flags = [f for f in (rec.get('flags') or []) if f.lower() != 'duplicate']
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            with ui.row().classes('w-full items-start justify-between gap-2 flex-wrap'):
+                # the buttons go under the text when there is no room for both side by side
+                with ui.column().classes('gap-1 min-w-0 flex-1').style('flex-basis: 360px'):
+                    with ui.row().classes('items-center gap-2 flex-wrap'):
+                        for fl in problem_flags:
+                            ui.label(flag_label(fl)).classes(f'rz-badge {flag_tone(fl)}')
+                        ui.label(rec.get('name', '')).classes('text-sm font-medium') \
+                            .style('overflow-wrap: anywhere; min-width: 0')
+                        ui.label(kind_label(rec.get('kind', ''))).classes('rz-badge rz-muted')
+                        ui.label(fmt_size(rec.get('size'))).classes('text-xs rulz-mono rulz-muted')
+                        ui.label(rec.get('root_label', '')).classes('text-xs rulz-muted')
+                        if rec.get('mtime'):
+                            ui.label(fmt_date(rec['mtime'])).classes('text-xs rulz-faint')
 
-                            if not rec.get('header_ok', True) and rec.get('error'):
-                                ui.label(f"Header error: {rec['error']}").classes('text-xs rz-err')
+                    ui.label(rec.get('path', '')).classes('text-xs rulz-mono rulz-muted break-all')
 
-                            hf = rec.get('hf')
-                            if isinstance(hf, dict) and hf.get('ok') is False:
-                                expected = hf.get('expected_sha256') or ''
-                                actual = rec.get('sha256') or ''
-                                ui.label(
-                                    f"Hugging Face cache mismatch (expected {expected[:12]}..., got {actual[:12]}...)."
-                                ).classes('text-xs rz-err rulz-mono')
+                    if not rec.get('header_ok', True) and rec.get('error'):
+                        ui.label(f"Header error: {rec['error']}").classes('text-xs rz-err')
 
-                            if any(f.lower() == 'changed on disk' for f in problem_flags):
-                                self._changed_on_disk_text(rec)
+                    hf = rec.get('hf')
+                    if isinstance(hf, dict) and hf.get('ok') is False:
+                        expected = hf.get('expected_sha256') or ''
+                        actual = rec.get('sha256') or ''
+                        ui.label(
+                            f"Hugging Face cache mismatch (expected {expected[:12]}..., got {actual[:12]}...)."
+                        ).classes('text-xs rz-err rulz-mono')
 
-                            if any(f.lower() == 'copies differ' for f in problem_flags):
-                                ui.label(
-                                    'Another file with the same name has different contents. One copy may be incomplete or altered.'
-                                ).classes('text-xs rz-warn')
+                    if any(f.lower() == 'changed on disk' for f in problem_flags):
+                        self._changed_on_disk_text(rec)
 
-                        with ui.row().classes('items-center gap-1 flex-wrap rz-problem-actions'):
-                            if rec.get('repairable') and self.actions is not None:
-                                ui.button('Repair from a healthy copy', icon='healing',
-                                          on_click=lambda _=None, k=key: self.actions.open_repair(k)) \
-                                    .props('outline dense no-caps size=sm')
-                            if self.on_inspect is not None:
-                                ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
-                                    .props('flat dense no-caps size=sm')
-                            if any(f.lower() == 'changed on disk' for f in problem_flags):
-                                if callable(getattr(self.library, 'verify_again', None)):
-                                    again = ui.button('Hash again', icon='refresh',
-                                                      on_click=lambda k=key: self._hash_again(k)) \
-                                        .props('outline dense no-caps size=sm').tooltip(
-                                            blocker or
-                                            'Read this file from the disk again, to rule out a one-off read error.')
-                                    again.set_enabled(not blocker)
-                                if callable(getattr(self.library, 'accept_new_contents', None)):
-                                    accept = ui.button('Accept the new contents', icon='check',
-                                                       on_click=lambda k=key: self._ask_accept(k), color=None) \
-                                        .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
-                                    if blocker:
-                                        accept.disable()
-                                        accept.tooltip(blocker)
-                            ui.button('Open folder', icon='folder_open',
-                                      on_click=lambda k=key: open_in_explorer(self.library, k)) \
-                                .props('flat dense no-caps size=sm')
-                            ui.button('Copy path', icon='content_copy',
-                                      on_click=lambda k=key: copy_path(self.library, k)) \
-                                .props('flat dense no-caps size=sm')
+                    if any(f.lower() == 'copies differ' for f in problem_flags):
+                        ui.label(
+                            'Another file with the same name has different contents. One copy may be incomplete or altered.'
+                        ).classes('text-xs rz-warn')
+
+                with ui.row().classes('items-center gap-1 flex-wrap rz-problem-actions'):
+                    if rec.get('repairable') and self.actions is not None:
+                        ui.button('Repair from a healthy copy', icon='healing',
+                                  on_click=lambda _=None, k=key: self.actions.open_repair(k)) \
+                            .props('outline dense no-caps size=sm')
+                    if self.on_inspect is not None:
+                        ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
+                            .props('flat dense no-caps size=sm')
+                    if any(f.lower() == 'changed on disk' for f in problem_flags):
+                        if callable(getattr(self.library, 'verify_again', None)):
+                            again = ui.button('Hash again', icon='refresh',
+                                              on_click=lambda k=key: self._hash_again(k)) \
+                                .props('outline dense no-caps size=sm').tooltip(
+                                    blocker or
+                                    'Read this file from the disk again, to rule out a one-off read error.')
+                            again.set_enabled(not blocker)
+                        if callable(getattr(self.library, 'accept_new_contents', None)):
+                            accept = ui.button('Accept the new contents', icon='check',
+                                               on_click=lambda k=key: self._ask_accept(k), color=None) \
+                                .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
+                            if blocker:
+                                accept.disable()
+                                accept.tooltip(blocker)
+                    ui.button('Open folder', icon='folder_open',
+                              on_click=lambda k=key: open_in_explorer(self.library, k)) \
+                        .props('flat dense no-caps size=sm')
+                    ui.button('Copy path', icon='content_copy',
+                              on_click=lambda k=key: copy_path(self.library, k)) \
+                        .props('flat dense no-caps size=sm')
 
     @staticmethod
     def _changed_on_disk_text(rec: dict[str, Any]) -> None:
