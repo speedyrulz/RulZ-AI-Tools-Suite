@@ -81,6 +81,15 @@ def stem_files(dataset: str | Path, audio: str | Path) -> dict[str, Path]:
         return {}
 
 
+def _quiet_stems(dataset: str | Path, audio: str | Path) -> bool:
+    """Current stems that Prepare makes again (`stems.quiet_mono_stems`: too quiet, from a mono song)."""
+    mod = _module("stems")
+    try:
+        return mod is not None and bool(mod.quiet_mono_stems(dataset, audio))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def duplicate_pairs(dataset: str | Path) -> tuple[bool, list[dict]]:
     """`(checked, pairs)`: whether a duplicate report exists, and its pairs that are not dismissed and whose songs both
     still exist (`{"a": rel, "b": rel, "score": float}`, best first). Nothing found or readable gives `(False, [])`."""
@@ -227,8 +236,8 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
     """Songs "Prepare missing only" would work on: no `.rulz_prep` record, a record of other audio (size or modification
     time changed), or any field the form asks for that is missing or failed (the job uses the same rule); also, when
     ticked, a song without current stems, a song that needs lyrics from a vocal stem it does not have yet, and (with
-    the `dataset` folder given) a song without a cached embedding. With every embedding cached but no duplicate
-    report yet, the count is 1: the job still has the report to write."""
+    the `dataset` folder given) a song without a cached embedding or with stems the job makes again (_quiet_stems).
+    With every embedding cached but no duplicate report yet, the count is 1: the job still has the report to write."""
     form = form or default_form()
     wanted = wanted_fields(bool(form.get("lyrics")), bool(form.get("captions")), bool(form.get("analysis")))
     dup = None
@@ -239,8 +248,8 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
         audio = Path(r["path"])
         need = fields_to_prepare(r.get("prep"), audio, wanted)
         missing = bool(need)
-        if form.get("stems") and not r.get("stems"):
-            missing = True
+        if form.get("stems") and not missing:
+            missing = not r.get("stems") or (dataset is not None and _quiet_stems(dataset, audio))
         if form.get("lyrics") and form.get("lyrics_vocals") and need & {"lyrics", "language"} and not r.get("stems"):
             missing = True
         if form.get("timing") and dataset is not None and not missing:
@@ -289,7 +298,7 @@ def unprepared(dataset: str | Path, form: dict[str, Any], exclude: list[str] | N
             continue
         need = fields_to_prepare(safe_load(dataset, audio), audio, wanted)
         missing = [FIELD_LABELS.get(f, f) for f in sorted(need)]
-        if form.get("stems") and not stem_files(dataset, audio):
+        if form.get("stems") and (not stem_files(dataset, audio) or _quiet_stems(dataset, audio)):
             missing.append("stems")
         if form.get("timing") and _needs_timing(dataset, audio):
             missing.append("lyric timings")

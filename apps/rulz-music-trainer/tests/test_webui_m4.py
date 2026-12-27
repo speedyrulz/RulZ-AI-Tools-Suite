@@ -370,6 +370,15 @@ def test_drift_chart_options_use_theme_palette_and_spread_band():
     assert lower_75 + height_75 == pytest.approx(0.060)
 
 
+def test_drift_chart_stacks_the_band_on_a_lower_edge_below_zero():
+    # ECharts' default stackStrategy ("samesign") does not add a positive height to a negative lower edge: a drift
+    # smaller than its spread would get a band up to 2 * spread
+    options = monitor_page.drift_chart_options([{"step": 5, "drift": 0.01, "drift_spread": 0.03}], theme.PALETTE["dark"])
+    stacked = [s for s in options["series"] if s.get("stack") == "band"]
+    assert stacked[0]["data"] == [[5, pytest.approx(-0.02)]]
+    assert [s.get("stackStrategy") for s in stacked] == ["all", "all"]
+
+
 async def test_monitor_hides_scores_card_when_scores_missing(env):
     run_dir = env["app"] / "output" / "plain-run"
     run_dir.mkdir(parents=True)
