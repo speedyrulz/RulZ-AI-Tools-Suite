@@ -3033,6 +3033,8 @@ is named in the log with how many (since 4.47.0).
   - A state saved by an older version holds no records, so there the loss watch starts fresh, and the log says so.
 - The identity- and body-alignment projectors and their optimizer go on when the alignment layer, `face_model`,
   `id_align` and `body_align` are the same as before. If one differs they start fresh, and the log says so.
+- The held-out photos stay the same ones, whatever was added to the dataset or removed from it since (see
+  [held-out photos](#region-sweeps-and-held-out-photos-experimental)).
 - The image order starts fresh.
 
 </details>
@@ -3949,9 +3951,15 @@ two sweeps only the weights change and a picture's learned share is measured aga
 - Readings at another batch size can differ very slightly with bf16 kernels; a batch size reduced after a GPU memory
   error stays reduced for the rest of the run.
 
-**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones and
-a resumed run keeps them.
+**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones.
 
+- **A resumed run keeps them** when photos were added, removed or repaired in between: the training state names them.
+  Before, one photo more or fewer moved the pick, and some of the photos held out from then on had been trained on.
+  - One that is no longer in the dataset is not replaced, since every other photo has been trained on. The log says so.
+  - Another number in `holdout_images` or `holdout_percent` still counts. Lower, some of them train from then on.
+    Higher, photos that were trained on join them, and the log warns that the score then reads better than it should.
+  - A training state from an older version does not name them, so they are picked again from the set as it is now. The
+    log warns when the run's last sweep had held out others.
 - A set needs at least 10 photos and at most a fifth may be held out. What the model learns on photos it never trained
   on, it has learned of the subject and not of those photos.
 - The log line gives the learned share per region for the training pictures and the held-out ones, and the subject's gap

@@ -1720,6 +1720,10 @@ colour, with "(dropped)" after the name.
 evenly through the set, so the same set always holds out the same ones. With two or three held-out photos the score
 rests on very few pictures. A held-out photo that nearly matches a training photo is not really unseen.
 
+**A resumed run keeps its held-out photos**, also when photos were added, removed or repaired in between: the training
+state names them. One that is gone is not replaced, since every other photo has been trained on. A state from an older
+version does not name them, so they are picked again; the log warns when the run's last sweep had held out others.
+
 Not with the resolution step-up, unless *Step up on the held-out photos* (`step_up_holdout`, since 4.141.0) is on: the
 held-out photos' score then decides when the resolution steps up and when the run stops, and the sweeps read at the
 highest resolution from the first step to the last.
