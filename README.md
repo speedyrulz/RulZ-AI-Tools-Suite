@@ -9334,7 +9334,8 @@ yet. Samples here only approximate Ideogram's pipeline: judge final checkpoints 
   - The trainer has no unconditional model: the guidance pass runs the image alone (the empty negative) on the model
     you train, so samples are close to, not the same as, the official pipeline's, and community reports say they can
     look distorted while the LoRA is fine.
-  - **Guidance LoRA** (`guidance_lora`, since 5.30.0, off by default; as ai-toolkit samples): `auto` downloads ostris'
+  - **Guidance LoRA** (`guidance_lora`, since 5.30.0, as ai-toolkit samples; since 5.31.0 picking Ideogram 4 on the page sets it to `auto`,
+    while a saved config keeps what it has, and none when it does not name the setting): `auto` downloads ostris'
     [unconditional LoRA](https://huggingface.co/ostris/ideogram_4_unconditional_lora) (rank 16, 109 MB, Ideogram's
     non-commercial licence) and switches it on in that pass alone, never in the pass with the prompt or in training. It
     brings the trained model closer to Ideogram's unconditional one there. A path takes a file of your own.

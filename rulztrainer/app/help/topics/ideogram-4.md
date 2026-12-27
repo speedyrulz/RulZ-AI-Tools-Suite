@@ -65,7 +65,7 @@ Previews start as Ideogram's V4_DEFAULT_20 preset: 20 steps at CFG 7 with the la
 
 Ideogram's pipeline guides with a second, separately trained *unconditional* model on the image alone. The trainer has one model, so its guidance pass runs the image without text on the model you train. Previews only approximate the official pipeline's and can look distorted while the LoRA is fine.
 
-**Guidance LoRA** ([guidance_lora](setting:guidance_lora), advanced, off by default) can bring that pass closer to Ideogram's second model: set it to *Ostris' unconditional LoRA*. It is on only in the pass without the prompt, never in training. It changes previews and likeness scores, so keep it the same between runs you compare. On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs. Not tried with a trained LoRA.
+**Guidance LoRA** ([guidance_lora](setting:guidance_lora), advanced) brings that pass closer to Ideogram's second model. The page sets it to *Ostris' unconditional LoRA* when you pick Ideogram 4; choose *None* to switch it off. A saved configuration keeps its own choice. It is on only in the pass without the prompt, never in training. It changes previews and likeness scores, so keep it the same between runs you compare. On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs. Not tried with a trained LoRA.
 
 Judge final checkpoints in ComfyUI with the LoRA on both the conditional and the unconditional model (main 1.0, unconditional about 0.2-0.5).
 
