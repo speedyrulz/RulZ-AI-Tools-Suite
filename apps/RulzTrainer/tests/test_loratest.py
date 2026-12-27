@@ -125,6 +125,7 @@ def hooks(runner=None, scorer=None, **kw):
         raise RuntimeError("no copy detector in this test")
 
     kw.setdefault("make_copy_checker", no_copy_checker)
+    kw.setdefault("fetch_models", lambda cfg, say: cfg)  # never a real download
     h = T.Hooks(make_runner=mk_runner, make_job=lambda **f: SimpleNamespace(**f),
                 prepare_prompts=lambda cfg, prompts, device: made.setdefault("prompts", list(prompts)),
                 make_scorer=lambda plan, scale, note, fr, br: scorer, release_gpu=lambda: None, status_every=0.05, **kw)
