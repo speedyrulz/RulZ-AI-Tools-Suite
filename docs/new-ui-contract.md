@@ -1222,6 +1222,9 @@ are replayed in three groups:
    turbo, the optimizer, fine-tune, Rank ...). The set is read from the engine's wiring, and a test fails when a
    wired key is missing from it.
 
+`datasets` is a driver that is also an input: a dataset's own trigger word is the run's while `trigger_word` is empty. It
+is replayed before the Identity preset, or before the set-up on a set-up draft (`draft.GUIDE_INPUTS`).
+
 The inputs are found by `tests/golden/sweep_keys.py --inputs` (about 5,000 headless forms, 77 s, not in CI); the
 list is pinned in `draft.INPUT_KEYS` with one sequence test per key. That sweep also finds `noise_run` and `soup_run`:
 the Identity preset reads the whole form and loads it back with its recipe, which switches both off, so an owner's
@@ -1940,8 +1943,16 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
     so in `notices` ("The photo scan set ..."); its new save, sample and keep-checkpoint numbers are offers ("New
     suggestions after the photo scan (Use takes them): ...").
   - Before the set-up a scan changes nothing (the classic Photos page comes after the set-up).
-- A changed trigger word moves the probe prompts while they are the Identity preset's own (set up, the preset on), as
-  the classic Wizard does.
+- The prompts the app wrote follow the run's trigger word (`trigger_word`, else the first dataset's own), so a PATCH of
+  either key can move `probe_face_prompt`, `probe_body_prompt` and `sample_prompts` (`Guide.follow_trigger`, the classic
+  Wizard's too).
+  - Only a key that is the app's is changed, and only while its text is what the app writes for some trigger word (or
+    for none): the Identity preset's probe prompts and the goal's suggested sample prompts. An edited prompt is the
+    owner's, and so are the prompts of a loaded config, of Run again and of Suggest prompts.
+  - The classic Wizard keeps no record of whose a value is: there a text that is word for word what the app wrote for
+    the last trigger word follows.
+  - The probe prompts and references that a focus put aside follow too, so the next focus does not bring back the last
+    subject's.
 
 ### The draft answer gains `guide` and `offers`
 
@@ -1996,7 +2007,7 @@ classic Wizard's own texts. Each extra has its evidence badge and its "What is t
 
 The built-in three are the goals (`character`, `style`, `object`): applying one is the goal's set-up (one Undo,
 "Recipe: <title>"). The owner's own are one file each, `<RULZ_TRAINER_HOME>/recipes/<slug>.yaml`
-(`{"version": 1, "name", "created", "settings"}`).
+(`{"version": 1, "name", "created", "trigger_slots"?, "settings"}`).
 
 - **The file name** comes from the name: lower case, every run of other characters a `-`, at most 64 characters,
   matching `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`.
@@ -2013,6 +2024,9 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
   experiment), the one-off switches (`soup_run`, `noise_run`), a model given by path (a Hugging Face repo id is kept)
   and any text that looks like a token.
   - The Civitai token is never in a recipe.
+  - **The trigger word in its prompts** is saved as `{trigger}` (`recipes.PROMPTS`: the sample, probe, self-training and
+    reward prompts and the two crop captions; whole words, not in a sample prompt's flags), and `trigger_slots: true`
+    says so. A draft without a trigger word is saved without that key.
 - **Applying one** starts from a fresh draft (set up for the draft's goal and focus on the recipe's model when the
   draft is set up, so every other key gets the app's value with the set-up in), then sets the run-bound values and the
   recipe's values as a PATCH sets them (a recipe value refused is left out and named in `notices`, as is a key this
@@ -2023,6 +2037,13 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
     Guide's record stays (goal, focus, set-up); the family values' record is decided as after a Load: kept for the
     family values the new draft still holds and that are the app's (a recipe value over one is not given back), when
     it fits the new form's family. One Undo.
+  - **`{trigger}`** in its probe, self-training and reward prompts is filled in with the draft's trigger word ("the
+    character" without one; `notices` names the owner's own prompts that say it). In sample prompts and crop captions it
+    stays: a run fills it in when it starts. A prompt that is then what the app itself writes on this draft is the app's
+    value, so it follows the next trigger word.
+  - A file without `trigger_slots`: the last subject's word is told from the prompts when two or more of the app's own
+    texts hold the same one, and replaced everywhere. Otherwise the prompts stay as saved and `notices` names the ones
+    that may still name the last subject.
 
 | Route | Does |
 | --- | --- |
@@ -4388,7 +4409,8 @@ Server module `rulztrainer/app/raceextrasroutes.py` (registered from api.py: `ra
 
 ### POST /api/v1/suggested-prompts
 Body `{"goal"?, "trigger"?, "focus"?}`: goal is one of the Guide's goals or null, trigger is text (at most 400
-characters, trimmed), focus is one of the five focuses (default `face_focus`). Answer
+characters, trimmed; without one, the draft's: its trigger word, else the first one set on a dataset), focus is one of
+the five focuses (default `face_focus`). Answer
 `{"prompts": [...], "text": "a\nb\nc"}`: exactly what the classic Wizard's Suggest prompts writes
 (`guide.suggested_prompts`, the function webui imports; the classic joins it with newlines). 400 `bad_request` for a
 wrong type, an unknown goal or focus, or a key it does not take.
@@ -4405,8 +4427,10 @@ relay, drop-lowest and no-drop texts, the patience tail, "Steps must be ..."). 4
 
 ### The page
 - **Guided view**: in the step that holds Sample prompts, a Suggest prompts button (lightbulb) with one line of text.
-  - It sends the Guide's goal and focus and the Trigger word box.
-  - A box that is empty (or already holds the suggestions) is written at once; a box with other text asks "Replace
+  - It sends the Guide's goal and focus and the run's trigger word (the Trigger word box, else the first one set on a
+    dataset).
+  - A box that is empty is written at once. One that already holds the suggestions is left alone (a write would make
+    the app's text the owner's, and it would stop following the trigger word). A box with other text asks "Replace
     your sample prompts?" showing the suggestions, with Keep mine / Replace them (the classic replaced without
     asking). The write is the draft's ordinary change to `sample_prompts` (a note says what was done).
 - **Race editor** (Train, Experiment, Race configurations): a Fill a grid button beside Add configuration opens a
