@@ -135,7 +135,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     if songs.excluded or songs.trim:
         log.info("%d song(s) excluded, %d trimmed", len(songs.excluded), len(songs.trim))
     if instrumental:
-        from .prep.stems import stem_path, stems_current
+        from .prep.stems import quiet_mono_stems, stem_path, stems_current
 
         # only the songs that will be encoded need a stem; a held-out song without one just has no reference
         missing = [audio.relative_to(dataset).as_posix() for audio in training if not stems_current(dataset, audio)]
@@ -152,6 +152,11 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                         "and their loss is not measured", ", ".join(no_stem))
             for rel in no_stem:
                 (held_items or {}).pop(rel, None)
+        if getattr(getattr(family, "settings", None), "loudness_lufs", None) is None:  # a target evens the level out
+            quiet = [audio.relative_to(dataset).as_posix() for audio in training if quiet_mono_stems(dataset, audio)]
+            if quiet:
+                log.warning("the stems of %d mono song(s) are 3 dB too quiet, made by an older version (%s): run "
+                            "Prepare with Stems to make them again", len(quiet), ", ".join(quiet[:5]))
     files = training
     variant = getattr(getattr(family, "settings", None), "variant", "") or ""
     cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"

@@ -55,6 +55,36 @@ def fmt_bpm(value) -> str:
     return str(int(number)) if number == int(number) else str(round(number, 2))
 
 
+class HealthCheck:
+    """One run of Check songs. It is kept in the app's state, not in the page: leaving the page does not end it, and a
+    page opened later shows it with its Stop."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.running = True
+        self.stop = False
+        self.text = "Checking"
+        self.report: dict | None = None
+        self.error: Exception | None = None
+
+    def progress(self, i: int, n: int, rel: str) -> None:
+        self.text = f"Checking {i + 1 if rel else i} of {n}"
+
+    async def work(self, st: state.AppState) -> None:
+        try:
+            long_seconds = dataset.health_long_seconds(st.form)
+            text = dataset.health_text_check(st.form, st.settings.hf_cache_dir)
+            self.report = await run.io_bound(health.check_folder, self.path, long_seconds, self.progress,
+                                             lambda: self.stop, text=text)
+        except asyncio.CancelledError:  # the app closes: its process would stay until the thread has read every song
+            self.stop = True
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.error = e
+        finally:
+            self.running = False
+
+
 def build() -> None:
     st = state.get()
     data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "views": {}, "prep_running": False,
@@ -62,6 +92,7 @@ def build() -> None:
                   "excluded": set(), "trims": {},  # the songs left out, and {song: [start, end or None]} in seconds
                   "exclude_boxes": {"songs": [], "duplicates": [], "health": []},  # [(song, checkbox)] by card
                   "painters": {},  # song -> redraws what its exclude and trim change in its row
+                  "health_check": None, "loading": 0,  # the Check songs this page shows; the folder loads under way
                   "trim_drafts": {}, "trim_fns": {},  # trim times typed and not saved, as "drafts" and "current_fns"
                   "gen": 0,  # bumped by every load: an answer for an older folder is dropped
                   "rev": 0,  # bumped whenever a song's data changes (the cached "need preparing" count is then stale)
@@ -137,11 +168,10 @@ def build() -> None:
                   "shared by many songs. Runs on the CPU and changes nothing."):
             with ui.row().classes("items-center gap-3"):
                 health_btn = button("Check songs", icon="health_and_safety").mark("health-check")
-                health_stop_btn = button("Stop", icon="stop", on_click=lambda: health_state.update(stop=True))
+                health_stop_btn = button("Stop", icon="stop", on_click=lambda: stop_health())
                 health_stop_btn.set_visibility(False)
                 health_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("health-info")
             health_box = ui.column().classes("w-full gap-1")
-        health_state: dict = {"stop": False, "running": False}
 
         with card("Songs", "queue_music"):
             with ui.row().classes("w-full items-center gap-3"):
@@ -718,11 +748,18 @@ def build() -> None:
                     with ui.row().classes("items-start gap-2 no-wrap").mark("health-dataset"):
                         ui.icon("warning").classes("text-base rz-warn")
                         ui.label(issue["text"]).classes("text-sm")
-                for rel, res in report["songs"].items():
+            # the worst first (a song's own issues are in that order): a long report is drawn in parts
+            flagged = sorted(((rel, res) for rel, res in report["songs"].items() if res["issues"]),
+                             key=lambda x: health.SEVERITY_ORDER.get(x[1]["issues"][0]["severity"], 9))
+            health_rows(flagged)
+
+        def health_rows(flagged: list[tuple[str, dict]], first: int = 0) -> None:
+            """Draw the report's rows from `first` on, ROWS_SHOWN at a time, with a Show more for the rest."""
+            end = first + ROWS_SHOWN
+            with health_box:
+                for rel, res in flagged[first:end]:
                     issues = [i for i in res["issues"] if i["severity"] != "info"] or []
                     notes = [i for i in res["issues"] if i["severity"] == "info"]
-                    if not issues and not notes:
-                        continue
                     shown = issues + notes
                     with ui.row().classes("items-start gap-2 no-wrap w-full").mark(f"health-{rel}"):
                         icon = "error" if any(i["severity"] == "error" for i in shown) else \
@@ -737,6 +774,11 @@ def build() -> None:
                                    on_click=lambda r=rel, facts=res["facts"]: trim_silence(r, facts)) \
                                 .mark(f"trim-health-{rel}")
                         exclude_box(rel, "health", f"exclude-health-{rel}")
+                if len(flagged) > end:
+                    def more() -> None:
+                        health_box.remove(more_btn)
+                        health_rows(flagged, end)
+                    more_btn = button(f"Show more ({len(flagged) - end} left)", on_click=more).mark("health-more")
 
         async def trim_silence(rel: str, facts: dict) -> None:
             trim = data["trims"].get(rel)
@@ -750,35 +792,49 @@ def build() -> None:
                 return
             await save_trim(rel, *times)
 
-        async def check_health() -> None:
-            path, gen = root(), data["gen"]
-            if not path or health_state["running"]:
+        def check_health() -> None:
+            path = root()
+            if not path:
                 return
-            health_state.update(stop=False, running=True)
+            if st.health is None or not st.health.running:  # else another tab started one: this page shows that one
+                st.health = HealthCheck(path)
+                background_tasks.create(st.health.work(st), name="health check")
+            follow_health()
+
+        def follow_health() -> None:
+            """Show the running check, with its Stop, until it ends."""
+            data["health_check"] = st.health
             health_btn.disable()
             health_stop_btn.set_visibility(True)
-            progress = {"text": "Checking..."}
+            health_timer.activate()
+            sync_health()
 
-            def on_progress(i: int, n: int, rel: str) -> None:
-                progress["text"] = f"Checking {i + 1 if rel else i} of {n}..."
+        def stop_health() -> None:
+            if data["health_check"] is not None:
+                data["health_check"].stop = True
 
-            timer = ui.timer(0.5, lambda: health_info.set_text(progress["text"]))
-            try:
-                long_seconds = dataset.health_long_seconds(st.form)
-                text = dataset.health_text_check(st.form, st.settings.hf_cache_dir)
-                report = await run.io_bound(health.check_folder, path, long_seconds, on_progress,
-                                            lambda: health_state["stop"], text=text)
-            except Exception as e:  # noqa: BLE001
-                notify_error(e)
-                report = None
-            finally:
-                timer.cancel()
-                health_state["running"] = False
-                health_btn.enable()
-                health_stop_btn.set_visibility(False)
-            if report is not None and gen == data["gen"]:
-                paint_health(report)
+        def sync_health() -> None:
+            check = data["health_check"]
+            if check is None:
+                return
+            if check.running:
+                health_info.set_text(check.text + ("..." if check.path == root() else f" in {check.path}..."))
+                return
+            if data["loading"] or ("path" not in data and (folder.value or "").strip()):
+                return  # the report's rows need the folder's excluded songs and trims
+            data["health_check"] = None
+            health_timer.deactivate()
+            health_btn.enable()
+            health_stop_btn.set_visibility(False)
+            health_info.set_text("")
+            if check.error is not None:
+                notify_error(check.error)
+            elif check.report is not None and check.path == root():
+                paint_health(check.report)
 
+        health_timer = ui.timer(0.5, sync_health, active=False)
+        if st.health is not None and st.health.running:
+            follow_health()
         health_btn.on_click(check_health)
 
         async def dismiss_duplicate(pair: dict) -> None:
@@ -876,6 +932,13 @@ def build() -> None:
                 await load()
 
         async def load() -> None:
+            data["loading"] += 1
+            try:
+                await load_folder()
+            finally:
+                data["loading"] -= 1
+
+        async def load_folder() -> None:
             path = (folder.value or "").strip()
             data["gen"] += 1
             gen = data["gen"]  # every await below is followed by a check: a slow older folder must not paint over this one

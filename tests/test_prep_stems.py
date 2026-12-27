@@ -426,3 +426,97 @@ def test_changed_song_keeps_the_old_pair_untouched(tmp_path):
         stems.write_stems(tmp_path, song, fake_stems(), source_stat=(stat.st_size, stat.st_mtime_ns))
     assert stems.stem_path(tmp_path, song, "vocals").read_bytes() == old
     assert not stems.stems_current(tmp_path, song)  # the song changed, so the old pair is stale
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# mono songs keep their level (FFmpeg's mono to stereo mix is 3 dB quieter)
+# ---------------------------------------------------------------------------------------------------------------
+
+def make_tone(folder: Path, name: str, channels: int) -> Path:
+    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(44100) / 44100)).astype(np.float32)
+    sf.write(str(folder / name), np.stack([tone] * channels, axis=1), 44100, subtype="FLOAT")
+    return folder / name
+
+
+def forget_audio_rule(folder: Path, song: Path) -> None:
+    """Make the song's info file one of an older version."""
+    path = stems.stems_info_path(folder, song)
+    info = json.loads(path.read_text(encoding="utf-8"))
+    del info["audio_rule"]
+    path.write_text(json.dumps(info), encoding="utf-8")
+
+
+@pytest.mark.parametrize("rate", [44100, 22050])
+def test_decode_stereo_keeps_the_level_the_trainer_uses(tmp_path, rate):
+    from rulzmusic.families.acestep15.stage import load_audio_stereo
+
+    for channels in (1, 2):
+        path = make_tone(tmp_path, f"{channels}.wav", channels)
+        wave = stems.decode_stereo(path, rate)
+        assert wave.dtype == np.float32 and wave.shape == (2, rate)
+        np.testing.assert_allclose(wave, load_audio_stereo(path, rate).numpy(), atol=1e-6)
+        assert np.sqrt((wave ** 2).mean()) == pytest.approx(0.5 / np.sqrt(2), rel=0.01)
+
+
+def test_quiet_mono_stems_names_only_old_stems_of_mono_songs(tmp_path):
+    mono, stereo = make_tone(tmp_path, "mono.wav", 1), make_tone(tmp_path, "stereo.wav", 2)
+    assert not stems.quiet_mono_stems(tmp_path, mono)  # no stems yet
+    for song in (mono, stereo):
+        stems.write_stems(tmp_path, song, fake_stems())
+        assert not stems.quiet_mono_stems(tmp_path, song)
+        forget_audio_rule(tmp_path, song)
+    assert stems.quiet_mono_stems(tmp_path, mono) and not stems.quiet_mono_stems(tmp_path, stereo)
+    assert stems.stems_current(tmp_path, mono)  # a run that uses them is not refused
+    unreadable = make_song(tmp_path, "bad.mp3")
+    stems.write_stems(tmp_path, unreadable, fake_stems())
+    forget_audio_rule(tmp_path, unreadable)
+    assert not stems.quiet_mono_stems(tmp_path, unreadable)
+
+
+def test_prepare_with_stems_makes_quiet_mono_stems_again(tmp_path):
+    from rulzmusic import prepare
+
+    mono, stereo = make_tone(tmp_path, "mono.wav", 1), make_tone(tmp_path, "stereo.wav", 2)
+    for song in (mono, stereo):
+        stems.write_stems(tmp_path, song, fake_stems())
+        forget_audio_rule(tmp_path, song)
+    job = prepare.PrepJob(tmp_path, prepare.PrepOptions(stems=True))
+    assert job._stem_todo([mono, stereo], stems) == [mono]
+    stems.write_stems(tmp_path, mono, fake_stems())
+    assert job._stem_todo([mono, stereo], stems) == []
+
+
+def test_training_on_quiet_mono_stems_warns_unless_a_loudness_target_evens_them_out(tmp_path, caplog):
+    from rulzmusic import train
+    from rulzmusic.families.acestep15.settings import AceStepSettings
+    from test_cli import CliFakeStage
+    from test_train_stems_loudness import _cfg
+
+    data = tmp_path / "data"
+    data.mkdir()
+    mono = make_tone(data, "mono.wav", 1)
+    stems.write_stems(data, mono, fake_stems())
+    forget_audio_rule(data, mono)
+    for loudness, warned in ((None, True), (-14.0, False)):
+        settings = AceStepSettings(audio_source="instrumental", loudness_lufs=loudness)
+        caplog.clear()
+        train.encode_dataset(_cfg(data, tmp_path / "out", audio_source="instrumental", loudness_lufs=loudness),
+                             types.SimpleNamespace(settings=settings), CliFakeStage())
+        assert ("3 dB too quiet" in caplog.text) is warned
+
+
+def test_prepare_missing_only_counts_quiet_mono_stems(tmp_path):
+    from rulzmusic.webui import prep as webprep
+
+    mono, stereo = make_tone(tmp_path, "mono.wav", 1), make_tone(tmp_path, "stereo.wav", 2)
+    for song in (mono, stereo):
+        stems.write_stems(tmp_path, song, fake_stems())
+        forget_audio_rule(tmp_path, song)
+    form = {"stems": True}
+    rows = [{"path": str(p), "prep": None, "stems": webprep.stem_stamp(tmp_path, p)} for p in (mono, stereo)]
+    assert all(r["stems"] for r in rows)
+    assert webprep.missing_count(rows, form, tmp_path) == 1
+    assert webprep.missing_count(rows, {"stems": False, "lyrics": False}, tmp_path) == 0
+    assert webprep.unprepared(tmp_path, form) == ["mono.wav (stems)"]
+    stems.write_stems(tmp_path, mono, fake_stems())
+    assert webprep.missing_count(rows, form, tmp_path) == 0 and webprep.unprepared(tmp_path, form) == []
