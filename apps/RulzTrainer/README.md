@@ -493,7 +493,8 @@ The left rail came with 4.130.0 (a top bar before).
     tested (a badge) and a **What is this?** panel.
   - **Recipes** start you from a saved set of settings: the three built-in ones (the goals) and your own (**Save as
     recipe** in the config menu; one file each in the Trainer's settings folder, without your folders, files,
-    datasets, trigger word or any token).
+    datasets, trigger word or any token). Prompts that name your trigger word keep `{trigger}` in its place, so they
+    name the next run's subject.
   - **Check probe noise** beside Start runs the probe noise check of the listed LoRA files. **Try the new UI** now
     opens the new UI's start page.
 - **4.84.0:** **Train** works too, with every setting (All settings): eight sections with their sub-groups, the same
@@ -3307,6 +3308,27 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
   test, the preset prompts, the default prompts of self-training and of the reward stage, and a workflow's test and
   training. Up to 5.27.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
   With several datasets that each have a trigger, write self-training and reward prompts of your own to name them all.
+
+</details>
+
+<details><summary>Prompts that follow your trigger word, and recipes</summary>
+
+- **The prompts the app wrote follow the trigger word** in the Wizard and on the new UI's Train page: the Identity
+  preset's two probe prompts and the suggested sample prompts. They change when you type the word, when you set it on a
+  dataset, and when you pick another dataset.
+  - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
+    run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
+    word as the app wrote it.
+  - Up to 5.27.0 only the **Trigger word** box did this, and only for the probe prompts. With the trigger on the
+    dataset, the next person's run could be scored and sampled with the last person's word.
+- **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
+- **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
+  - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
+    none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
+    and the run fills it in when it starts.
+  - A recipe saved by 5.27.0 or earlier holds the word itself. It is replaced when at least two of the prompts the app
+    wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
+    still name the last subject.
 
 </details>
 

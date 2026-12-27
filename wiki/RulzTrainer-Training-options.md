@@ -1225,6 +1225,26 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 
 </details>
 
+<details><summary>Prompts that follow your trigger word, and recipes</summary>
+
+- **The prompts the app wrote follow the trigger word** in the Wizard and on the new UI's Train page: the Identity
+  preset's two probe prompts and the suggested sample prompts. They change when you type the word, when you set it on a
+  dataset, and when you pick another dataset.
+  - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
+    run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
+    word as the app wrote it.
+  - Up to 5.27.0 only the **Trigger word** box did this, and only for the probe prompts.
+- **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
+- **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
+  - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
+    none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
+    and the run fills it in when it starts.
+  - A recipe saved by 5.27.0 or earlier holds the word itself. It is replaced when at least two of the prompts the app
+    wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
+    still name the last subject.
+
+</details>
+
 ## Training maps
 
 Pictures that show where on your training images the LoRA is learning (face, hair, background) instead of just a loss
