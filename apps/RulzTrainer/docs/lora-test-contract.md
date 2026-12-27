@@ -99,6 +99,11 @@ keys as below; unknown keys are kept and ignored.
   in and resizes where the rank differs; OFT / DoRA through `lora.load_lora_weights`; layers a file lacks are zeroed),
   then for each strength: `set_multiplier`, render every prompt x seed → score every picture → measure framing, clarity
   and copies of training photos (section 4) → write `results.json` → `state: "done"`.
+  - The slots come from the first config's `lora_targets` / `lora_blocks`, and a file can hold more: a fine-tune continued
+    with fewer of them (`finetune_resume`) keeps the first run's layers. A layer without a slot gets one
+    (`Renderer.add_layers`), in this process and in the pool workers. Layers the model does not have are left out, and
+    `status.json`'s `notes` says how many of how many; a pool worker refuses such a state, so the test fails with that
+    sentence.
   - With two or more devices the strength is folded into each layer's scale in the state sent to the pool workers
     (plain LoRA, LoKr and LoHa only), and a STOP waits for the round (one contestant at one strength) in hand.
 - Companions: right after the Renderer is loaded, each file is checked (`arch.check_lora_file`) and attached with

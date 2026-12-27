@@ -27,7 +27,7 @@ Set **Sample steps** (`sample_steps`) to match the LoRA's step count.
 
 ## Your own noise levels
 
-Some step-distilled LoRAs come with the exact noise levels they were made for. Type them in **Sample noise levels** (`sample_sigmas`), for example `1.0, 0.75, 0.5, 0.25`. Your training samples then take one step at each level and end at 0, which is added for you. **Sample steps** and the shift are not used while the list is filled in. A list with a number above 1 is read as timesteps from 0 to 1000.
+Some step-distilled LoRAs come with the exact noise levels they were made for. Type them in **Sample noise levels** (`sample_sigmas`), for example `1.0, 0.75, 0.5, 0.25`. Your training samples then take one step at each level and end at 0, which is added for you. **Sample steps** and the shift are not used while the list is filled in. A list with a number above 1 is read as timesteps from 0 to 1000. Write the numbers with points, not decimal commas.
 
 Empty (the default) keeps the model's own schedule. Likeness probes, held-out photos, self-training pictures and LoRA tests always keep it, so their scores stay comparable. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet.
 

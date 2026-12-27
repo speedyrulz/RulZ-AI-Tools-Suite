@@ -457,7 +457,9 @@ from them. Other models' fine-tunes train without an adapter.
     - `finetune_extract_ranks` (`[64]`: the rank or ranks each save extracts).
     - `finetune_save_delta` (off: also saves the weight changes as `<job>_finetune.safetensors`, 2 bytes per weight).
     - `finetune_resume` (a delta file to continue from). Layers of the file that this run does not train (fewer
-      targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save.
+      targets or blocks) keep their changes: they stay in the model, do not train, and go into every later save. The
+      saved files' settings name the targets and blocks of all of these layers. A LoRA run that continues from such a
+      file with `lora_blocks` empty trains all of its blocks.
     - `finetune_step_in_backward` (off, Adafactor only, untested on a GPU: each layer steps inside the backward pass
       and frees its gradient, about 7 bytes per weight instead of 10, so larger windows; it takes no gradient clipping
       and needs `gradient_accumulation` 1).
@@ -1212,7 +1214,7 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 | `sample_every` | 250 | Steps between sample rounds. `sample_before_training` (off) also renders at step 0. |
 | `sample_width`, `sample_height` | 1024, 1024 | Sample size. |
 | `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's values; each model family has its own defaults. Only MOSS-Image reads the shift. |
-| `sample_sigmas` | empty | The exact noise levels the training samples step through, for example `1.0, 0.75, 0.5, 0.25` for 4 steps (from AI-Toolkit; the final 0 is added). While it is set, `sample_steps` and the shift are not used. A list with a value above 1 is read as timesteps from 0 to 1000. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so scores stay comparable. Wan 2.2 A14B runs the expert each level belongs to. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet. |
+| `sample_sigmas` | empty | The exact noise levels the training samples step through, for example `1.0, 0.75, 0.5, 0.25` for 4 steps (from AI-Toolkit; the final 0 is added). While it is set, `sample_steps` and the shift are not used. A list with a value above 1 is read as timesteps from 0 to 1000. Write the numbers with points: a list with decimal commas (`1,0, 0,75`) is refused. The review shows the levels as they were read, and a list that starts below 0.9 gets a warning. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so scores stay comparable. Wan 2.2 A14B runs the expert each level belongs to. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet. |
 | `sample_seed`, `sample_walk_seed` | 42, on | With the walk on, prompt number i uses seed + i; off, every prompt uses the same seed. |
 | `sample_negative` | empty | A negative prompt. |
 | `sample_skip_layer` | 22 | MOSS-Image's negative-branch skip layer; -1 disables it. |

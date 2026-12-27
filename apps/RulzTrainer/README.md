@@ -2836,8 +2836,11 @@ same numbers). The setting and its rules come from AI-Toolkit:
   `1000, 750, 500, 250` is the same list.
 - Values are held to 0..1, sorted from high to low, and duplicates and zeros are dropped. Text that is no list of
   numbers is refused before the run starts, in both UIs.
-- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used. The log says so
-  when the run starts, and warns about a list that starts below 0.9 (a sample starts from pure noise).
+- Write the numbers with points. A list with decimal commas (`1,0, 0,75, 0,5`) is refused, because the commas would split
+  it into other numbers.
+- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used.
+- Before the start, the review's **Previews** row shows the levels as they were read. A list that starts below 0.9 gets a
+  warning on both pages and in the log, because a sample starts from pure noise.
 
 **Training samples only.** Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own
 schedule, so their scores stay comparable between runs.
@@ -3182,7 +3185,8 @@ Not tried in the WebUI on a real run yet.
 </details>
 
 **What a saved file's metadata says (since 4.7.0).** Every LoRA, LoKr and extracted fine-tune file carries the standard
-kohya `ss_*` training keys and the run's settings as `rulztrainer_config`.
+kohya `ss_*` training keys and the run's settings as `rulztrainer_config`. In a fine-tune continued with fewer layers,
+the targets and blocks there are those of all the layers in the file.
 
 The private parts are left out: folders and file paths, prompts, captions, trigger and class words, and anything named
 like a token, key or URL.
@@ -5712,6 +5716,9 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
 - **LoRAs:** tick files from Previous Runs (final, `_best` and step saves found in the run's job folder, or in the
   Fleet downloads folder for a vast.ai run). Runs whose files are gone are listed apart. Every LoRA in one test must
   come from the same base model and LoRA layout (type, targets, blocks, rank); the tab says why when they do not.
+  - Every layer in a file is rendered, also those its run's targets and blocks do not name (a fine-tune continued with
+    fewer layers has them). Layers the model does not have are left out, and a note on the test says how many. With two
+    or more GPUs such a file stops the test instead.
 - **Prompts, seeds, strengths:** probe presets or typed prompts, each marked face, body or both (which likeness score
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
@@ -7701,6 +7708,9 @@ card holds.
     pass): the file's other layers keep their changes. They stay in the model, do not train, are not pulled back by
     `finetune_anchor`, and go into every later save and extracted LoRA. They cost 2 bytes per weight of RAM. The log
     says how many and which. Older versions left them out without a word, and the next save lost them.
+    - The saved files' `rulztrainer_config` and `ss_blocks` then name the targets and blocks of every layer in the file.
+      A LoRA run that continues from it (`resume_from`) with `lora_blocks` empty therefore trains all of those blocks.
+      **Test LoRAs** renders every layer too.
   - A layer of the file that this model does not have, or has in another size, is left out and named in the log.
 - **Learning rate.** The weights themselves move, not an adapter: Fizgig measured 1e-5 on Krea 2 (1e-4 trains but
   overcooks) and 3e-5 for larger-weight models. The WebUI's switch sets 1e-5 with adafactor and warns above 5e-5. Runs
