@@ -128,7 +128,7 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
   const buildArgs = (): string[] =>
     artifact
       ? buildNinferArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, modelPath: paths.main, artifact })
-      : buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
+      : buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, engineTag: tag, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
   const used = files.map((f) => check.complete.find((c) => c.name === f.name) as CompleteEntry)
   let args = buildArgs()
   let hash = serverHash(tag, args, used)

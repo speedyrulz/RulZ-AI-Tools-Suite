@@ -4,6 +4,7 @@ import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
 import { explicitConfig, type FillPlan } from '../models/fillSplit'
 import type { EngineOptionsPlan } from './engineOptions'
+import { loadModeArgs, type LoadModeSupport } from './loadMode'
 import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
 /** "pattern=buffer" rules from the settings text: one per line or comma (llama.cpp splits on commas too), blanks dropped. */
@@ -34,10 +35,12 @@ export interface ServerArgsInput {
    * it a fill config passes no split at all, like Auto: that is what rentals and a failed reading get.
    */
   fillPlan?: FillPlan | null
+  /** How the build takes the mmap and mlock settings (see loadMode.ts); absent = as current builds do. */
+  loadMode?: LoadModeSupport
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile, loadMode = 'mode' }: ServerArgsInput): string[] {
   // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
   const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
@@ -85,8 +88,7 @@ export function buildServerArgs({ model, config, port, alias, adapters = [], gpu
   if (c.threads !== null) args.push('--threads', String(c.threads))
   if (c.batchSize !== null) args.push('--batch-size', String(c.batchSize))
   if (c.ubatchSize !== null) args.push('--ubatch-size', String(c.ubatchSize))
-  if (!c.useMmap) args.push('--no-mmap')
-  if (c.useMlock) args.push('--mlock')
+  args.push(...loadModeArgs(c, loadMode))
   if (c.useMmproj && model.mmproj) {
     args.push('--mmproj', model.mmproj.path)
     if (c.mmprojOnCpu) args.push('--no-mmproj-offload')
