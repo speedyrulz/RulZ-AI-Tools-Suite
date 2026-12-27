@@ -1,7 +1,8 @@
 """P-H3-Image sampling: H3's one-frame Euler sampler (h3/sampler.py) on the checkpoint's own 8-step sigma grid, the
 audio rows stepped on the same sigmas (configure() sets the audio shift equal to the video's), no guidance.
 
-Other step counts fall back to H3's shift-12 grid (as ai-toolkit does); the model is distilled for the 8 steps."""
+Other step counts fall back to H3's shift-12 grid (as ai-toolkit does); the model is distilled for the 8 steps. It has
+one output head, which reads any noise level, so a schedule of the caller's own (`sigmas`, ending in 0) works too."""
 from __future__ import annotations
 
 import torch
@@ -17,5 +18,6 @@ def ph3_sigmas(steps: int) -> torch.Tensor:
     return h3_sigmas(steps)
 
 
-def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, steps=8, **kw) -> torch.Tensor:
-    return h3_sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, steps=steps, sigmas=ph3_sigmas(steps), **kw)
+def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, steps=8, sigmas=None, **kw) -> torch.Tensor:
+    return h3_sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, steps=steps,
+                     sigmas=ph3_sigmas(steps) if sigmas is None else sigmas, **kw)

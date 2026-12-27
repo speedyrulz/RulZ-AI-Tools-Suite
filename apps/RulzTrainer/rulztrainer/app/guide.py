@@ -9,15 +9,19 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from collections.abc import Callable
 from pathlib import Path
 
 from rulztrainer import capabilities
 from rulztrainer import combined as CB
-from rulztrainer.app.rules import LTX_ARCHS, anima_29b, is_wan22_14b_arch
+from rulztrainer.app.rules import LTX_ARCHS, _inside_any, anima_29b, is_wan22_14b_arch
 from rulztrainer.archs import get_arch
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
-                                PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig)
+                                PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig,
+                                is_undistill_adapter)
+from rulztrainer.sampleprompts import SLOT
+from rulztrainer.triggers import form_trigger, run_trigger
 
 
 def config_blocks(cfg: TrainConfig) -> int:
@@ -1327,7 +1331,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["probe_steps"] = (r["sample_steps"][0], "without a turbo LoRA a probe needs the full sampler steps")
             r["probe_cfg"] = (r["sample_cfg"][0], "without a turbo LoRA a probe needs normal guidance")
         face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
-        subject = cfg.trigger_word or "the character"
+        subject = run_trigger(cfg) or "the character"
         r["probe_face_prompt"] = (("", "body only: nothing scores the face") if body_only else
                                   (face_p.format(trigger=subject), "a plain headshot scores the face reliably"))
         r["probe_body_prompt"] = (("", "face only: each probe renders the headshot alone, in half the time")
@@ -1408,6 +1412,14 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
     r["adapter_mode"] = ("auto", "Fizgig's MiniMax-H3-Image training adapter: the model is step- and "
                                  "guidance-distilled, and without it Fizgig's LoRAs drew people as caricatures"
                          + ("; a fine-tune keeps it on too, as Fizgig fine-tunes this model" if cfg.finetune else ""))
+    if is_undistill_adapter(cfg.training_adapter):  # set by path: followed, with the noise levels it is made for
+        r["adapter_mode"] = ("file", "your file is circlestone-labs' undistill adapter: with it the model trains at "
+                                     "any noise level (not yet compared with Fizgig's adapter, the default, in RulZ "
+                                     "AI Trainer)")
+        r["timestep_sampling"] = ("logit_normal", "what diffusion-pipe trains the undistill adapter with (mean 0, "
+                                                  "std 1), each noise level through the output head whose interval "
+                                                  "holds it")
+        r["timestep_shift"] = (1.0, "leave it at 1, as diffusion-pipe trains with the undistill adapter")
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
     # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
@@ -1533,6 +1545,40 @@ def suggested_prompts(goal: str | None, trigger: str, focus: str = "face_focus")
     return [f"photo of {t} on a wooden table, soft daylight",
             f"{t} in a snowy forest, cinematic lighting",
             f"close-up photo of {t}, studio lighting, black background"]
+
+
+APP_PROMPTS = ("probe_face_prompt", "probe_body_prompt", "sample_prompts")  # the boxes the app writes a prompt in
+
+
+def app_prompts(key: str, word: str, goal: str | None) -> list[str]:
+    """What the app itself writes in a prompt box of a run whose trigger word is `word` ("": it has none): the Identity
+    preset's probe prompt, or the goal's suggested sample prompts (one list for face only, one for every other focus)."""
+    if key == "sample_prompts":
+        return ["\n".join(suggested_prompts(goal, word, focus)) for focus in ("face_focus", "face_only")]
+    face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
+    return [{"probe_face_prompt": face_p, "probe_body_prompt": body_p}[key].format(trigger=word or "the character")]
+
+
+def word_in(key: str, text, goal: str | None) -> tuple[str, int]:
+    """(the word a prompt box's text has where the app writes the trigger word, in how many prompts), for a text that is
+    otherwise word for word the app's; ("", 0) for another text, or when its prompts name different words."""
+    for shape in app_prompts(key, SLOT, goal):
+        first, *rest = (re.escape(part) for part in shape.split(SLOT))
+        found = re.fullmatch(first + "(.+)" + r"\1".join(rest), str(text or "").strip())
+        if found:
+            return found.group(1), len(rest)
+    return "", 0
+
+
+def reworded(key: str, text, was: str | None, now: str, goal: str | None) -> str | None:
+    """A prompt box's text for the trigger word `now`, when it is word for word what the app wrote for `was` (None: for
+    any word) or for no word at all; None for any other text: somebody wrote or edited it."""
+    text = str(text or "").strip()
+    for old in (word_in(key, text, goal)[0] if was is None else was, ""):
+        for before, after in zip(app_prompts(key, old, goal), app_prompts(key, now, goal)):
+            if text == before:
+                return after
+    return None
 
 
 def _same(current, rec) -> bool:
@@ -2242,7 +2288,7 @@ class Guide:
             self.apply_kind()
             if not (self.w["sample_prompts"].value or "").strip():
                 self.put("sample_prompts", "\n".join(suggested_prompts(
-                    self.goal, (self.w["trigger_word"].value or "").strip(), self.focus)))
+                    self.goal, form_trigger(self.w), self.focus)))
         finally:
             self.holding_family = False
         self.refresh()
@@ -2338,7 +2384,7 @@ class Guide:
         if goal not in WIZARD_GOALS or goal == self.goal:
             self.mark_goal()
             return
-        trigger = (self.w["trigger_word"].value or "").strip()
+        trigger = form_trigger(self.w)
         was_suggested = (self.w["sample_prompts"].value or "").strip() == "\n".join(
             suggested_prompts(self.goal, trigger, self.focus))
         self.goal = goal
@@ -2361,7 +2407,7 @@ class Guide:
         self.refresh()
 
     def apply_focus(self):
-        values = focus_settings(self.focus, (self.w["trigger_word"].value or "").strip())
+        values = focus_settings(self.focus, form_trigger(self.w))
         for key, needed in (("face_refs", self.focus != "body_only"), ("body_refs", self.focus != "face_only"),
                             ("probe_face_prompt", self.focus != "body_only"),
                             ("probe_body_prompt", self.focus != "face_only")):
@@ -2369,6 +2415,33 @@ class Guide:
                 values[key] = self.focus_stash[key]  # the user's own, from before it was emptied
         for key, value in values.items():
             self.put(key, "\n".join(value) if isinstance(value, list) else value)
+
+    def follow_trigger(self, was: str | None) -> None:
+        """The run's word (form_trigger: the trigger word, else the first picked dataset's own) was `was` and may have
+        changed. The prompts the app wrote name the subject, so they follow it, those a focus put aside included; one
+        that somebody wrote or edited stays (reworded). `was` None: whichever word they name, for the owner whose
+        may_write tells the app's values from a person's. Nothing while a load or a roll-back is under way: its prompts
+        are the config's own."""
+        now = form_trigger(self.w)
+        if now == was or self.f.in_load():
+            return
+        for key in APP_PROMPTS:
+            want = reworded(key, self.w[key].value, was, now, self.goal)
+            if want is not None and want != self.w[key].value:
+                self.put(key, want)
+            aside = reworded(key, self.focus_stash.get(key), was, now, self.goal)
+            if aside is not None:
+                self.focus_stash[key] = aside
+
+    def new_training(self, _prev, now) -> None:
+        """A person picked a different dataset (the picker's user_listeners, which also clear the boxes: rules.
+        reset_subject_settings). The references a focus put aside are the last run's too, and the next focus that needs
+        them would compare with the last person: the ones outside the picked folders go, and with none left the folders
+        themselves are the references, as a new dataset fills an empty box."""
+        for key in ("face_refs", "body_refs"):
+            aside = [x for x in str(self.focus_stash.get(key) or "").splitlines() if x.strip()]
+            if aside:
+                self.focus_stash[key] = "\n".join([x for x in aside if _inside_any(x, now)] or now)
 
     def scanned(self, advanced: bool = False):
         """A dataset scan arrived (`data` set): the recommendations follow it, and without Advanced the steps,

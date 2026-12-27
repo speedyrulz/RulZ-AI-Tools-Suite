@@ -37,6 +37,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .isolation import class_and_kind
+from .triggers import run_trigger
+
 EXPECTS = ("headshot", "upper", "full")
 EXPECT_LABELS = {"headshot": "headshot (a close face)", "upper": "waist-up", "full": "full body (at least to the hips)"}
 KINDS = ("face", "body")
@@ -231,11 +234,14 @@ def presets_of(kind: str) -> list[Preset]:
 
 def subject_of(cfg) -> str:
     """What the presets call the person: probe_subject, else the datasets' subject_class (LoRA Isolation's, "a
-    woman") when they all agree, else "a person" (datasets of a man and a woman: one preset prompt is copied to each
-    person with per-person likeness, so it must not say "a man" for the woman)."""
+    woman"; with one dataset also its box, isolation_class) when they all agree, else "a person" (datasets of a man and
+    a woman: one preset prompt is copied to each person with per-person likeness, so it must not say "a man" for the
+    woman)."""
     values = [getattr(cfg, "probe_subject", "")]
     try:
-        classes = [" ".join(str(getattr(spec, "subject_class", "") or "").split()) for spec in cfg.dataset_specs()]
+        boxes = bool(getattr(cfg, "isolation", False))  # (off, the page hides the box: what it still holds is not read)
+        classes = [" ".join(str((class_and_kind(cfg, spec)[0] if boxes else spec.subject_class) or "").split())
+                   for spec in cfg.dataset_specs()]
         classes = [c for c in classes if c]
         if classes and len({c.lower() for c in classes}) == 1:
             values.append(classes[0])
@@ -333,7 +339,7 @@ def checks(cfg) -> list[Check]:
         prompt = getattr(cfg, f"probe_{kind}_prompt", "") or ""
         if prompt.strip():
             out.append(Check(kind, label, kind, prompt, resolve_expect(getattr(cfg, f"probe_{kind}_expect", ""), prompt)))
-    for row in normalize_checks(getattr(cfg, "probe_checks", None), getattr(cfg, "trigger_word", ""), subject_of(cfg)):
+    for row in normalize_checks(getattr(cfg, "probe_checks", None), run_trigger(cfg), subject_of(cfg)):
         out.append(Check(row["name"], row["label"], row["kind"], row["prompt"],
                          "" if row["expect"] == "none" else row["expect"], extra=True))
     return out

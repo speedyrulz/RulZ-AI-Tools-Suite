@@ -1,4 +1,5 @@
 """Multiple training resolutions and the resolution step-up controller."""
+import math
 import sys
 from pathlib import Path
 
@@ -123,3 +124,91 @@ def test_controller_without_step_up_unchanged():
     c.update(10, 50.0, None)
     rec, a = c.update(20, 50.0, None)
     assert a.get("stop") is True and "step_up" not in a and rec.stage == 0
+
+
+# ---------------------------------------------------------------- the longest side a model can take
+
+def _uncapped(w, h, cfg, side, m):
+    """bucket_size as it was before a family could have a longest side."""
+    if not cfg.enable_buckets:
+        return side // m * m, side // m * m
+    bw = math.sqrt(side * side * (w / h))
+    bh = bw / (w / h)
+    lo, hi = min(cfg.min_bucket_side, side // 2 // m * m), max(cfg.max_bucket_side, side * 2)
+    lo, hi = -(-lo // m) * m, hi // m * m
+    scale = 1.0
+    if max(bw, bh) > hi:
+        scale = hi / max(bw, bh)
+    if min(bw, bh) * scale < lo:
+        scale = lo / min(bw, bh)
+    bw, bh = int(round(bw * scale / m) * m), int(round(bh * scale / m) * m)
+    return max(lo, min(hi, bw)), max(lo, min(hi, bh))
+
+
+# widths and heights from 1:12 to 12:1, the common photo sizes and a fine sweep around where the sides get long
+_SHAPES = [(w, h) for w, h in ((1000, 1000), (3000, 2000), (2000, 3000), (4032, 3024), (1920, 1080), (1080, 1920),
+                               (2560, 1080), (6000, 2000), (12000, 1000), (1000, 12000))]
+_SHAPES += [(1000 + 25 * i, 1000) for i in range(200)] + [(1000, 1000 + 25 * i) for i in range(200)]
+_LIMITS = {"anima": 4096, "zimage": 8192, "fibo2": 8192}  # each model's position table, in pixels
+
+
+def _families():
+    from rulztrainer.archs import _ARCHS
+
+    return sorted(_ARCHS)
+
+
+@pytest.mark.parametrize("name", _families())
+def test_buckets_are_what_they_were_wherever_the_model_could_take_them(name):
+    from rulztrainer.archs import get_arch
+
+    limit = _LIMITS.get(name)
+    m = get_arch(TrainConfig(model_arch=name)).size_multiple
+    for kw in ({}, {"min_bucket_side": 256, "max_bucket_side": 5000}, {"max_bucket_side": 12000},
+               {"enable_buckets": False}):
+        cfg = TrainConfig(model_arch=name, **kw)
+        for mp in (*MEGAPIXEL_CHOICES, 6.0, 9.0, 16.0):
+            side = mp_to_side(mp)
+            for w, h in _SHAPES:
+                was, now = _uncapped(w, h, cfg, side, m), D.bucket_size(w, h, cfg, side)
+                if limit is None or max(was) <= limit:
+                    assert now == was, (name, kw, mp, w, h)
+                else:
+                    assert max(now) <= limit and min(now) > 0 and all(v % m == 0 for v in now), (kw, mp, w, h, now)
+                if not kw and mp <= 4:  # the resolutions the WebUI offers, with the bucket sides nobody changed
+                    assert now == was
+
+
+def test_an_anima_bucket_is_never_longer_than_its_position_table():
+    """Over 4 MP a long picture's bucket passed the 4096 px Anima can place, and the run stopped at its first step,
+    after every latent and caption had been cached."""
+    from rulztrainer.anima import model as M
+
+    rope = M.VideoRopePosition3DEmb(head_dim=128, len_h=M.ANIMA_CONFIG["max_img_h"] // M.PATCH,
+                                    len_w=M.ANIMA_CONFIG["max_img_w"] // M.PATCH, len_t=128)
+    cfg = TrainConfig(model_arch="anima")
+    for mp, w, h in ((6, 3000, 1000), (6, 1000, 3000), (16, 1920, 1080), (16, 4096, 4096), (4.25, 5000, 1000)):
+        bw, bh = D.bucket_size(w, h, cfg, mp_to_side(mp))
+        rope(1, bh // 16, bw // 16, "cpu")  # raises above its 256 x 256 patches
+        assert abs((bw / bh) / (w / h) - 1) < 0.03, (mp, bw, bh)  # smaller, not another shape
+    assert D.bucket_size(1920, 1080, cfg, mp_to_side(16)) == (4096, 2304)
+    with pytest.raises(ValueError, match="over the model's 256x256 patches"):
+        rope(1, 256, 257, "cpu")
+    big = TrainConfig(model_arch="anima", resolution=5000)  # the old single field is not limited to 16 MP
+    assert max(D.bucket_size(1000, 1000, big)) == 4096
+    big.min_bucket_side, big.resolution = 9000, 20000
+    assert D.bucket_size(1920, 1080, big) == (4096, 4096)
+    big.enable_buckets = False
+    assert D.bucket_size(1000, 1000, big) == (4096, 4096)
+
+
+def test_the_longest_sides_are_the_models_own_position_tables():
+    from rulztrainer.archs import _ARCHS, get_arch
+    from rulztrainer.anima.model import ANIMA_CONFIG
+    from rulztrainer.fibo.model import RopeEmbedder as FiboRope
+    from rulztrainer.zimage.model import ZIMAGE_CONFIG
+
+    assert {n: get_arch(TrainConfig(model_arch=n)).max_side for n in _ARCHS} == {n: _LIMITS.get(n) for n in _ARCHS}
+    assert ANIMA_CONFIG["max_img_h"] * 8 == ANIMA_CONFIG["max_img_w"] * 8 == _LIMITS["anima"]  # (8 px latent cells)
+    assert {n * 16 for n in ZIMAGE_CONFIG["axes_lens"][1:]} == {_LIMITS["zimage"]}  # (16 px patches)
+    assert {n * 16 for n in FiboRope().axes_lens[1:]} == {_LIMITS["fibo2"]}

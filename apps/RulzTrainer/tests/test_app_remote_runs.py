@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "vast"))
 
 import demo_runs  # noqa: E402
 
+from rulztrainer import livereq  # noqa: E402
 from rulztrainer.app import api, live, remoterun, runs, security, state  # noqa: E402
 
 BASE = "http://127.0.0.1:7870"
@@ -542,7 +543,7 @@ def test_routes_taking_a_run_id_in_the_body_get_nothing_from_the_instance(world)
     warm(world, world.live)
     relay = world.ui.relay
     touched = []
-    for name in ("view", "entry", "request_file", "kick", "cached_rels", "download", "stop"):
+    for name in ("view", "entry", "request_file", "kick", "cached_rels", "download", "stop", "ask"):
         real = getattr(relay, name)
         setattr(relay, name, (lambda real, name: lambda *a, **k: touched.append(name) or real(*a, **k))(real, name))
     fid = world.live
@@ -746,6 +747,109 @@ def test_stop_run_errors_are_redacted_and_never_retried(world):
     stop = get(world, f"/runs/{world.live}/status").json()["remote"]["stop"]
     assert stop["state"] == "refused" and FAKE_KEY not in json.dumps(stop) and len(calls) == 1
     assert world.fleet.load_run(world.live.split(":", 1)[1]).get("stopped_by_user") is None
+
+
+# ---------------------------------------------------------------- Save now and Sample now
+
+
+SAYS = livereq.ASKED_FINETUNE  # what the agent there answers
+
+
+def ask_spy(world, iid, answer=None):
+    """The demo instance's ask, recorded, as stop_spy."""
+    remote = world.fleet.remote_for({"id": int(iid)})
+    real, calls = remote.agent, []
+
+    def agent(*args, **kw):
+        if args and args[0] == "ask":
+            calls.append((args, kw))
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer or demo_runs.DemoDone(out=json.dumps({"job": args[3], "asked": args[1], "note": SAYS}))
+        return real(*args, **kw)
+
+    remote.agent = agent
+    return calls
+
+
+def test_save_now_goes_to_the_runs_instance_once_with_its_outcome_on_the_status(world):
+    calls, path = ask_spy(world, demo_runs.DEMO_FLEET_LIVE), f"/runs/{world.live}/fleet/ask"
+    phone = TestClient(world.app, base_url=BASE, client=PHONE)
+    assert get(world, f"/runs/{world.live}/status").json()["remote"]["ask"] is None
+    for body in ({}, {"what": "stop"}, {"what": 1}, []):
+        assert post(world, path, body, client=phone).status_code == 400
+    assert phone.post("/api/v1" + path, json={"what": "save"}).status_code == 401  # (no token: refused)
+    pending = []
+    real, world.ui.relay.spawn = world.ui.relay.spawn, pending.append
+    assert post(world, path, {"what": "save"}, client=phone).status_code == 202 and calls == []
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["what"] == "save" and ask["state"] == "sending"
+    r = post(world, path, {"what": "sample"})
+    assert r.status_code == 409 and r.json()["error"] == "busy"
+    assert ask["note"] is None  # (nothing is known yet of when it comes)
+    pending.pop()()
+    assert calls == [(("ask", "save", "--job", demo_runs.DEMO_REMOTE_JOB), {"retry": False})]
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["state"] == "sent" and ask["note"] == SAYS and ask["error"] is None  # the instance's own words
+    world.ui.relay.spawn = real
+    assert not world.fleet.load_run(world.live.split(":", 1)[1]).get("stopped_by_user")
+
+
+def test_the_page_promises_nothing_before_the_instance_answered(world):
+    """A full fine-tune saves at the end of its cycle; only its instance knows that it is one."""
+    ask_spy(world, demo_runs.DEMO_FLEET_LIVE)
+    for what in livereq.FILES:
+        said = post(world, f"/runs/{world.live}/fleet/ask", {"what": what}).json()["message"]
+        assert said == f"{what.capitalize()} now: asking the instance."
+
+
+@pytest.mark.parametrize("answer", [
+    demo_runs.DemoDone(err=f"client_loop: send disconnect: Connection reset by peer api_key={FAKE_KEY}", code=255),
+    demo_runs.DemoDone(err="ssh gave no answer within 60 s", code=124), OSError("the pipe is gone")])
+def test_a_lost_answer_is_not_a_refusal(world, answer):
+    calls = ask_spy(world, demo_runs.DEMO_FLEET_LIVE, answer)
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "sample"}).status_code == 202
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["state"] == "unknown" and ask["note"] == livereq.NO_ANSWER and len(calls) == 1
+    assert ask["error"] and FAKE_KEY not in json.dumps(ask)
+
+
+def test_one_that_never_left_this_pc_did_not_arrive(world, monkeypatch):
+    def no_route(inst):
+        raise RuntimeError("Instance 4242 refused ssh on direct, proxy")
+
+    monkeypatch.setattr(world.fleet, "remote_for", no_route)
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "save"}).status_code == 202
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["state"] == "refused" and "refused ssh" in ask["error"] and ask["note"] is None
+
+
+def test_the_last_ask_is_shown_only_while_the_run_goes(world):
+    ask_spy(world, demo_runs.DEMO_FLEET_LIVE)
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "save"}).status_code == 202
+    status = get(world, f"/runs/{world.live}/status").json()
+    assert status["state"] == "running" and status["remote"]["ask"]["what"] == "save"
+    world.fleet.update_run(world.live.split(":", 1)[1], lambda rec: rec.update(state="done"))
+    world.ui.relay.forget_read()
+    status = get(world, f"/runs/{world.live}/status").json()
+    assert status["state"] == "finished" and status["remote"]["ask"] is None
+
+
+def test_what_the_instance_refuses_is_said_without_a_key(world):
+    calls = ask_spy(world, demo_runs.DEMO_FLEET_LIVE, demo_runs.DemoDone(
+        err=f"This run has no sample prompts. api_key={FAKE_KEY}", code=1))
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "sample"}).status_code == 202
+    ask = get(world, f"/runs/{world.live}/status").json()["remote"]["ask"]
+    assert ask["state"] == "refused" and "no sample prompts" in ask["error"] and FAKE_KEY not in json.dumps(ask)
+    world.fleet.update_run(world.live.split(":", 1)[1], lambda rec: rec.update(state="done"))
+    assert post(world, f"/runs/{world.live}/fleet/ask", {"what": "save"}).status_code == 409 and len(calls) == 1
+
+
+def test_what_the_trainer_offers_comes_through_from_the_instance():
+    clean = remoterun.clean({"step": 3, "requests": {"save": "", "sample": "No prompts.", "rm": "x"}}, "job")
+    assert clean["requests"] == {"save": "", "sample": "No prompts."}
+    assert "requests" not in remoterun.clean({"step": 3, "requests": "yes"}, "job")
+    assert "requests" not in remoterun.clean({"step": 3, "requests": None}, "job")
 
 
 # ---------------------------------------------------------------- review fixes 1 and 3

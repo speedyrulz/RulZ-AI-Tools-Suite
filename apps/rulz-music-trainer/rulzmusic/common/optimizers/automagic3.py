@@ -9,7 +9,7 @@ log instead of stdout.
 
 
 import logging
-from typing import List
+from typing import List, Optional
 import torch
 
 log = logging.getLogger("rulztrainer")
@@ -377,6 +377,24 @@ class Automagic3(torch.optim.Optimizer):
 
         return _hook
 
+    def _lr_sharers(self, p: torch.Tensor, group: dict) -> list:
+        # RulzTrainer: the parameters whose lr is one with p's (here its param group; Automagic 5: its vote pool).
+        return group["params"]
+
+    def _shared_lr(self, p: torch.Tensor, group: dict) -> Optional[torch.Tensor]:
+        # RulzTrainer (after ostris/ai-toolkit 92cbba6): the lr p starts at when others it shares one with have
+        # already stepped, or None when it is the first. A layer whose first gradient comes late (a mixed run's
+        # video-only layers, the sound layers before the first clip with sound) started at the configured lr, and
+        # since the votes only multiply it kept that distance to the others until a clamp; the readers of the first
+        # mirror (the shown rate, reset_lr_at_ceiling, the late taper) then took its rate for everyone's. On the
+        # first step nobody has voted yet, so the copy is the configured lr itself.
+        for q in self._lr_sharers(p, group):
+            st = self.state.get(q)
+            if st and "lr" in st:
+                return st["lr"].detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
+                                                                                       max=group["max_lr"])
+        return None
+
     def _init_state(self, p: torch.Tensor, group: dict) -> None:
         state = self.state[p]
         state["step"] = 0
@@ -384,7 +402,8 @@ class Automagic3(torch.optim.Optimizer):
         # identical multiplicative nudges, so these stay equal; storing per
         # param rides the normal state_dict machinery and tolerates
         # multi-device groups).
-        state["lr"] = torch.full(  # (torch.full: no blocking host copy per param)
+        shared = self._shared_lr(p, group)
+        state["lr"] = shared if shared is not None else torch.full(  # (torch.full: no blocking host copy per param)
             (),
             min(max(float(group["lr"]), group["min_lr"]), group["max_lr"]),
             dtype=torch.float32,

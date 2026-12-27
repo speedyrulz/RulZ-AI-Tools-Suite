@@ -5,7 +5,8 @@ Both routes only read: they change no draft and no file, so neither is local-onl
 prompts, the race rows) go through the draft's own PATCH, which already carries the remote and "yours" rules.
 
 POST /suggested-prompts: the classic Wizard's Suggest prompts (guide.suggested_prompts, the same function the classic
-button calls), for the goal, trigger word and focus the page sends. GET /race/summary: the classic Train tab's live
+button calls), for the goal, trigger word and focus the page sends; a request without a trigger word gets the draft's,
+which can be a dataset's own (Draft.trigger). GET /race/summary: the classic Train tab's live
 summary of how long a race runs (webui.race_summary_text, reached through Hooks.classic), from the configuration count and
 the race settings the page sends. Every route is a plain def (the worker pool, never the event loop)."""
 from __future__ import annotations
@@ -91,7 +92,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
     def api_suggested_prompts(body=Depends(json_body)) -> Response:
         """{"goal"?, "trigger"?, "focus"?}: {"prompts": [...], "text": "...\\n..."}, what the classic Suggest prompts
         writes into the sample prompts box. goal is one of the Guide's goals or null (the generic subject prompts);
-        focus defaults to face_focus."""
+        trigger defaults to the draft's trigger word, focus to face_focus."""
         if not isinstance(body, dict):
             raise bad("The body must be a JSON object.")
         extra = sorted(set(body) - {"goal", "trigger", "focus"})
@@ -110,7 +111,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             focus = "face_focus"
         if not isinstance(focus, str) or focus not in drafts.FOCUSES:
             raise bad(f"focus is one of: {', '.join(drafts.FOCUSES)}.")
-        prompts = suggestion(goal, trigger.strip(), focus)
+        prompts = suggestion(goal, trigger.strip() or ui.draft().trigger(), focus)
         return reply({"prompts": prompts, "text": "\n".join(prompts)})
 
     @api.get("/race/summary")

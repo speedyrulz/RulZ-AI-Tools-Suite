@@ -11,6 +11,7 @@ import {
 import { ControlConflicts, ControlView, ItemView } from './TrainControls'
 import { useTrain, valueOf } from './trainCtx'
 import { SuggestPrompts } from './RaceGrid'
+import { runTrigger } from './raceGridModel'
 import { RunAsCard } from './TrainRunAs'
 import { HelperButton } from './TrainHelpers'
 import { helperById } from './trainHelpersModel'
@@ -398,7 +399,7 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
             <div className="tf-grid">{s.items.map((it) => <ItemView key={it.id} item={it} />)}</div>
             {s.id === 'dataset' && SCAN && <HelperButton def={SCAN} />}
             {s.items.some((it) => it.id === 'sample_prompts') && (
-              <SuggestPrompts goal={g.goal} focus={g.focus} trigger={valueOf(ctx, 'trigger_word')} current={valueOf(ctx, 'sample_prompts')} disabled={busy} onWrite={(t) => draftStore.set('sample_prompts', t, false)} />
+              <SuggestPrompts goal={g.goal} focus={g.focus} trigger={runTrigger(valueOf(ctx, 'trigger_word'), valueOf(ctx, 'datasets'))} current={valueOf(ctx, 'sample_prompts')} disabled={busy} onWrite={(t) => draftStore.set('sample_prompts', t, false)} />
             )}
           </section>
         )

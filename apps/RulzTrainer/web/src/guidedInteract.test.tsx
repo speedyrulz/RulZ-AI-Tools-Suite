@@ -582,6 +582,18 @@ describe('Suggest prompts (slice L)', () => {
     await until(() => s.draft.values.sample_prompts === 'p1\np2\np3', 'the draft holding them')
   })
 
+  it('sends the first trigger word set on a dataset when the run has none of its own', async () => {
+    const s = fresh({ set_up: true, goal: 'character', focus: 'face_only' })
+    s.withPrompts = true
+    s.draft.values.trigger_word = ' '
+    s.draft.values.sample_prompts = ''
+    s.draft.values.datasets = [{ path: 'data/places', resolutions: [], repeats: 1 }, { path: 'data/anna', resolutions: [], repeats: 1, trigger: 'anna1' }]
+    s.routes['POST /api/v1/suggested-prompts'] = () => suggestAnswer
+    await mount(s)
+    await click(q('[data-act="suggest-prompts"]'))
+    expect(s.posted('/api/v1/suggested-prompts')[0].body).toEqual({ goal: 'character', focus: 'face_only', trigger: 'anna1' })
+  })
+
   it('asks before it replaces prompts the person typed, and keeps them on Keep mine', async () => {
     const s = fresh({ set_up: true, goal: 'style', focus: 'face_focus' })
     s.withPrompts = true

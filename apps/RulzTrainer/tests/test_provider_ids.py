@@ -233,6 +233,7 @@ ENTRIES = [
     ("update_trainer", lambda f, m, w, key: f.update_trainer(WRONG), Refused, []),
     ("webui_link", lambda f, m, w, key: f.webui_link(WRONG), Refused, []),
     ("stop_run", lambda f, m, w, key: f.stop_run(WRONG), Refused, []),
+    ("ask_run", lambda f, m, w, key: f.ask_run(WRONG, "save"), Refused, []),
     ("create", lambda f, m, w, key: w.create("j", instance=WRONG), ValueError, ["instances"]),
     ("create and start", lambda f, m, w, key: w.create("j", instance=WRONG, start=True), ValueError, ["instances"]),
     ("create, destroy", lambda f, m, w, key: w.create("j", instance=WRONG, after="destroy"), ValueError, ["rentals"]),

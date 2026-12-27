@@ -192,11 +192,12 @@ black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sid
 
 **File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
 
-- **Training-ready** (the default): TIFF (`.tif`, `.tiff`) is saved as PNG, and `.jpe` and `.jfif` become `.jpg`,
-  because RulZ Trainer skips those types. Every other type stays as it is. A converted picture stays upright, keeps
-  16-bit, transparency and the color profile, and keeps the camera details without the GPS location. Only the
-  **first page** of a multi-page TIFF is kept. A mask saved as an extra channel, as Photoshop can do, is left out,
-  and so is the hidden color under fully transparent areas.
+- **Training-ready** (the default): TIFF (`.tif`, `.tiff`) is saved as PNG, because RulZ Trainer doesn't read TIFF.
+  `.jpe` and `.jfif` become `.jpg`, because RulZ Training Captioner and some other programs don't take them. Every
+  other type stays as it is. A converted picture stays upright, keeps 16-bit, transparency and the color profile, and
+  keeps the camera details without the GPS location. Only the **first page** of a multi-page TIFF is kept. A mask
+  saved as an extra channel, as Photoshop can do, is left out, and so is the hidden color under fully transparent
+  areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
 With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. A PNG, WebP or TIFF with

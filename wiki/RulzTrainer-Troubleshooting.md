@@ -12,7 +12,9 @@ Use a smaller (int8 or nvfp4) model, a lower resolution, or block swap.
 4. Set **Block swap** to stream part of the model from system RAM.
 5. On two GPUs use model split.
 
-The trainer already retries a step that runs out of memory with fewer blocks kept uncheckpointed. See
+The trainer already retries a step that runs out of memory with fewer blocks kept uncheckpointed. It gives back what the
+failed try held first, and the step's pictures count once in the loss and region watch. A race with one configuration
+per GPU trains the same pictures again too, instead of going on with the next ones. See
 [Models and memory](RulzTrainer-Models-and-memory).
 
 Since 3.9.0 a run that still ends because memory ran out is started again by the WebUI (*Out-of-memory retries*,
@@ -21,6 +23,8 @@ the same point.
 
 - Each try is written at the top of the new `train.log`, and the failed try's logs are kept as `train_oom1.log` and
   `console_oom1.log`.
+- When locking system RAM failed (`CUDA error: out of memory`) and activation offloading is on, the lighter step turns
+  that off first, since more block swap would lock more RAM.
 - When it gives up, the end of `train.log` says why and what to change.
 - It does not retry a run you killed or stopped, a race or full fine-tune past its first steps (they keep no training
   state), or system memory more than once (more block swap would take more RAM).
@@ -89,6 +93,12 @@ from: put it in *Resume from training state folder*.
 
 A failed sample, probe or self-training round does not stop the run: the log shows why, and training goes on without it.
 
+- **Samples:** when one sample prompt fails, only its picture is missing. The other pictures of the round are saved and
+  scored as usual, and the log names the prompt that failed.
+- **Out of GPU memory in a sample:** the pictures of that size and larger are left out of that round, smaller ones still
+  render. The next round tries all of them again. To make them fit, lower the sample size or *Frames per sample*.
+- **Probes** still count as a whole: a likeness score compares a fixed set of pictures, so a set with a gap is not used.
+
 </details>
 
 ## "terminate called without an active exception" after a finished run (4.129.1)
@@ -116,9 +126,12 @@ with block swap) could end this way, with exit code -6 (134 in a shell).
 
 That step held broken numbers, so it was skipped and the LoRA is unchanged. An odd one is harmless.
 
+- The line names the pictures the step trained on (up to four). The same picture in every such line is the likely
+  cause: turn on **Force re-cache** once, and take the picture out if that does not help.
 - 25 in a row stop the run, because it is diverging: try a lower learning rate or another quantized backward.
 - An undecided race goes on, because its probes drop that configuration; a race's winner training on alone stops like
   any run.
+- The identity loss line of the loss chart has no point for that step.
 
 ## A model download stopped partway
 
@@ -128,6 +141,13 @@ Start the run again: the download picks up where it stopped.
 - Before, a download that stopped after its first files could be loaded with parts missing and fail with missing
   weights.
 - An InsightFace pack that stopped unpacking is unpacked again the same way.
+
+## Hugging Face refused the saved login
+
+Hugging Face refuses an expired or revoked login, even for a public model. RulZ AI Trainer then downloads the model
+without it and says so once in the log. A gated or private repo needs a login that works, so the run stops there: log in
+again with `hf auth login`, or put a new token into the `HF_TOKEN` environment variable if yours comes from there. To
+forget an old login, run `hf auth logout`.
 
 ## The Monitor says "No face scores in this run" (4.123.1)
 

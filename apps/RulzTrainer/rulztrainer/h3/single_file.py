@@ -41,6 +41,7 @@ from torch import nn
 from .. import quant as Q
 from ..moss import single_file as sf
 from . import convert as C
+from . import fasth3
 
 log = logging.getLogger("rulztrainer")
 FLOAT8 = {getattr(torch, n) for n in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, n)}
@@ -157,6 +158,8 @@ def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=t
                              "stream): pick the MiniMax-H3-Image model for it")
         raise ValueError(f"{Path(path).name}: not a MiniMax H3 diffusion model (no video_patch_proj / "
                          "audio_patch_proj / condition_proj)")
+    if problem := fasth3.problem(path):  # before the whole file is read to end in a list of unexpected keys
+        raise ValueError(problem)
     return L.build_transformer(file_reader(path, dtype), device, quant, dtype, quant_devices, source=Path(path).name,
                                quantized=is_quantized_file(path), source_bytes=Path(path).stat().st_size)
 
@@ -525,12 +528,12 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models", repo: str
         return cand.parent
     local = Path(models_dir) / "tokenizer__MiniMax-H3"
     if not all((local / f).is_file() for f in TOKENIZER_FILES):
-        from huggingface_hub import hf_hub_download
+        from ..downloads import hf_file
 
         log.info("Downloading the MiniMax H3 tokenizer (%s) to %s", repo, local)
         local.mkdir(parents=True, exist_ok=True)
         for f in TOKENIZER_FILES:
-            src = Path(hf_hub_download(repo, f"tokenizer/{f}"))
+            src = Path(hf_file(repo, f"tokenizer/{f}"))
             (local / f).write_bytes(src.read_bytes())
     return local
 

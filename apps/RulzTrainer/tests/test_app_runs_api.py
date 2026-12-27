@@ -294,6 +294,7 @@ def test_likeness_xlsx_needs_probes(world):
 def test_every_write_needs_the_token(world):
     rid = world.info["runs"]["finished"]["id"]
     for method, path in (("POST", f"/runs/{rid}/stop"), ("POST", f"/runs/{rid}/kill"),
+                         ("POST", f"/runs/{rid}/save-now"), ("POST", f"/runs/{rid}/sample-now"),
                          ("PATCH", f"/runs/{rid}"), ("POST", "/runs/remove"), ("POST", f"/runs/{rid}/trim"),
                          ("POST", f"/runs/{rid}/report"), ("POST", f"/runs/{rid}/clarity"),
                          ("POST", "/queue/clear"), ("POST", "/queue/pause"),
@@ -304,7 +305,7 @@ def test_every_write_needs_the_token(world):
 
 def test_stop_and_kill_need_a_running_job(world):
     rid = world.info["runs"]["finished"]["id"]
-    for what in ("stop", "kill"):
+    for what in ("stop", "kill", "save-now", "sample-now"):
         r = post(world, f"/runs/{rid}/{what}")
         assert r.status_code == 409 and r.json()["error"] == "state"
 
@@ -545,6 +546,36 @@ def test_a_live_run_that_has_a_record_is_listed_running_once(world):
     assert get(world, f"/runs/{rid}/status").json()["state"] == "running"
 
 
+def test_save_now_and_sample_now_ask_the_trainer_only_for_what_it_takes(world):
+    from rulztrainer import livereq
+
+    rid = go_live(world)
+    folder = Path(world.info["runs"]["stopped"]["folder"])
+    world.hooks.request_now = livereq.ask  # (webui's hook)
+    raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+
+    def says(**kw):
+        (folder / "status.json").write_text(json.dumps({**raw, **kw}), encoding="utf-8")
+
+    says()  # an older trainer, or one that is still loading: it would not look
+    r = post(world, f"/runs/{rid}/save-now")
+    assert r.status_code == 409 and r.json()["message"] == f"Save now: {livereq.NOT_NOW}"
+    says(requests={"save": "", "sample": livereq.NO_PROMPTS})
+    assert get(world, f"/runs/{rid}/status").json()["status"]["requests"] == {"save": "", "sample": livereq.NO_PROMPTS}
+    r = post(world, f"/runs/{rid}/sample-now")
+    assert r.status_code == 409 and r.json()["message"] == f"Sample now: {livereq.NO_PROMPTS}"
+    assert not list(folder.glob("*_NOW"))
+    r = post(world, f"/runs/{rid}/save-now")
+    assert r.status_code == 200 and r.json() == {"ok": True, "message": livereq.ASKED["save"]}
+    assert [p.name for p in folder.glob("*_NOW")] == ["SAVE_NOW"]
+    says(requests={"save": "", "sample": ""})
+    assert post(world, f"/runs/{rid}/sample-now").json()["message"] == livereq.ASKED["sample"]
+    (folder / "SAMPLE_NOW").unlink()
+    (folder / "STOP").touch()
+    r = post(world, f"/runs/{rid}/sample-now")
+    assert r.status_code == 409 and livereq.STOPPING in r.json()["message"] and not (folder / "SAMPLE_NOW").exists()
+
+
 def test_stop_kill_and_race_actions_hold_the_job_start_lock(world):
     import threading
 
@@ -571,6 +602,7 @@ def test_stop_kill_and_race_actions_hold_the_job_start_lock(world):
     world.hooks.kill_training = hook("kill")
     world.hooks.request_race_drop = hook("drop")
     world.hooks.request_race_pick = hook("pick")
+    world.hooks.request_now = hook("now")
     assert post(world, f"/runs/{rid}/stop").status_code == 200
     assert post(world, f"/runs/{rid}/kill").status_code == 200
     # a race in the live run's status
@@ -579,10 +611,11 @@ def test_stop_kill_and_race_actions_hold_the_job_start_lock(world):
     raw["race"] = demo_runs.race_block(["a", "b"], round_=1, awaiting="a", follow=True)
     (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
     assert post(world, f"/runs/{rid}/race/pick", {"name": "a"}).status_code == 200
-    raw["race"] = demo_runs.race_block(["a", "b"], round_=1)
+    raw["race"], raw["requests"] = demo_runs.race_block(["a", "b"], round_=1), {"save": "", "sample": ""}
     (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
     assert post(world, f"/runs/{rid}/race/drop", {"name": "b"}).status_code == 200
-    assert seen == [("stop", True), ("kill", True), ("pick", True), ("drop", True)]
+    assert post(world, f"/runs/{rid}/save-now").status_code == 200
+    assert seen == [("stop", True), ("kill", True), ("pick", True), ("drop", True), ("now", True)]
     assert world.hooks.job.start_lock.acquire(blocking=False)  # (and released afterwards)
     world.hooks.job.start_lock.release()
 

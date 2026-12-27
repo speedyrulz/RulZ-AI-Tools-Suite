@@ -77,19 +77,57 @@ def fuse(text: str, rules) -> str:
     return text
 
 
+# "gweltman, a young man walking" says what the subject is, so its trigger-free caption is "a young man walking", not
+# "a man, a young man walking". The word is dropped only where every part below fits, so that the text after it is
+# plainly its own description. In doubt it is swapped as ever: a subject named twice is a smaller fault than a lost one.
+_SMALL = (r"(?:an?|the|his|her|its|and|of|for|as|with|in|into|on|at|to|by|from|near|next|beside|under|over|against|"
+          r"through|across|along|down|up)\b")
+_CLASS = rf"(?:{'|'.join(CLASS_WORDS)})\b"
+_ADJECTIVES = (  # up to three; none that lead to another one ("a woman with dog", "a boy walking dog", "a second man")
+    rf"(?:(?:black\s+and\s+white|(?!{_SMALL}|{_CLASS}|(?:other|second|third|hot|toy|stuffed)\b)[\w'\u2019-]+)\s+)"
+    r"{0,3}?")
+_END = r"\s*(?:$|[,.;:!?\"\n])"
+_OPENS = (  # the word, or a "photo of" it, opens the caption, a sentence, a line or a JSON text
+    rf"(?:^|[.!?\"\n])\s*(?:(?:(?:an?|the|this)\s+)?{_ADJECTIVES}"
+    r"(?:photo(?:graph)?|picture|image|portrait|close-?up|shot|selfie)\s+(?:of|shows)\s+)?")
+_GOES_ON = (  # after the class noun: an end, what it wears, a verb; not "man bun", "cat scratching post", "baby swing"
+    rf"(?:{_END}|\s+(?:(?:with|in|on|at)\s+(?!the\b)|(?:is|has|wears|wearing|holds|holding|dressed|seated|parked)\b|"
+    rf"(?!painting|drawing)(?:\w*[aeiouy]\w*ing|\w*[^\Ws]s)(?={_END}|\s+(?:{_SMALL}\s+\w|\w+ly\b))))")
+_BESIDE = (  # the clause (", standing behind him" is part of it) speaks of somebody beside the subject
+    r"(?:[^,.;:!?\"\n]|,(?=\s*\w+ing\b))*(?:"
+    r"\b(?:him|them|(?<!\bin )(?:his|her|their)|(?:in|the)\s+background|back|distance|left|right|side|behind|nearby|"
+    r"passing|another|other|next(?!\s+to)|front(?!\s+of))\b|"
+    rf",\s*(?:(?:and|both|two|together|side)\b|an?\s+{_ADJECTIVES}{_CLASS}))")
+_MARK = "\ue000"  # a character no caption uses
+
+
+def _described(word: str, phrase: str) -> re.Pattern:
+    """A subject's word in front of its own description, on one line: an article, adjectives and the class noun. Group 1
+    is what stands before the word."""
+    noun = re.escape(phrase.split()[-1])
+    return re.compile(rf"({_OPENS}){_word(word).pattern}[^\S\n]*,?[^\S\n]*"
+                      rf"(?=(?:an?|the)\s+{_ADJECTIVES}{noun}(?!{_BESIDE}){_GOES_ON})", re.I)
+
+
 def dop_caption(caption: str, pairs) -> str | None:
-    """The trigger-free caption: every subject's word swapped for its class phrase (dropped when that is empty), or
-    None when the caption names no subject (nothing to keep apart)."""
+    """The trigger-free caption: every subject's word swapped for its class phrase (dropped when that is empty, or when
+    the caption plainly goes on to say it: "gweltman, a young man walking" is "a young man walking", not "a man, a young
+    man walking"; after Fizgig), or None when the caption names no subject (nothing to keep apart)."""
     if not caption:
         return None
     out, hit = caption, False
-    for word, phrase in pairs:
+    for i, (word, phrase) in enumerate(pairs):
         pat = _word(word)
         if pat.search(out):
             hit = True
-            out = pat.sub(lambda _m, p=phrase: p, out)
+            if phrase:
+                out = _described(word, phrase).sub(rf"\g<1>{_MARK * 2}", out)
+            out = pat.sub(f"{_MARK}{i}{_MARK}", out)
     if not hit:
         return None
+    # the phrases go in last (a dropped word's mark has no number): in "gweltman, bobman" the second "a man" must not
+    # read as the first one's description
+    out = re.sub(rf"{_MARK}(\d*){_MARK}", lambda m: pairs[int(m.group(1))][1] if m.group(1) else "", out)
     out = re.sub(r"\s*,\s*(?:,\s*)+", ", ", out)  # a dropped trigger leaves ", ," or a stray comma
     out = re.sub(r"^\s*,\s*|\s*,\s*$", "", out)
     return re.sub(r"\s{2,}", " ", out).strip()
@@ -132,12 +170,82 @@ def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = 
         phrase = ("an " if phrase[:1].lower() in "aeiou" else "a ") + phrase
     noun = phrase.split()[-1]
     fused = re.sub(r"\s+", "", trigger) + noun.lower()
-    rules = [(f"{trigger}, {phrase}", fused), (f"{trigger} {phrase}", fused), (trigger, fused)]
-    return Subject(dataset, trigger, phrase, fused, _kind(kind, noun), rules)
+    return Subject(dataset, trigger, phrase, fused, _kind(kind, noun), _rules(trigger, phrase, fused))
+
+
+def _rules(trigger: str, phrase: str, fused: str) -> list:
+    return [(f"{trigger}, {phrase}", fused), (f"{trigger} {phrase}", fused), (trigger, fused)]
 
 
 def _kind(kind: str, noun: str) -> str:
     return kind if kind in ("person", "thing") else ("person" if noun.lower() in PEOPLE_WORDS else "thing")
+
+
+# ---------------------------------------------------------------- what the settings say a subject is
+
+
+def class_and_kind(cfg, spec) -> tuple[str, str]:
+    """(class, kind) the settings give a dataset's subject: its row's own; in a run of one dataset also the boxes of the
+    page (isolation_class, isolation_kind) for what the row leaves open. The page writes a `datasets` list for one
+    folder too, so the list alone does not say that there are several. Several datasets: their rows alone."""
+    cls, kind = spec.subject_class, spec.subject_kind or "auto"
+    if len(cfg.dataset_specs()) == 1:
+        cls = cls or str(cfg.isolation_class or "").strip()
+        kind = kind if kind != "auto" else cfg.isolation_kind or "auto"
+    return cls, kind
+
+
+def _class_and_kind_before(cfg, spec) -> tuple[str, str]:
+    """class_and_kind as the versions before 5.29.0 read it: the boxes counted only without a `datasets` list, which is
+    in no run started from the page."""
+    return (spec.subject_class, spec.subject_kind) if cfg.datasets else (cfg.isolation_class, cfg.isolation_kind)
+
+
+def settings_subject(cfg, spec, trigger: str, captions: list[str]) -> Subject:
+    """A dataset's subject from the run's settings and its captions. A trigger that ends in the box's class word already
+    ("gweltman" and man) is used as written, as it is with the box empty."""
+    cls, kind = class_and_kind(cfg, spec)
+    noun = (cls.split() or [""])[-1].lower()
+    if not spec.subject_class and noun in CLASS_WORDS and len(trigger) > len(noun) and trigger.lower().endswith(noun):
+        cls = ""
+    return resolve_subject(spec.path, trigger, captions, cls, kind)
+
+
+def saved_subjects(subjects) -> list[dict]:
+    """The subjects as a training state keeps them (resumed_subject reads them)."""
+    return [{"dataset": s.dataset, "trigger": s.trigger, "phrase": s.phrase, "fused": s.fused, "kind": s.kind}
+            for s in subjects or ()]
+
+
+def resumed_subject(state, spec, trigger: str, captions: list[str]) -> Subject | None:
+    """The subject a resumed run was trained as, from its training state: the joined word must not change in the middle
+    of a run, whatever the boxes, the captions or a newer version would make of it now. None when the state knows no
+    such subject (it trained without Isolation, or on another trigger word). A state from before the subjects were kept
+    in it: worked out from its settings as those versions did."""
+    trigger = str(trigger or "").strip()
+    if not isinstance(state, dict):
+        return None
+    if state.get("isolation_subjects") is not None:
+        rows = [r for r in state["isolation_subjects"] if isinstance(r, dict) and r.get("trigger") == trigger]
+        row = next((r for r in rows if r.get("dataset") == spec.path), rows[0] if rows else None)
+        if row is None or not row.get("fused"):
+            return None
+        phrase, fused = str(row.get("phrase") or ""), str(row["fused"])
+        return Subject(spec.path, trigger, phrase, fused, str(row.get("kind") or "person"),
+                       _rules(trigger, phrase, fused) if fused != trigger else [])
+    from .runplan import _resume_config
+
+    saved = _resume_config(state.get("config")) if isinstance(state.get("config"), dict) else None
+    if saved is None or not saved.isolation:
+        return None
+    specs = [sp for sp in saved.dataset_specs() if str(sp.trigger or saved.trigger_word or "").strip() == trigger]
+    was = next((sp for sp in specs if sp.path == spec.path), specs[0] if specs else None)
+    if was is None:
+        return None
+    try:
+        return resolve_subject(spec.path, trigger, captions, *_class_and_kind_before(saved, was))
+    except ValueError:  # (the captions have changed since: they no longer say it)
+        return None
 
 
 NO_TRIGGER = ("LoRA Isolation joins the trigger word to a class word it read from the captions, so no trigger word is "
@@ -148,19 +256,23 @@ def prompt_triggers(cfg) -> tuple[list[str], str]:
     """(the words a run's LoRA is prompted with, "") from its saved settings, one per subject; ([], why) when they
     cannot be told for certain. A saved config holds the plain trigger: with LoRA Isolation on the run trained on the
     fused word, which the settings alone give only when the class is set, the trigger already ends in it, or the
-    subject is a style (else it was read from the captions, which may have changed since)."""
+    subject is a style (else it was read from the captions, which may have changed since). The boxes for one dataset
+    did nothing in runs started from the page before 5.29.0, and the settings do not say which version ran: a word that
+    only the boxes give is not certain either."""
     words: list[str] = []
     for spec in cfg.dataset_specs():
         trigger = " ".join(str(spec.trigger or cfg.trigger_word or "").split())
         if not trigger:
             continue
         if cfg.isolation:
-            cls = spec.subject_class if cfg.datasets else cfg.isolation_class
-            kind = spec.subject_kind if cfg.datasets else cfg.isolation_kind
             try:
-                trigger = resolve_subject(spec.path, trigger, [], cls, kind).fused
+                fused = {settings_subject(cfg, spec, trigger, []).fused,
+                         resolve_subject(spec.path, trigger, [], *_class_and_kind_before(cfg, spec)).fused}
             except ValueError:
                 return [], NO_TRIGGER
+            if len(fused) > 1:
+                return [], NO_TRIGGER
+            trigger = fused.pop()
         if trigger not in words:
             words.append(trigger)
     return words, ""
@@ -196,7 +308,7 @@ def strangers(models_dir: str | Path = "models") -> list[tuple[Path, dict]]:
     """[(image, {"description", "sex", ..., "mask": person mask path or None}), ...]: the 32 strangers, downloaded once
     (about 28 MB) at the pinned revision into <models_dir>/strangers__fizgig. A folder from another revision, or one
     without its mask files (the revision before 24 Nov 2026 had none), is downloaded again."""
-    from huggingface_hub import snapshot_download
+    from .downloads import hf_snapshot
 
     d = Path(models_dir) / "strangers__fizgig"
     mark = d / "revision.txt"
@@ -210,8 +322,8 @@ def strangers(models_dir: str | Path = "models") -> list[tuple[Path, dict]]:
             current = False
     if not current:
         log.info("LoRA Isolation: downloading the strangers (%s, CC BY 4.0)", STRANGERS_REPO)
-        snapshot_download(STRANGERS_REPO, repo_type="dataset", revision=STRANGERS_REVISION, local_dir=str(d),
-                          allow_patterns=["stranger_*.png", "strangers.json", "README.md"])
+        hf_snapshot(STRANGERS_REPO, repo_type="dataset", revision=STRANGERS_REVISION, local_dir=str(d),
+                    allow_patterns=["stranger_*.png", "strangers.json", "README.md"])
         mark.write_text(STRANGERS_REVISION + "\n", encoding="utf-8")
     people = json.loads(listing.read_text(encoding="utf-8"))
     out = []

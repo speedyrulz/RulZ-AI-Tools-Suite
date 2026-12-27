@@ -40,6 +40,7 @@ settings:
 - audio_loss_weight
 - cache_dir
 - recache
+- skip_unreadable_images
 replaces:
 - Datasets
 dropped:
@@ -59,6 +60,9 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - **Copy from a folder** copies the images and captions of a folder on that machine. Sub-folders are kept. Files the dataset already has are left alone.
 - Each picture has its caption and the **Face ref** and **Body ref** ticks.
 - **Train on this dataset** ticks it for training.
+- Pictures can be `.png`, `.jpg`, `.jpeg`, `.jfif`, `.jpe`, `.webp`, `.bmp` or `.avif` files. Other picture types (`.heic`, `.heif`, `.tif`, `.gif`, `.jxl`) do not train. The dataset page, the start warnings and the log say how many are left out. Save them as JPG or PNG to train on them.
+- A `.jfif` or `.jpe` beside a picture of the same name (`a.jfif` and `a.jpg`) is that picture's original. It does not train and is not counted, and the log names it. Alone, it trains like any picture. Versions before 5.29.0 did not read these two types, so the start warnings name a file that would stop the run: a regularisation picture without a caption, or an edit picture without a control picture.
+- `a.jpg` and `a.png` in one folder both train with the caption `a.txt`. If they are different pictures, give each its own name and caption file. The start warnings, the log and **Check dataset** name them.
 - **Delete dataset** works on an opened dataset, and only for folders made in `datasets/`. On Windows it moves the folder to the Recycle Bin. Where there is none (Linux, Docker, vast.ai) it deletes the folder for good. A Hugging Face zip dataset has **Forget** instead. A dataset a run reads is refused.
 
 ## Check dataset
@@ -70,6 +74,7 @@ The list shows every dataset with a few thumbnails. It holds the folders in `dat
 - A set that is nearly all frontal.
 - Too few full-body or close face photos.
 - Photos that would be upscaled at your training resolution.
+- Pictures with the same name and different endings, which share one caption file.
 
 It saves its report in the dataset (`.rulz_cache/check.json`). A later Check only reads changed pictures. A current report's first warning also shows with the start warnings.
 
@@ -85,7 +90,7 @@ Each dataset caches its latents in its own `.rulz_cache`, so it trains again wit
 ## Captions
 
 - [Trigger word](setting:trigger_word) is added to the captions, at the start of each one. A structured caption (FIBO's JSON, for example) takes it in its own field: for FIBO, in `short_description`.
-- [Caption dropout](setting:caption_dropout) trains some pictures with no caption. [Dropped captions keep the trigger word](setting:caption_dropout_keep_trigger) makes the dropped caption the trigger alone.
+- [Caption dropout](setting:caption_dropout) trains some pictures with no caption. [Dropped captions keep the trigger word](setting:caption_dropout_keep_trigger) makes the dropped caption the trigger alone: the dataset's own, else the run's.
 - [Caption embedding noise](setting:cep_gamma) adds a little random noise to the encoded captions while training, so the model memorises its pictures less. Off by default; try 2.
 - [One caption per line](setting:caption_lines) turns each line of a `.txt` file into its own caption.
 - [Max caption tokens](setting:max_token_length) cuts longer captions off.
@@ -137,3 +142,7 @@ The areas follow the picture through crops, mirroring and every training size. R
 ## Caches
 
 Latents, text embeddings, face and body analysis and region maps are cached. By default the cache lives in `.rulz_cache` inside each dataset folder ([Cache folder](setting:cache_dir)). [Force re-cache](setting:recache) rebuilds every cache. Use it only when a cache looks wrong.
+
+## Pictures that cannot be read
+
+A copy or upload that was interrupted can leave a picture cut off halfway. Before a run loads the model, it decodes every picture that is not in the cache yet, control and regularisation pictures too. If some cannot be read, it stops and names all of them, so you can replace them in one go. [Skip unreadable pictures](setting:skip_unreadable_images) trains without them instead, with a warning in the log. A picture whose start is already unreadable is left out with a warning either way. A control picture like that counts as one that cannot be read: it stops the run, or its pair is left out with the switch on.

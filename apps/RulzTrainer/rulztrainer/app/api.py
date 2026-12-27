@@ -77,7 +77,8 @@ REMOTE_ROUTES = {("GET", "/api/v1/runs/{run_id}"), ("GET", "/api/v1/runs/{run_id
                  ("GET", "/api/v1/runs/{run_id}/pictures"), ("GET", "/api/v1/runs/{run_id}/log"),
                  ("GET", "/api/v1/runs/{run_id}/saved"), ("GET", "/api/v1/runs/{run_id}/config"),
                  ("GET", "/api/v1/runs/{run_id}/files/{path:path}"), ("POST", "/api/v1/runs/{run_id}/to-draft"),
-                 ("POST", "/api/v1/runs/{run_id}/fleet/stop"), ("POST", "/api/v1/runs/{run_id}/fleet/download")}
+                 ("POST", "/api/v1/runs/{run_id}/fleet/stop"), ("POST", "/api/v1/runs/{run_id}/fleet/ask"),
+                 ("POST", "/api/v1/runs/{run_id}/fleet/download")}
 
 
 def error(status: int, code: str, message: str) -> JSONResponse:

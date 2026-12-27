@@ -132,8 +132,8 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
 <details><summary>How the installers pick the build, and a box without a display</summary>
 
 - Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
-  (`scripts/torch_index.py`) and install the newest of cu130, cu128 and cu126 it runs, never newer than their default,
-  with a warning to update the driver (after OneTrainer).
+  (`scripts/torch_index.py`; newer drivers print it as "CUDA UMD Version") and install the newest of cu130, cu128 and
+  cu126 it runs, never newer than their default, with a warning to update the driver (after OneTrainer).
 - On a headless box (no display) the WebUI has no native Browse dialogs: Browse opens a browser of that machine's
   files inside the page instead, and datasets can be uploaded on the Dataset tab.
 
@@ -152,6 +152,9 @@ no GPU. Without an index URL, both installers pick a build your driver runs.
   saturates a home connection; RulZ AI Trainer sets `HF_XET_FIXED_DOWNLOAD_CONCURRENCY=8` (found by OneTrainer), which
   still fills a fast link.
   - Set the variable yourself for another number.
+- **An expired Hugging Face login.** Hugging Face refuses an expired or revoked login even for a public model. The
+  trainer then downloads once more without it and says so once in the log (after Fizgig). Gated and private repos still
+  need a login that works: the run stops and says to log in again (`hf auth login`, or a new `HF_TOKEN`).
 
 </details>
 
@@ -490,7 +493,8 @@ The left rail came with 4.130.0 (a top bar before).
     tested (a badge) and a **What is this?** panel.
   - **Recipes** start you from a saved set of settings: the three built-in ones (the goals) and your own (**Save as
     recipe** in the config menu; one file each in the Trainer's settings folder, without your folders, files,
-    datasets, trigger word or any token).
+    datasets, trigger word or any token). Prompts that name your trigger word keep `{trigger}` in its place, so they
+    name the next run's subject.
   - **Check probe noise** beside Start runs the probe noise check of the listed LoRA files. **Try the new UI** now
     opens the new UI's start page.
 - **4.84.0:** **Train** works too, with every setting (All settings): eight sections with their sub-groups, the same
@@ -692,6 +696,38 @@ lists the same:
   settings into the form). *Stop* (saves the LoRA) and *Kill* work on a reconnected job too.
 - Switching to another tab and back does not reload the page: it stays as you left it for up to an hour away, then
   catches up.
+
+</details>
+
+**Save now and Sample now** sit beside *Stop* (on a run's page in the new UI, in the bar at the bottom of the classic
+one, and on a vast.ai run). They save the LoRA, or render your sample prompts, once after the current step, and the run
+goes on.
+
+<details><summary>What Save now and Sample now do</summary>
+
+- They do what a scheduled save or sample round does: the same file names, the averaged weights with `lora_ema`, the
+  likeness scores of the samples, and a save counts for *Checkpoints to keep* (`keep_checkpoints`).
+- A save writes a training state too when each LoRA save does (`save_state` on and `save_state_every` at 0, the
+  defaults), so a run can be resumed from that step. It counts for `keep_states`: at 1 it replaces the state before it.
+- The training itself stays the same: the run draws the same pictures and the same noise as without them.
+- Pressed for a step that saves or samples anyway, nothing is done twice. After the last step, or after *Stop*, the
+  final save and the final samples follow by themselves. A race side by side on several GPUs that you stop before it is
+  decided is the exception: it saves each configuration that was training, and renders no samples.
+- A run stopped at a step whose samples are all there does not render them again at the end: the weights are the same.
+  (A full fine-tune does, because its last window goes back into the model first.)
+- *Sample now* needs sample prompts; without them it is off, or says so. Both work only while the run trains its steps:
+  not while it loads or caches, not while a relay race waits for your pick, and not in the likeness reward stage.
+- A full fine-tune saves at the end of its cycle, when every window has trained alike.
+- A race saves and samples the configuration that trains now. A race side by side on several GPUs does it for each one
+  that trains at that moment.
+- A save or a render that fails is logged and the run goes on.
+- The buttons leave a file in the job folder (`SAVE_NOW`, `SAMPLE_NOW`) that the trainer removes as it takes it. An
+  instance on vast.ai needs a RulZ AI Trainer that knows them.
+- For a run on vast.ai the page shows the instance's own answer, which says when it is done. *No answer came back: it
+  may have arrived* means that the connection was lost after the request went out. Look for the new file before you
+  press again, or it may be done twice.
+
+They were tested with small runs on a CPU, not yet on a GPU or on a rented instance.
 
 </details>
 
@@ -1215,6 +1251,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
+| `ask save`, `ask sample` | Save now and Sample now: once, after the current step (the answer says when a full fine-tune saves); the run goes on |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It only adds and overwrites |
 | `push PATH FOLDER`, `ssh -- COMMAND` | Copies files up (a dataset into `datasets`); runs anything in the install folder |
 
@@ -1589,6 +1626,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 | `wait`, `events` | Blocks until an event that needs a look (`--on KIND` picks others, `--timeout S` exits 2); the list of what happened. Each reader (`--reader NAME`) is given every event once |
 | `daemon`, `tick` | The loop that does the work; one look |
 | `stop NAME`, `stop NAME --kill` | The WebUI's Stop or Kill on the instance that runs that job |
+| `ask save NAME`, `ask sample NAME` | Save now or Sample now of that job: once, after its current step; the run goes on |
 | `update ID`, `update ID --check` | The instance's RulZ AI Trainer to the newest, its WebUI restarted. `--discard` replaces files changed there (by `rulz_remote.py sync`), `--force` updates under a running job, `--reinstall` installs the requirements anyway |
 | `reboot ID` | vast.ai stops and starts its container. `--kill` even while a run goes (it is killed, no final save); `--force` past every guard (a run, an update, a run being sent, a reboot under way) |
 | `webui ID` | The address of its own WebUI with the portal's sign-in token; `--open` opens it in the browser here |
@@ -1690,6 +1728,7 @@ The settings of this section and their defaults:
 |---|---|---|
 | `folder_repeats` | off | Repeats from folder names such as `10_portraits` |
 | `caption_lines` | off | One caption per line of the `.txt` file |
+| `skip_unreadable_images` | off | Trains without pictures that are cut off; off stops and names them |
 | `lr_scheduler`, `warmup_steps` | `constant`, 50 | How the learning rate changes over the run |
 | `adam_beta1`, `adam_beta2`, `adam_eps` | 0.9, 0.99, 1e-8 | AdamW's own numbers |
 | `timestep_sampling`, `timestep_shift` | `logit_normal`, 1 | Which noise levels are trained most |
@@ -1710,7 +1749,8 @@ The settings of this section and their defaults:
   waiting on kernel launches most of the time.
 - Each caption is padded on the right and cut back to its own length, which gives it the same features as encoding it
   alone (the text encoders are causal), for every model.
-- A batch that runs out of GPU memory is split in half and retried.
+- A batch that runs out of GPU memory is split in half and retried, after the memory the failed batch held is given
+  back.
 
 </details>
 
@@ -1745,6 +1785,31 @@ The settings of this section and their defaults:
     Face and bust crops get every line too.
   - JSON captions, video clips and the regularisation set keep one caption; where one caption is needed (Isolation's
     pull-back caption, the loss watch, probes) the first line is used.
+
+</details>
+
+<details><summary>Pictures that cannot be read</summary>
+
+An interrupted copy or upload leaves a picture cut off halfway. Its header is whole, so the folder scan takes it.
+
+- Before a run loads the model, it decodes every picture whose latents are not cached yet, on the CPU. Control pictures
+  and the regularisation set are checked too. A picture that is already cached is not read again (with **Force
+  re-cache** all of them are). A picture whose EXIF block alone is damaged counts as unreadable too, since training
+  turns pictures by it.
+- By default the run then stops and names all of the pictures that cannot be read, not one per start.
+- With **Skip unreadable pictures** (`skip_unreadable_images`, off by default; after OneTrainer's Skip Corrupt Images)
+  it leaves them out and lists them in the log. This happens before the face analysis, the held-out photos, the buckets
+  and the loss watch are made, so all of those only count what trains.
+  - A pair goes when either of its two pictures cannot be read.
+  - Likeness references that cannot be read are left out as well. One of them would else turn the score off. References
+    that are pictures of the dataset are not decoded again for this; others are decoded once at each start.
+  - A dataset (or regularisation folder) with no readable picture left still stops the run.
+- The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
+  JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
+- Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
+- A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting. A
+  control picture without a readable header counts as unreadable instead: it stops the run, or its pair is left out with
+  the switch on.
 
 </details>
 
@@ -2345,6 +2410,10 @@ the bf16 one on both seeds (combined likeness 62.3 vs 51.1 averaged over the las
 
 Configs that set `int8_backward` keep it; set `bf16` for the exact backward.
 
+The error stays at about 1% however small the gradients are. It used to grow for a token whose largest gradient (with the
+weight scale folded in) was under 1e-12, and under 4e-15 the token's gradient was lost. Picture runs were about 1000 times
+above that, long clips with gradient accumulation closer to it. Checked on the CPU, not on a GPU.
+
 <details><summary>When int8 layers fall back to another path</summary>
 
 - CPU tensors and shapes the int8 kernel rejects (in/out features not multiples of 8) use the dequantize path silently.
@@ -2763,6 +2832,40 @@ stays, and picking another model moves them back the same way.
 These defaults are community reports and have not been measured here: a 16 MP render is also about 16 times the tokens
 of a 1 MP one, so check the time and memory of a sample on your card.
 
+### Your own noise levels for samples (`sample_sigmas`)
+
+`sample_sigmas: "1.0, 0.75, 0.5, 0.25"` (Train tab, Samples: "Sample noise levels"; empty = off, the default) sets the
+exact noise levels every training sample steps through, 1 being pure noise. This one makes a 4-step sample: one model
+call at each level, then the step to 0, which is added for you.
+
+Use it to preview a LoRA on the levels a step-distilled LoRA or a ComfyUI workflow uses (its ManualSigmas node takes the
+same numbers). The setting and its rules come from AI-Toolkit:
+
+- Text with commas or spaces, or a YAML list. A list with a value above 1 is read as timesteps from 0 to 1000:
+  `1000, 750, 500, 250` is the same list.
+- Values are held to 0..1, sorted from high to low, and duplicates and zeros are dropped. Text that is no list of
+  numbers is refused before the run starts, in both UIs.
+- Write the numbers with points. A list with decimal commas (`1,0, 0,75, 0,5`) is refused, because the commas would split
+  it into other numbers.
+- The numbers are used as they are: no shift on top, and `sample_steps` and `sample_shift` are not used.
+- Before the start, the review's **Previews** row shows the levels as they were read. A list that starts below 0.9 gets a
+  warning on both pages and in the log, because a sample starts from pure noise.
+
+**Training samples only.** Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own
+schedule, so their scores stay comparable between runs.
+
+| Model | With `sample_sigmas` |
+| --- | --- |
+| MOSS-Image, Krea 2, Qwen-Image 2.1, FLUX.2 Klein (9B and 4B), FLUX 3 Klein, FIBO 2.0, Z-Image, Anima, Ideogram 4 and 4.6, MiniMax H3, PAN 2, Wan 2.2 TI2V-5B, LTX-2.3 and 2.5 | Samples step through your levels, stills and clips. |
+| P-H3-Image | Works too: its one output head reads any level. It is distilled for its own 8. |
+| Wan 2.2 A14B (T2V and I2V) | Each level runs the expert it belongs to (high noise from 0.875 up, 0.9 for I2V) at that expert's CFG; the log names the expert of every step. With the Lightning LoRAs the list replaces their 4 levels, still at CFG 1. |
+| SDXL | Refused: its noise levels are its 1000 training timesteps, not a scale from 0 to 1. |
+| Ostris MGIT | Refused: it has no noise levels. |
+| MiniMax-H3-Image | Refused: it has one output head for each of its own 6 levels. |
+
+Checked with stand-in models on the CPU (every supported model is called at exactly the given levels and ends at 0). Not
+run on real weights or a GPU yet.
+
 ### Step count of a distilled model
 
 MiniMax-H3-Image is distilled for 6 steps (the checkpoint's own 6 noise levels, one output head each). At any other step
@@ -2818,6 +2921,7 @@ and a run cannot disagree. There are two kinds:
     noise reading or on the step's regions are refused).
   - Keel's timestep switches (`keel_lookahead_switch1` / `2`) on MiniMax-H3-Image, which trains on its 6 sampling noise
     levels as drawn.
+  - Your own noise levels for samples (`sample_sigmas`) on SDXL, Ostris MGIT and MiniMax-H3-Image.
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing.
 
@@ -2863,6 +2967,9 @@ image and resolution, so a second run at the same resolutions starts immediately
 - The minimum is capped at half the resolution, so a 0.25 MP bucket keeps ~512x512 of area (ai-toolkit style) instead of
   getting a 512 short edge.
 - The maximum is raised to twice the resolution so 4 MP buckets keep their area too.
+- A bucket is never longer than the model has positions for: 4096 px on Anima, 8192 px on Z-Image and FIBO 2.0. It is
+  rescaled to that length with its shape kept. Only resolutions above 4 MP or a raised `max_bucket_side` get that far;
+  before, such a run stopped at its first step, after caching.
 - The old single `resolution` (a side length) still works when `resolutions` is empty.
 
 </details>
@@ -2932,8 +3039,8 @@ No run on a real GPU has tried this setting yet: it is tested on small stand-in 
 ## Training states
 
 `save_state` (on by default) writes `output/<job>/state_XXXXXX/` folders (fp32 LoRA, optimizer, LR scheduler, RNG states
-and the likeness controller) every `save_state_every` steps (0 = with each LoRA save), keeps a rolling `keep_states` of
-them (default 1; 0 = all), and writes the final state when training ends or is stopped.
+and the likeness controller) every `save_state_every` steps (0 = with each LoRA save, *Save now* included), keeps a
+rolling `keep_states` of them (default 1; 0 = all), and writes the final state when training ends or is stopped.
 
 A state takes about 3 times the size of the LoRA in fp32 with Adam.
 
@@ -2957,7 +3064,16 @@ is named in the log with how many (since 4.47.0).
   it had, and only a probe above the best files already in the job folder replaces them, even when those are newer than
   the state.
 - A state saved by an older version has no controller: its scale and patience start over, and the log says so.
-- The image order, the per-image loss watch and the identity-alignment head start fresh.
+- The per-image loss watch goes on with every image's record (throttle, verdict, history) and the expected loss per
+  noise level.
+  - An image whose caption changed starts as new, and so does one the state does not know (images are told apart by their
+    path).
+  - A state saved by an older version holds no records, so there the loss watch starts fresh, and the log says so.
+- The identity- and body-alignment projectors and their optimizer go on when the alignment layer, `face_model`,
+  `id_align` and `body_align` are the same as before. If one differs they start fresh, and the log says so.
+- The held-out photos stay the same ones, whatever was added to the dataset or removed from it since (see
+  [held-out photos](#region-sweeps-and-held-out-photos-experimental)).
+- The image order starts fresh.
 
 </details>
 
@@ -2965,15 +3081,28 @@ is named in the log with how many (since 4.47.0).
 
 - **Broken gradients.** A step whose gradients hold a NaN or an infinity is left out, so nothing of it reaches the LoRA
   or the optimizer's moments; before, one such step ruined the LoRA for the rest of the run while training went on.
-  - It still counts as a step, and the log and the status say how many were skipped.
+  - It still counts as a step, and the log and the status say how many were skipped. The log line names the pictures
+    the step trained on (up to four): one picture that is in every such line is the likely cause.
   - 25 in a row end the run with an error (it is diverging; its LoRA is still healthy and gets saved).
   - While a race is undecided it goes on, because that configuration's probes drop it; a race's winner training on alone
     stops like any run.
+  - The identity loss line of the loss chart leaves such a step out. Before, one of them made the log's identity loss
+    average, and the rest of that line on the classic page, `nan`.
+- **Broken caches.** A latent or caption cache that holds a NaN or an infinity is not written. The run stops and names
+  the picture; before, the file stayed on disk and every step with that picture was left out, in later runs too. Caches
+  from earlier versions are not checked: **Force re-cache** makes them again.
 - **A run that fails.** After an error the weights are still in memory, so the run saves them first: a normal checkpoint
   of the last finished step and a training state to resume from. A race saves the configurations training at that
   moment, with no state. A LoRA that holds non-finite weights is not saved.
 - **A run that runs out of memory** (3.9.0, `oom_retries`, default 3; 0 = off).
-  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before.
+  - A step that runs out with blocks keeping their activations is trained again with fewer of them, as before. What the
+    failed try held is given back first, and its pictures count once in the loss watch and the region watch (before,
+    they counted twice). The same goes for a step trained again because cuDNN failed. Checked on CPU only.
+  - Nothing of the failed try acts on the second one: Hull's region gains and the attention read for `attn_localize` are
+    cleared, and the log's averages leave the failed try out. Before, the step's first picture could train with the
+    region gains of the picture that failed.
+  - A `race_parallel` race trains the same pictures again too, with the same noise. Before, it went on with the next ones
+    and left the failed step's out until the next epoch.
   - When a run ends because GPU or system memory ran out anyway, the WebUI starts it again by itself, before the next
     queued run:
 
@@ -2984,6 +3113,8 @@ is named in the log with how many (since 4.47.0).
     - Out again within one state interval of that point: it carries on one step lighter.
     - The order: turn off `nvfp4_backward_cache`, gradient checkpointing on, no blocks keeping their activations
       (`checkpoint_keep_blocks: 0`), then an eighth of the model's blocks more block swap (at least 2).
+    - When page-locking system RAM failed (`CUDA error: out of memory`) and `activation_offload` is on, that is turned
+      off first: fewer kept blocks and more block swap would both page-lock more RAM.
   - GPU memory before the first state was due: one fresh start, one step lighter. Later, with no state to carry on
     from (a race, a full fine-tune, `save_state` off), it stops: a fresh start would throw away the steps trained.
   - System memory (Python's `MemoryError`, Windows' "paging file is too small", or Linux killing the process): one
@@ -3005,6 +3136,11 @@ a real out-of-memory failure yet.
 - **A render that fails.** A sample round, a probe or a self-training round that fails (out of memory, say) is logged
   with its traceback and training goes on without it. A failure before the first step still stops the run: nothing is
   lost, and it is usually a setting.
+  - In a sample round only the picture that failed is missing: the others are saved and scored as usual, and the log
+    names the prompt. The round counts as failed only when no picture came out. After OneTrainer's #1688.
+  - When a sample runs out of GPU memory, the pictures of that size and larger are left out of that round and smaller
+    ones still render; with several GPUs, one that has the room renders them. The next round tries them all again.
+  - A probe round still counts as a whole, since its score compares a fixed set of pictures.
 - **Whole files.** LoRA files, training states, full fine-tune deltas, cached latents, text features and region maps
   are written to `<name>.tmp` and moved into place, so a crash or a full disk never leaves a torn file or costs the
   last good `<job>_best`.
@@ -3058,10 +3194,15 @@ Not tried in the WebUI on a real run yet.
 </details>
 
 **What a saved file's metadata says (since 4.7.0).** Every LoRA, LoKr and extracted fine-tune file carries the standard
-kohya `ss_*` training keys and the run's settings as `rulztrainer_config`.
+kohya `ss_*` training keys and the run's settings as `rulztrainer_config`. In a fine-tune continued with fewer layers,
+the targets and blocks there are those of all the layers in the file.
 
 The private parts are left out: folders and file paths, prompts, captions, trigger and class words, and anything named
 like a token, key or URL.
+
+The best files (`_best`, `_best_face`, `_best_body`, `_holdout_best`, a person's best) and the files of race
+configurations that left the race (`_dropped`, `_final`) carry them too, each race configuration its own settings. Such
+files from older versions name the step, the score and the architecture, but no base model and no settings.
 
 <details><summary>The keys in full</summary>
 
@@ -3217,6 +3358,31 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 - With none of them it is taken out together with the comma beside it (`{trigger}, a photo of a woman` renders as
   `a photo of a woman`).
 - The log says which word it read, and the saved config keeps the placeholder, so one prompt list serves every run.
+- The other prompts the app writes for a run read the same word (the run's, else the first dataset's): the automatic
+  test, the preset prompts, the default prompts of self-training and of the reward stage, and a workflow's test and
+  training. Before 5.29.0 they read `trigger_word` alone, so a run with its trigger on the dataset got prompts without it.
+  With several datasets that each have a trigger, write self-training and reward prompts of your own to name them all.
+
+</details>
+
+<details><summary>Prompts that follow your trigger word, and recipes</summary>
+
+- **The prompts the app wrote follow the trigger word** in the Wizard and on the new UI's Train page: the Identity
+  preset's two probe prompts and the suggested sample prompts. They change when you type the word, when you set it on a
+  dataset, and when you pick another dataset.
+  - A prompt you wrote or edited is never changed. The Train page also leaves the prompts of a config you loaded, of a
+    run you run again and those **Suggest prompts** wrote. The Wizard changes such a prompt only while it reads word for
+    word as the app wrote it.
+  - Before 5.29.0 only the **Trigger word** box did this, and only for the probe prompts. With the trigger on the
+    dataset, the next person's run could be scored and sampled with the last person's word.
+- **Suggest prompts** in the new UI reads a dataset's trigger word too, as the Wizard's button does.
+- **A recipe of your own** keeps `{trigger}` where a prompt or a crop caption names your trigger word.
+  - Applying it writes the new run's word in the probe, self-training and reward prompts ("the character" while there is
+    none, with a note if you wrote the prompt yourself). In your own sample prompts and crop captions `{trigger}` stays,
+    and the run fills it in when it starts.
+  - A recipe saved before 5.29.0 holds the word itself. It is replaced when at least two of the prompts the app
+    wrote in it name the same word. If not, its prompts stay as they were saved, and a note lists the ones that may
+    still name the last subject.
 
 </details>
 
@@ -3457,13 +3623,22 @@ Never run on a real model here.
 `loss_watch: true` records every image's loss normalised by the expected loss at its noise level (40 sigma buckets,
 kernel-smoothed) and smooths the residual per image.
 
-At each epoch boundary every image gets a verdict relative to the cohort median:
+At each epoch boundary every image shown in the epoch gets a verdict relative to the cohort median:
 
 - *easy*.
 - *healthy*.
 - *suspect* (hard, but still improving or not an outlier).
 - *stuck* (an outlier that has stopped improving).
 - *exhausted* (learned, flat).
+
+An epoch is one pass through the images that train now. Each resolution and each repeat of an image counts (in a
+resolution step-up the present resolution alone), and a dataset with a `samples` cap counts as that many. An image that
+did not come up in the epoch keeps its verdict and its rate.
+
+Before, an epoch ended after as many samples as there are images. With several resolutions or repeats more than a
+quarter of the images had then not come up. They were judged on their old numbers a second time, so they were throttled,
+and excluded, too early. With one resolution and one repeat the verdicts are as before, until an image is excluded or
+sampling weights (the curriculum) leave some out of an epoch. Checked on CPU only.
 
 `per_image_lr: true` acts on the verdicts the way Fizgig's loss watch does: stuck images are throttled x0.5, then x0.25
 (recovering one rung per epoch they are no longer stuck), exhausted ones ease to x0.6, the healthy cohort gets
@@ -3484,7 +3659,9 @@ At each epoch boundary every image gets a verdict relative to the cohort median:
 - With batch size 1 and no gradient accumulation this is a true per-image learning rate (the optimizer lr is scaled for
   that step); otherwise it becomes a per-sample loss weight.
 - `loss_watch_exclude_after: N` benches an image that stays at the lowest throttle for N more epochs; exclusions are
-  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption.
+  remembered in `<dataset>/.rulz_cache/excluded.json` and cleared by editing the image's caption. A later run leaves
+  them out from its first epoch on (before, from its second).
+- Training states keep the watch's records, so a resumed run goes on with them (see *What a resumed run keeps*).
 - Output: `per_image_loss.jsonl` (every observation), `per_image_loss.json` (the table), a Monitor table and verdict
   badges on the Dataset tab.
 - The per-image rate is not used with the self-tuning optimizers (`automagic3`, `automagic5`, `keel5`, `keel5_fb`,
@@ -3513,7 +3690,7 @@ pass on, and a longer **PDF**.
 - The **probe renders at up to six points of the run**, the same seeds in every row, with the best checkpoint's row
   framed in gold and the top-scoring render of each row outlined, and each render's own score under it (*no body* where
   a full-body render lost its body).
-- Examples of the dataset.
+- Examples of the dataset, drawn as training reads them (phone photos upright, transparent pictures on white).
 - The training maps of the last capture (or the held-out sweeps, or the loss, whichever the run has).
 - A short result list: the best checkpoint, lost framing, a rising copy score, near-duplicate photos, where the held-out
   photos peaked, a race's winner.
@@ -3605,7 +3782,9 @@ costs no extra model calls and changes nothing about training.
 
 The loss is read before any region weighting.
 
-Once an epoch the log, the Monitor and `region_watch.jsonl` get:
+Once an epoch the log, the Monitor and `region_watch.jsonl` get the list below. This watch's epoch is one sample per
+picture and resolution: a dataset's repeats are not counted, so with 3 repeats it ends three times per pass through the
+dataset.
 
 - **Learned per region.** The region's loss over a frozen baseline of the run's own start (the mean loss per noise level
   over the first epoch, or the first 64 samples of a smaller set), averaged over the epoch's pictures.
@@ -3853,9 +4032,15 @@ two sweeps only the weights change and a picture's learned share is measured aga
 - Readings at another batch size can differ very slightly with bf16 kernels; a batch size reduced after a GPU memory
   error stays reduced for the rest of the run.
 
-**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones and
-a resumed run keeps them.
+**Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones.
 
+- **A resumed run keeps them** when photos were added, removed or repaired in between: the training state names them.
+  Before, one photo more or fewer moved the pick, and some of the photos held out from then on had been trained on.
+  - One that is no longer in the dataset is not replaced, since every other photo has been trained on. The log says so.
+  - Another number in `holdout_images` or `holdout_percent` still counts. Lower, some of them train from then on.
+    Higher, photos that were trained on join them, and the log warns that the score then reads better than it should.
+  - A training state from an older version does not name them, so they are picked again from the set as it is now. The
+    log warns when the run's last sweep had held out others.
 - A set needs at least 10 photos and at most a fifth may be held out. What the model learns on photos it never trained
   on, it has learned of the subject and not of those photos.
 - The log line gives the learned share per region for the training pictures and the held-out ones, and the subject's gap
@@ -4248,6 +4433,10 @@ the end of the run instead).
 
 `automagic_groups: by_type` gives the text-side, attention, feed-forward and other layers their own rate (see the
 identity levers below).
+
+A layer whose first gradient comes late (sound layers in a set that also has silent clips, for example) starts at the
+rate the layers it shares a rate with have reached (after ai-toolkit). Before, it started at `learning_rate` and stayed
+that far from the others; Keel already did it this way. A run whose layers all train from step 1 keeps its numbers.
 
 **Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
@@ -4814,7 +5003,8 @@ These levers change the training objective and data for likeness, all off by def
   `content` (sigma = u^`content_power`, low-noise heavy) or `style` (mirror), plus `sigma_min` / `sigma_max`.
 - **Automatic crops** (`crop_augment: face | face+bust`): a square face crop (`crop_face_scale` x face size) and a bust
   crop (`crop_bust_scale`) per image with a face.
-  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`).
+  - The captions come from `crop_face_caption` / `crop_bust_caption` (`{caption}`, `{raw}`, `{trigger}`: the trigger
+    word of the picture, its dataset's own if it has one).
   - They are skipped when the image is already a close-up or the crop would be tiny.
   - Crops are ordinary items (own latents, captions, region maps, loss-watch verdicts) and count as face-heavy for the
     curriculum; `crop_augment_weight` scales how often they are drawn.
@@ -4841,7 +5031,8 @@ These levers change the training objective and data for likeness, all off by def
 - **Keel on Automagic 3** (`optimizer: keel3`, `keel3_fb`): the same on Automagic 3's step and lr controller; not raced yet; see *Keel* above.
 
 The face analysis cache is `<dataset>/.rulz_cache/faces.json`; the Train tab has preview buttons for region
-maps and crops.
+maps and crops. It and the body analysis (`bodies.json`) are saved about once a minute while they run, so a run stopped
+on the way goes on from there.
 
 The **Identity training preset** (a switch in the Train tab's Job section, `--preset identity` on the CLI, or
 `preset: identity` recorded in the YAML) applies the whole recommendation in one go and restores your previous settings
@@ -5462,7 +5653,8 @@ from the good pictures, not away from the bad ones. At each step of `selftrain_a
 <details><summary>The four steps of a round</summary>
 
 1. it renders `selftrain_images` (32) pictures with the weight average, cycling through `selftrain_prompts` (empty:
-   the reward stage's close-up, upper-body and full-body prompts from the trigger word), with the Previews' steps and
+   the reward stage's close-up, upper-body and full-body prompts from the trigger word, the run's or else the first
+   dataset's), with the Previews' steps and
    guidance (`sample_steps`, `sample_cfg`) at the largest training resolution, on new seeds each round;
 2. leaves out the pictures with several faces, no face (when the face counts), a face the detector is unsure of (below
    0.7) or the frame cuts off, and the ones far blurrier than the round's other pictures (variance of the Laplacian
@@ -5554,6 +5746,9 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
 - **LoRAs:** tick files from Previous Runs (final, `_best` and step saves found in the run's job folder, or in the
   Fleet downloads folder for a vast.ai run). Runs whose files are gone are listed apart. Every LoRA in one test must
   come from the same base model and LoRA layout (type, targets, blocks, rank); the tab says why when they do not.
+  - Every layer in a file is rendered, also those its run's targets and blocks do not name (a fine-tune continued with
+    fewer layers has them). Layers the model does not have are left out, and a note on the test says how many. With two
+    or more GPUs such a file stops the test instead.
 - **Prompts, seeds, strengths:** probe presets or typed prompts, each marked face, body or both (which likeness score
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
@@ -5987,6 +6182,8 @@ renders on the instance. A trainer running on Windows never uses it.
   instance. Before the final samples, the trainer waits for the sample rounds still out, as long as the helper is
   alive and inside their deadlines.
 - **The final samples and the final probe** render on the instance.
+- **Samples you ask for with *Sample now*** go to the helper as well, but not in a run with *Sample every N* at 0: it
+  sends the helper no sample prompts, so they render on the instance.
 
 </details>
 
@@ -6643,6 +6840,14 @@ the same moment, both run the same `probe_every` steps, and each is probed at th
 - Manual drops, the gallery and the race table work as before (the table marks every configuration that is training).
   A three-configuration test on an RTX 5060 Ti and an RTX 4060 Ti ran two at once at about 6.6 s per step each,
   against about 13 s one after the other.
+- **Before 5.29.0 the configurations could lose their weights to each other.** When one was loaded for a probe, for
+  samples or for a region sweep, its weights were copied over those that the configurations on the other GPUs were
+  training. It took LoRA parts of the same shape: the same kind and rank, as in a race over learning rates or seeds
+  (with DoRA the magnitudes at any rank). The first GPU's configuration kept its own.
+  - With two GPUs the second one's went on from its own weight average instead of its weights. With more GPUs all but
+    the first's went on from the last GPU's average, after every round.
+  - With `lora_ema: 0` they went on from another configuration's LoRA, and were probed, sampled and saved with it too.
+  - Run such a race again before you trust its winner. The fix was tested on a CPU with stand-in GPUs, not on real ones.
 
 </details>
 
@@ -7240,6 +7445,12 @@ Unmeasured here. Its parts:
    whose caption names a subject also trains on a freshly noised copy, with the subject swapped for its class phrase,
    held to what the model predicts there with the LoRA at 0, at `dop_weight` (2). Without the trigger the LoRA learns
    to change nothing.
+   - A caption that opens with the subject's word (or `photo of` it) and then says what the subject is only loses the
+     word: `gweltman, a young man walking` becomes `a young man walking`. Before 5.29.0 it became `a man, a young man
+     walking`, which names two people. What that did to a finished LoRA is not measured.
+   - In doubt the word is swapped as before: `gweltman, an old man behind him` becomes `a man, an old man behind him`, and
+     `rexodog, a red dog leash` becomes `a dog, a red dog leash`. A second man the caption does not place (`gweltman, an
+     old man with a cane`) still reads as the subject. Write `gweltman and an old man with a cane`.
    - The log shows the DOP loss. On MiniMax H3 and P-H3-Image both passes see the same silent-audio rows (since
      4.47.0; before, each drew its own noise, so the DOP target held a difference in the audio context the LoRA could
      not remove; the region prior and the training maps' effect maps had the same mismatch).
@@ -7251,9 +7462,10 @@ Unmeasured here. Its parts:
    token is shared by every other man; joined to the trigger it becomes a different token, so the subject's look does
    not attach to it.
    - **Prompt with the joined word** (`gweltman at a cafe`); the sample and probe prompts are rewritten for you, and
-     the log names the word. The class comes from the dataset's *Is a* (`class:`), else from the captions' "<trigger>,
-     a [young] man". When the tokenizer splits the joined word so the class word is no longer a whole token
-     (`zk | re | ab | oy`), the log warns: a trigger ending in a consonant cluster joins better.
+     the log names the word. The class comes from the dataset's *Is a* (`class:`), else (with one dataset) from
+     **Subject is a** (`isolation_class`), else from the captions' "<trigger>, a [young] man". When the tokenizer splits
+     the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
+     in a consonant cluster joins better.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
@@ -7283,10 +7495,14 @@ Unmeasured here. Its parts:
 
 </details>
 
-A single `dataset_dir` uses `trigger_word`, `isolation_class` and `isolation_kind`. A dataset without any trigger
-trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a DOP pass took about twice as
-long as one without (an extra forward without gradients and one with); Fizgig reports about 1.5x over a run. Not with
-a fine-tune or a `race_parallel` race.
+With one dataset, `isolation_class` (**Subject is a**) and `isolation_kind` (**Kind**) say what the subject is, unless
+its row has a class or a kind of its own. With several datasets only the rows count. Before 5.29.0 the two boxes did
+nothing in a run started from the page. A resumed run keeps the joined word it was trained on, whatever the boxes say
+now: the log names both, and a new run takes the new one.
+
+A dataset without any trigger trains as it is, not as a subject. In a short Krea 2 test on a 16 GB card a step with a
+DOP pass took about twice as long as one without (an extra forward without gradients and one with); Fizgig reports
+about 1.5x over a run. Not with a fine-tune or a `race_parallel` race.
 
 ### Per-person likeness checks
 
@@ -7348,8 +7564,12 @@ here has compared a LoRA with and without one, so treat it as something to try, 
 
 **A new dataset clears the last run's subject settings (since 4.61.0).** On the Train tab, ticking a dataset when none
 is ticked and it was not among the last picks (you replaced the folder) sets the regularisation folder and its
-settings, LoRA Isolation and its settings back to their defaults and drops face and body reference lines that are not
-inside a picked folder, with a note saying what was cleared.
+settings, LoRA Isolation and its settings back to their defaults, empties the subject description of the preset prompts
+(`probe_subject`) and drops face and body reference lines that are not inside a picked folder, with a note saying what
+was cleared.
+
+The trigger word is not cleared, because you may have typed the new one before ticking the folder. The note names the
+one that is set ("The trigger word is still 'anna1'"), so change it if it is the last subject's.
 
 Adding a second folder beside a ticked one, ticking the same folder again, Reset, the wizard, a loaded config, a queue
 entry and the settings restored when the page opens change nothing. Ticking the new folder before unticking the old
@@ -7528,6 +7748,14 @@ card holds.
 - **The deltas.** `finetune_save_delta: true` also writes `<job>_finetune.safetensors` (bf16, 2 bytes per weight: 9.5
   GB for all of MOSS): the fine-tune's state. `finetune_resume: <that file>` continues from it, and
   `python -m rulztrainer.extract_finetune <that file> --rank 32 64 128` extracts at other ranks without the model.
+  - **Continuing with fewer layers** (other `lora_targets`, fewer `lora_blocks`, for example an attention-only finishing
+    pass): the file's other layers keep their changes. They stay in the model, do not train, are not pulled back by
+    `finetune_anchor`, and go into every later save and extracted LoRA. They cost 2 bytes per weight of RAM. The log
+    says how many and which. Older versions left them out without a word, and the next save lost them.
+    - The saved files' `rulztrainer_config` and `ss_blocks` then name the targets and blocks of every layer in the file.
+      A LoRA run that continues from it (`resume_from`) with `lora_blocks` empty therefore trains all of those blocks.
+      **Test LoRAs** renders every layer too.
+  - A layer of the file that this model does not have, or has in another size, is left out and named in the log.
 - **Learning rate.** The weights themselves move, not an adapter: Fizgig measured 1e-5 on Krea 2 (1e-4 trains but
   overcooks) and 3e-5 for larger-weight models. The WebUI's switch sets 1e-5 with adafactor and warns above 5e-5. Runs
   are long: one cycle is one true epoch of the whole model.
@@ -7687,14 +7915,38 @@ of your own) without first making a merged checkpoint.
 
 ## Dataset page
 
-A dataset's pictures are PNG, JPEG, WebP or BMP files, and AVIF (`.avif`, since 4.154.0, as in Fizgig) wherever the
-installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11 and later). Without the codec an
-AVIF file is left out, as other files are.
+A dataset's pictures are PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP or BMP files, and AVIF (`.avif`, since
+4.154.0, as in Fizgig) wherever the installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python
+3.11 and later). `x.jpg` and `x.png` beside each other are two pictures that share the caption `x.txt`. If they show
+different things, one of them trains with the wrong caption, so the log, the start warnings and *Check dataset* name such
+pictures (three caption files at most). Nothing is said when there is no `x.txt`.
+
+Versions before 5.29.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
+from it. A `.jfif` or `.jpe` beside a picture of the same name and another type (`x.jfif` beside `x.jpg` or `x.png`) is
+therefore that picture's original. It does not train, is not shown or counted, and one line in the log names such files.
+The same goes for control pictures, the regularisation folder and a folder of likeness references. A copy, a zip or a
+send takes the file along, and so do *Set aside* and *Restore*. To train on both, give one its own name.
+
+A `.jfif` or `.jpe` without such a picture beside it trains. In a regularisation folder without a caption, or in an edit
+dataset without a control picture, it stops the run, as any picture there does. The start warnings name these files
+first, because a folder that worked before may hold some.
+
+HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
+the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
+the start warnings). A file with a readable picture of the same name beside it is not counted: an original next to its
+converted copy. Save the others as JPG or PNG to train on them; RulZ Image Preparer does that for HEIC, HEIF, TIFF and
+AVIF.
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
+
+The word is the picture's own: its dataset's trigger, else the run's, and with LoRA Isolation the joined word
+(`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Before 5.29.0
+only the run's trigger word was read: a trigger set on a dataset gave the empty prompt (or, beside a run's trigger, no
+dropout for that dataset), and Isolation the word before joining. The change was tested on a CPU with small stand-ins;
+its effect on a LoRA was not measured.
 
 Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
@@ -7740,8 +7992,8 @@ it:
 - **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
   Flagged by Check, Set aside). Both apply together.
 - **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
-  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
-  stays. Quick clicks are done one after the other.
+  Its `.jfif` or `.jpe` original goes along. Nothing is deleted or overwritten. A caption still being typed is saved
+  first; if it cannot be saved, the picture stays. Quick clicks are done one after the other.
 - **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
   picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
   removed when a picture is set aside and are not ticked again.
@@ -7833,10 +8085,13 @@ itself.
   headshot probes tend to drift to chest-up.
 - **Resolution.** The photos that would be upscaled by more than 1.25x in area at the largest of the Train tab's
   *Training resolutions* (1 MP when none is picked), and how many aspect buckets the set makes.
+- **Shared captions.** Pictures with the same name and different endings (`a.jpg` and `a.png`), which train on one
+  caption file.
 - **Warnings** come first: for example "38 of 40 photos are frontal: add three-quarter and profile views", or "Only 1
   of 20 photos shows the full body". The thresholds are starting values (named constants in
   `rulztrainer/datacheck.py`). When the report is current, its first warning is also listed with the start warnings of
-  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check.
+  the Train tab and the wizard ("Dataset check: ... (see the Dataset page)"); starting never runs the check. Shared
+  captions are left out of that line, because the start warnings look for them themselves.
 - **Where it lives.** Inside the dataset, in `.rulz_cache/`: `sscd.npz` (descriptors), `datacheck_items.json` (faces
   and poses) and `check.json` (the last report). They are keyed by each picture's path, time and size, so the next
   Check only reads pictures that changed, and a report is shown as out of date once a picture is added, removed or
@@ -8107,8 +8362,8 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
 <details><summary>LoRA targets</summary>
 
 - **LoRA targets**: the usual groups map onto `attn.to_q/k/v`, `attn.to_out.0`, `ff.gate/up`, `ff.down`; Krea 2 adds
-  `attn_gate` (the sigmoid output gate of every attention), `text_fusion` and `embed`. Krea's own LoRAs adapt all of
-  them (rank 32).
+  `attn_gate` (the sigmoid output gate of every attention), `text_fusion`, `text_in` and `embed`. Krea's own LoRAs
+  adapt all of them (rank 32).
   - **By default Krea 2 trains the usual groups plus `attn_gate` and `text_fusion`** (`lora_targets: []` means the
     family's default; a config that lists its targets keeps them). The text-fusion stack (2 layerwise + 2 refiner
     blocks mixing the 12 text-encoder layers) is under-trained by the attention + feed-forward recipe: in
@@ -8118,6 +8373,14 @@ The download skips the repo's 26 GB single-file copy and sample images (about 35
     ones, and since their gradient flows back through every block, `lora_blocks` no longer skips the backward of the
     earlier blocks while they are trained.
   - ComfyUI loads these keys (`transformer.text_fusion.*` and `attn.to_gate` map to its `txtfusion.*` / `attn.gate`).
+  - `text_in` (off by default) is the text projection alone: the two layers that bring the fused text features into the
+    main blocks. Before, it trained only together with the image and timestep projections and the final layer, as part
+    of `embed`, which still includes it.
+    - After diffusion-pipe, whose Krea 2 LoRAs train the text fusion and this projection besides the blocks. Its author
+      says that helps on just about any dataset, without numbers; it has not been measured here. Race the default
+      layers against the default with `text_in` to find out.
+    - It is saved as `transformer.txt_in.linear_1` / `linear_2`, the same names as under `embed`; ComfyUI maps them to
+      its `txtmlp.1` / `txtmlp.3`.
 
 </details>
 
@@ -9231,6 +9494,15 @@ layers H3 reads; the video VAE (5.2 GB) and the audio VAE (0.6 GB).
 weights are decoded on read to the int8 ConvRot weights they stand for, so they take int8's memory (the reader is
 [MiniMax-H3-Image's](#minimax-h3-image); not tried on a real w6a8 file).
 
+**FastH3 is refused.** FastVideo's few-step H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni, the VSA
+4-step preview) are H3 with an extra layer in every block, `attn.to_gate_compress`, which this trainer does not run. A
+run that names such a file or folder as the model or the sampling model is refused at Start with that reason, also with
+`model_arch: auto` (before, it ended in a list of unexpected keys after the captions and pictures were cached and the
+whole file was read). A repo id is only recognized once it is downloaded: the model before the dataset is read, the
+sampling model when it is loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: by its file header
+FastH3 8-Step V2 keeps H3's layer names and sizes. How well a LoRA carries over has not been measured. The dense 4-step
+preview has H3's own layers, so it is not recognized and not refused; training on it was not tried.
+
 A bf16 source is quantized layer by layer as it is read (`transformer_quant: auto`: int8 for about 30 GB of GPUs, else
 nvfp4), so the bf16 model never sits in RAM whole.
 
@@ -9518,7 +9790,7 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
     their grid points and train the head before.
   - Before v3.7.0 `reference` drew a position anywhere along the grid, so a head also trained on sigmas between its
     step and the next. The other samplers (logit-normal and so on) still work as for any model and still do that; the
-    log warns when one is set.
+    log warns when one is set, unless the undistill adapter is on (see *Training adapter* below).
 - **Clean-end share** (v3.11.0, `clean_share`, off by default; Fizgig's MiniMax-H3-Image presets use `40`). On this
   model it is the share of steps at the last level, 0.232 (the only one below 0.5: the nearly finished picture, where
   skin, eyes and fine detail are made); the other five levels share the rest evenly.
@@ -9572,6 +9844,20 @@ diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageModel` 
   - Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes this model. circlestone-labs'
     *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version in the name) is
     an image adapter for H3 itself, despite its name, and is refused here.
+- **Undistill adapter** (optional, by path; `auto` stays Fizgig's). circlestone-labs'
+  [MiniMax-H3-Image-Undistill-Lora](https://huggingface.co/circlestone-labs/MiniMax-H3-Image-Undistill-Lora)
+  (`minimax_h3_image_undistill_lora.safetensors`, rank 64, 0.62 GB) was trained with continuous noise levels, so that
+  the model's 6 heads take any noise level and not only their own. diffusion-pipe trains MiniMax-H3-Image with it.
+  - To use it, download the file, set `training_adapter` to its path, and train with `timestep_sampling: logit_normal`
+    (mean 0, std 1: the defaults), `timestep_shift: 1` and `resolutions` of 1 MP or more, which are diffusion-pipe's
+    values. The wizard suggests these once the file is set.
+  - A step trains through the head whose interval holds its noise level, between one sampling step and the next. This is
+    how the trainer always picked the head; it is ComfyUI's rule, and diffusion-pipe's.
+  - The log tells the adapter by "undistill" in the file name: it drops the warning about noise levels between the
+    steps, and warns when `timestep_sampling` is still `reference`, which trains the 6 levels only.
+  - Checked without a GPU: its 208 layers are the ones ostris' adapter has, with this model's shapes and no alpha (from
+    the file's header, 26 December 2026), and the training pass is tested on a tiny model. It has not been loaded on the
+    real model here, nor compared with Fizgig's adapter. Its model card gives no numbers.
 
 </details>
 
@@ -9714,8 +10000,8 @@ Tests: `tests/test_h3image.py` (weight-free) checks:
 - a single file and both folder layouts loading the same model
 - the VAE decoder and its tiling
 - the sampler
-- the training sigmas and the head each one uses
-- the released training adapter's header against the port
+- the training sigmas and the head each one uses, also between the sampling steps
+- the headers of the released training adapters and the undistill adapter against the port
 - detection, downloads, caches and the wizard
 
 </details>
@@ -10449,6 +10735,11 @@ The pictures are read once at the start: the prompts' features, row tags and the
 encodes at render time) are cached in the text cache, named after the prompt, each picture file (path, size, time) and
 the sample size.
 
+They are read as training pictures are: upright, transparency on white, other colour profiles converted to sRGB and
+16-bit grey scaled to 8 bits. Before, a cut-out PNG was read on the colour its transparent pixels hold (often black),
+a 16-bit grey picture as white, and a Display P3 photo in slightly wrong colours. Such a picture is encoded again once;
+the cache of every other picture is kept.
+
 A picture changed during the run is said once in the log and the samples keep the one read at the start; the next
 start encodes the new one. The transformer's sequence grows by about (w/32)(h/32) rows per picture in the text and as
 many again as reference rows (about 1,000 each for a 1 MP sample), on every step.
@@ -10835,12 +11126,54 @@ vectors every block shares). The freed memory goes to `checkpoint_keep_blocks: -
 `block_swap` swap fewer blocks. It costs the same bytes over the PCIe link twice per step, next to block swap's own
 traffic.
 
-The log reports how much went to RAM in steps 1 and 3.
+The log reports how much went to RAM in steps 1 and 3 and how much RAM is page-locked for it, and again when a later
+step needs more.
 
 How: torch's non-reentrant checkpoint saves a block's inputs before it installs its own hooks for the block's insides,
 so saved-tensor hooks around the `checkpoint()` call (`checkpointing.checkpointed`, used by every model family) see
-exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU. After OneTrainer's activation
-offloading. Needs gradient checkpointing.
+exactly those inputs; unlike torch's `save_on_cpu` the copy out does not stop the CPU until it is two blocks ahead of
+the copies. After OneTrainer's activation offloading. Needs gradient checkpointing.
+
+With `checkpoint_save_attention` on as well, the kept attention outputs stay on the GPU and only the blocks' inputs go
+to RAM. A compiled block then also shows the hooks its trained LoRA matrices. Those stay on the GPU anyway, so they are
+left out. Before, each matrix of 1 MB or more was copied to RAM and back every step, for nothing. Tested on the CPU; the
+transfers this saves are not measured on a GPU.
+
+</details>
+
+<details><summary>How much GPU memory waits for the copies</summary>
+
+The CPU queues the work and runs ahead of the GPU, and an input's GPU memory is free only once its copy has run.
+
+- **Copies to RAM.** The CPU waits before a block until all but the last two blocks' copies have run. Without that, as
+  many inputs stayed on the GPU as the CPU was blocks ahead, and the peak depended on how far that was.
+- **Copies back.** They take their memory from the pool the blocks' own work uses, as block swap's copies do, so it is
+  free again as soon as the block is done with it. Before, it came from a pool only the copying could use, and stayed
+  taken until the GPU had caught up.
+- Inputs that wait in ordinary RAM (below) still come back the old way.
+- In a simulation with a GPU that runs as late as it can, one step over 20 checkpointed blocks held 46 pieces of memory
+  the size of an input. Now it holds 11, for 6 blocks as for 50 (without the option: 26).
+- The order of the copies is tested on the CPU with that simulation. **This has not run on a GPU**: the memory it saves
+  and its effect on the step time are not measured. After OneTrainer (#1649), which waits at two blocks too.
+
+</details>
+
+<details><summary>How much RAM it page-locks, and what happens when there is too little</summary>
+
+- **Packed into slabs.** PyTorch's pinned-memory allocator rounds every allocation up to the next power of two, so
+  inputs pinned one by one took up to twice their size, which the log did not count.
+  - They are now packed into slabs, as block swap's weights are. For MiniMax H3 clips of 12,583 tokens (129 MB per
+    block, 50 blocks) that is 7.25 GB instead of 12.5 GB for 6.3 GB of inputs, and for Krea 2 at 1 MP 1.4 GB instead
+    of 1.75 GB (computed from the tensor sizes, not measured on a machine).
+  - The slabs are kept for the whole run. A slab is only written again once nothing saved in it is needed any more; a
+    step that needs more (a larger bucket, fewer kept blocks) adds slabs. After AkaneTendo25's musubi-tuner (b1d4131).
+- **Too little RAM does not end the run.** Each is logged once per GPU:
+  - RAM is page-locked only while 4 GB stays free after it (the same head-room as block swap). Without that, or when
+    page-locking fails, further inputs wait in ordinary RAM: the copies are slower.
+  - With less than 1 GB left after that, the inputs that do not fit stay on the GPU, as without the option, and take
+    GPU memory.
+- The packing, the fallbacks and the restored values are tested on the CPU with a stand-in for the allocator; this
+  version has not run on a GPU yet. The measurements below are from the version before it.
 
 </details>
 
@@ -10868,8 +11201,18 @@ is recomputed and gradients are exactly the same. It costs about tokens x hidden
 plus a small logsumexp.
 
 Auto kept-block measurement (`checkpoint_keep_blocks: -1`) includes this memory. With `torch.compile`, each block gets
-a second compiled graph, so the first steps compile longer. Block-swapped blocks with `block_swap_compile` use plain
-checkpointing. This setting needs gradient checkpointing and does not support SDXL. It is opt-in and experimental.
+a second compiled graph, so the first steps compile longer. Block-swapped blocks use plain checkpointing, compiled or
+not. This setting needs gradient checkpointing and does not support SDXL. It is opt-in and experimental.
+
+With `activation_offload` on too, the attention outputs stay on the GPU, the blocks' inputs go to RAM, and the
+gradients are still the same.
+
+Two combinations ended a run at its first step when the blocks were not compiled. Both are fixed, tested on the CPU
+and not run on a GPU:
+
+- With `activation_offload`, on PyTorch 2.16.
+- With two or more blocks in `block_swap`, on PyTorch 2.13 and newer. On older versions the swapped blocks kept their
+  attention outputs; now they recompute attention there too, with the same gradients and less GPU memory.
 
 <details><summary>Measured, and when to turn it on</summary>
 

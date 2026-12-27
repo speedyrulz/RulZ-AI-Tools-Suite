@@ -51,6 +51,14 @@ Comfy-Org's Hugging Face repackages on the first run, and reused after that.
 **Already have the files?** Point the optional file fields (`transformer_file`, `text_encoder_file`, `vae_file`) at them;
 only the empty ones are downloaded. The original diffusers repos work too (`model_source: hf`).
 
+**FastH3 is refused.** FastVideo's few-step MiniMax H3 models with video sparse attention (FastH3 8-Step V2, Trim, Omni,
+the VSA 4-step preview) have an extra layer in every block, which the trainer does not run. A run that names such a file
+or folder as the model or the sampling model is stopped at Start with that reason, also when the model type is `auto`. A
+repo id is only recognized once it is downloaded: the model before the dataset is read, the sampling model when it is
+loaded. Train on MiniMax H3 itself and load the LoRA on FastH3 in ComfyUI: FastH3 8-Step V2 has H3's layer names and
+sizes. How well a LoRA carries over has not been measured. The dense 4-step preview has H3's own layers, so it is not
+recognized and not refused; training on it was not tried.
+
 </details>
 
 <details><summary>What `transformer_quant: auto` picks</summary>
@@ -127,6 +135,13 @@ less block swap, at the cost of extra PCIe traffic.
 - Measured on an RTX 5090 with Krea 2 at 1 MP: no speed cost and 0.9 GB less with every block checkpointed; with
   automatic kept blocks 16 instead of 13 kept and 3.5% faster for a rank-32 LoRA, but no gain for a rank-64 Keel LoRA.
 - Not measured on 16 GB cards: compare the step time and peak memory with a run without it.
+- The inputs are packed into slabs of locked RAM, like block swap's weights. Locked one by one they took up to twice
+  their size: 12.5 GB for 6.3 GB on MiniMax H3 clips of 12,583 tokens, now 7.25 GB (computed, not measured).
+- With less than 4 GB of RAM left free, or when locking fails, further inputs wait in ordinary RAM (slower copies); with
+  almost no RAM left they stay on the GPU. The log says so once and the run goes on. Not run on a GPU yet.
+- The CPU now stays at most two blocks ahead of the copies to RAM, and the copies back use the same memory pool as the
+  blocks. Before, inputs that had been let go stayed on the card until the GPU caught up. Tested in a simulation on the
+  CPU; the memory it saves and the step time are not measured on a GPU yet.
 
 **Keep attention outputs** (`checkpoint_save_attention`, v4.8.0, experimental) makes checkpointed blocks keep their
 attention results, so the backward's recompute skips attention; the results are unchanged.
@@ -135,6 +150,10 @@ attention results, so the backward's recompute skips attention; the results are 
   faster at 2 MP (+2.6 GB).
 - With automatic kept blocks at 1 MP it gained nothing, because its memory costs one kept block.
 - Turn it on when most blocks are checkpointed (large images, small cards).
+- With activation offloading on too, the attention results stay on the GPU and only the blocks' inputs go to RAM.
+- Block-swapped blocks use plain checkpointing: they recompute attention.
+- Without compile it ended a run at its first step together with activation offloading (PyTorch 2.16) or with two or
+  more swapped blocks (PyTorch 2.13 and newer). Both are fixed, tested on the CPU and not run on a GPU.
 - Not for SDXL.
 
 **Feed-forward chunk tokens** (`ffn_chunk_rows`, v4.158.0, experimental, MiniMax H3, P-H3-Image and MiniMax-H3-Image
@@ -346,7 +365,8 @@ What makes a run faster: torch.compile on longer runs, cached captions, and the 
 - **torch.compile** (`compile_model: auto`) pays off on runs of 100+ steps.
 - **Text caching** (since 2.25.0) encodes up to 16 captions per pass of the text encoder instead of one at a time
   (fewer when captions are long), so the first run on a dataset, or a recache, prepares faster. Each caption gets
-  exactly the features it would get alone. If a batch runs out of graphics memory it is split and retried by itself.
+  exactly the features it would get alone. If a batch runs out of graphics memory it is split and retried by itself,
+  after the memory the failed batch held is given back.
 - **cuDNN attention** is picked automatically on RTX 40 (Ada) and Blackwell cards (5-9% faster per step on the RTX
   4060 Ti, 15-22% on the RTX 5060 Ti).
 
@@ -367,6 +387,8 @@ What makes a run faster: torch.compile on longer runs, cached captions, and the 
   - A 9-run Krea 2 character race (two seeds per setting) scored the int8 backward at least as well as the exact one
     (combined likeness 62.3 vs 51.1, higher on both seeds) and the runs took 13% less time; the seed-to-seed spread
     (11 points) was larger than the gap that matters, so this shows no loss rather than a proven gain.
+  - Its error stays at about 1% for very small gradients too (long clips with gradient accumulation); before, it grew
+    once a token's gradients were under 1e-12. Checked on the CPU, not on a GPU.
   - Set `bf16` for the exact backward.
 - **FP4 backward** (`nvfp4_backward: fp4`, RTX 50): since 4.33.0 the transposed weight is re-quantized by one fused
   kernel instead of dequantize, transpose and quantize on every call, with bit-identical results: 204 -> 47 ms per

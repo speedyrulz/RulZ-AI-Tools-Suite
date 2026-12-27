@@ -578,8 +578,11 @@ def _quantize_act_int8_eager(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tenso
     Two memory passes instead of five: the row amax is a fused inf-norm, and round(x / scale) is done by
     addcmul(magic, x, 1/scale) in fp32 (round-to-nearest-even into the mantissa) followed by a cast whose
     low byte is the two's-complement value. Values are bounded by 127 by construction, so no clamp is needed.
+    The floor under amax only keeps an all-zero row from dividing by zero. It is far below any real value (127 / 1e-30
+    is still finite in fp32) because the int8 backward quantizes gradients here, and a mean over a large clip makes them
+    tiny: at the 1e-12 this was, a token whose amax was under it lost int8 levels, and under 4e-15 its whole gradient.
     """
-    amax = torch.linalg.vector_norm(x, ord=float("inf"), dim=1, keepdim=True, dtype=torch.float32).clamp_(min=1e-12)
+    amax = torch.linalg.vector_norm(x, ord=float("inf"), dim=1, keepdim=True, dtype=torch.float32).clamp_(min=1e-30)
     scale = amax / 127.0
     v = torch.addcmul(_magic(x.device), x, 127.0 / amax)  # fp32: magic + round(x / scale)
     q = v.view(torch.int32).to(torch.int8)
@@ -640,7 +643,7 @@ if HAS_TRITON:
         if SINGLE_TILE:  # whole row in registers: read HBM once
             mask = offs < K
             x = tl.load(x_row + offs, mask=mask, other=0.0).to(tl.float32)
-            amax = tl.maximum(tl.max(tl.abs(x), axis=0), 1e-12)
+            amax = tl.maximum(tl.max(tl.abs(x), axis=0), 1e-30)  # the floor: see _quantize_act_int8_eager
             inv = _libdevice.div_rn(127.0, amax)
             q = _libdevice.float2int_rn(x * inv).to(tl.int8)
             tl.store(q_row + offs, q, mask=mask)
@@ -650,7 +653,7 @@ if HAS_TRITON:
                 mask = (k0 + offs) < K
                 x = tl.load(x_row + k0 + offs, mask=mask, other=0.0).to(tl.float32)
                 amax = tl.maximum(amax, tl.abs(x))
-            amax = tl.maximum(tl.max(amax, axis=0), 1e-12)
+            amax = tl.maximum(tl.max(amax, axis=0), 1e-30)
             inv = _libdevice.div_rn(127.0, amax)
             for k0 in range(0, K, BLOCK_K):
                 mask = (k0 + offs) < K

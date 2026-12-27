@@ -294,6 +294,24 @@ class Guide(WL.Run):
             picker.rows[picker.key(path)]["kind"].value = kind
         return await self.act(f"{path} kind {kind} (by hand)", go)
 
+    async def trigger(self, path: str, word: str) -> dict:
+        def go():
+            picker = self.rec.form.w["datasets"]
+            picker.rows[picker.key(path)]["trig"].value = word
+        return await self.act(f"{path} trigger {word}", go)
+
+    async def tick_alone(self, path: str) -> dict:
+        """The other rows unticked and this one ticked by a person's clicks: the value, then the browser's own event."""
+        def go():
+            picker = self.rec.form.w["datasets"]
+            picker.ensure(path)
+            for key, row in sorted(picker.rows.items(), key=lambda kr: kr[0] == picker.key(path)):  # (the new one last)
+                on = key == picker.key(path)
+                if bool(row["use"].value) != on:
+                    row["use"].value = on
+                    picker._user_ticked(key, on)  # pylint: disable=protected-access
+        return await self.act(f"{path} ticked alone", go)
+
     def use_buttons(self, key: str) -> list:
         return [btn for k, _row, _icon, _label, btn in self.wizard().rec_rows if k == key]
 
@@ -657,6 +675,20 @@ class Guide(WL.Run):
         out.append(await self.set("preset_toggle", False))
         return out
 
+    async def s_dataset_trigger(self) -> list:
+        """The prompts the app wrote name the run's subject, so they follow a trigger word set on a dataset as they
+        follow the run's: given after the set-up, gone with the dataset, then the next dataset's. A prompt edited by hand
+        stays as it is."""
+        out = await self.page()
+        out.append(await self.set_up())
+        out.append(await self.trigger(DATASETS[0], "anna1"))
+        out.append(await self.tick_alone(DATASETS[1]))
+        out.append(await self.trigger(DATASETS[1], "bob7"))
+        out.append(await self.set("probe_body_prompt", "full body photo of bob7 standing straight in a red coat"))
+        out.append(await self.trigger(DATASETS[1], "bob8"))
+        out.append(await self.set("trigger_word", "zxq woman"))
+        return out
+
     def scenarios(self) -> dict:
         s = {f"focus_{f}": (lambda f=f: self.s_focus(f)) for f in FOCUSES}
         s.update({f"goal_{g}": (lambda g=g: self.s_goal(g)) for g in ("style", "object")})
@@ -691,7 +723,7 @@ class Guide(WL.Run):
             "kinds_hand_thing": self.s_kinds_hand, "kinds_changed_by_hand": self.s_kinds_changed,
             "reset_moss_hand_value": self.s_reset_moss_hand, "isolation_row": self.s_isolation_row,
             "focus_after_load": self.s_focus_load, "focus_kept_without_preset": self.s_focus_kept,
-            "focus_preset_off": self.s_focus_preset_off})
+            "focus_preset_off": self.s_focus_preset_off, "dataset_trigger": self.s_dataset_trigger})
         return s
 
     async def run(self) -> dict:

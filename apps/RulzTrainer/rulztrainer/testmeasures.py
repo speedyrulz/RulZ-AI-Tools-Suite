@@ -142,7 +142,7 @@ def photo_set(cfg: dict, base: Path) -> dict | None:
     from .config import TrainConfig
     from .dataset import IMAGE_EXTS
     from .loratest import trainer_cfg_dict
-    from .pictures import skipped
+    from .pictures import skipped, without_originals
 
     tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
     if str(tc.copy_check or "auto").lower() == "off":
@@ -157,11 +157,11 @@ def photo_set(cfg: dict, base: Path) -> dict | None:
         if not root.is_dir():
             raise ValueError(f"The dataset folder {root.name} is not on this machine.")
         control = root / spec.control_dir if spec.control_dir else None  # edit pairs' input pictures are not trained on
-        for p in sorted(root.rglob("*")):
-            if (p.suffix.lower() in IMAGE_EXTS and not skipped(p, root) and p.is_file()
-                    and not (control is not None and p.is_relative_to(control))):
-                photos.append(str(p))
-                folders[str(p)] = str(root)
+        for p in without_originals([
+                p for p in sorted(root.rglob("*")) if p.suffix.lower() in IMAGE_EXTS and not skipped(p, root)
+                and p.is_file() and not (control is not None and p.is_relative_to(control))]):
+            photos.append(str(p))
+            folders[str(p)] = str(root)
     if not photos:
         raise ValueError("The run's dataset folders hold no pictures.")
     models = Path(str(tc.models_dir or "models"))

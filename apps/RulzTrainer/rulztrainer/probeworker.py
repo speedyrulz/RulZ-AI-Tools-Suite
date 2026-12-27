@@ -269,7 +269,8 @@ class ProbeProcess:
             raise RuntimeError(f"the {kind} of step {self.pending_of(kind).step} is still queued")
         job_id = self._next_id
         self._next_id += 1
-        self._send(("probe", job_id, jobs, self._payload(state), "sample" if kind == "sample" else "probe"))
+        # (a sample round's last entry: a picture that fails does not cost the others, see Renderer.render)
+        self._send(("probe", job_id, jobs, self._payload(state), *(("sample", True) if kind == "sample" else ("probe",))))
         self.queue.append(Pending(step, jobs, state, kind=kind, job_id=job_id))
 
     def submit_analysis(self, kind: str, step: int, state: dict, keys: list | None = None,
@@ -474,7 +475,8 @@ class Renderer:
                 self.model = self.train_injected = self.maps = None
                 self.sweep_pictures = {}
                 self.sweep_sigmas = None
-                import gc
+            if self.analysis_error is not None:  # after the except block: inside it the error's traceback still held
+                import gc  # what had been loaded of the model
 
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -545,12 +547,44 @@ class Renderer:
         self.model.eval()
 
     @torch.no_grad()
-    def render(self, jobs: list, payload: bytes, negative_kind: str = "probe") -> tuple[list[str], float]:
+    def add_layers(self, names) -> tuple[dict[str, str], list[str]]:
+        """A slot on the rendering model for every layer a LoRA file names (lora.match_layers: ({its name: the
+        module's}, [the names the model has no layer for])). The slots are made from the run's lora_targets / lora_blocks,
+        and a LoRA test's file can hold more: a fine-tune continued with fewer of them keeps the first run's layers."""
+        from . import lora as lora_mod
+
+        model, cfg = self.slot.model, self.tr.cfg
+        found, missing = lora_mod.match_layers(names, [n for n, m in model.named_modules()
+                                                       if isinstance(m, lora_mod.LoRALinear)
+                                                       or lora_mod._is_linear_like(m)])
+        new = [n for n in found.values() if n not in self.injected]
+        for name in new:
+            self.injected[name] = lora_mod.add_layer(model, name, cfg.lora_rank, cfg.lora_alpha, kind=cfg.network_type,
+                                                     factor=cfg.lokr_factor, block=cfg.oft_block_size,
+                                                     constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages)
+        if new:
+            log.info("The LoRA holds %d layers its run's lora_targets / lora_blocks do not name (e.g. %s): they are "
+                     "rendered too", len(new), new[0])
+        return found, missing
+
+    @torch.no_grad()
+    def render(self, jobs: list, payload: bytes, negative_kind: str = "probe",
+               keep_rest: bool = False) -> tuple[list[str], float]:
+        """The round's pictures at the LoRA state sent, and the seconds. keep_rest (the trainer's own sample rounds): a
+        picture that fails is left out and the others render (Trainer._render_samples), but running out of memory
+        still fails the process, which moves the renders to the training GPU. A remote helper's rounds come without
+        it: a round it cannot do whole goes back to the trainer."""
         from . import lora as lora_mod
         from .trainer import _Board, load_text_embeds
 
         t0 = time.time()
         state = torch.load(io.BytesIO(payload), weights_only=True)
+        if any(name not in self.injected for name in state):  # never a run's own state: a LoRA test's file
+            found, missing = self.add_layers(state)
+            if missing:
+                raise ValueError(f"{len(missing)} of the {len(state)} layers in the LoRA match no layer of this model "
+                                 f"(e.g. {missing[0]}): was it made for another model?")
+            state = {found[name]: entry for name, entry in state.items()}
         self._set_extras(True)
         lora_mod.mirror_lora(lora_mod.lora_snapshots(state), self.injected)
         tr = self.tr
@@ -559,7 +593,9 @@ class Renderer:
         # prepare_cache), the samples' for a remote-render sample round
         neg_e, neg_m = tr.arch.pad_embeds([load_text_embeds(tr.cfg, tr.negative_prompt(negative_kind))])
         with lora_mod.frozen_adapters():
-            images = tr._render_round([self.slot], jobs, neg_e, neg_m, _Board(tr.status, ""))
+            board = _Board(tr.status, "")
+            images = tr._render_samples([self.slot], jobs, neg_e, neg_m, board, oom_ends=True) if keep_rest \
+                else tr._render_round([self.slot], jobs, neg_e, neg_m, board)
         return images, time.time() - t0
 
     @torch.no_grad()
@@ -674,10 +710,10 @@ def _serve(conn, r) -> None:
                     return
                 (urgent if msg[0] == "probe" else analysis).append(msg)
             if urgent:
-                _, job_id, jobs, payload, kind = urgent.popleft()
+                _, job_id, jobs, payload, kind, *keep_rest = urgent.popleft()
                 if sweep is not None:
                     torch.cuda.empty_cache()
-                reply = ("done", *r.render(jobs, payload, kind))
+                reply = ("done", *r.render(jobs, payload, kind, *keep_rest))
                 outbound.put(("reply", job_id, reply))
                 if sweep is not None and getattr(r, "shared", True):
                     sweep["disturbed"] = True  # (one model for both: the render left its LoRA and switches on it)

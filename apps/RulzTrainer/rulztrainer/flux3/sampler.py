@@ -32,14 +32,16 @@ def uses_distilled_schedule(model) -> bool:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=BASE_STEPS, cfg=BASE_CFG,
-           shift=None, seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
+           shift=None, seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None) -> torch.Tensor:
     """Returns normalized, packed latents [1, 128, H/16, W/16] (fp32), the trainer's layout. `shift` and `skip_layer`
     are accepted for the shared sampler signature and ignored (Klein's shift is fixed). A flow-map model samples
-    without guidance whatever `cfg` says."""
+    without guidance whatever `cfg` says. sigmas: a whole schedule (ending in 0) instead of flux3_sigmas(steps); a
+    flow-map model is told the next of its levels."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(1, height // 16), max(1, width // 16)
     latents = torch.randn((1, model.latent_channels, h, w), generator=gen).to(device)
-    sigmas = flux3_sigmas(steps).to(device)
+    sigmas = (flux3_sigmas(steps) if sigmas is None
+              else torch.as_tensor(sigmas, dtype=torch.float32)).to(device)
     flow_map = uses_distilled_schedule(model)
     pos_embeds, pos_mask = pos_embeds.to(device), pos_mask.to(device)
     if neg_embeds is not None:

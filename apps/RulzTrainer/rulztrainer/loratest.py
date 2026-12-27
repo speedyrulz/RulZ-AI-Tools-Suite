@@ -1196,12 +1196,14 @@ class LocalRunner:
         lora.set_extras_enabled(model, True)  # (after the last one: the extras are staged and switched on together)
         return out
 
-    def use(self, path: Path, cfg: dict) -> None:
+    def use(self, path: Path, cfg: dict) -> str | None:
         """Plain LoRA / LoKr / LoHa files and soups (comfy / PEFT layouts) become a state built from the file
         (payload_from_file) that Renderer.render's mirror_lora copies into the slots, resizing a layer whose rank
         differs: correct in any contestant order. Layers the file lacks get zeroed copies of the slots' own entries, so
         nothing of the previous contestant stays. A file that route cannot read or that maps to no slot (kohya SDXL
-        keys, OFT, DoRA) goes through lora.load_lora_weights, after the slots are put back to the config's rank."""
+        keys, OFT, DoRA) goes through lora.load_lora_weights, after the slots are put back to the config's rank.
+        A layer of the file that has no slot gets one (Renderer.add_layers); what the model has no layer for is left out,
+        and the sentence that says so is returned (None: the pictures show the whole file)."""
         import io
 
         import torch
@@ -1213,10 +1215,6 @@ class LocalRunner:
         tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
         get_arch(tc).check_lora_file(path, cfg=tc)  # (Anima: a LoRA of the 2.9B's 40 blocks on 28-block Base is refused)
         inj = self.renderer.injected
-        if getattr(self, "pristine", None) is None:  # the slots as the Renderer built them: config rank, no weights
-            self.pristine = lora.lora_state(inj)
-            for entry in self.pristine.values():
-                entry["params"] = {k: torch.zeros_like(v) for k, v in entry["params"].items()}
         state = None
         # (LoHa: its files and its soups, which are plain LoRA files, both read as LoRA / LoKr entries)
         if str(_cfg_get(cfg, "network_type")) in ("lora", "lokr", "loha") and not _cfg_get(cfg, "dora"):
@@ -1224,14 +1222,29 @@ class LocalRunner:
                 state = torch.load(io.BytesIO(payload_from_file(path, cfg, 1.0)), weights_only=True)
             except ValueError:  # OFT / DoRA keys or no layers: not readable without a model
                 state = None
-            state = {n: e for n, e in (state or {}).items() if n in inj} or None  # kohya names map to no slot
-        if state is not None:
+        names = sorted(state if state is not None else lora.file_module_names(path))
+        found, missing = lora.match_layers(names, inj)
+        if missing:
+            found, missing = self.renderer.add_layers(names)
+        note = None
+        if missing and found:
+            note = (f"Partial match: {len(missing)} of {len(names)} layers in this file match no layer of this model and "
+                    "were left out.")
+            log.warning("%s: %s First: %s", Path(path).name, note, ", ".join(missing[:3]))
+        if getattr(self, "pristine", None) is None:  # the slots as the Renderer built them: config rank, no weights
+            self.pristine = {}
+        for name, entry in lora.lora_state({n: m for n, m in inj.items() if n not in self.pristine}).items():
+            entry["params"] = {k: torch.zeros_like(v) for k, v in entry["params"].items()}
+            self.pristine[name] = entry
+        if state is not None:  # (a kohya or Ostris MGIT file names the slots differently: load_lora_weights reads it)
+            state = {n: e for n, e in state.items() if n in found} if all(n in inj for n in found) else None
+        if state:
             for name, entry in lora.lora_state(inj).items():
                 if name not in state:
                     entry["params"] = {k: torch.zeros_like(v) for k, v in entry["params"].items()}
                     state[name] = entry
             self.payload = _dump(state)
-            return
+            return note
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
@@ -1260,6 +1273,7 @@ class LocalRunner:
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))
+        return note
 
     def render(self, jobs: list, strength: float) -> list[str]:
         from . import lora
@@ -1767,7 +1781,9 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
             if stopped:
                 break
             if todo(cid):
-                runner.use(paths[cid], plan.cfg_of(cid))
+                partial = runner.use(paths[cid], plan.cfg_of(cid))
+                if partial:
+                    status.update(notes=[*(status.data.get("notes") or []), f"{cid}: {partial}"])
             for strength in plan.strengths:
                 if stopped:
                     break
