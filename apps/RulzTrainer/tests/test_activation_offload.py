@@ -570,8 +570,7 @@ def test_lighter_turns_the_offload_off_only_after_a_failed_pin():
 
 
 # ------------------------------------------------------------------ with checkpoint_save_attention
-@pytest.mark.parametrize("compiled", [False, True])
-def test_with_the_attention_outputs_kept_only_the_blocks_inputs_go(card, compiled):
+def attention_outputs_kept(compiled):
     """Both options on. Not compiled, PyTorch 2.16 refused the step ("A saved_tensors_hooks context is active around a
     selective activation checkpoint"). Compiled, a block's region saves its trained weights beside its input, and those
     were copied to RAM and back too, though they stay on the GPU anyway."""
@@ -585,6 +584,12 @@ def test_with_the_attention_outputs_kept_only_the_blocks_inputs_go(card, compile
     for _ in range(3):
         assert same(plain, grads(model, batch))
         assert off.take_bytes() == 6 * 129 * KIB
+
+
+def test_with_the_attention_outputs_kept_only_the_blocks_inputs_go(card):
+    """(Compiled: test_selective_checkpoint.py. Once torch.compile has run, PyTorch keeps every module the process
+    imports, and the app tests import webui afresh each time: 150 MB a test, over all files after this one.)"""
+    attention_outputs_kept(compiled=False)
 
 
 def test_a_trained_weight_stays_on_the_gpu(card):

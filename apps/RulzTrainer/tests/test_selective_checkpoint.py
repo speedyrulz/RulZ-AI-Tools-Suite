@@ -17,6 +17,8 @@ from rulztrainer import checkpointing as C  # noqa: E402
 from rulztrainer.actoffload import ActivationOffload  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 
+from test_activation_offload import attention_outputs_kept, card  # noqa: E402,F401  (card: a fixture)
+
 SDPA = ("scaled_dot_product",)
 
 
@@ -164,3 +166,8 @@ def test_config_needs_gradient_checkpointing():
     TrainConfig(checkpoint_save_attention=True, gradient_checkpointing=True).validate()
     with pytest.raises(ValueError, match="checkpoint_save_attention"):
         TrainConfig(checkpoint_save_attention=True, gradient_checkpointing=False).validate()
+
+
+def test_compiled_blocks_offload_only_their_inputs(card):  # noqa: F811
+    """test_activation_offload.py has the same without compiling, and why this one is here."""
+    attention_outputs_kept(compiled=True)
