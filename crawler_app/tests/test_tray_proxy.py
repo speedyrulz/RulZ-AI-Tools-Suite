@@ -80,3 +80,22 @@ def test_a_program_that_does_not_speak_http_has_the_port():
         thread.start()
         assert rulz_tray.http_answers(rulz_tray.local_url(s.getsockname()[1])) is True
         thread.join(5)
+
+
+def test_a_free_port_is_not_asked_over_http(tmp_path, monkeypatch):
+    """Windows needs 2 seconds to say that nobody listens, and the start asked twice over HTTP: 3 seconds each time."""
+    asked, ran = [], []
+    monkeypatch.setattr(rulz_tray, '_open_local', lambda url, timeout: asked.append(url) or 1 / 0)
+    monkeypatch.setattr(rulz_tray, 'take_mutex', lambda name: (object(), False))
+    monkeypatch.setattr(rulz_tray, 'create_quit_event', lambda name: 1)
+    monkeypatch.setattr(rulz_tray, 'message_box', lambda text, title, flags: 0)
+    monkeypatch.setattr(rulz_tray.Tray, 'run', lambda self: ran.append(1) or 0)
+    monkeypatch.chdir(tmp_path)  # main() changes the folder
+    with socket.socket() as s:  # bound but not listening
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        assert rulz_tray.port_listens(port) is False
+        assert rulz_tray.main(['--name', 'App', '--port', str(port), '--log', str(tmp_path / 'app.log'), '--', 'prog']) == 0
+    assert ran == [1] and asked == []
+    with web_server(200, b'{}') as port:
+        assert rulz_tray.port_listens(port) is True
