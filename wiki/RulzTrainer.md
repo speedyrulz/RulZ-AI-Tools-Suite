@@ -138,7 +138,7 @@ The newest versions in short. The boxes under the table hold the details and eve
   - **Slower:** SDXL previews take 30 steps with guidance and no turbo LoRA (8 steps before), and larger probes take longer.
   - **New downloads at the first preview:** Anima Turbo, Z-Image Turbo or the distilled FLUX 3 Klein (gated: accept its license on Hugging Face once), and new LoRAs for MOSS-Image and MiniMax H3.
   - Do not compare likeness scores of a run with the new recipe and one without.
-  - Checked against Fizgig's code with small stand-in models; not yet compared on the real models.
+  - Checked against Fizgig's code with small stand-in models, and run on six of the seven real models (not FLUX 3 Klein) on a rented A100. Not yet compared picture for picture with Fizgig, and not tested on 16 GB cards.
 - **5.31.1: Test LoRAs renders with the same model files as training.**
   - When a run left its model files empty and its turbo LoRA on *auto* (the defaults), a test took the whole model repo
     from Hugging Face and left the turbo LoRA out, but still used the few steps and CFG 1 meant for it. Such pictures can look unfinished

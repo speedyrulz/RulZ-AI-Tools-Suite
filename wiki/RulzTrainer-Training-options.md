@@ -1152,7 +1152,7 @@ Change it with **Preview recipe** in the Samples settings.
 - Do not compare likeness scores between the two recipes: the pictures are made differently.
 - Changing the recipe moves only the values that are still the other recipe's. Values you typed stay.
 - Models that are not listed render the same under both.
-- Pictures from the real models have not been compared with Fizgig's yet, only the maths.
+- Run on the real models (short test runs on a rented A100): SDXL, MOSS-Image, MiniMax H3, Z-Image Base, Anima and Krea 2 render clean samples. Not tested: FLUX 3 Klein on the real model, 16 GB cards, and the same picture side by side with Fizgig's.
 
 <details><summary>Turbo LoRA and sampling LoRA</summary>
 
