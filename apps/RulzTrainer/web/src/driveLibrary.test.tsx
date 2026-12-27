@@ -39,7 +39,7 @@ const job = (over: Partial<DriveJob> = {}): DriveJob => ({ id: 'j1', kind: 'uplo
 interface Call { method: string; path: string; body: unknown }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 let calls: Call[] = []
-function serve(answer: (c: Call) => Response) {
+function serve(answer: (c: Call) => Response | Promise<Response>) {
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     const c = { method: init?.method ?? 'GET', path: String(path), body: init?.body ? JSON.parse(String(init.body)) : undefined }
     calls.push(c)
@@ -249,6 +249,22 @@ describe('the list in Google Drive', () => {
     expect(changes()).toEqual([['POST', '/api/v1/drive/jobs/j1/cancel', {}]])
     expect(said.toast).toHaveBeenCalledWith('The upload of anna.safetensors was cancelled.', 'info')
     expect(document.querySelector('.drl-job')).toBeNull()
+  })
+  it('stays ended when the answer to Cancel comes later than the end', async () => {
+    let release: (r: Response) => void = () => undefined
+    let ended = false
+    serve((c) => {
+      if (c.path.endsWith('/cancel')) return new Promise<Response>((res) => { release = res })
+      if (c.path.includes('/jobs/')) return json(200, { job: job({ state: ended ? 'failed' : 'running', ...(ended ? { error: 'Google Drive is full.' } : {}) }) })
+      return json(200, library({ jobs: [job()] }))
+    })
+    await list()
+    await press('Cancel the upload of anna.safetensors')
+    ended = true
+    await until(() => text().includes('Google Drive is full.'))
+    await act(async () => { release(json(200, { job: job() })) })
+    expect(text()).toContain('Google Drive is full.')
+    expect(document.querySelector('.drl-job [role="progressbar"]')).toBeNull()
   })
   it('keeps a failed job with its reason until it is hidden, and says when a job is gone', async () => {
     serve((c) => {

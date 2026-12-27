@@ -75,10 +75,14 @@ function release(sig: string | null): void {
   if (sig != null && attempt.holds(sig)) attempt.reset()
 }
 
-/** The form a start was made from is taken by it, unless something else was set up in the panel meanwhile. */
-function takeForm(sig: string | null): void {
+/** The form a start was made from is taken by it, unless something else was set up in the panel meanwhile: then
+ *  false. A start picked up after a reload is not known by its form: the form stays, and that is no reason to stay there. */
+function takeForm(sig: string | null): boolean {
   const f = savedForm()
-  if (f && sig != null && draftSig(draftOf(f.state).draft) === sig) dropForm()
+  if (!f || sig == null) return true
+  if (draftSig(draftOf(f.state).draft) !== sig) return false
+  dropForm()
+  return true
 }
 
 /** The job has ended. 'unknown' keeps the key: pressing Start again for the same draft gets this job back, not a second test. */
@@ -87,9 +91,10 @@ function finish(s: FollowedStart): void {
   stopTimer(j.id)
   if (j.state !== 'unknown') release(s.sig)
   if (j.state === 'started') {
-    takeForm(s.sig)
+    const mine = takeForm(s.sig)
     toast(j.message || 'The test has started.', 'ok')
-    if (watcher && j.test_id && j.url) {
+    // a panel in which another test is being set up stays open; the start's line links to the test
+    if (mine && watcher && j.test_id && j.url) {
       set({ starts: snap.starts.filter((x) => x.job.id !== j.id) })
       watcher(j)
     }
