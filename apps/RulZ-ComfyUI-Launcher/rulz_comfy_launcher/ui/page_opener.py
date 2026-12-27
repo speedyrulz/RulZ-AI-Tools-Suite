@@ -33,7 +33,8 @@ class PageOpener(QObject):
         self._pending[profile_id] = reply
         timer = QTimer(reply)
         timer.setSingleShot(True)
-        timer.timeout.connect(reply.abort)
+        # Not timeout.connect(reply.abort): PySide keeps a little memory for good for each such connect.
+        timer.timeout.connect(self._on_timeout)
         timer.start(3000)
 
         def finished():
@@ -52,6 +53,9 @@ class PageOpener(QObject):
                 self._open_url(QUrl(target))
 
         reply.finished.connect(finished)
+
+    def _on_timeout(self):
+        self.sender().parent().abort()
 
     def stop(self):
         self._stopped = True

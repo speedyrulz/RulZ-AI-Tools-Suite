@@ -427,6 +427,7 @@ class PreferencesDialog(QDialog):
         self.token_file = token_file
         self.control_enabled: QCheckBox | None = None
         self._token = ""
+        self._token_unread = False         # there is a saved token, but it could not be read
         self._token_error = ""
         if control_service is not None and token_file is not None:
             self._build_control(form, settings)
@@ -542,7 +543,7 @@ class PreferencesDialog(QDialog):
         form.addRow(self.control_state)
         # The token shown and copied is the one the running service really uses; otherwise the saved one.
         running = self.control_service.token if self.control_service.is_listening() else ""
-        self._token = running or httpcontrol.read_token(self.token_file) or ""
+        self._token = running or self._saved_token()
         # A token made by ticking the box: only in memory until OK (Cancel leaves no file behind).
         self.pending_token = ""
         self._refresh_control()
@@ -570,8 +571,18 @@ class PreferencesDialog(QDialog):
             hint.setWordWrap(True)
             form.addRow(hint)
 
+    def _saved_token(self) -> str:
+        """The token in the file, "" when there is none. One that cannot be read now is said in the state line."""
+        try:
+            return httpcontrol.read_token(self.token_file) or ""
+        except OSError as exc:
+            self._token_unread = True
+            self._token_error = f"The saved token could not be read: {exc}"
+            return ""
+
     def _on_control_toggled(self, on: bool):
-        if on and not self._token:
+        # A saved token that could not be read is kept: OK reads it again, and only "Make a new one" replaces it.
+        if on and not self._token and not self._token_unread:
             # Made now so it can be copied, but saved only when the dialog is accepted (the window then
             # writes it with httpcontrol.save_token before the service starts).
             self._token = self.pending_token = httpcontrol.make_token()
@@ -585,7 +596,7 @@ class PreferencesDialog(QDialog):
         except OSError as exc:
             self._token_error = f"The token could not be saved: {exc}"
         else:
-            self._token, self._token_error = token, ""
+            self._token, self._token_error, self._token_unread = token, "", False
             self.pending_token = ""                  # saved now; nothing waits for OK any more
             self.control_service.set_token(token)   # a running service takes the new one at once
         self._refresh_control()
@@ -763,6 +774,7 @@ class MainWindow(QMainWindow):
         self._reattach_detached()
         if self.phone.alerts.load_problem:
             self.statusBar().showMessage(self.phone.alerts.load_problem, 30000)
+            self._tray_notice(self.phone.alerts.load_problem)   # nobody may see the window (a start at sign-in)
 
         self.gpu_monitor.start()
         self._sync_watched_ports()
@@ -2897,7 +2909,7 @@ class MainWindow(QMainWindow):
             self._control_http_failed(f"The control service is off: {reason}.")
             return
         except OSError as exc:
-            reason = f"its token could not be saved ({exc})"
+            reason = f"its token could not be read or saved ({exc})"
             service.fail(reason)
             self._control_http_failed(f"The control service is off: {reason}.")
             return

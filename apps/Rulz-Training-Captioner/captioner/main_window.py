@@ -142,7 +142,7 @@ class MainWindow(QMainWindow):
         self.add_gen = 0   # bumped by Clear List, so a scan that finishes afterwards adds nothing
         self.starting = False
         self.pending_job = None
-        self.writing = False  # _apply_changes is saving captions
+        self.writing = False  # _apply_changes, _replay or put_many is saving captions
         self.failures = 0
         self.warnings = 0
         self.unread = 0  # of a check against the images: answers that couldn't be read
@@ -1448,7 +1448,8 @@ class MainWindow(QMainWindow):
         """Save [(row, caption)] as one undo step. Returns (captions changed, error messages, skipped
         files); both lists are in the log too. One file that can't be written doesn't stop the rest.
         A caption file that another program changed since it was loaded is not written over: the new
-        text is computed from the old one. It is skipped, and shown as it is on disk now.
+        text is computed from the old one. It is skipped, and shown as it is on disk now. A caption with typed
+        text that could not be saved yet is left alone too, with an error message: that text would be lost.
 
         All changes go into a restore point before the first is written. Returns None, with nothing changed, when that
         can't be saved and the user cancels.
@@ -1483,6 +1484,12 @@ class MainWindow(QMainWindow):
                 row = self.model.index_of.get(path)
                 if row is None:  # taken off the list meanwhile
                     skip(path)
+                    continue
+                if self.model.items[row].get("unsaved") is not None:
+                    skip(path)
+                    failed.append(f"{os.path.basename(caption_path(path))} was left as it is: text typed for this "
+                                  "caption isn't saved yet")
+                    self._log(failed[-1])
                     continue
                 if self.model.items[row]["caption"] != planned_from:
                     name = os.path.basename(caption_path(path))
@@ -1611,18 +1618,28 @@ class MainWindow(QMainWindow):
         if self.writing:  # a bulk edit is saving: its dialog's events must not start another job
             return
         self._commit_open_editors()  # what is being typed is the newest change
-        QApplication.setOverrideCursor(Qt.WaitCursor)  # a job of thousands of captions takes seconds
+        steps = getattr(self.model.history, verb)
+        n = len(steps[-1]["changes"]) if steps else 0
+        progress = None
+        self.writing = True
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            result = step()
+            if n > PROGRESS_FROM:  # as in _apply_changes: a job of thousands of captions takes many seconds
+                progress = self._saving_box(n, f"{verb} {steps[-1]['label']}")
+            result = step((lambda i: i % PROGRESS_EVERY or progress.setValue(i)) if progress else None)
         finally:
+            if progress:
+                progress.close()
+                progress.deleteLater()
             QApplication.restoreOverrideCursor()
+            self.writing = False
         if result is None:
             return self.statusBar().showMessage(f"Nothing to {verb}", 3000)
         label, done, left = result
         msg = f"{did} {label}: {done:,} caption(s)"
         if left:
-            msg += (f"; {left:,} left as they are (changed since, couldn't be written, or the image is off "
-                    "the list)")
+            msg += (f"; {left:,} left as they are (changed since, couldn't be written, typed text isn't saved yet, "
+                    "or the image is off the list)")
         self.statusBar().showMessage(msg, 8000 if left else 4000)
 
     def _update_undo(self):

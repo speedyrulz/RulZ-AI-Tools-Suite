@@ -301,6 +301,7 @@ menu names the step and how many captions it holds.
 
 - The last 30 steps are kept (at most 200,000 captions in all).
 - A caption file another program changed since is left alone; the status bar says how many were.
+- A caption with typed text that couldn't be saved yet is left alone too, so that text isn't lost. The same goes for bulk edits.
 - Undo and redo are off while captioning runs.
 - Undo forgets everything when the app closes or the list is cleared. Restore points (below) don't.
 

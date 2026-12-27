@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .command import LOG_PREFIX
+from .model import try_again
 from .textstream import _ANSI, LineSplitter
 
 SEEN_SUFFIX = ".startreports.json"
@@ -274,16 +275,18 @@ def seen_path(config_path: Path) -> Path:
 
 
 class SeenStore:
-    """The custom node names of each configuration's last whole table. A missing or broken file is empty,
-    and a file that cannot be written only means that nothing is called new next time."""
+    """The custom node names of each configuration's last whole table. A missing or broken file is empty. One
+    that cannot be read now (another program holds it) is not written either: it has the other configurations'
+    names. A file that cannot be written only means that nothing is called new next time."""
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
 
     def _read(self) -> dict[str, list[str]]:
+        """Raises OSError when the file is there but cannot be read now."""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+        except (FileNotFoundError, ValueError, RecursionError):
             return {}
         if not isinstance(data, dict):
             return {}
@@ -300,15 +303,24 @@ class SeenStore:
             pass
 
     def names(self, profile_id: str) -> set[str] | None:
-        found = self._read().get(profile_id)
+        try:
+            found = try_again(self._read).get(profile_id)
+        except OSError:
+            return None
         return None if found is None else set(found)
 
     def save(self, profile_id: str, names: set[str]) -> None:
-        data = self._read()
+        try:
+            data = self._read()
+        except OSError:
+            return
         data[profile_id] = sorted(names)
         self._write(data)
 
     def remove(self, profile_id: str) -> None:
-        data = self._read()
+        try:
+            data = self._read()
+        except OSError:
+            return
         if data.pop(profile_id, None) is not None:
             self._write(data)

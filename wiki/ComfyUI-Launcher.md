@@ -84,6 +84,14 @@ in one window.
 
 ## What's new
 
+### 2.9.1
+
+**Fixes from an audit.**
+
+- When a virus scanner or a backup holds one of the launcher's files for a moment at start, the launcher reads it again. Before, it could lose track of servers that keep running, switch phone alerts off without a word, or make a new control token, so saved scripts stopped working.
+- If phone alerts are off because their settings could not be read, a tray message says so.
+- The launcher no longer uses a little more memory every day while a server runs.
+
 ### 2.9.0
 
 **Restart and keep the queue.**
