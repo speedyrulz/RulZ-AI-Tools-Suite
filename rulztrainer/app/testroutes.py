@@ -994,6 +994,17 @@ def grid_view(T, t: TestFolder) -> dict:
     return {"columns": columns, "rows": rows}
 
 
+def drive_mark(t: TestFolder, cid: str) -> tuple[str, str] | None:
+    """(uid, file name) of a column whose LoRA came from Google Drive, as this PC noted it when it sent the test."""
+    kept = t.mark.get("drive") if t.instance is not None and isinstance(t.mark.get("drive"), dict) else {}
+    row = kept.get(cid) if isinstance(kept.get(cid), dict) else {}
+    uid, name = row.get("uid"), row.get("name")
+    if not isinstance(uid, str) or not DRIVE_KEY_RE.match(f"drive:{uid}") or not isinstance(name, str) \
+            or not DRIVE_NAME_RE.match(name) or ".." in name:
+        return None
+    return uid, name
+
+
 def test_view(T, t: TestFolder, follower) -> dict:
     spec = t.spec
     run_ids = t.run_ids()
@@ -1023,7 +1034,9 @@ def test_view(T, t: TestFolder, follower) -> dict:
     return {"id": t.id, "where": t.where, "instance": t.instance, "url": t.url, "name": spec["name"],
             "created": spec["created"], **status_view(T, t, follower),
             "spec": {"contestants": [{"id": c["id"], "label": c["label"], "kind": "file",
-                                      "run_id": run_ids.get(c["id"])} for c in spec["contestants"]] +
+                                      "run_id": run_ids.get(c["id"]),
+                                      **({"source": "drive"} if drive_mark(t, c["id"]) else {})}
+                                     for c in spec["contestants"]] +
                      [{"id": s["id"], "label": s["label"], "kind": "soup", "of": s["of"], "run_id": None}
                       for s in spec["soups"]],
                      "prompts": [{"index": i, "text": p, "kind": spec["prompt_kinds"][i]}
@@ -1993,16 +2006,6 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                          download=kind != "grid")
 
     # ---- Pick
-
-    def drive_mark(t: TestFolder, cid: str) -> tuple[str, str] | None:
-        """(uid, file name) of a column whose LoRA came from Google Drive, as this PC noted it when it sent the test."""
-        kept = t.mark.get("drive") if t.instance is not None and isinstance(t.mark.get("drive"), dict) else {}
-        row = kept.get(cid) if isinstance(kept.get(cid), dict) else {}
-        uid, name = row.get("uid"), row.get("name")
-        if not isinstance(uid, str) or not DRIVE_KEY_RE.match(f"drive:{uid}") or not isinstance(name, str) \
-                or not DRIVE_NAME_RE.match(name) or ".." in name:
-            return None
-        return uid, name
 
     def copy_of(T, t: TestFolder, job: str, name: str, best) -> dict:
         """pick_info of an instance's file: <Fleet downloads>/<instance>/<job>/<name>, whether it is here or not."""

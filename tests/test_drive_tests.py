@@ -719,6 +719,8 @@ def test_pick_downloads_from_google_drive_into_a_folder_of_its_own(page, tmp_pat
     kept = put_file(google, drive, "library/loras/cleo.safetensors", data).entry()  # the real client, a fake Google
     page.library.update(key[6:], **{k: kept[k] for k in ("id", "parent")})
     page.drive.get = drive.get
+    seen = page.seen(get(page.w, f"/tests/{IID}/{tid}"))["spec"]["contestants"]
+    assert [(c["run_id"], c.get("source")) for c in seen] == [(None, "drive")]  # (so its Pick is not off)
     info = page.seen(get(page.w, f"/tests/{IID}/{tid}/pick/c1"))
     assert (info["run_id"], info["file"], info["job"], info["local"]) == (None, "cleo.safetensors", f"drive-{key[6:]}",
                                                                           False)

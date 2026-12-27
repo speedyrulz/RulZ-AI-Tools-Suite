@@ -261,7 +261,7 @@ export type Destination = 'pc' | 'drive' | 'both'
 export type DriveState = 'off' | 'waiting' | 'ready' | 'again'
 
 /** GET /fleet/drive: never the client ID, the secret or a token. */
-export interface DriveAnswer { connected: boolean; state: DriveState; client: boolean; folder_url: string; local: boolean; line: string; error: string }
+export interface DriveAnswer { connected: boolean; state: DriveState; client: boolean; folder_url: string; local: boolean; line: string; error: string; note?: string }
 /** A download rule that names Google Drive (run null: the general rules). */
 export interface DriveUse { run: string | null; job: string; kinds: string[] }
 

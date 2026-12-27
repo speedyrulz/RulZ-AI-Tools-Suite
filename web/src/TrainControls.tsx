@@ -18,6 +18,7 @@ import {
 import { findSetting, performJump } from './settingJump'
 import { LinkBox } from './TrainLink'
 import { BrowseButton } from './PathBrowse'
+import { DriveLoraBox } from './DriveLibraryLora'
 import { BlockPicker } from './BlockPicker'
 import { InfoButton } from './InfoButton'
 import { DatasetsBody, MergeBody, RaceBody, TargetsBody } from './TrainComposite'
@@ -331,12 +332,15 @@ export function ControlView({ k, label, describedBy, drawn }: { k: string; label
     case 'folder': {
       // a path box with the classic page's Browse button: the native dialog on this PC, the in-page browser elsewhere
       const text = typeof value === 'string' ? value : value == null ? '' : String(value)
-      return (
+      const box = (
         <div className="pb">
           <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} mono />
           <BrowseButton kind={kind === 'folder' ? 'dir' : 'file'} label={label} value={text} disabled={disabled} onPick={(v) => draftStore.set(k, v)} />
         </div>
       )
+      // continuing from a LoRA: it may also be one that is in Google Drive
+      if (k === 'resume_from') return <DriveLoraBox value={text} disabled={disabled} label={label} describedBy={describedBy} onPick={(v) => draftStore.set(k, v)}>{box}</DriveLoraBox>
+      return box
     }
     case 'radio':
       return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} blocked={block.opts} />

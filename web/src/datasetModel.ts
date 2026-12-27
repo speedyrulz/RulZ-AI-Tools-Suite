@@ -6,7 +6,8 @@ import { ApiError } from './api'
 
 // ---------------------------------------------------------------- the API's shapes
 
-export type DatasetSource = 'folder' | 'registry' | 'hf' | 'draft'
+/** "drive": a dataset with a zip in Google Drive whose folder is not on this PC. */
+export type DatasetSource = 'folder' | 'registry' | 'hf' | 'drive' | 'draft'
 
 export interface DatasetCheckInfo {
   warnings: number
@@ -28,6 +29,62 @@ export interface DatasetHfCache {
   size: number
   commit: string
   saved: number | null
+}
+
+/** A dataset's zip in Google Drive (docs/drive-to-rentals-contract.md, section 14). */
+export interface DatasetDrive {
+  name: string
+  uid: string
+  size: number
+  encrypted: boolean
+  has_password: boolean
+  missing_password: boolean
+  /** False: a zip of the person's own, not made from the folder here. */
+  packed: boolean
+  /** A send uploads the folder from this PC instead of the zip. */
+  changed_here: boolean
+  save_cache: boolean
+  cache: { size: number; saved: number | null } | null
+  note: string
+}
+
+/** What saving to Drive would be: a first zip, the folder changed since, nothing changed, or not offered (null). */
+export type DriveSave = 'save' | 'again' | 'same' | null
+
+/** The `drive` key of the dataset list: whether a dataset can go to Google Drive now. */
+export interface DriveView {
+  /** False on an instance. */
+  available: boolean
+  connected: boolean
+  /** Why it is not connected ('' when it is). */
+  line: string
+  /** The saves, newest first. */
+  jobs: Job[]
+}
+
+/** What Save, Save again and a zip of this PC answer. */
+export interface DriveJobAnswer {
+  job: string | { id: string }
+  remote_note?: string
+}
+
+export interface DriveRemovePlan extends Plan {
+  id: string
+  name: string
+  /** The folder is on this PC. */
+  folder: boolean
+  size: number
+  cache_size: number | null
+  changed_here: boolean
+  message: string
+}
+
+export interface DriveRemoveAnswer {
+  id: string
+  name: string
+  deleted_file: boolean
+  message: string
+  draft_rev: number | null
 }
 
 export interface DatasetItem {
@@ -52,6 +109,9 @@ export interface DatasetItem {
   draft_rows?: number[]
   check: DatasetCheckInfo | null
   hf: DatasetHf | null
+  /** Absent from an older server, as is `drive_save`. */
+  drive?: DatasetDrive | null
+  drive_save?: DriveSave
   /** What long work runs on it now ("A copy"), or null. */
   in_use: string | null
   /** The server's note for the row ("Network folder: add it to use it."). */
@@ -61,6 +121,7 @@ export interface DatasetItem {
 export interface DatasetList {
   datasets: DatasetItem[]
   root?: string
+  drive?: DriveView
 }
 
 export interface CaptionInfo {
@@ -127,7 +188,7 @@ export interface PicturesAnswer {
   control_hint?: string
 }
 
-export type JobKind = 'copy' | 'hf' | 'check' | 'look'
+export type JobKind = 'copy' | 'hf' | 'drive' | 'check' | 'look'
 export type JobState = 'running' | 'done' | 'failed' | 'cancelled'
 
 export interface Job {
@@ -140,6 +201,10 @@ export interface Job {
   text: string
   result?: Record<string, unknown> | null
   error?: string | null
+  /** Of a failed "drive" job: "password", "disk", "zip" or Google's. */
+  error_kind?: string | null
+  /** The dataset's name, of a "drive" job. */
+  name?: string
 }
 
 /** What a two-call destructive action answers on its first call. Only `token` is always there; the rest is shown when present. */
@@ -308,7 +373,7 @@ export const PHONE_COLUMNS = 2
 export const HF_REMOTE_NOTE = 'This page runs on another machine: the password is saved there, on its disk.'
 
 export const SOURCE_LABEL: Record<DatasetSource, string> = {
-  folder: 'Datasets folder', registry: 'Added folder', hf: 'Hugging Face zip', draft: 'Only in the settings'
+  folder: 'Datasets folder', registry: 'Added folder', hf: 'Hugging Face zip', drive: 'Google Drive zip', draft: 'Only in the settings'
 }
 
 /** The words for a check finding's kind (a warning has none: its text stands alone). */
@@ -374,7 +439,7 @@ export function bytesText(bytes: number): string {
 }
 
 /** "Saved cache: 1.2 GB, 2026-12-17" (the date is omitted when the server does not know it). */
-export function cacheText(c: DatasetHfCache): string {
+export function cacheText(c: Pick<DatasetHfCache, 'size' | 'saved'>): string {
   const day = c.saved == null ? '' : new Date(c.saved * 1000).toISOString().slice(0, 10)
   return `Saved cache: ${bytesText(c.size)}${day ? `, ${day}` : ''}`
 }

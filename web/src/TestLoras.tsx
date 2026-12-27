@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
+import { driveSnap, pickUpDriveStarts, pressDriveStart, startRunning, subscribeDrive, watchDriveStarts } from './driveTestStore'
+import { DriveStartCards } from './DriveTestStarts'
 import * as I from './icons'
 import { BrowseButton } from './PathBrowse'
 import { HandNote, IntruderPanel } from './IntruderPanel'
@@ -14,6 +16,7 @@ import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } 
 import {
   Group, KINDS, Kind, MAX_COMPANIONS, addCompanion, removeCompanion, setCompanion, OptFile, OptOther, PanelState, PC, TestOptions, TargetRow,
   addExtra, addFile, addPrompt, addSoup, draftOf, draftSig, driverLines, fileText, groupsOf, initialState, restoreState,
+  DRIVE_GROUP, driveOptionText, driveReason, hasDrivePick, isDriveKey,
   removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleBase, toggleDevice, toggleTick, whenText, whereLabel
 } from './testsModel'
 import { useCheck, useTestOptions, useTestsList } from './useTests'
@@ -55,10 +58,23 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const data: TestOptions | null = opts.data
   const [st, setSt] = useState<PanelState | null>(null)
   const startNow = useSyncExternalStore(subscribeStart, startSnap)
-  // closing is refused while a Start is on its way: its answer decides where the page goes next
+  const fetches = useSyncExternalStore(subscribeDrive, driveSnap)
+  // closing is refused while a Start is on its way: its answer decides where the page goes next. A start that fetches
+  // from Google Drive is a job then, followed outside the panel, which can be closed
+  const onItsWay = () => startSnap().inflight || driveSnap().pressing
   const box = useRef<HTMLElement>(null)
-  const closeGuard = () => { if (!startSnap().inflight) onClose() }
+  const closeGuard = () => { if (!onItsWay()) onClose() }
   useModal(box, closeGuard)
+  const go = useRef({ search, onClose })
+  go.current = { search, onClose }
+  useEffect(() => {
+    const unwatch = watchDriveStarts((j) => {
+      navigate(testHref(j.instance, j.test_id ?? '', go.current.search))
+      go.current.onClose()
+    })
+    void pickUpDriveStarts()
+    return unwatch
+  }, [])
 
   // an intruder reduction's hand-off is applied once, to the answer of the options read it asked for (so its new files are
   // listed): it is marked when that read starts (opts.reload() returns nothing; `loading` turns true), applied to the
@@ -111,14 +127,21 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
 
   const update = (f: (s: PanelState) => PanelState) => setSt((s) => (s ? f(s) : s))
   const answer = check.answer && check.sig === sig ? check.answer : null
-  const starting = startNow.inflight
-  const note = startNow.note && startNow.note.sig === sig ? startNow.note : null
-  const canStart = ready && !!built && !built.problems.length && !!answer?.ok && !check.busy && !starting
+  const starting = startNow.inflight || fetches.pressing
+  const note = [fetches.note, startNow.note].find((n) => !!n && n.sig === sig) ?? null
+  const fromDrive = !!built && hasDrivePick(built.draft)
+  // one start at a time fetches from Google Drive onto an instance
+  const driveBusy = fromDrive && fetches.starts.some((s) => !s.gone && s.job.instance === target && startRunning(s.job))
+  const canStart = ready && !!built && !built.problems.length && !!answer?.ok && !check.busy && !starting && !driveBusy
 
   const start = async () => {
     if (!built || !canStart || pressing.current) return
     pressing.current = true
     try {
+      if (fromDrive) {
+        await pressDriveStart(built.draft, sig ?? '')
+        return
+      }
       const r = await pressStart(built.draft, sig ?? '', search)
       if (r.moved) onClose()
     } finally {
@@ -145,6 +168,8 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   }
 
   const pickReasons = new Map((answer?.picks ?? []).map((p) => [p.key, p.reason]))
+  const pickNotes = new Map((answer?.picks ?? []).map((p) => [p.key, p.note]))
+  const drive = data?.drive
   const firstKey = st?.rows[0]?.key
   const usedOthers = new Set((st?.extras ?? []).map((e) => e.id))
   const otherChoices = (data?.others ?? []).filter((o) => !usedOthers.has(o.key))
@@ -178,7 +203,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
             <>
               <section className="tl-sec" aria-label="Files">
                 <h3 className="tl-h">Files</h3>
-                {groups.map((g) => {
+                {groups.filter((g) => g.id !== DRIVE_GROUP).map((g) => {
                   const rows = st.rows.filter((r) => r.group === g.id)
                   const more = g.files.some((f) => !f.unavailable && !st.rows.some((r) => r.key === f.key))
                   return (
@@ -208,6 +233,51 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                     </div>
                   )
                 })}
+                {drive && (drive.loras.length > 0 || drive.error) && (() => {
+                  const g = groups.find((x) => x.id === DRIVE_GROUP)
+                  const rows = st.rows.filter((r) => isDriveKey(r.key))
+                  const usable = drive.loras.filter((l) => !driveReason(l, drive))
+                  const more = usable.some((l) => !st.rows.some((r) => r.key === l.key))
+                  const off = drive.loras.filter((l) => !!driveReason(l, drive))
+                  return (
+                    <div className="tl-group" data-off={!!drive.error || undefined} data-drive="">
+                      <div className="tl-group__h"><Swatch slot={null} /><b>Google Drive</b></div>
+                      {drive.error && <p className="cp-err" role="alert">{drive.error}</p>}
+                      {rows.map((r) => {
+                        const lora = drive.loras.find((l) => l.key === r.key)
+                        const why = pickReasons.get(r.key) || (lora ? driveReason(lora, drive) : null)
+                        const hint = pickNotes.get(r.key) || lora?.note
+                        return (
+                          <div key={r.uid} className="tl-pick">
+                            <div className="tl-pick__row">
+                              <select className="rz-select" aria-label="LoRA from Google Drive" value={r.key} onChange={(e) => update((s) => setFile(s, r.uid, e.target.value))}>
+                                {drive.loras.map((l) => (
+                                  <option key={l.key} value={l.key} disabled={!!driveReason(l, drive) || (l.key !== r.key && st.rows.some((x) => x.key === l.key))}>{driveOptionText(l, drive)}</option>
+                                ))}
+                              </select>
+                              <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove ${lora?.label ?? 'this LoRA'} of Google Drive`} title="Remove" onClick={() => update((s) => removeRow(s, r.uid))}><I.X className="rz-icon" aria-hidden /></button>
+                            </div>
+                            {r.key === firstKey && <span className="tl-drives"><I.Check className="rz-icon" aria-hidden />Drives the render: its model, render settings and references are used for every picture</span>}
+                            {why && <p className="tl-reason" role="note">{why}</p>}
+                            {hint && <p className="tl-reason" role="note">{hint}</p>}
+                          </div>
+                        )
+                      })}
+                      {g && (
+                        <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={!more} onClick={() => update((s) => addFile(s, g))}>
+                          <I.Plus className="rz-icon" aria-hidden />{rows.length ? 'Add another LoRA from Google Drive' : 'Add a LoRA from Google Drive'}
+                        </button>
+                      )}
+                      {g && !more && !drive.error && <p className="tl-reason">{usable.length ? 'Every LoRA of Google Drive that can be tested is in the test.' : 'None of these can be tested on this instance.'}</p>}
+                      {off.length > 0 && !drive.error && (
+                        <ul className="tl-list" aria-label="LoRAs of Google Drive that cannot be tested">
+                          {off.map((l) => <li key={l.key} className="tl-reason">{l.label}: {driveReason(l, drive)}</li>)}
+                        </ul>
+                      )}
+                    </div>
+                  )
+                })()}
+                {drive?.note && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />{drive.note}</p>}
                 <label className="bc-field">
                   <span>{onInstance ? 'Add a file from this instance' : 'Add a file from another run'}</span>
                   <select className="rz-select" aria-label={onInstance ? 'Add a file from this instance' : 'Add a file from another run'} value="" disabled={!otherChoices.length} onChange={(e) => { if (e.target.value) addOther(e.target.value) }}>
@@ -357,7 +427,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                 const where = t.where
                 return (
                   <li key={`${where}/${t.id}`}>
-                    <a className="tl-test" href={testHref(where, t.id, search)} onClick={(e) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); if (startSnap().inflight) return; navigate(testHref(where, t.id, search)); onClose() } }}>
+                    <a className="tl-test" href={testHref(where, t.id, search)} onClick={(e) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); if (onItsWay()) return; navigate(testHref(where, t.id, search)); onClose() } }}>
                       <span className="tl-test__name">{t.name}</span>
                       <StateBadge state={t.state} text={t.state_text} />
                       <span className="rz-faint rp-small">{whereLabel(where)}{t.created ? ` · ${whenText(t.created)}` : ''}</span>
@@ -370,6 +440,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
         </div>
 
         <div className="tl-foot">
+          <DriveStartCards starts={fetches.starts} search={search} onGo={onClose} />
           {note && (
             <p className={note.tone === 'error' ? 'cp-err' : 'bc-note'} role="alert">
               {note.text}
@@ -377,6 +448,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
             </p>
           )}
           {starting && <p className="bc-note" role="status">Starting the test. Wait for the answer: this panel stays open until it comes.</p>}
+          {driveBusy && <p className="bc-note" role="status">A test is already on its way to this instance: wait until it has started, or cancel it.</p>}
           <button type="button" className="rz-btn rz-btn--primary" disabled={!canStart} onClick={() => { void start() }}>
             <I.Play className="rz-icon" aria-hidden />{starting ? 'Starting...' : 'Start'}
           </button>
