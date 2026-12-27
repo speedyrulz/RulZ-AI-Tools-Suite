@@ -170,7 +170,9 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   are written in a staging folder under the own server's base folder, then moved into `models/loras/merged/`. An
   existing file is never overwritten; the new one gets `-2`, `-3`... instead. **Cancel** stops the merge and removes
   only its own partial file. If the move into `loras/merged/` fails, the merged LoRA stays in the staging folder and
-  the error says where. Quitting the app during a LoRA merge stops it and removes its partial file.
+  the error says where. Quitting the app during a LoRA merge stops it and removes its partial file. If the app or the PC
+  stops without warning, the next start removes the unfinished files of that job; a finished model that was not moved yet
+  is kept, and the job names it.
 - **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers, measured with 0.4.0): exact merge 11 s, shrink to rank 32
   about 25 s. Since 0.18.0 a shrink works from a QR of each layer's factors, which is more exact for badly balanced
   factors and somewhat slower: one SDXL LoRA of rank 64 with 788 layers (394 MB) took 44 s for the rank table and
@@ -1013,6 +1015,7 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/diffmap/` | Comparing two models: checks, the Python script that measures them, kept results. |
 | `src/main/combine/` | TIES and DARE: checks, the Python script that computes the model, and the app's own check of the result in a worker thread. The exact maths is in `src/shared/combine.ts`; `tests/combine-golden.py` checks the script against it. |
 | `src/main/proc/` | Starting and stopping a Python process on Windows, shared by extracting, comparing and combining. |
+| `src/main/deadJobs.ts` | Clearing up after jobs the app never finished (a crash or a power cut), at the next start. |
 | `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, finishing missing images (`finish.ts`), adding to a sweep (`add.ts`), its folder, starred cells, blind votes. |
 | `src/main/testSets/` | `test-sets.json`: the saved test sets of the Sweep page. |

@@ -214,6 +214,7 @@ from the vocal track, and find songs that are near-copies of each other. Nothing
 - HTDemucs (Meta's Demucs v4, MIT; the fine-tuned four-model version) writes a vocal and an instrumental stem of each
   song into `.rulz_stems` inside the folder. It downloads about 340 MB the first time.
 - On an RTX 5090 it took about 7 s per song and under 1 GB of GPU memory.
+- Stems that a version before 0.33.3 made from **mono** songs are 3 dB too quiet. Prepare with Stems on makes them again.
 - The Dataset page shows a player for each stem of an opened song, and training can use the instrumental stems (see
   **Train on** below).
 

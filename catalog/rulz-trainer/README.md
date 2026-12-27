@@ -5590,7 +5590,8 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   missing dataset folders mean it is not checked). Each says why when it could not run.
 - **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
   among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
-  with the counts and what was not checked. When no save beats the model without a LoRA it says that. The winner and the
+  with the counts and what was not checked. A strength with a score for fewer than 75 % of the pictures of the best-scored
+  column is passed over. When no save beats the model without a LoRA it says that. The winner and the
   best strengths are still the highest likeness. The limits are not yet checked against many real tests.
 - **Saved and exported:** each test is kept in `output/_tests/<test id>/` (spec, status, pictures, results) and
   reopens without rendering again. Export writes the grid as JPEG pages (8 x 8 pictures each, with row labels),
