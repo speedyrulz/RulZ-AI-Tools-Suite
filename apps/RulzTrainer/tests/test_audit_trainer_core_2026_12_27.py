@@ -2,6 +2,7 @@
 retried steps, and adam_eps over a resume."""
 import dataclasses
 import json
+import os
 import random
 from collections import Counter
 from types import SimpleNamespace
@@ -188,6 +189,34 @@ def test_a_scan_of_the_new_state_is_waited_out(tmp_path, monkeypatch):
     monkeypatch.setattr(atomic.time, "sleep", lambda s: None)
     assert tr.save_state(1, *args) == state and not (state / "mark").exists()
     assert not list(tr.job_dir.glob(".state_*"))
+
+
+def _reader_for(monkeypatch, os_module, wanted, seconds=1.2):
+    """The first os.replace of a path `wanted` accepts finds a file of it open for `seconds`, as a scanner has it."""
+    import threading
+    from pathlib import Path
+
+    real, held = os_module.replace, []
+
+    def replace(src, dst):
+        if not held and wanted(str(src)):
+            path = Path(src)
+            held.append(open(next(p for p in sorted(path.rglob("*")) if p.is_file()) if path.is_dir() else path, "rb"))
+            threading.Timer(seconds, held[0].close).start()
+        return real(src, dst)
+
+    monkeypatch.setattr(os_module, "replace", replace)
+    return held
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to move a folder with an open file in it")
+def test_a_real_reader_of_the_new_state_is_waited_out(tmp_path, monkeypatch):
+    tr, args = _saver(tmp_path)
+    state = tr.save_state(1, *args)
+    (state / "mark").write_text("first", encoding="utf-8")
+    held = _reader_for(monkeypatch, atomic.os, lambda src: src.endswith(".new"))
+    assert tr.save_state(1, *args) == state and not (state / "mark").exists()
+    assert held and not list(tr.job_dir.glob(".state_*"))
 
 
 # ---------------------------------------------------------------- the loss watch

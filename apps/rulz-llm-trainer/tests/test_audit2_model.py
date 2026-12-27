@@ -145,6 +145,40 @@ def test_ctrl_c_while_waiting_for_a_locked_file_keeps_the_older_base(tmp_path, t
     assert [p.name for p in tmp_path.iterdir()] == ["int8"]
 
 
+def _reader_for(monkeypatch, os_module, wanted, seconds=1.2):
+    """The first os.replace of a path `wanted` accepts finds a file of it open for `seconds`, as a scanner has it."""
+    import threading
+    from pathlib import Path
+
+    real, held = os_module.replace, []
+
+    def replace(src, dst):
+        if not held and wanted(str(src)):
+            path = Path(src)
+            held.append(open(next(p for p in sorted(path.rglob("*")) if p.is_file()) if path.is_dir() else path, "rb"))
+            threading.Timer(seconds, held[0].close).start()
+        return real(src, dst)
+
+    monkeypatch.setattr(os_module, "replace", replace)
+    return held
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to move a folder with an open file in it")
+def test_a_real_reader_of_a_new_shard_is_waited_out(tmp_path, tiny_tokenizer, monkeypatch):
+    import os
+
+    from rulzllm.model import prepared
+
+    from test_model_common import tiny_model
+
+    where, model = tmp_path / "int8", tiny_model(len(tiny_tokenizer))
+    prepared.save(model, where, {"format": prepared.FORMAT, "which": "old"})
+    held = _reader_for(monkeypatch, os, lambda src: ".tmp-" in os.path.basename(src) and os.path.isdir(src))
+    prepared.save(model, where, {"format": prepared.FORMAT, "which": "new"})
+    assert held and json.loads((where / prepared.MANIFEST).read_text(encoding="utf-8"))["which"] == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["int8"]
+
+
 @pytest.mark.parametrize("fails,kept", [(3, "new"), (10**6, "old")])
 def test_a_locked_file_does_not_cost_the_prepared_base(tmp_path, tiny_tokenizer, monkeypatch, fails, kept):
     """A virus scanner that still reads a new shard makes Windows refuse the folder's rename for a moment. When it never
