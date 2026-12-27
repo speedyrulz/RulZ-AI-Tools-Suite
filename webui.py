@@ -57,9 +57,10 @@ from rulztrainer import ignoremask, modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
+from rulztrainer.dataset import SKIP_DIRS, reg_new_types_warning, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import IMAGE_EXTS, MEDIA_TYPES, UNREAD_EXTS, left_out_note, shared_caption_note, to_rgb
+from rulztrainer.pictures import (IMAGE_EXTS, MEDIA_TYPES, ORIGINAL_EXTS, UNREAD_EXTS, left_out_note,
+                                  shared_caption_note, to_rgb, without_originals)
 from rulztrainer.triggers import dataset_triggers, form_trigger, run_trigger
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
@@ -9124,8 +9125,9 @@ def edit_training_note(datasets: list[dict], family: str) -> tuple[str, bool]:
 
 
 def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[Path]:
-    """The dataset's pictures (the gallery's list); `exts` another set of endings under the same rules (the new UI
-    counts a dataset's video clips with VIDEO_EXTS)."""
+    """The dataset's pictures (the gallery's list), without the .jfif and .jpe originals beside them
+    (pictures.originals); `exts` another set of endings under the same rules (the new UI counts a dataset's video clips
+    with VIDEO_EXTS)."""
     root = Path(folder)
     if not root.is_dir():
         return []
@@ -9148,7 +9150,7 @@ def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[P
             continue
     # (the order sorted() gives paths: part by part, whatever the case on Windows)
     found.sort(key=lambda s: (s.lower() if os.name == "nt" else s).split(os.sep))
-    out = [Path(s) for s in found]
+    out = without_originals([Path(s) for s in found])
     if control is not None:
         out = [p for p in out if not p.resolve().is_relative_to(control)]
     return out
@@ -9192,10 +9194,10 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
         return None
     controls: dict[tuple[Path, str], list[Path]] = {}
     if control is not None and control.is_dir():
-        for ref in sorted(control.rglob("*")):
-            if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not dataset_skipped(ref, control):
-                rel = ref.relative_to(control)
-                controls.setdefault((rel.parent, rel.stem), []).append(ref)
+        for ref in without_originals([p for p in sorted(control.rglob("*")) if p.is_file()
+                                      and p.suffix.lower() in IMAGE_EXTS and not dataset_skipped(p, control)]):
+            rel = ref.relative_to(control)
+            controls.setdefault((rel.parent, rel.stem), []).append(ref)
     images = list_dataset_images(str(root), label) if images is None else images
     paired = 0
     missing: list[str] = []
@@ -9210,6 +9212,24 @@ def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | Non
         else:
             missing.append(rel.as_posix())
     return {"control_dir": label, "pairs": paired, "missing": missing, "duplicates": duplicates, "total": len(images)}
+
+
+def edit_new_types_warning(folder, control_dir: str, images: list[Path]) -> str:
+    """The start warning about an edit dataset's .jfif and .jpe pictures without a control picture, "" for none: the run
+    stops at a picture without one (scan_dataset), and versions up to 5.27.0 did not read these types, so a dataset
+    that trained before may hold some. `images`: its list_dataset_images(folder, control_dir)."""
+    if not any(p.suffix.lower() in ORIGINAL_EXTS for p in images):  # (the control folder is not walked for nothing)
+        return ""
+    missing = (dataset_edit_pairs(folder, control_dir, images) or {}).get("missing") or []
+    bare = [n for n in missing if Path(n).suffix.lower() in ORIGINAL_EXTS]
+    if not bare:
+        return ""
+    one = len(bare) == 1
+    named = ", ".join(bare[:5]) + (f" and {len(bare) - 5} more" if len(bare) > 5 else "")
+    return (f"{len(bare)} .jfif or .jpe picture{' has' if one else 's have'} no control picture, and the run stops at "
+            f"a picture without one: {named}. "
+            f"Versions up to 5.27.0 did not read these types. Add the control picture{'' if one else 's'}, or move "
+            f"{'it' if one else 'them'} out of the folder.")
 
 
 def edit_pairs_text(info: dict | None) -> tuple[str, str]:
@@ -13098,7 +13118,8 @@ def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
 
 def start_warnings(cfg: TrainConfig) -> list[str]:
     """The usual mistakes, said before a run starts (never a block): images with no caption, pictures of a type that is
-    not read, pictures that share one caption file, captions that already hold the trigger word (RulZ AI Trainer puts it
+    not read, .jfif and .jpe pictures the run would stop at (no caption in the regularisation folder, no control
+    picture), pictures that share one caption file, captions that already hold the trigger word (RulZ AI Trainer puts it
     at the start of every caption, so it would be there twice) and a learning rate well outside the model's usual
     range."""
     import re
@@ -13142,6 +13163,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         trigger = (sp.trigger or cfg.trigger_word or "").strip()
         pattern = re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)", re.IGNORECASE) if trigger else None
         found = list_dataset_images(sp.path, sp.control_dir)
+        unpaired = edit_new_types_warning(sp.path, sp.control_dir, found) if sp.control_dir else ""
+        if unpaired:
+            out.append(f"{Path(sp.path).name}: {unpaired}")
         if _real_key(sp.path) not in shared:
             note = shared_caption_note(found, caption_of)
             shared[_real_key(sp.path)] = f"{Path(sp.path).name}: {note}" if note else ""
@@ -13162,9 +13186,17 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                     doubled += 1
                     doubled_words.add(trigger)
     out += left_out_warnings(cfg)
-    if cfg.reg_dir and _real_key(cfg.reg_dir) not in shared:
-        note = shared_caption_note(list_dataset_images(cfg.reg_dir), caption_of)
-        shared[_real_key(cfg.reg_dir)] = f"{Path(cfg.reg_dir).name}: {note}" if note else ""
+    if cfg.reg_dir:
+        others = list_dataset_images(cfg.reg_dir)
+        try:
+            bare = reg_new_types_warning(cfg, others) if arch is not None else ""
+        except OSError:  # (a caption file that cannot be read: the run says so itself)
+            bare = ""
+        if bare:
+            out.append(f"{Path(cfg.reg_dir).name}: {bare}")
+        if _real_key(cfg.reg_dir) not in shared:
+            note = shared_caption_note(others, caption_of)
+            shared[_real_key(cfg.reg_dir)] = f"{Path(cfg.reg_dir).name}: {note}" if note else ""
     out += [text for text in shared.values() if text]
     if missing:
         out.append(f"{missing} of {images} images have no caption: they train on "

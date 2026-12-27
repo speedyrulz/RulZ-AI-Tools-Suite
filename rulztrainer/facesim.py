@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .pictures import IMAGE_EXTS
+from .pictures import IMAGE_EXTS, without_originals
 
 log = logging.getLogger("rulztrainer")
 
@@ -56,7 +56,7 @@ def expand_refs(paths) -> list[Path]:
     for raw in paths:
         p = Path(str(raw).strip().strip('"'))
         if p.is_dir():
-            imgs = sorted(q for q in p.iterdir() if q.suffix.lower() in IMAGE_EXTS and q.is_file())
+            imgs = without_originals(sorted(q for q in p.iterdir() if q.suffix.lower() in IMAGE_EXTS and q.is_file()))
             if not imgs:
                 log.warning("Reference folder %s contains no images", p)
             out.extend(imgs)
