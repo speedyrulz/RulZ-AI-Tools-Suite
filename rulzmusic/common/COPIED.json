@@ -2,7 +2,7 @@
   {
     "file": "rulzmusic/common/atomic.py",
     "source": "apps/RulzTrainer/rulztrainer/atomic.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "same",
     "source_sha256": "21677ccd5223c53a0472beefb44075d0d9555b2ce5e9d44a008efc416c1c99b2"
   },
@@ -16,14 +16,14 @@
   {
     "file": "rulzmusic/common/checkpointing.py",
     "source": "apps/RulzTrainer/rulztrainer/checkpointing.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "same",
     "source_sha256": "dd80e75a96fcd9d9fa45853acf509ab203b25fe443896e8a19818f6bb8e34df8"
   },
   {
     "file": "rulzmusic/common/oom_recovery.py",
     "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "adapted",
     "source_sha256": "053bab52a1801f33647c9e64e477ac0d06d7b53cede47393247fe98780515e7c"
   },
@@ -37,7 +37,7 @@
   {
     "file": "rulzmusic/common/lora.py",
     "source": "apps/RulzTrainer/rulztrainer/lora.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "adapted",
     "source_sha256": "7a074615e5d9a796801541a7d072cfbebf316bbb20d54245b965cdaa7a18ee56"
   },
@@ -51,7 +51,7 @@
   {
     "file": "rulzmusic/common/optimizers/automagic3.py",
     "source": "apps/RulzTrainer/rulztrainer/optimizers/automagic3.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "adapted",
     "source_sha256": "adce9340ea446997b05cd2138618c51fa684e2641a7d4c216d65ba771e81ab97"
   },
@@ -79,14 +79,14 @@
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "adapted",
     "source_sha256": "e5ecf2a50f37ccf998d204a16774045afc4d4ad7355045789f0537ac5094dac8"
   },
   {
     "file": "rulzmusic/common/finetune.py",
     "source": "apps/RulzTrainer/rulztrainer/finetune.py",
-    "source_version": "5.28.0",
+    "source_version": "5.29.0",
     "status": "adapted",
     "source_sha256": "8579faaa410b90db5426ccf422c13ec91e32f5f4454df634c2eff497d241252e"
   }

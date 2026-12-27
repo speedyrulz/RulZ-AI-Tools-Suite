@@ -1,4 +1,4 @@
-"""Fixes taken over from RulZ AI Trainer 5.28.0 into its copied modules."""
+"""Fixes taken over from RulZ AI Trainer 5.29.0 into its copied modules."""
 import pytest
 
 torch = pytest.importorskip("torch")
