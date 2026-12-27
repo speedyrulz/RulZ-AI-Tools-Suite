@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -499,6 +500,9 @@ def race_verdict_section(verdict: Any, both: bool = False) -> None:
 
 PAIRS_LOADED = 3  # other-seed runs tried until one can be read as a race
 _race_configs: dict[str, tuple] = {}  # config.yaml path -> ((mtime, size), its config or None when not a race)
+# The trainer writes every setting into a run's config.yaml, so a run that is no race holds this line. Seen in the text,
+# it spares the parse of nearly every config of the library.
+_NO_RACE = re.compile(r"^race_configs:[ \t]*(?:\[\]|null|~)[ \t]*$", re.M)
 
 
 def _race_config_of(folder: Path) -> tuple[float, dict] | None:
@@ -510,8 +514,9 @@ def _race_config_of(folder: Path) -> tuple[float, dict] | None:
         cached = _race_configs.get(str(path))
         if cached is None or cached[0] != mark:
             text = path.read_text(encoding="utf-8", errors="replace")
-            config = load_yaml(text) if "race_configs" in text else None
-            cached = _race_configs[str(path)] = (mark, config if isinstance(config, dict) else None)
+            config = load_yaml(text) if "race_configs" in text and not _NO_RACE.search(text) else None
+            is_race = isinstance(config, dict) and config.get("race_configs")
+            cached = _race_configs[str(path)] = (mark, config if is_race else None)
     except Exception:  # noqa: BLE001 - an unreadable or damaged config is no pair
         return None
     return (stat.st_mtime, cached[1]) if cached[1] is not None else None
@@ -1528,7 +1533,7 @@ def build(state: AppState) -> None:
             ui.label(note).classes("text-xs rulz-muted")
         cks = usable_checkpoints(run, found)
         if not cks:
-            status_line(f"No checkpoint was saved near step {point.step}.", "info", "rulz-muted")
+            status_line(no_checkpoint_text(run, found), "info", "rulz-muted")
             return
         with ui.row().classes("items-center gap-3"):
             step = cks[0].step
@@ -1732,8 +1737,9 @@ def build(state: AppState) -> None:
 
 
 def _checkpoints_near(run: Any, point: Any) -> list[Any]:
-    """The step checkpoint nearest to a best point (both files of a two-expert model's), from the same racer as the point:
-    after a race only the last one racing goes on, under the run's own file names. [] when none is near."""
+    """The checkpoint nearest to a best point (both files of a two-expert model's), from the same racer as the point:
+    after a race only the last one racing goes on, under the run's own file names. A step file comes before a best LoRA
+    of the same step. [] when none is near."""
     cks = [c for c in run.checkpoints if c.step is not None and c.racer == point.racer]
     if not cks:
         return []
@@ -1741,7 +1747,7 @@ def _checkpoints_near(run: Any, point: Any) -> list[Any]:
     if abs(near - point.step) > max(50, point.step // 20):
         return []
     files: dict = {}
-    for c in cks:  # in name order: a fine-tune's main file comes before its extra ranks (_r16)
+    for c in cks:  # in name order: a fine-tune's main file comes before its extra ranks (_r16), a step before "best"
         if c.step == near:
             files.setdefault(c.expert, c)
     return [files[e] for e in sorted(files, key=str)]
@@ -1786,7 +1792,7 @@ def usable_notes(found: Any, point: Any) -> list[str]:
 
 def usable_checkpoints(run: Any, found: Any) -> list[Any]:
     """The saved file(s) for the usable step: the final save when the usable step is the one the run ended at (it is
-    exactly that step), else the nearest step checkpoint before anything went wrong."""
+    exactly that step), else the nearest checkpoint before anything went wrong."""
     point = found.point
     if not point.racer and run.finished and not runs.run_error(run) and run.status.get("step") == point.step:
         if final := [c for c in run.checkpoints if c.kind == "final"]:
@@ -1796,6 +1802,19 @@ def usable_checkpoints(run: Any, found: Any) -> list[Any]:
     fit = [c for c in run.checkpoints
            if c.step is None or (c.step not in bad and (limit is None or c.step < limit))]
     return _checkpoints_near(replace(run, checkpoints=fit), point)
+
+
+def no_checkpoint_text(run: Any, found: Any) -> str:
+    """Why there is no file to copy for the usable step. status.json lists what the trainer saved and has not deleted
+    since, so a file listed there may only be missing here: a download from an instance brings the best LoRA alone."""
+    saved = run.status.get("saved")
+    racers = [found.point.racer] if found.point.racer else []
+    names = [re.split(r"[\\/]", s)[-1] for s in saved if isinstance(s, str)] if isinstance(saved, list) else []
+    listed = [c for name in names if name.endswith(".safetensors")
+              and (c := runs._checkpoint(run.path / name, run.job, racers)) is not None]
+    if missing := usable_checkpoints(replace(run, checkpoints=listed), found):
+        return f"Saved, but not in this folder: {' and '.join(c.path.name for c in missing)}."
+    return f"No checkpoint was saved near step {found.point.step}."
 
 
 def probe_images(run: Any, images: list[Path]) -> None:

@@ -77,10 +77,11 @@ def index_library(
     it, so a window or a script can keep one worker across many runs.
 
     Holds the data folder lock for the whole run (LockHeldError if another run has it).
-    `should_stop()` is checked before each image; True ends the run cleanly after the image in
-    progress. `on_progress(done, total, path, status)` is called after each image; `status` is a
-    ProgressStatus (a str). A model load error, and NotEnoughVramError in either phase, stop the
-    run at once and are not recorded for the image (the cause is the card, not the image).
+    `should_stop()` is checked before each image, and now and then while the folders are listed; True
+    ends the run cleanly after the image in progress. `on_progress(done, total, path, status)` is
+    called after each image; `status` is a ProgressStatus (a str). A model load error, and
+    NotEnoughVramError in either phase, stop the run at once and are not recorded for the image (the
+    cause is the card, not the image).
     """
     if (engine is None) == (runner is None):
         raise ValueError("give exactly one of engine and runner")
@@ -94,12 +95,15 @@ def index_library(
             conn = connect(data_dir)
             try:
                 library_id = get_library_id(conn, library_name)
-                scan = scan_library(conn, library_id, data_dir)
+                scan = scan_library(conn, library_id, data_dir, should_stop)
                 summary.missing_sources = scan.missing
                 summary.incomplete_sources = scan.incomplete
                 summary.unusable_names = scan.unusable_names
                 todo = _plan(conn, library_id, runner.engine_id, scan, summary)
                 summary.to_do = len(todo)
+                if scan.stopped:
+                    summary.stopped, summary.not_listed = True, 0  # it was the stop, not a drive that is gone
+                    return summary
                 _run(conn, Path(data_dir), runner, todo, summary, should_stop, on_progress)
             finally:
                 conn.close()

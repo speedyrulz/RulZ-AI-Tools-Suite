@@ -33,11 +33,20 @@ class EndpointDown(AIError):
     """The server refused or dropped the connection on every attempt: it isn't running (or isn't there)."""
 
 
+class RefusesAll(EndpointDown):
+    """The server is there, but it refuses every photo: as good as one that isn't running."""
+
+
 class Stopped(AIError):
     """The job was stopped while a request waited to be retried."""
 
 
-class HTTPStatusError(AIError):
+class Refused(AIError):
+    """The server sent something else than a reply to the question, or can't be asked at all. That can be the photo's
+    fault, or what every photo gets (a wrong model name or key, a model that doesn't fit in memory): ``refuses_all``."""
+
+
+class HTTPStatusError(Refused):
     def __init__(self, status: int, text: str, retry_after: str | None = None):
         super().__init__(f"HTTP {status}: {text}")
         self.status = status
@@ -98,7 +107,7 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if req.data is not None:
-            raise AIError(f"The server sent the request on to {newurl}. If that is right, type that address as the "
+            raise Refused(f"The server sent the request on to {newurl}. If that is right, type that address as the "
                           "server address.")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and _origin(new.full_url) != _origin(req.full_url):
@@ -127,7 +136,7 @@ def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -
         headers["Content-Type"] = "application/json"
     if api_key:
         if not (api_key.isascii() and api_key.isprintable()):  # http.client's own message would show the key
-            raise AIError("The API key has a line break or a character that can't be sent. Paste it again.")
+            raise Refused("The API key has a line break or a character that can't be sent. Paste it again.")
         headers["Authorization"] = "Bearer " + api_key
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
     try:
@@ -142,7 +151,7 @@ def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -
     try:
         return json.loads(raw)
     except ValueError:
-        raise AIError(f"{url} didn't answer like an AI server (the reply isn't JSON). Check the address.") from None
+        raise Refused(f"{url} didn't answer like an AI server (the reply isn't JSON). Check the address.") from None
 
 
 def _server_message(text: str, api_key: str) -> str:
@@ -162,10 +171,10 @@ def _server_message(text: str, api_key: str) -> str:
 
 
 def _raise_error_in(data, api_key: str) -> None:
-    """AIError with the server's own words when a reply with status 200 holds an error (LM Studio, OpenRouter)."""
+    """Refused with the server's own words when a reply with status 200 holds an error (LM Studio, OpenRouter)."""
     if isinstance(data, dict) and data.get("error"):
         said = _server_message(json.dumps(data, ensure_ascii=False), api_key)
-        raise AIError(f"The server answered with an error: {said}")
+        raise Refused(f"The server answered with an error: {said}")
 
 
 def _content(message: dict) -> str:
@@ -243,7 +252,7 @@ def chat(ep: dict, api_key: str, system: str, user: str, image_b64: str, *, max_
         content = _content(choice["message"])
     except (KeyError, IndexError, TypeError, AttributeError):
         _raise_error_in(data, api_key)
-        raise AIError("The server's reply had no answer in it.") from None
+        raise Refused("The server's reply had no answer in it.") from None
     finish = choice.get("finish_reason")
     if not content.strip() and finish == "length":
         raise AIError(OUT_OF_TOKENS)
@@ -286,7 +295,8 @@ def chat_with_retry(ep: dict, api_key: str, system: str, user: str, image_b64: s
                 if wait(0):  # stopped meanwhile: the photo wasn't failed by the server
                     raise Stopped("stopped") from None
                 if isinstance(e, HTTPStatusError):
-                    raise AIError(f"{ep['name']}: {e} (gave up after {MAX_ATTEMPTS} attempts)") from None
+                    kind = AIError if e.status in RETRY_STATUSES else Refused  # "too many requests" passes
+                    raise kind(f"{ep['name']}: {e} (gave up after {MAX_ATTEMPTS} attempts)") from None
                 raise EndpointDown(_unreachable(ep["url"], e)) from None
             if wait(retry_delay(attempt, getattr(e, "retry_after", None))):
                 raise Stopped("stopped") from None
@@ -420,3 +430,15 @@ def vision_test(ep: dict, api_key: str, *, timeout: float, disable_thinking: boo
     # The word itself: "I can't view the image you shared" has the letters too.
     sees = re.search(r"(?<![a-z])red(?:dish)?(?![a-z])", reply, re.I) is not None
     return sees, f"{reply[:60]!r} in {took:.1f} s"
+
+
+def refuses_all(ep: dict, api_key: str, *, timeout: float, disable_thinking: bool) -> bool:
+    """After some photos in a row were ``Refused``: is it the server, and not those photos? Then it refuses the plain
+    picture of the connection test too."""
+    try:
+        vision_test(ep, api_key, timeout=timeout, disable_thinking=disable_thinking)
+    except Refused as e:
+        return getattr(e, "status", None) not in RETRY_STATUSES
+    except (AIError, OSError, http.client.HTTPException):
+        pass  # says nothing about the photos: the next ones find out what it is
+    return False

@@ -26,6 +26,7 @@ CHUNK = 512
 SUGGEST_CHUNK = 4096  # rows per block for suggestions(): each block starts all BLAS threads, so small ones cost more
 MAX_EXEMPLARS = 400  # per-person sample used for suggestions
 BLOCK_CELLS = 1 << 24  # similarity-matrix cells per block (64 MB of float32), so big libraries don't spike RAM
+LOCK_CELLS = 1 << 20   # so many of them (a few ms) go through a NumPy call that keeps Python's lock (_best_single)
 TREE_FACES = 20_000  # no more faces are compared all with all in _tree (twice as many take four times as long)
 # How alike the faces of two groups are on average (_tree), against how alike their average faces are: about half, as
 # two photos of one person are far from equal. This times the match level is where two groups are no longer one person.
@@ -41,7 +42,16 @@ def _rows_per_block(n_cols: int) -> int:
     return max(8, min(CHUNK, BLOCK_CELLS // max(1, n_cols)))
 
 
-def _components(vecs: np.ndarray, t_link: float) -> np.ndarray:
+def _checker(should_stop: Callable[[], bool] | None) -> Callable[[], None]:
+    """What raises Cancelled when ``should_stop`` says yes."""
+    def check():
+        if should_stop is not None and should_stop():
+            raise Cancelled
+
+    return check
+
+
+def _components(vecs: np.ndarray, t_link: float, should_stop: Callable[[], bool] | None = None) -> np.ndarray:
     """Connected components of "similarity >= t_link". Returns each row's component label: the smallest
     row index in its component.
 
@@ -49,10 +59,12 @@ def _components(vecs: np.ndarray, t_link: float) -> np.ndarray:
     rounds: a big library has tens of millions of them (every pair of photos of the same person), and a
     Python loop over them took minutes.
     """
+    check = _checker(should_stop)
     n = len(vecs)
     parent = np.arange(n)
     step = _rows_per_block(n)
     for lo in range(0, n, step):
+        check()
         hi = min(n, lo + step)
         linked = vecs[lo:hi] @ vecs[lo:].T >= t_link  # columns lo.. only: every pair is looked at once
         linked[:, :hi - lo] = np.triu(linked[:, :hi - lo], 1)  # not itself, not pairs already seen
@@ -207,12 +219,16 @@ def _in_videos(db: Database) -> bool:
     return db.one("SELECT 1 FROM faces WHERE from_ms IS NOT NULL LIMIT 1") is not None
 
 
-def cluster(db: Database, threshold: float | None = None) -> dict:
+def cluster(db: Database, threshold: float | None = None, should_stop: Callable[[], bool] | None = None) -> dict:
     """Give the faces without a person one: someone the library knows, or a new group.
 
     The faces in photos first, as if there were no videos (but for the faces in them the user put to someone). Then
     the ones in videos: they go to the people there are, or make groups of their own. They are many and often soft or
-    turned away, so they are never what photos are compared with."""
+    turned away, so they are never what photos are compared with.
+
+    ``should_stop`` is asked while the faces are compared, which takes most of the time (the better part of a minute
+    with a hundred thousand of them). When it says yes, Cancelled is raised: the next call goes on with the faces that
+    have no person yet."""
     t = threshold if threshold is not None else db.match_threshold()
     before = _state(db, t)
     if before == db.get_setting(_SETTLED):
@@ -225,7 +241,7 @@ def cluster(db: Database, threshold: float | None = None) -> dict:
                    f"person_id IS NOT NULL AND ({_SURE} OR {_BEST_OF_VIDEOS})", _seen_enough)]
     assigned = new_people = 0
     for candidates, known, enough in passes:
-        a, n = _cluster_pass(db, t, candidates, known, enough)
+        a, n = _cluster_pass(db, t, candidates, known, enough, should_stop)
         assigned, new_people = assigned + a, new_people + n
     db.cleanup_people()
     if not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
@@ -324,11 +340,27 @@ def _keep_apart(assignments: dict[int, int], how: dict[int, float], cand_ids: np
                 del assignments[f]
 
 
+def _best_single(block: np.ndarray, known: np.ndarray, starts: np.ndarray) -> np.ndarray:
+    """[b, P]: how alike each row of ``block`` and each person's most similar face are. A person's rows of ``known``
+    begin at ``starts``.
+
+    A few rows at a time: NumPy keeps Python's lock during the whole of a reduceat, and the window can't draw or answer
+    a click then (up to a fifth of a second for each block, with a hundred thousand faces)."""
+    sims = block @ known.T
+    best = np.empty((len(sims), len(starts)), sims.dtype)
+    step = max(1, LOCK_CELLS // len(known))
+    for lo in range(0, len(sims), step):
+        np.maximum.reduceat(sims[lo:lo + step], starts, axis=1, out=best[lo:lo + step])
+    return best
+
+
 def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: str,
-                  enough: Callable[[Database, list[int]], bool], tries: int = TRIES) -> tuple[int, int]:
+                  enough: Callable[[Database, list[int]], bool], should_stop: Callable[[], bool] | None = None,
+                  tries: int = TRIES) -> tuple[int, int]:
     """(faces that got a person, new people). ``candidates`` and ``known_where``: which faces to place, and which to
     compare them with. ``enough``: whether these faces may be a new person."""
     t_link = t_assign + 0.05  # stricter for building new groups, to avoid chaining strangers together
+    check = _checker(should_stop)
 
     cand_ids, _, cand = db.embeddings(candidates)
     if len(cand_ids) == 0:
@@ -358,9 +390,10 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
                 rejected_cols.setdefault(fid, []).append(col_of[pid])
         step = _rows_per_block(len(known))
         for lo in range(0, len(cand_ids), step):
+            check()
             block = cand[lo:lo + step]
             cent_sim = block @ centroids.T                                   # [b, P]
-            best_single = np.maximum.reduceat(block @ known.T, starts, axis=1)  # [b, P]
+            best_single = _best_single(block, known, starts)                 # [b, P]
             # A face matches a person if it's close to their average face, or very close to one of
             # their faces (helps people whose look varies: glasses, beards, age).
             score = np.maximum(cent_sim, best_single - 0.08)
@@ -386,7 +419,7 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
     new_groups: list[list[int]] = []
     if rest:
         sub = cand[rest]
-        label = _components(sub, t_link)
+        label = _components(sub, t_link, should_stop)
         at = {int(cand_ids[i]): n for n, i in enumerate(rest)} if pairs else {}
         torn: dict[int, list[tuple[int, int]]] = {}  # component -> the pairs with both ends in it
         for a, b in pairs:
@@ -432,8 +465,10 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
             still = []
             for lo in range(0, len(group), 500):
                 part = group[lo:lo + 500]
+                # The + makes SQLite look these ids up. Without it, it goes through every face that has no person,
+                # for each group again, and the library is locked meanwhile.
                 still += [r[0] for r in db.q(f"SELECT id FROM faces WHERE id IN ({','.join('?' * len(part))}) "
-                                             "AND person_id IS NULL AND ignored=0 AND assigned_by IS NULL", part)]
+                                             "AND +person_id IS NULL AND ignored=0 AND assigned_by IS NULL", part)]
             if not enough(db, still):
                 continue  # edits since left too few faces: not a group any more
             pid = db.create_person()
@@ -441,7 +476,7 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
             n_assigned += db.conn.executemany("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?",
                                               [(pid, fid) for fid in still]).rowcount
     if again and tries > 1:
-        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, tries - 1)
+        more, n = _cluster_pass(db, t_assign, candidates, known_where, enough, should_stop, tries - 1)
         return n_assigned + more, n_new + n
     return n_assigned, n_new
 
@@ -723,12 +758,7 @@ def unsorted_faces(db: Database, videos: bool = False, small: bool = False,
 
     For a background thread (100,000 faces: well under a minute). ``should_stop`` is asked all the time; when it says
     yes, Cancelled is raised."""
-    stop = should_stop or (lambda: False)
-
-    def check():
-        if stop():
-            raise Cancelled
-
+    check = _checker(should_stop)
     check()
     ids, blobs, quality, bare = [], bytearray(), [], []
     rows = db.conn.execute("SELECT f.id, COALESCE(f.score * f.w * f.h * COALESCE(p.width * p.height, 1), 0), "

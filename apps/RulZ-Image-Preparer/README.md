@@ -234,7 +234,8 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
   (except a TIFF that is saved as PNG, and HEIC and AVIF
   pictures, which are written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
   restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
-  WebP and TIFF files, so it looks the same in other apps.
+  WebP and TIFF files, so it looks the same in other apps. A CMYK picture is converted to sRGB with its own color
+  profile; without one its colors are only approximate.
 - **Save selected…** (right-click a card) does the same for the selected pictures only. The files of the others in the
   list are not written over either. **Save all** saves every picture, also those a filter hides, and says so first.
 - **File types** (beside **Save all…**, and on the Auto crop screen under **Saving**; one setting, remembered):
@@ -243,7 +244,7 @@ With **Matches** set to **Each match separately**, two faces in a picture give t
     the color profile are kept. Only the first page of a multi-page TIFF is kept when it is saved as PNG.
   - **Keep each picture's type**: every picture keeps its own type.
   - With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency (see
-    [HEIC and AVIF](#heic-and-avif)).
+    [HEIC and AVIF](#heic-and-avif)). A PNG, WebP or TIFF with transparency that is named `.jpg` is saved as `.png`.
 - Names: no two saved pictures share a name, even with different types (`a.jpg` and `a.png` become `a.jpg` and
   `a_prepared.png`), so each can have its own caption. `_prepared` is also added when the output folder already
   holds another picture or video of that name.

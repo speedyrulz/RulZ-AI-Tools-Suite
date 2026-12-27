@@ -118,7 +118,8 @@ Tick files or folders and click **Download (2)** (the number you ticked), or tic
 
 - **To my download folder** keeps the repo's folder structure there (`<folder>\models\<owner>\<name>\…`). When it's
   done, the Activity panel has an **Open folder** button.
-- **Through the browser** saves one file, or a zip for several.
+- **Through the browser** saves one file, or a zip for several. If you left the page before it was ready, press **Save** on
+  its card in the Activity panel; the file is kept for about 6 hours.
 
 Each row also has its own buttons: preview (text and image files), rename, download to your download folder, and
 delete.

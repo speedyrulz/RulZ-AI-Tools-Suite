@@ -53,6 +53,7 @@ def pick_items(
     wanted: dict[int, set[int]] = {}
     for index, rank in picks:
         wanted.setdefault(index, set()).add(rank)
+    rooms: dict[str, int] = {}  # by suffix: handover's own limit for this folder
     items = []
     for row in rows:
         for rank in sorted(wanted.get(row.index, ())):
@@ -63,7 +64,8 @@ def pick_items(
             flipped = flip and entry.mirrored
             # the longer of the two suffixes a saved file can get, so a flipped copy's name fits too
             suffix = max(reference.suffix, ".jpg", key=len)
-            room = _units(safe_stem("x" * 300, dest_dir, suffix))  # handover's own limit for this folder
-            stem = _stem(Path(row.path).stem, rank, reference.stem, room)
+            if suffix not in rooms:
+                rooms[suffix] = _units(safe_stem("x" * 300, dest_dir, suffix))
+            stem = _stem(Path(row.path).stem, rank, reference.stem, rooms[suffix])
             items.append(SaveItem(entry.path, flipped, stem))
     return items

@@ -66,11 +66,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       # apps: what this run builds. picked: what changed. skip: what already passed its tests (apps and side jobs).
-      # markers: the artifact name a job that passes its tests uploads.
+      # markers: the artifact name a job that passes its tests uploads. cross: apps that did not change, but whose tests
+      # read a file that did.
       apps: ${{ steps.tested.outputs.apps }}
       picked: ${{ steps.pick.outputs.picked }}
       skip: ${{ steps.tested.outputs.skip }}
       markers: ${{ steps.tested.outputs.markers }}
+      cross: ${{ steps.pick.outputs.cross }}
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
       trainer_shards: ${{ steps.shards.outputs.list }}
@@ -151,7 +153,9 @@ jobs:
           if [[ -n "$BASE" ]] && git rev-parse -q --verify 'HEAD^2' > /dev/null; then BASE=$(git rev-parse 'HEAD^1'); fi
           base="${BASE:-$BEFORE}"
           if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then base=HEAD~1; fi
-          changed=$(git diff --name-only "$base" HEAD)
+          # Without --no-renames a file moved from one app to another is only listed where it is now, and the app that
+          # lost it would not be tested.
+          changed=$(git diff --name-only --no-renames "$base" HEAD)
           picked=()
           for id in "${!DIRS[@]}"; do
             # The Trainer's CI helpers (.github/scripts/trainer_*.py) decide which tests run: a change to them runs the
@@ -165,6 +169,10 @@ jobs:
           done
           echo "picked=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
           echo "Changed: ${picked[*]:-nothing}"
+          # The other apps whose tests read a file that changed: just those tests run, in cross-app-tests.
+          cross=$(python3 .github/scripts/cross_app_tests.py --picked "[$(IFS=,; echo "${picked[*]}")]" <<< "$changed")
+          echo "cross=$cross" >> "$GITHUB_OUTPUT"
+          echo "Read by the tests of: $cross"
       # Which of them already passed their tests as they are now, version number aside. On any doubt or error nothing
       # is skipped. "Re-run all jobs", or starting a run by hand on a branch, tests everything ("Re-run failed jobs" does
       # not run this job again, so it keeps the skips; auto-tag.yml starts releases by hand on the tag, so those may skip).
@@ -192,6 +200,32 @@ jobs:
             echo "markers=$markers"
           } >> "$GITHUB_OUTPUT"
           echo "Building: $apps"
+
+  # A pull request builds only the apps it changes, but some apps' tests read another app's files: the Music Trainer
+  # compares its copied modules with RulZ AI Trainer's, for example. Such a change used to break them on main without
+  # anybody seeing it, until the next pull request of that app failed. This runs just those tests, about a minute per app
+  # (.github/scripts/cross_app_tests.py has the list). Nothing needs this job, but a pull request shows it as a check.
+  cross-app-tests:
+    needs: plan
+    if: needs.plan.outputs.cross != '' && needs.plan.outputs.cross != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.plan.outputs.cross) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run the tests that read another app's files
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: python .github/scripts/cross_app_tests.py --run "${{ matrix.app }}"
 
   # RulZ AI Trainer's tests run on Windows in the trainer-tests jobs, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
@@ -259,10 +293,16 @@ jobs:
         continue-on-error: true
 
   # RulZ Coding Agent's app tests: they drive the built app with Playwright against a mock RulZ LLM Suite. The build job
-  # does not wait for them, but a pull request shows one check per shard. Not on a release tag: its commit had them.
+  # does not wait for them, but a pull request shows one check per shard. So each shard has a marker of its own: the build
+  # job's was there although a shard had failed or was cancelled, and the next run then left them all out. Not on a
+  # release tag: its commit had them.
   coding-agent-app-tests:
     needs: plan
-    if: contains(fromJSON(needs.plan.outputs.apps), 'coding-agent') && needs.plan.outputs.tag == ''
+    if: >-
+      contains(fromJSON(needs.plan.outputs.picked), 'coding-agent') && needs.plan.outputs.tag == '' &&
+      !(contains(fromJSON(needs.plan.outputs.skip), 'coding-agent-app-tests-1') &&
+      contains(fromJSON(needs.plan.outputs.skip), 'coding-agent-app-tests-2') &&
+      contains(fromJSON(needs.plan.outputs.skip), 'coding-agent-app-tests-3'))
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -289,6 +329,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx vitest run --config vitest.e2e.config.ts --shard=${{ matrix.shard }}/3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Tells a later run this shard passed (see trainer-unzip-linux).
+      - if: fromJSON(needs.plan.outputs.markers)[format('coding-agent-app-tests-{0}', matrix.shard)]
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.markers)[format('coding-agent-app-tests-{0}', matrix.shard)] }}
+          path: LICENSE
+          overwrite: true
+          retention-days: 7
+        continue-on-error: true
 
   # RulZ Workflow to Bucket Helper runs on Windows (start-windows.bat), and on Linux with run.sh, so its tests run on
   # both. They use fakes and fixtures: no network, Hugging Face token or ComfyUI. Nothing needs this job, so a release

@@ -3,17 +3,15 @@ Read-only: no lock, no model, nothing is written (docs/library.md section 12).""
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .files import map_files
+from .files import map_files, with_tick
 from .scan import _keeps_saved_stat, _own_folders, _source_dropped, _stat, list_source
 from .store import connect_readonly, file_key, get_library_id, library_sources, storable_text
 
 _TICK_ROWS = 2048  # database rows read between two calls of `cancelled`
-_ASK_EVERY = 32  # files the calling thread stats between two calls of `cancelled`
 
 
 @dataclass(frozen=True)
@@ -66,16 +64,7 @@ def check_library(
 def _look(sources, skip: frozenset[str], tick: Callable[[], None]):
     """({file key: (size, mtime_ns)} of the files the sources list now, the unchecked sources).
     A file that cannot be stat-ed through any source has (None, None)."""
-    caller, asked = threading.get_ident(), 0
-
-    def stat(path: str) -> tuple[int | None, int | None]:
-        nonlocal asked
-        if threading.get_ident() == caller:  # `tick` is never called from a helper thread
-            if asked % _ASK_EVERY == 0:
-                tick()
-            asked += 1
-        return _stat(path)
-
+    stat = with_tick(_stat, tick)
     found: dict[str, tuple[int | None, int | None]] = {}
     unchecked: list[str] = []
     for source in sources:

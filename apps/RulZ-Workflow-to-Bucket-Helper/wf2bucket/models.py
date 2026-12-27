@@ -18,6 +18,19 @@ _NOISE = re.compile(r"fp\d+|bf16|e\dm\d\w*|scaled|comfyui|comfy|pruned|ema|q\d\w
 
 # ---------- local models ----------
 
+# File names that many repositories use for quite different models: only the folder tells which one a file is.
+_GENERIC = re.compile(r"(diffusion_pytorch_model|(open_clip_)?pytorch_model|model|pytorch_lora_weights|adapter_model)"
+                      r"([.-](fp16|fp32|bf16|ema|non_ema|\d+-of-\d+))*\.\w+", re.I)
+# ComfyUI reads both folders of a pair as one.
+_SAME_FOLDER = {"unet": "diffusion_models", "clip": "text_encoders"}
+
+
+def _top(rel: str) -> str:
+    """The models folder a relative path is in, one name for the pairs above."""
+    first = rel.split("/", 1)[0]
+    return _SAME_FOLDER.get(first, first)
+
+
 class LocalModels:
     """Index of the local ComfyUI models folder (basename -> paths), built once."""
 
@@ -30,6 +43,9 @@ class LocalModels:
                     self.by_name.setdefault(fn, []).append(Path(dp) / fn)
 
     def find(self, name: str, folder: str | None = None) -> Path | None:
+        """The local file for a model name of the workflow. When it is not in its exact place, a file with the same name
+        elsewhere (another subfolder on this PC), unless that is only a guess: a name like model.safetensors, or files
+        of different sizes that fit equally well."""
         base = safe_rel(name)   # refuse anything that could leave models/ (.., absolute, drive letters)
         if base is None:
             return None
@@ -37,19 +53,27 @@ class LocalModels:
             folder = safe_rel(folder)
             if folder is None:
                 return None
-        if folder:
             p = self.root / folder / base
             if p.is_file():
                 return p
-        cands = self.by_name.get(base.rsplit("/", 1)[-1], [])
-        # prefer a path ending with the full relative name (keeps subfolders), then the right folder
-        for c in cands:
-            if c.as_posix().endswith("/" + base) and (not folder or c.relative_to(self.root).parts[0] == folder):
-                return c
-        for c in cands:
-            if folder and c.relative_to(self.root).parts[0] == folder:
-                return c
-        return cands[0] if cands else None
+        wanted = "/".join([*(folder or "").split("/")[1:], base])   # below the models folder (a folder can be two deep)
+        name = base.rsplit("/", 1)[-1]
+        cands: list[tuple[Path, str, int]] = []   # (path, path below models/, size)
+        for c in self.by_name.get(name, []):
+            try:
+                cands.append((c, c.relative_to(self.root).as_posix(), c.stat().st_size))
+            except OSError:   # a link whose file is gone
+                continue
+        right = [c for c in cands if not folder or _top(c[1]) == _top(folder)]
+        full = [c for c in right if c[1].endswith("/" + wanted)]
+        if not _GENERIC.fullmatch(name):   # prefer the full relative name (keeps subfolders), then the right folder
+            tiers = [full, right, cands]
+        elif "/" in wanted:
+            tiers = [full]
+        else:   # no subfolder to go by: only a file directly in the models folder
+            tiers = [[c for c in full if c[1].count("/") == 1]]
+        best = next((t for t in tiers if t), [])
+        return best[0][0] if len({size for _, _, size in best}) == 1 else None
 
     def folder_of(self, name: str) -> str | None:
         p = self.find(name)

@@ -225,15 +225,44 @@ describe('tested_before.py: the lookup', () => {
 describe('tested_before.py and this repository', () => {
   const yml = readFileSync(join(root, '.github/workflows/apps.yml'), 'utf8').replace(/\r\n/g, '\n')
   const apps = [...yml.matchAll(/\[([a-z-]+)\]=([A-Za-z-]+)/g)].map((m) => ({ id: m[1], dir: m[2] }))
+  const jobs = yml.slice(yml.indexOf('\njobs:\n')).split(/\n(?= {2}[a-z-]+:\n)/).slice(1)
 
   it('can fingerprint every app the Apps workflow builds', () => {
     expect(apps.length).toBeGreaterThan(20)
     const { markers } = run('HEAD', apps.map((a) => a.id), ['--no-skip'], root)
     for (const { id } of apps) expect(markers[id], id).toMatch(new RegExp(`^tested-${id}-[0-9a-f]{32}$`))
-    for (const key of ['trainer-unzip-linux', 'model-library-linux', 'workflow-to-bucket-ubuntu-latest', 'workflow-to-bucket-windows-latest']) {
+    const side = ['trainer-unzip-linux', 'model-library-linux', 'workflow-to-bucket-ubuntu-latest', 'workflow-to-bucket-windows-latest']
+    for (const key of [...side, ...[1, 2, 3].map((n) => `coding-agent-app-tests-${n}`)]) {
       expect(markers[key], key).toBeDefined()
     }
   }, 60_000)
+
+  it('tests the Coding Agent’s app again when only its build passed', () => {
+    const { markers } = run('HEAD', ['coding-agent'], ['--no-skip'], root)
+    const answers = Object.entries(markers).map(([key, name]) => [
+      `repos/o/r/actions/artifacts?name=${name}&per_page=100`,
+      // The build job was green and uploaded its marker; the app tests failed in the same run.
+      { artifacts: key === 'coding-agent' ? [{ name, expired: false, workflow_run: { id: 5, repository_id: 1, head_repository_id: 1 } }] : [] }
+    ])
+    const file = join(repo(), '.git', 'api-agent.json')
+    writeFileSync(file, JSON.stringify({ ...Object.fromEntries(answers), 'repos/o/r/actions/runs/5': { path: '.github/workflows/apps.yml' } }))
+    expect(run('HEAD', ['coding-agent'], ['--api-json', file], root).skip).toEqual(['coding-agent'])
+    const job = jobs.find((j) => j.startsWith('  coding-agent-app-tests:'))!
+    expect(job).toContain("contains(fromJSON(needs.plan.outputs.picked), 'coding-agent')")
+    for (const n of [1, 2, 3]) expect(job).toContain(`contains(fromJSON(needs.plan.outputs.skip), 'coding-agent-app-tests-${n}')`)
+    expect(job).toMatch(/shard: \[1, 2, 3\]/)
+    // The marker is the last step, so it is only there when the tests before it passed.
+    const last = job.split(/\n(?= {6}- )/).at(-1)!
+    expect(last).toContain("name: ${{ fromJSON(needs.plan.outputs.markers)[format('coding-agent-app-tests-{0}', matrix.shard)] }}")
+  })
+
+  it('leaves out a job on the app’s own marker only when the build job, which uploads it, waits for that job', () => {
+    const name = (job: string) => /^ {2}([a-z-]+):/.exec(job)![1]
+    const needs = /\n {4}needs: \[(.+)\]/.exec(jobs.find((j) => name(j) === 'build')!)![1].split(', ')
+    const onApps = jobs.filter((j) => /\n {4}if: .*needs\.plan\.outputs\.apps\)/.test(j)).map(name)
+    expect(onApps.length).toBeGreaterThan(4)
+    expect(onApps.filter((n) => n !== 'build' && !needs.includes(n))).toEqual([])
+  })
 
   it('knows every app whose tests or build read another app’s folder', () => {
     const depends = JSON.parse(execFileSync(python, [script, '--list-depends'], { encoding: 'utf8' })) as Record<string, string[]>

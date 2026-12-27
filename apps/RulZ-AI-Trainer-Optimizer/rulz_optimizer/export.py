@@ -1,5 +1,6 @@
 """Build and atomically write trainer configuration files."""
 import os
+import re
 import sys
 from pathlib import Path
 import tempfile
@@ -84,9 +85,32 @@ def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
     return path
 
 
-def load_trainer_config(path: Path) -> dict:
+# A line at the left edge that is no setting, list item or comment: a config not laid out as the trainer writes it.
+_OTHER_LAYOUT = re.compile(r'^(?![A-Za-z_]\w*:(?:\s|$)|[ #\n]|- )', re.M)
+
+
+def _load_only(text: str, keys: tuple[str, ...]) -> dict | None:
+    """These settings of a config.yaml, without parsing the others; None when that cannot be done safely."""
+    text = text.rstrip('\n') + '\n'
+    if _OTHER_LAYOUT.search(text[:-1]):
+        return None
+    # a setting and what belongs to it: the lines after it that are indented, list items, comments or empty
+    blocks = re.finditer(r'^(?:%s):.*\n(?:(?:[ #]|- ).*\n|\n)*' % '|'.join(map(re.escape, keys)), text, re.M)
     try:
-        value = load_yaml(Path(path).read_text(encoding='utf-8'))
+        value = load_yaml(''.join(block.group() for block in blocks))
+    except yaml.YAMLError:  # a reference to a value of another setting, for one
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def load_trainer_config(path: Path, only: tuple[str, ...] = ()) -> dict:
+    """The settings of a config.yaml, {} when it cannot be read. only: the settings the caller uses, the others may be
+    left out. The trainer writes all of its 460 into every run, and parsing them is most of the time a read takes."""
+    try:
+        text = Path(path).read_text(encoding='utf-8')
+        value = _load_only(text, only) if only else None
+        if value is None:
+            value = load_yaml(text)
         return value if isinstance(value, dict) else {}
     except (OSError, yaml.YAMLError, UnicodeError):
         return {}

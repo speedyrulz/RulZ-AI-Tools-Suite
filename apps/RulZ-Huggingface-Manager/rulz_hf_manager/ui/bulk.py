@@ -17,8 +17,8 @@ from .. import bulk, config, hub
 from ..bulk import Item, Report
 from ..jobs import Job, JobCancelled, manager
 from .browser import check_room, download_folder, download_to_folder
-from .common import OnceGuard, await_dialog, delete_when_hidden, discard_dialog, in_client, notify_error, notify_ok, \
-    warning_row
+from .common import OnceGuard, await_dialog, delete_when_hidden, discard_dialog, notify_error, notify_ok, \
+    warning_row, when_connected
 
 log = logging.getLogger('rulz_hf_manager')
 
@@ -245,19 +245,6 @@ def _close(job: Job, report: Report) -> None:
         job.message = job.detail = ''  # the error says it
         raise hub.FriendlyError(report.summary() + (f' {report.stopped}' if report.stopped else ''))
     job.set(message=report.summary(), detail='')
-
-
-def when_connected(client: Client, fn: Callable[[], Any]) -> None:
-    """``in_client``, but a tab that is away for a moment gets it when it is back."""
-    waiting = [fn]
-
-    def back() -> None:
-        if waiting:
-            in_client(client, waiting.pop())
-    if not client.is_deleted and not client.has_socket_connection:
-        client.on_connect(back)
-    else:
-        in_client(client, fn)
 
 
 # --------------------------------------------------------------------------------------------------

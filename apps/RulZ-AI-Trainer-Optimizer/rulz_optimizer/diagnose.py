@@ -45,6 +45,13 @@ DIVERGED_NOTICE = 'finetune_step_in_backward:'
 # Settings the trainer refuses for a model (config.py validate): a general fix that turns one on is not offered.
 REFUSED = {'block_swap': ('sdxl', 'wan22_14b', 'wan22_14b_i2v'),
            'isolation': ('wan22_14b', 'wan22_14b_i2v', 'ostris_mgit')}
+# Two more copies of the trainer's: the adapters DoRA works with (it refuses the others beside it), and the words that
+# tell it which frame a probe prompt asks for (promptcheck.py _WORDS).
+DORA_ADAPTERS = ('lora', 'lokr', 'loha', 'glora')
+FRAME_WORDS = ('full-body', 'full body', 'fullbody', 'full-length', 'full length', 'head to toe', 'head to feet',
+               'head-to-toe', 'whole body', 'waist-up', 'waist up', 'from the waist', 'upper body', 'upper-body',
+               'half-body', 'half body', 'medium shot', 'headshot', 'head shot', 'close-up', 'close up', 'closeup',
+               'face portrait')
 # The optimizers isolation (DOP) trains with AdamW instead, and all whose learning_rate field is not the rate the
 # weights get. Mirrors config.py in RulZ AI Trainer. A copy, because the trainer is not importable from this app.
 AUTOMAGIC = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_fb')
@@ -442,13 +449,34 @@ def alpha_findings(run: Run, k: Knowledge | None) -> list[Finding]:
     return [Finding('alpha_lr', text, evidence, 'info')]
 
 
-def _refused(fix: Fix, model_id: str, config: dict) -> bool:
-    """Whether the fix turns on a setting the trainer refuses for this model, or isolation on a run with clips."""
-    for key, setting in fix.set.items():
-        if setting.value and (model_id in REFUSED.get(key, ()) or
-                              (key == 'isolation' and (_float(config.get('train_frames')) or 0) > 1)):
-            return True
+def _checks_prompts(get) -> bool:
+    """Whether the trainer's prompt check has something to look at: likeness probes, and one prompt whose frame is known
+    (config.py validate_prompt_check)."""
+    if not (_float(get('probe_every')) or 0) > 0 or not (get('face_refs') or get('body_refs')):
+        return False
+    if get('probe_checks'):
+        return True
+    datasets = get('datasets') if get('isolation') and isinstance(get('datasets'), list) else []
+    for kind in ('face', 'body'):
+        expect = str(get(f'probe_{kind}_expect') or '').strip().lower()
+        prompts = [get(f'probe_{kind}_prompt'), *(d.get(f'probe_{kind}_prompt') for d in datasets if isinstance(d, dict))]
+        for prompt in (' '.join(str(p or '').lower().split()) for p in prompts):
+            if prompt and expect != 'none' and (expect or any(word in prompt for word in FRAME_WORDS)):
+                return True
     return False
+
+
+def _refused(fix: Fix, model_id: str, config: dict) -> bool:
+    """Whether the fix turns on a setting the trainer refuses for this model, or beside this run's other settings
+    (config.py validate)."""
+    get = _reader({**config, **{key: setting.value for key, setting in fix.set.items() if not setting.op}})
+    on = {key: setting.value for key, setting in fix.set.items() if setting.value}
+    return (any(model_id in REFUSED.get(key, ()) for key in on)
+            or 'isolation' in on and bool((_float(get('train_frames')) or 0) > 1 or get('finetune'))
+            or 'block_swap' in on and bool(get('finetune') or not get('gradient_checkpointing')
+                                           or str(get('multi_gpu')) in ('data_parallel', 'model_split'))
+            or 'network_type' in on and bool(get('dora')) and str(on['network_type']).lower() not in DORA_ADAPTERS
+            or 'likeness_best_min_kept' in on and bool(config) and not _checks_prompts(get))
 
 
 def propose(k: Knowledge, model_id: str, symptoms: list[str], config: dict | None = None) -> list[Proposal]:

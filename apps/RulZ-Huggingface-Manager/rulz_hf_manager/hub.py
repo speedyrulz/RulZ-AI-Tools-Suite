@@ -936,6 +936,12 @@ def long_path(path: str | Path, limit: int = 247) -> str:
     return '\\\\?\\UNC\\' + full[2:] if full.startswith('\\\\') else '\\\\?\\' + full
 
 
+def remove_folder(folder: Path) -> None:
+    """Delete one of this app's own folders as far as possible, also what lies deeper in it than ``folder``'s plain name
+    can reach on Windows."""
+    shutil.rmtree(long_path(folder, 0), ignore_errors=True)
+
+
 _WINDOWS_BAD_CHARS = set('<>:"|?*')
 
 
@@ -1704,12 +1710,13 @@ class RemoteFS:
                 refuse_same_names([f.path for f in files])
                 # Paths, not the BucketFile from the listing: huggingface_hub 2.5 applies
                 # raise_on_missing_files only to string paths, and a saved object is downloaded by its old hash.
-                self.api.download_bucket_files(self.repo_id, files=[(f.path, local_target(Path(tmp), f.path))
-                                                                    for f in files], raise_on_missing_files=True)
+                local = [Path(long_path(local_target(Path(tmp), f.path))) for f in files]
+                self.api.download_bucket_files(self.repo_id, files=[(f.path, p) for f, p in zip(files, local)],
+                                               raise_on_missing_files=True)
                 if job:
                     job.set(message='Committing to repository...')
-                ops = [CommitOperationAdd(join(dest_folder, rel), str(local_target(Path(tmp), f.path)))
-                       for f, rel in zip(files, _rel_to_selection(files, entries))]
+                ops = [CommitOperationAdd(join(dest_folder, rel), str(p))
+                       for p, rel in zip(local, _rel_to_selection(files, entries))]
                 with repo_guard.writing(dest_kind, dest_id):
                     self.api.create_commit(
                         dest_id, ops, repo_type=dest_kind, revision=dest_revision,
@@ -1761,9 +1768,10 @@ class RemoteFS:
         tmp = tmp or Path(tempfile.mkdtemp(prefix=DOWNLOAD_PREFIX))
         try:
             self.download(entries, tmp / 'files', job)
-            root = tmp / 'files'
+            # The long form, for all that is in it: what is too long for Windows was left out of the zip without a word.
+            root = Path(long_path(tmp / 'files', 0))
             if len(entries) == 1 and not entries[0].is_dir:
-                return root / entries[0].path, entries[0].name
+                return Path(long_path(tmp / 'files' / entries[0].path)), entries[0].name
             # The folder they all have in common: files found in several folders keep theirs.
             base = posixpath.commonpath([e.parent for e in entries]) if entries else ''
             name = (entries[0].name if len(entries) == 1 else self.repo_id.split('/')[-1]) + '.zip'
@@ -1778,12 +1786,12 @@ class RemoteFS:
                     if f.is_file() and (self.kind == 'bucket' or not rel.startswith('.cache/huggingface/')):
                         arc = rel[len(base) + 1:] if base and rel.startswith(base + '/') else rel
                         zf.write(f, arc, compress_type=zip_method(f))
-            shutil.rmtree(root, ignore_errors=True)  # only the zip is served: the files would double the space it takes
+            remove_folder(root)  # only the zip is served: the files would double the space it takes
             return zip_path, name
         except BaseException:
             # A failed download (a file gone, the network, disk full) leaves a partial folder that nothing else
             # records: the app only cleans the folders of downloads that came back.
-            shutil.rmtree(tmp, ignore_errors=True)
+            remove_folder(tmp)
             raise
 
 
@@ -2145,7 +2153,8 @@ class RepoFS(RemoteFS):
             self._download_files(files, revision, local_dir, job)
         failed = []
         for f in files:
-            target = local_dir.joinpath(*f.path.split('/'))
+            # huggingface_hub saves a file whose path is too long for Windows all the same: look for it as it was saved.
+            target = Path(long_path(local_dir.joinpath(*f.path.split('/'))))
             try:
                 ok = target.is_file() and (f.size is None or target.stat().st_size == f.size)
             except OSError:
@@ -2603,8 +2612,8 @@ def sweep_stale_temp(max_age_hours: float = 72, folder: str | Path | None = None
         return 0
     for p in candidates:
         try:
-            if p.is_dir() and not p.is_symlink() and not _touched_since(p, cutoff):
-                shutil.rmtree(p, ignore_errors=True)
+            if p.is_dir() and not p.is_symlink() and not _touched_since(Path(long_path(p, 0)), cutoff):
+                remove_folder(p)
                 removed += 1
         except OSError:
             continue
@@ -2617,6 +2626,6 @@ def cleanup_temp(path: Path) -> None:
         root = path if path.name.startswith(DOWNLOAD_PREFIX) else next(
             (p for p in path.parents if p.name.startswith(DOWNLOAD_PREFIX)), None)
         if root:
-            shutil.rmtree(root, ignore_errors=True)
+            remove_folder(root)
     except Exception:
         pass

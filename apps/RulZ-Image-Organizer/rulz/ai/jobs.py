@@ -23,6 +23,7 @@ from .client import AIError, EndpointDown, Stopped
 
 SAVE_EVERY = 0.75      # seconds between database writes while results come in
 PROGRESS_EVERY = 0.1   # seconds between progress signals
+REFUSED_IN_A_ROW = 5   # after so many photos a server refused, it is asked whether it takes any picture at all
 LOG_MAX_BYTES = 2_000_000  # ai.log starts over beyond this (llama-server prints thousands of lines per load)
 
 
@@ -325,7 +326,8 @@ class AIController(QObject):
         names = {ep["name"] for ep in endpoints}
         lock = threading.Lock()
         all_down = threading.Event()
-        last_down = [""]
+        last_down: list[Exception] = []
+        refused = dict.fromkeys(names, 0)  # server -> photos in a row it refused
         abandoned = threading.Event()  # this job is over (saving failed): the workers send nothing more
 
         def give_up() -> bool:
@@ -352,6 +354,26 @@ class AIController(QObject):
                     entry[1] = client.encode_photo(it.path, s["max_image_side"])
                 return entry[1]
 
+        def ask(ep: dict, it: _Item, b64: str) -> tuple[str, str | None]:
+            """The server's reply. A server that refuses every photo counts as down: each of them would be read and
+            sent for nothing, for hours when it has to be asked four times (a model that doesn't fit in memory)."""
+            system, user = prompts(it)
+            try:
+                got = client.chat_with_retry(
+                    ep, conn.api_key, system, user, b64, wait=wait, max_tokens=max_tokens,
+                    temperature=s["temperature"], disable_thinking=s["disable_thinking"], timeout=s["timeout"])
+            except client.Refused as e:
+                with lock:
+                    refused[ep["name"]] += 1
+                    check = refused[ep["name"]] % REFUSED_IN_A_ROW == 0
+                if check and not give_up() and client.refuses_all(ep, conn.api_key, timeout=s["timeout"],
+                                                                  disable_thinking=s["disable_thinking"]):
+                    raise client.RefusesAll(str(e)) from None
+                raise
+            with lock:
+                refused[ep["name"]] = 0
+            return got
+
         def work(it: _Item):
             try:
                 b64 = picture(it)
@@ -371,15 +393,11 @@ class AIController(QObject):
                 slots.put(ep)
                 return None
             try:
-                system, user = prompts(it)
-                reply, finish = client.chat_with_retry(
-                    ep, conn.api_key, system, user, b64, wait=wait, max_tokens=max_tokens,
-                    temperature=s["temperature"], disable_thinking=s["disable_thinking"], timeout=s["timeout"])
-                value = parse(reply, finish)
+                value = parse(*ask(ep, it, b64))
             except EndpointDown as e:
                 with lock:
                     down.add(ep["name"])
-                    last_down[0] = str(e)
+                    last_down.append(e)
                     if down >= names:
                         all_down.set()  # nothing can answer the rest: stop instead of failing every photo
                         return it, None, e
@@ -436,7 +454,8 @@ class AIController(QObject):
                     self._emit(self.saved)
                 if now - last_progress >= PROGRESS_EVERY:
                     last_progress = now
-                    self._emit(self.progress, done + failed, total, f"{title} · {done + failed:,} of {total:,}")
+                    self._emit(self.progress, done + failed, total, f"{title} · {done + failed:,} of {total:,}"
+                               + (f" ({failed:,} failed)" if failed else ""))
             # requests already on their way finished above; their results are kept
         finally:
             abandoned.set()  # first: the save below can fail too
@@ -444,8 +463,9 @@ class AIController(QObject):
                 save(batch)
                 self._emit(self.saved)
         if all_down.is_set() and not self._stop.is_set():
-            raise AIError(f"No AI server is answering, so the job stopped after {done:,} photo"
-                          f"{'s' if done != 1 else ''}. {last_down[0]}")
+            why = "The AI server refuses every photo" if isinstance(last_down[-1], client.RefusesAll) else \
+                "No AI server is answering"
+            raise AIError(f"{why}, so the job stopped after {done:,} photo{'s' if done != 1 else ''}. {last_down[-1]}")
         return done, failed, first_error
 
 def _failures(failed: int, first_error: str) -> str:

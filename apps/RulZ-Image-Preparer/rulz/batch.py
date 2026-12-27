@@ -70,10 +70,11 @@ OTHER_NOW = "This file changed, or could not be read, when its new name was chos
 
 
 def becomes_png(src: Path | np.ndarray, name: str, img: np.ndarray | None = None) -> bool:
-    """Whether the picture (its path or bytes) is a HEIC or AVIF with see-through parts, which is saved as PNG whatever
-    its name says: the `alpha` of output_ext(). By content (phones and chat apps also name a HEIC .jpg) or by name (a
-    PNG can be named .heic). `img` is the picture when it was decoded already. As little as possible is read and decoded
-    otherwise: of most pictures the first bytes. One that can't be read raises what imageio.decode() does."""
+    """Whether the picture (its path or bytes) has see-through parts that would be lost under its name, and is saved as
+    PNG whatever that says: the `alpha` of output_ext(). A HEIC or AVIF, by content (phones and chat apps also name a HEIC
+    .jpg) or by name (a PNG can be named .heic), or a PNG, WebP or TIFF named like a JPEG, as downloads often are. `img`
+    is the picture when it was decoded already. As little as possible is read and decoded otherwise: of most pictures
+    the first bytes. One that can't be read raises what imageio.decode() does."""
     if img is not None and (img.ndim != 3 or img.shape[2] != 4):
         return False
     if isinstance(src, np.ndarray):
@@ -83,7 +84,8 @@ def becomes_png(src: Path | np.ndarray, name: str, img: np.ndarray | None = None
             head = f.read(512)
     kind = heif.kind(head)
     if not kind and Path(name).suffix.lower() not in heif.EXTS:
-        return False
+        if _family(Path(name).suffix) != ".jpg" or bytes(head[:2]) == b"\xff\xd8" or not imageio.may_have_alpha(src):
+            return False
     if img is None:
         if kind and not heif.has_alpha(src):
             return False
@@ -234,8 +236,9 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
     nothing is written then. Errors (also those of `as_png`) and ai_jpeg.Cancelled are raised as in save_one; here
     `cancel` also counts after the search and before writing, as a cancelled crop can outlive its screen: its picture
     must not come later and replace one saved there since. `keep` is called with the Found of a search made here, to
-    pass back as `found`. What is painted with the Remove brush (`removed`) is filled as in save_one, with or without
-    a clean-up, and before the search: a watermark must not be what is found.
+    pass back as `found`; one of a picture of another size is not used: it is searched again. What is painted with the
+    Remove brush (`removed`) is filled as in save_one, with or without a clean-up, and before the search: a watermark
+    must not be what is found.
 
     A `box` set by hand is cropped instead (snapped to Divisible by): nothing is searched then. When the picture has
     another size than the box was made on, ValueError is raised and nothing is written."""
@@ -247,7 +250,9 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
         area = box.area(crop.divisible_by)
     img = remove.filled(data, img, removed, cancel)
     if box is None:
-        if found is not None:
+        # Of another size: the file was turned or cropped by another program since. The mask, stretched over the picture
+        # as it is now, cut out something else.
+        if found is not None and tuple(found.size) == img.shape[:2]:
             mask = found.mask
         else:
             mask, scores = ai_mask.find(img, find.prompt, find.confidence, find.mask_threshold, find.best_only)
