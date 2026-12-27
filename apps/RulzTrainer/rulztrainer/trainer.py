@@ -2655,6 +2655,9 @@ class Trainer(RaceParallelMixin):
             log.warning("checkpoint_save_attention is experimental: checkpointed blocks keep their "
                         "attention outputs, so the backward's recompute skips attention. Check the step time and peak "
                         "VRAM against a run without it")
+            if self.block_swap is not None:
+                log.info("checkpoint_save_attention: the %d block-swapped blocks use the plain checkpoint",
+                         len(self.block_swap.indices))
         if cfg.ffn_chunk_rows and self.arch.name in capabilities.FFN_CHUNK_FAMILIES:
             self._setup_ffn_chunks(cfg)
         self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
@@ -4455,9 +4458,6 @@ class Trainer(RaceParallelMixin):
                     block.compile(backend="inductor", dynamic=True)
                     if sac:  # checkpointed training calls: the selective checkpoint inside its own compiled region
                         ckpt.compile_save_attention(block)
-            if sac and swapped:
-                log.info("checkpoint_save_attention: %d block-swapped blocks use the plain checkpoint (their hooks "
-                         "run eagerly)", swapped)
             log.info("Compiled %d DiT blocks with torch.compile (first steps will be slow)%s", len(blocks),
                      f"; {swapped} swapped blocks: their forward only" if swapped else "")
             return True

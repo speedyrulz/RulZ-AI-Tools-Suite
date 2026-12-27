@@ -14,12 +14,18 @@ last N trained blocks; 0 checkpoints every block.
 scaled-dot-product-attention kernel and recomputes everything else, so the backward's recompute skips attention.
 Gradients are the same. A block compiled with torch.compile needs the checkpoint inside the compiled region (an eager
 selective checkpoint around a compiled block silently turns the compile off: dynamo does not run under its dispatch
-mode), so compile_save_attention compiles the whole checkpointed call into `block._rz_sac_call`. A compiled block
-without it (block swap's blocks, whose hooks must run eagerly) gets the plain checkpoint.
+mode), so compile_save_attention compiles the whole checkpointed call into `block._rz_sac_call`. Block swap's blocks
+get the plain checkpoint, compiled or not. Their hooks run inside the checkpoint and copy weights in at other points of
+the recompute than of the forward, and from PyTorch 2.13 on a selective checkpoint raises for an operation its forward
+did not run.
+
+With `activation_offload` too, the kept attention outputs stay on the GPU and only the blocks' inputs go to RAM
+(_SAC_HOOKS).
 """
 from __future__ import annotations
 
 import functools
+import inspect
 from typing import Iterable
 
 import torch
@@ -44,6 +50,18 @@ def _sdpa_ops() -> set:
 
 _SAVE_OPS = _sdpa_ops()
 
+# Whether the tensors a selective checkpoint keeps pass through the saved-tensor hooks around it, as activation_offload
+# puts them there (rulztrainer.actoffload). A selective checkpoint keeps them outside the autograd graph, so the hooks
+# never saw them. PyTorch 2.14 made that a choice (respect_saved_tensors_hooks), 2.14 and 2.15 warn when it is left open
+# and 2.16 raises: that ended a run with both options in its first block that is not compiled.
+# False: only the blocks' inputs go to RAM. checkpoint_save_attention pays GPU memory to skip the recompute of attention;
+# the same outputs copied out and back would cost PCIe traffic for each block instead. It is what every version before
+# did and what a compiled block does. (True would change nothing today: they come detached, and the offload leaves alone
+# what needs no gradient.) The gradients are the same either way.
+# An older PyTorch hands a keyword it does not know on to the block, so it is only passed where it is known.
+_SAC_HOOKS = ({"respect_saved_tensors_hooks": False}
+              if "respect_saved_tensors_hooks" in inspect.signature(checkpoint).parameters else {})
+
 
 def save_attention_policy(ctx, op, *args, **kwargs):
     """Selective checkpoint policy: the attention kernels' outputs stay, everything else is recomputed."""
@@ -59,7 +77,7 @@ def save_attention_context():
 
 def sac_checkpoint(fn, *args):
     """checkpoint(fn, *args), non-reentrant, with the attention outputs kept."""
-    return checkpoint(fn, *args, use_reentrant=False, context_fn=save_attention_context)
+    return checkpoint(fn, *args, use_reentrant=False, context_fn=save_attention_context, **_SAC_HOOKS)
 
 
 def compile_save_attention(block: nn.Module, backend: str = "inductor"):
@@ -81,7 +99,8 @@ def checkpointed(owner: nn.Module, fn, *args):
         sac = getattr(fn, "_rz_sac_call", None)
         if sac is not None:
             run = sac
-        elif getattr(fn, "_rz_compiled", False):  # never an eager selective checkpoint around a compiled block
+        elif getattr(fn, "_rz_compiled", False) or hasattr(fn, "_rz_swap_index"):
+            # never an eager selective checkpoint around a compiled block or block swap's hooks (module docstring)
             run = functools.partial(checkpoint, fn, use_reentrant=False)
         else:
             run = functools.partial(sac_checkpoint, fn)

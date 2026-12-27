@@ -24243,7 +24243,7 @@ def build_page(local: bool = True):
                                 .bind_visibility_from(w["gradient_checkpointing"], "value") \
                                 .tooltip("Checkpointed blocks keep their attention outputs so recomputation skips "
                                          "attention, using extra GPU memory. Auto kept-block measurement includes "
-                                         "this memory. Compiling takes longer; compiled block-swapped blocks use "
+                                         "this memory. Compiling takes longer; block-swapped blocks use "
                                          "plain checkpointing. Needs gradient checkpointing. Measured 6% faster "
                                          "per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain "
                                          "when most blocks are kept. Experimental.")

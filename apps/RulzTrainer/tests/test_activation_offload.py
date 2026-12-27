@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rulztrainer import actoffload, blockswap  # noqa: E402
 from rulztrainer import oom_recovery as R  # noqa: E402
 from rulztrainer.actoffload import ActivationOffload  # noqa: E402
-from rulztrainer.checkpointing import checkpointed, set_kept_blocks  # noqa: E402
+from rulztrainer.checkpointing import checkpointed, compile_save_attention, set_kept_blocks  # noqa: E402
 
 KIB, GIB = 1 << 10, 1 << 30
 _empty = torch.empty
@@ -146,11 +146,19 @@ class Block(nn.Module):
         return x + self.b(torch.nn.functional.gelu(self.a(x * rope)))
 
 
+class Attention(Block):
+    """A block with an attention kernel, whose output checkpoint_save_attention keeps."""
+
+    def forward(self, x, rope):
+        h = self.a(x * rope)[None, None]
+        return x + self.b(torch.nn.functional.scaled_dot_product_attention(h, h, h)[0, 0])
+
+
 class Stack(nn.Module):
-    def __init__(self, n, dim=64):
+    def __init__(self, n, dim=64, block=Block):
         super().__init__()
         torch.manual_seed(0)
-        self.layers = nn.ModuleList(Block(dim) for _ in range(n))
+        self.layers = nn.ModuleList(block(dim) for _ in range(n))
 
     def forward(self, x, rope):
         for block in self.layers:
@@ -559,6 +567,32 @@ def test_lighter_turns_the_offload_off_only_after_a_failed_pin():
     assert R.pin_failure("AcceleratorError: CUDA error: out of memory")
     assert not R.pin_failure("OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.")
     assert not R.pin_failure(None)
+
+
+# ------------------------------------------------------------------ with checkpoint_save_attention
+@pytest.mark.parametrize("compiled", [False, True])
+def test_with_the_attention_outputs_kept_only_the_blocks_inputs_go(card, compiled):
+    """Both options on. Not compiled, PyTorch 2.16 refused the step ("A saved_tensors_hooks context is active around a
+    selective activation checkpoint"). Compiled, a block's region saves its trained weights beside its input, and those
+    were copied to RAM and back too, though they stay on the GPU anyway."""
+    model, batch = Stack(6, block=Attention), inputs(129)
+    plain = grads(model, batch)
+    model.save_attention = True
+    if compiled:
+        for block in model.layers:
+            compile_save_attention(block, backend="aot_eager")
+    off = offloaded(model)
+    for _ in range(3):
+        assert same(plain, grads(model, batch))
+        assert off.take_bytes() == 6 * 129 * KIB
+
+
+def test_a_trained_weight_stays_on_the_gpu(card):
+    """However big: autograd's hooks see the Parameter itself."""
+    off = offloaded(Stack(1))
+    weight, hidden = nn.Parameter(torch.ones(64, 64)), torch.ones(64, 64, requires_grad=True)
+    assert off._pack(weight) is weight and off.take_bytes() == 0
+    assert off._pack(hidden) is not hidden and off.take_bytes() == 16 * KIB
 
 
 # ------------------------------------------------------------------ on a real GPU
