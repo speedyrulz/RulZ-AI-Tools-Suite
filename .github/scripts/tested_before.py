@@ -43,13 +43,14 @@ DEPENDS = {
     "rulz-llm-trainer": ["apps/rulz-llm-suite/src/shared/tools.ts"],
     "rulz-music-trainer": ["apps/RulzTrainer"],
     "rulz-llm-suite": ["apps/rulz-writer-android/src/shared"],
-    "rulz-llm-trainer": ["apps/rulz-llm-suite/src/shared/tools.ts"],
     "rulz-studio-android": ["apps/rulz-studio/src"],
 }
 SIDE_KEYS = {
     "rulz-trainer": ["trainer-unzip-linux"],
     "model-library": ["model-library-linux"],
     "workflow-to-bucket": ["workflow-to-bucket-ubuntu-latest", "workflow-to-bucket-windows-latest"],
+    # One per shard: the build job does not wait for them, so its own marker says nothing about them.
+    "coding-agent": ["coding-agent-app-tests-1", "coding-agent-app-tests-2", "coding-agent-app-tests-3"],
 }
 PLACEHOLDER = "\x00VERSION\x00"
 VERSION_CODE = re.compile(r"(\bversionCode(?:\s*=\s*|\s+))\d+")
