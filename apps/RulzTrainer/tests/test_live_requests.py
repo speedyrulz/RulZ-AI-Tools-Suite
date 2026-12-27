@@ -247,6 +247,202 @@ def test_a_full_fine_tune_saves_at_the_end_of_its_cycle(rig, press, monkeypatch)
     assert saves == [(cycle, False), (run.steps, True)] and tr.ft_pending_save is False
 
 
+# ---------------------------------------------------------------- the training state of a save asked for
+
+
+def _states(cfg) -> list[int]:
+    return sorted(int(p.name[6:]) for p in _job(cfg).glob("state_*") if (p / "train_state.pt").is_file())
+
+
+def test_a_save_asked_for_writes_the_training_state_of_a_scheduled_one(rig, press, monkeypatch):
+    """save_state_every 0 is a state with each LoRA save, so with the one the button asks for too: the same weights,
+    optimizer and random streams (not those the samples of that step drew from)."""
+    cfg, _, _ = rig
+    cfg.save_state, cfg.keep_states = True, 0
+    cfg.sample_prompts, cfg.sample_before_training, cfg.lora_dropout = ["a cat"], False, 0.3
+    _noisy_samples(monkeypatch, [])
+    kept = {}
+    for name, every in (("scheduled", 3), ("asked", 0)):
+        run = dataclasses.replace(cfg, job_name=name, save_every=every)
+        if name == "asked":
+            press[3] = ("save", "sample")
+        for seed in (torch.manual_seed, random.seed, np.random.seed):
+            seed(5)
+        _go(run)
+        assert _states(run) == [3, 6]
+        assert [Path(p).name for p in _status(run)["states"]] == ["state_000003", "state_000006"]
+        folder = _job(run) / "state_000003"
+        kept[name] = (load_file(str(folder / "lora.safetensors")),
+                      torch.load(folder / "train_state.pt", weights_only=False), folder)
+    (a, sa, _), (b, sb, folder) = kept["scheduled"], kept["asked"]
+    assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+    assert sa["step"] == sb["step"] == 3 and sa["py_rng"] == sb["py_rng"]
+    assert torch.equal(sa["torch_rng"], sb["torch_rng"]) and torch.equal(sa["torch_gen"], sb["torch_gen"])
+    for i, slot in sa["optimizer"]["state"].items():
+        assert all(torch.equal(torch.as_tensor(v), torch.as_tensor(sb["optimizer"]["state"][i][k]))
+                   for k, v in slot.items())
+    _go(dataclasses.replace(cfg, job_name="on", resume_state=str(folder)))
+    assert _status(dataclasses.replace(cfg, job_name="on"))["step"] == 6
+
+
+def test_the_state_of_a_save_asked_for_counts_for_the_limit_on_kept_states(rig, press):
+    cfg, _, _ = rig
+    cfg.save_state, cfg.keep_states, cfg.steps = True, 1, 8
+    seen, real = [], T.Trainer.save_state
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(T.Trainer, "save_state", lambda self, step, *a: (real(self, step, *a), seen.append(
+            (step, _states(cfg))))[0])
+        press[3], press[5] = ("save",), ("save",)
+        _go(cfg)
+    assert seen == [(3, [3]), (5, [5]), (8, [8])]  # (no scheduled saves in this run: only the ones asked for)
+    assert _status(cfg)["stage"] == "finished"
+
+
+def test_a_save_asked_for_writes_no_state_where_a_scheduled_one_would_not(rig, press, monkeypatch):
+    cfg, _, scores = rig
+    cfg.save_every, cfg.keep_states = 2, 0
+    press[3] = ("save",)
+    _go(cfg)  # save_state off
+    assert _states(cfg) == [] and "job_000003.safetensors" in _names(cfg)
+    own = dataclasses.replace(cfg, job_name="own", save_state=True, save_state_every=4)  # an interval of their own
+    press[3] = ("save",)
+    _go(own)
+    assert _states(own) == [4, 6] and "own_000003.safetensors" in _names(own)
+    monkeypatch.setattr(T.Trainer, "_check_face_scoring", lambda self: None)
+    race = dataclasses.replace(cfg, job_name="race", save_state=True, race=True, face_refs=["ref.png"], probe_every=3,
+                               race_configs=[{"name": "a"}, {"name": "b", "learning_rate": 5e-4}],
+                               probe_face_prompt="a face", probe_at_start=False, likeness_patience=0, multi_gpu="off")
+    scores.update({3: (50.0, None), 6: (60.0, None)})
+    press[1] = ("save",)
+    _go(race)
+    assert "race_a_000001.safetensors" in _names(race) and _states(race) == []
+
+
+def test_a_state_that_cannot_be_written_does_not_end_the_run(rig, press, monkeypatch):
+    cfg, _, _ = rig
+    cfg.save_state = True
+    press[3] = ("save",)
+    real = T.Trainer.save_state
+
+    def save_state(self, step, *a):
+        if step == 3:
+            raise OSError(28, "No space left on device")
+        return real(self, step, *a)
+
+    monkeypatch.setattr(T.Trainer, "save_state", save_state)
+    _go(cfg)
+    st = _status(cfg)
+    assert st["stage"] == "finished" and _states(cfg) == [6] and "job_000003.safetensors" in _names(cfg)
+    assert "The training state at step 3" in st["side_job_error"]
+
+
+# ---------------------------------------------------------------- the final samples after a round of the same step
+
+
+class _Scorer:
+    """A face scorer that counts: the picture's own number as its score."""
+
+    def __init__(self):
+        self.read = []
+
+    def score(self, image, step=0, prompt_index=0, gold=False, qc=False):
+        from rulztrainer.facesim import FaceScore
+
+        self.read.append(Path(image).name)
+        return FaceScore(step, str(image), prompt_index, 1, 0.5, 50.0 + prompt_index, "ref")
+
+
+@pytest.fixture
+def stopping(rig, press, monkeypatch):
+    """A run of two sample prompts with likeness scores, stopped while the round of step 3 renders: the final samples
+    come at that step too. Returns (cfg, the scorer, the seeds rendered)."""
+    from rulztrainer import facesim
+
+    cfg, _, _ = rig
+    cfg.sample_prompts, cfg.sample_before_training = ["a cat", "a dog"], False
+    scorer, rendered = _Scorer(), []
+    cfg.face_refs = ["ref.png"]
+    monkeypatch.setattr(T.Trainer, "_check_face_scoring", lambda self: None)
+    monkeypatch.setattr(T.Trainer, "_make_face_scorer", lambda self: scorer)
+    monkeypatch.setattr(facesim, "available", lambda: (True, ""))
+    real = T.Trainer._sample_round
+
+    def sample_round(self, model, step):
+        self.stop_file.touch()  # Stop is pressed while they render
+        return real(self, model, step)
+
+    monkeypatch.setattr(T.Trainer, "_sample_round", sample_round)
+
+    def sample(*a, **k):
+        rendered.append(1)
+        return torch.zeros(1, 128, 4, 4)
+
+    monkeypatch.setattr(archs.arch_by_name("moss_image"), "sample", sample)
+    return cfg, scorer, rendered
+
+
+def _sampled(cfg) -> tuple[list[str], list[str]]:
+    st = _status(cfg)
+    assert st["stage"] == "finished" and st["done"] is True and st["step"] == 3
+    return [Path(p).name for p in st["samples"]], [Path(s["image"]).name for s in st["face_scores"]]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_the_samples_of_the_step_the_run_stops_at_are_not_rendered_again(stopping, press, scheduled):
+    cfg, scorer, rendered = stopping
+    if scheduled:
+        cfg.sample_every = 3
+    else:
+        press[3] = ("sample",)
+    _go(cfg)
+    names = ["step000003_0.png", "step000003_1.png"]
+    assert _sampled(cfg) == (names, names) and len(rendered) == 2 and scorer.read == names
+    assert "job.safetensors" in _names(cfg)
+    assert "already" in (_job(cfg) / "train.log").read_text(encoding="utf-8")
+
+
+def test_a_round_that_lost_a_picture_is_made_whole_at_the_end_and_listed_once(stopping, press, monkeypatch):
+    cfg, scorer, rendered = stopping
+    press[3] = ("sample",)
+
+    def sample(*a, **k):
+        rendered.append(1)
+        if len(rendered) == 2:
+            raise ValueError("lost")
+        return torch.zeros(1, 128, 4, 4)
+
+    monkeypatch.setattr(archs.arch_by_name("moss_image"), "sample", sample)
+    _go(cfg)
+    names = ["step000003_0.png", "step000003_1.png"]
+    assert _sampled(cfg) == (names, names) and len(rendered) == 4
+
+
+def test_the_samples_are_made_again_when_a_pull_moved_the_weights_since(stopping, press, rig, monkeypatch):
+    """Keel's lookahead pulls the weights back at a probe, which comes after the samples of its step."""
+    cfg, scorer, rendered = stopping
+    cfg.sample_every, cfg.optimizer, cfg.automagic_min_lr, cfg.automagic_max_lr = 3, "keel5", 1e-6, 1e-2
+    cfg.keel_lookahead, cfg.keel_lookahead_grace = True, 0
+    cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 1, "a face", False
+    cfg.likeness_normalize, cfg.probe_ema, cfg.likeness_patience = False, 0.0, 0
+    rig[2].update({1: (50.0, None), 2: (60.0, None), 3: (20.0, None)})  # the last one is worse: a pull
+    tr = _go(cfg)
+    assert tr.la_pulls == 1
+    names = ["step000003_0.png", "step000003_1.png"]
+    assert _sampled(cfg) == (names, names) and len(rendered) == 4
+
+
+def test_a_full_fine_tune_makes_its_final_samples_from_the_weights_it_saved(stopping, press, monkeypatch):
+    """Its last window goes back into the frozen (maybe quantized) model before the save: not the weights the round
+    of that step was rendered with."""
+    from test_adafactor_backward import _finetune
+
+    cfg, scorer, rendered = stopping
+    run = _finetune(cfg, None, "tune", max_grad_norm=0.0, steps=8, sample_every=3)
+    _go(run)
+    names = ["step000003_0.png", "step000003_1.png"]
+    assert _sampled(run) == (names, names) and len(rendered) == 4
+
+
 # ---------------------------------------------------------------- taking the files
 
 
@@ -322,6 +518,40 @@ def test_every_lane_training_now_is_saved_and_sampled_once(tmp_path):
     assert done == [("save", "a", 2), ("load", "a"), ("sample", 2), ("save", "b", 2), ("load", "b"), ("sample", 2),
                     ("place", 3)]
     assert not list(tmp_path.glob("*_NOW"))
+
+
+def test_the_winner_stopped_while_it_samples_is_not_sampled_again(tmp_path):
+    import contextlib
+
+    tr = _taker(tmp_path)
+    cfg = SimpleNamespace(save_every=0, sample_every=0, sample_prompts=["a cat"], steps=9, probe_every=5)
+    win = SimpleNamespace(name="a", cfg=cfg, alive=True, state={"step": 0, "losses": [1.0]})
+    tr.race = SimpleNamespace(active=None, running=False, schedule=SimpleNamespace(keeps_all=False))
+    tr.status.data["samples"], tr.replicas = [], [(None, None, "cpu")]
+    tr.face_scorer = tr.body_scorer = None
+    for name in ("_race_finish", "_rp_place", "_rp_load_render", "_race_decide", "_race_report", "_free_for_rendering"):
+        setattr(tr, name, lambda *a: None)
+    tr._rp_plan, tr._rp_view, tr._rp_manual_drops = lambda w: [(w[0], [0])], lambda v: v.name, lambda ls: False
+    tr._rp_bound = lambda v: contextlib.nullcontext()
+    tr._averaged = lambda replicas=False: contextlib.nullcontext()
+    tr._sampling_slots = lambda model, step: contextlib.nullcontext([])
+    tr.save = lambda view, step, final=False: "lora"
+    tr._sample_jobs = lambda step, n=1: [SimpleNamespace(out_path=tmp_path / f"step{step:06d}_0.png")]
+    rendered = []
+
+    def sample_with(slots, step):
+        rendered.append(step)
+        tr.stop_file.touch()
+        tr._sample_finish([str(j.out_path) for j in tr._sample_jobs(step)], step)
+
+    def step(lanes):
+        win.state["step"] += 1
+        if win.state["step"] == 3:
+            livereq.ask(tmp_path, "sample")
+
+    tr._sample_with, tr._rp_step = sample_with, step
+    tr._rp_winner(win, None)
+    assert rendered == [3] and tr.status.data["samples"] == [str(tmp_path / "step000003_0.png")]
 
 
 # ---------------------------------------------------------------- what the pages and the instance's agent read
