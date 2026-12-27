@@ -44,13 +44,10 @@ class DemoMachine(tf.Machine):
 
 
 tf.Machine = DemoMachine
-world = tf.World.__new__(tf.World)
-world.machines = {"61204417": DemoMachine(61204417, ("character_set",)), "61207733": DemoMachine(61207733, ("character_set",))}
-world.listed = lambda: tf.listing(world.machines.values())
-world.fetched, world.sent, world.clock = [], [], tf.Clock()
 HOME.mkdir(parents=True, exist_ok=True)
-world.fleet = world.new_fleet(HOME)
-world.fleet.discover()
+world = tf.World(HOME, 61204417, 61207733)  # its own set-up, with DemoMachine for its machines
+for machine in world.machines.values():
+    machine.datasets = ["character_set"]
 
 m2 = world.machines["61207733"]
 m2.run("style_adamw", total=2000, step=2000, elapsed=3900.0, avg_loss=0.2110)

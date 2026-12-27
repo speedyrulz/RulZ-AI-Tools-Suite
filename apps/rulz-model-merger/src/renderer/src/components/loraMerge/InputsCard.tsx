@@ -22,12 +22,12 @@ function Weight({ label, value, onChange }: { label: string; value: number; onCh
         className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
       />
       <NumberInput
-        value={Number(value.toFixed(2))}
+        value={Number(value.toFixed(4))}
         onCommit={onChange}
         min={-LORA_WEIGHT_LIMIT}
         max={LORA_WEIGHT_LIMIT}
         step={0.05}
-        className="h-8 w-[72px]"
+        className="h-8 w-24"
       />
     </div>
   )

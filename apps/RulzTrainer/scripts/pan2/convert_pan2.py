@@ -324,7 +324,15 @@ def main():
     ap.add_argument("--overwrite", action="store_true", help="redo files that already exist")
     args = ap.parse_args()
 
-    names = args.only or list(TARGETS)
+    outs = {n: os.path.join(args.out, TARGETS[n]["out"]) for n in args.only or TARGETS}
+    names = []
+    for n, dst in outs.items():  # before the download, which then fetches only what the missing files need
+        if os.path.exists(dst) and not args.overwrite:
+            print(f"== {n}: {dst} exists, skipped")
+        else:
+            names.append(n)
+    if not names:
+        return
     src = args.src
     if src is None:
         from huggingface_hub import snapshot_download
@@ -340,10 +348,7 @@ def main():
             src = snapshot_download(REPO, allow_patterns=patterns, token=False)
     for n in names:
         t = TARGETS[n]
-        dst = os.path.join(args.out, t["out"])
-        if os.path.exists(dst) and not args.overwrite:
-            print(f"== {n}: {dst} exists, skipped")
-            continue
+        dst = outs[n]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         print(f"== {n} -> {dst}")
         folder = os.path.join(src, t["folder"])

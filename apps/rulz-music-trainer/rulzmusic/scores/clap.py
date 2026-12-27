@@ -14,6 +14,8 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
+MAX_TEXT_TOKENS = 512  # what CLAP's text model has positions for; a longer caption is an index error
+
 
 def _unit(x: np.ndarray) -> np.ndarray:
     x = np.asarray(x, dtype=np.float32)
@@ -75,11 +77,12 @@ class ClapScorer:
         return self._require().embed(wave, sr)
 
     def texts(self, captions: list[str]) -> np.ndarray:
-        """[n, D] unit rows, one per caption."""
+        """[n, D] unit rows, one per caption (of a very long one, its first MAX_TEXT_TOKENS tokens)."""
         import torch
 
         embedder = self._require()
-        inputs = embedder.processor(text=list(captions), return_tensors="pt", padding=True)
+        inputs = embedder.processor(text=list(captions), return_tensors="pt", padding=True, truncation=True,
+                                    max_length=MAX_TEXT_TOKENS)
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
         with torch.inference_mode():
             features = embedder.model.get_text_features(**inputs)

@@ -238,6 +238,8 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
         low.append([step, drift - spread])
         band.append([step, 2 * spread])
     hidden = {"opacity": 0}
+    # "all": by default ECharts stacks only values of the same sign, so a `low` below 0 would not carry the band.
+    stack = {"stack": "band", "stackStrategy": "all"}
     return {
         "animation": False, "backgroundColor": "transparent", "textStyle": {"color": palette["muted"]},
         "grid": {"left": 52, "right": 16, "top": 12, "bottom": 28},
@@ -248,9 +250,9 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
         "series": [
             {"type": "line", "name": "Style drift", "showSymbol": True, "data": line,
              "lineStyle": {"width": 1.5, "color": palette["chart1"]}, "itemStyle": {"color": palette["chart1"]}},
-            {"type": "line", "name": "Spread low", "showSymbol": False, "stack": "band", "data": low,
+            {"type": "line", "name": "Spread low", "showSymbol": False, **stack, "data": low,
              "lineStyle": hidden, "itemStyle": {"color": palette["border"]}},
-            {"type": "line", "name": "Spread band", "showSymbol": False, "stack": "band", "data": band,
+            {"type": "line", "name": "Spread band", "showSymbol": False, **stack, "data": band,
              "lineStyle": hidden, "itemStyle": {"color": palette["border"]},
              "areaStyle": {"color": palette["border"], "opacity": 0.35}},
         ],

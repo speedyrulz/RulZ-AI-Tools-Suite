@@ -15,6 +15,7 @@ How a pair is scored (measured with tools/eval_duplicates.py, see DUPLICATE_THRE
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -217,6 +218,17 @@ def save_embedding(dataset, audio, windows: np.ndarray, model: str = CLAP_REPO,
         atomic_write(path, buf.getvalue())
 
 
+def _one_blas_thread():
+    """A context in which numpy multiplies matrices on one thread. The matrices of a pair are tiny, and numpy starts a
+    thread per CPU the machine shows (cap_cpu_threads reaches only PyTorch's): with fewer CPUs to use, every pair waits
+    for threads that do not get one (20 songs took 12 s instead of 0.06 s)."""
+    try:
+        from threadpoolctl import threadpool_limits  # comes with librosa (scikit-learn needs it)
+    except ImportError:
+        return contextlib.nullcontext()
+    return threadpool_limits(1, "blas")
+
+
 def find_pairs(embeddings: dict[str, np.ndarray], threshold: float, ref: np.ndarray | None = None) -> list[dict]:
     """[{"a", "b", "score"}] for every pair scoring at least `threshold`, a < b, highest score first."""
     ref = reference() if ref is None else _unit(ref)
@@ -231,12 +243,13 @@ def find_pairs(embeddings: dict[str, np.ndarray], threshold: float, ref: np.ndar
         return centred[name]
 
     pairs = []
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            (ca, ma), (cb, mb) = prepared(a), prepared(b)
-            value = _score_centred(ca, cb, ma, mb)
-            if value >= threshold:
-                pairs.append({"a": a, "b": b, "score": round(value, 4)})
+    with _one_blas_thread():
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                (ca, ma), (cb, mb) = prepared(a), prepared(b)
+                value = _score_centred(ca, cb, ma, mb)
+                if value >= threshold:
+                    pairs.append({"a": a, "b": b, "score": round(value, 4)})
     return sorted(pairs, key=lambda p: (-p["score"], p["a"], p["b"]))
 
 

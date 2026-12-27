@@ -102,7 +102,7 @@ class FakeEmbedder:
         self.calls = []
         self.processor = self
 
-    def __call__(self, text=None, return_tensors=None, padding=None):
+    def __call__(self, text=None, return_tensors=None, padding=None, truncation=None, max_length=None):
         self.calls.append((list(text), return_tensors, padding))
         return {"input_ids": torch.ones(len(text), 3)}
 
@@ -128,6 +128,30 @@ def test_clap_scorer_texts_accept_tensor_and_output_object(monkeypatch):
         pooler_output=torch.tensor([[0.0, 5.0, 0.0]]), last_hidden_state=None)
     assert np.allclose(scorer.texts(["x"]), [[0.0, 1.0, 0.0]])
     assert scorer.windows(np.zeros(10, dtype=np.float32), 48000).shape == (2, 3)
+
+
+def test_clap_scorer_cuts_a_caption_that_is_longer_than_the_text_model_reads(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+    from transformers import (ClapConfig, ClapFeatureExtractor, ClapModel, ClapProcessor, PreTrainedTokenizerFast)
+
+    words = Tokenizer(models.WordLevel({"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "piano": 4}, unk_token="<unk>"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    words.post_processor = processors.TemplateProcessing(single="<s> $A </s>", special_tokens=[("<s>", 0), ("</s>", 2)])
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=words, bos_token="<s>", eos_token="</s>", pad_token="<pad>",
+                                        unk_token="<unk>")
+    small = {"num_hidden_layers": 1, "hidden_size": 8, "num_attention_heads": 2, "intermediate_size": 8}
+    config = ClapConfig(text_config={**small, "vocab_size": 5, "max_position_embeddings": 514},
+                        audio_config={"depths": [1], "num_attention_heads": [2], "patch_embeds_hidden_size": 8,
+                                      "hidden_size": 8, "num_hidden_layers": 1}, projection_dim=8)
+    torch.manual_seed(0)
+    scorer = object.__new__(clap.ClapScorer)
+    scorer.device = "cpu"
+    scorer.embedder = types.SimpleNamespace(model=ClapModel(config).eval(),
+                                            processor=ClapProcessor(ClapFeatureExtractor(), tokenizer))
+    long = "piano " * 600  # 602 tokens; it raised an index error, and the probe lost all its CLAP scores
+    out = scorer.texts([long, "piano"])
+    assert out.shape == (2, 8) and np.isfinite(out).all()
+    assert np.allclose(out[0], scorer.texts(["piano " * 510])[0], atol=1e-5)  # exactly the part that fits
 
 
 def test_clap_scorer_to_moves_the_model_and_close_releases_it(monkeypatch):

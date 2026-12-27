@@ -55,6 +55,7 @@ class SilhouetteScorer:
         from .downloads import ensure_hf_snapshot, with_login_retry
 
         self.torch = torch
+        self.mask_source = f"sam3:{model_id}"  # what a region map remembers of its person mask (regions.mask_source)
         if not Path(model_id).expanduser().is_dir():  # repo id: make sure it is cached, with progress
             ensure_hf_snapshot(model_id, "SAM 3", progress, allow_patterns=["*.json", "*.txt", "model.safetensors"])
         if progress:
@@ -96,6 +97,7 @@ class SilhouetteScorer:
         other.processor = copy.deepcopy(self.processor)
         other.model = copy.deepcopy(self.model.to("cpu")).eval()
         other.device = device
+        other.mask_source = getattr(self, "mask_source", "")
         other.dtype = self.torch.float32 if device == "cpu" else self.torch.bfloat16
         return other
 

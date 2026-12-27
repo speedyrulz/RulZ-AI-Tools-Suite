@@ -441,7 +441,9 @@ def vast_keys(records: list[dict]) -> dict[str, dict]:
     return out
 
 
-STATUS_IDS_KEEP = 512  # job folders whose run_id is kept at once
+# Job folders whose run_id is kept at once. Far above any real runs list: the list asks for every folder in the same
+# order at each look, so with fewer places than folders every look would read every status.json again.
+STATUS_IDS_KEEP = 20000
 _status_ids: OrderedDict[str, tuple] = OrderedDict()  # status.json path -> (stamp, ok, run_id), least recent first
 _status_ids_lock = threading.Lock()
 

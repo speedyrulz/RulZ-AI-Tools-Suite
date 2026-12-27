@@ -40,6 +40,7 @@ CLOCK_BACK = 60.0  # a read this much older than the last row: the PC clock was 
 CACHE_SECONDS = 900.0  # billed charges are asked for again after 15 minutes
 FORCE_MIN_SECONDS = 60.0  # MT: even Refresh asks vast.ai at most once a minute
 _FETCH_LOCK = threading.Lock()  # MT: one billing fetch at a time (pages refreshing together share the answer)
+_ROW_TIME = re.compile(rb'\{"v":\s*\d+,\s*"t":\s*(\d+(?:\.\d+)?),')  # how a row begins as sample() writes it
 LEDGER_FILE = "ledger.jsonl"
 CACHE_FILE = "charges_cache.json"
 ALERT_FILE = "ledger_alerts.json"
@@ -108,14 +109,19 @@ def changed(old: dict | None, new: dict) -> bool:
 
 def read_rows(path: Path, since: float | None = None) -> list[dict]:
     """The rows of a ledger file in time order. A broken line (a half-written one, a hand edit) is skipped.
-    `n` is the row's place in the file, the order the reads were really made in (credit_check)."""
+    `n` is the row's place in the file, the order the reads were really made in (credit_check). A row from before `since`
+    is told by how its line begins and not decoded: rows can be out of time order (CLOCK_BACK), so every line is seen."""
     rows: list[dict] = []
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        lines = Path(path).read_bytes().splitlines()
     except OSError:
         return rows
-    for n, line in enumerate(text.splitlines()):
-        line = line.strip()
+    for n, raw in enumerate(lines):
+        if since is not None:
+            begins = _ROW_TIME.match(raw)
+            if begins and float(begins[1]) < since:
+                continue
+        line = raw.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:

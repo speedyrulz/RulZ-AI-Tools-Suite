@@ -243,3 +243,53 @@ def test_document_ids_end_with_eos(tiny_tokenizer):
         "input_ids"]
     ended = cutting.document_ids(tiny_tokenizer, "The mill.<|im_end|>")
     assert ended[-1] == eos and ended[-2] != eos
+
+
+@pytest.mark.parametrize("template_of", ["the model's", "short chats"])
+def test_middle_does_not_render_every_count_of_a_very_long_session(tiny_tokenizer, monkeypatch, template_of):
+    """The same sample as trying every count from the most down, with far fewer renders of the whole prompt."""
+    import copy
+
+    from rulzllm.data import cutting, template
+
+    tok = copy.deepcopy(tiny_tokenizer)
+    if template_of == "short chats":  # one that renders a longer conversation shorter
+        tok.chat_template = SHORT_CHAT_REASONING_TEMPLATE
+    msgs = [{"role": "system", "content": "You are a reverse engineer."}, {"role": "user", "content": "Find the key."}]
+    for i in range(200):
+        msgs += [{"role": "assistant", "content": f"Look at 0x40{i}.", "reasoning_content": "step " * (i % 7)},
+                 {"role": "tool", "content": "xor 0x5A " * (1 + i % 5)}]
+    msgs.append({"role": "assistant", "content": "The key is ALICE-5A13.", "reasoning_content": "the mill " * 40})
+    real, seen = template.render_ids, []
+
+    def counting(tok, messages, *a, **kw):
+        seen.append(len(messages))
+        return real(tok, messages, *a, **kw)
+
+    monkeypatch.setattr(template, "render_ids", counting)
+    for limit in (400, 900):
+        seen.clear()
+        new = cutting.encode_conversation(tok, msgs, None, max_tokens=limit, long_sessions="middle")
+        long_ones = sum(n > 100 for n in seen)
+        with monkeypatch.context() as m:
+            m.setattr(cutting, "_top_count", lambda length, n_units, max_tokens: n_units - 1)
+            seen.clear()
+            every = cutting.encode_conversation(tok, msgs, None, max_tokens=limit, long_sessions="middle")
+        assert isinstance(new, cutting.Encoded) and new == every and len(new.input_ids) <= limit
+        assert long_ones <= 6 < 100 < sum(n > 100 for n in seen)
+
+
+def test_middle_tries_every_count_when_a_longer_window_was_shorter():
+    """_top_count on made-up lengths: only a length that grows with the count may skip the counts at the top."""
+    from rulzllm.data.cutting import _top_count
+
+    def top(length, limit=1000, n=300):
+        return _top_count(length, n, limit)
+
+    assert top(lambda k: 10 * k) == 100
+    assert top(lambda k: 10 * k, n=20) == 19  # few counts: the loop tries them all
+    assert top(lambda k: 10 * k if k < 298 else 5) == 299  # the first measured one fits
+    assert top(lambda k: 10 * k if k < 200 else 4 * k) == 299  # 299 is shorter than smaller counts were
+    assert top(lambda k: 10 * k - (100 if k > 102 else 0)) == 299  # a shrink soon after the limit
+    assert top(lambda k: None if k == 149 else 10 * k) == 299  # a count the template refuses
+    assert top(lambda k: 5000 + k) == 299  # none fits

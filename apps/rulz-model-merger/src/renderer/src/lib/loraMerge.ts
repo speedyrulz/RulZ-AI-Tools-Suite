@@ -257,16 +257,16 @@ export function recipeSummary(r: LoraMergeRecipe): string {
   // One LoRA kept at every rank: "Re-weight name (weight 0.8, 3 blocks changed)".
   if (r.inputs.length === 1 && r.mode === 'concat') {
     const [i] = r.inputs
-    const how = [i.weight === 1 ? '' : `weight ${Number(i.weight.toFixed(2))}`, changed(i)].filter(Boolean).join(', ')
+    const how = [i.weight === 1 ? '' : `weight ${Number(i.weight.toFixed(4))}`, changed(i)].filter(Boolean).join(', ')
     return `Re-weight ${stem(i.name)}${how ? ` (${how})` : ''}`
   }
   // One LoRA shrunk to a smaller rank: "Shrink name to rank 32" (and its weight when it is not 1).
   if (r.inputs.length === 1 && r.mode === 'shrink') {
     const w = r.inputs[0].weight
-    const how = [w === 1 ? '' : `weight ${Number(w.toFixed(2))}`, changed(r.inputs[0])].filter(Boolean).join(', ')
+    const how = [w === 1 ? '' : `weight ${Number(w.toFixed(4))}`, changed(r.inputs[0])].filter(Boolean).join(', ')
     return `Shrink ${stem(r.inputs[0].name)} to rank ${r.rank}${how ? ` (${how})` : ''}`
   }
-  const inputs = r.inputs.map((i) => `${stem(i.name)} × ${Number(i.weight.toFixed(2))}${changed(i) ? ` with ${changed(i)}` : ''}`).join(', ')
+  const inputs = r.inputs.map((i) => `${stem(i.name)} × ${Number(i.weight.toFixed(4))}${changed(i) ? ` with ${changed(i)}` : ''}`).join(', ')
   const mode = r.mode === 'shrink' ? `shrunk to rank ${r.rank}` : 'every rank kept'
   return `${inputs} (${mode})`
 }

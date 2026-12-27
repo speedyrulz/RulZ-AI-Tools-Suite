@@ -392,6 +392,26 @@ def _add_later(more: _Later, first: Sample, is_held: bool, rep: report.SourceRep
     rep.take_turns(0, more.turns_unstable)
 
 
+AHEAD_ROWS = 256  # conversations tokenized in one call, as long as their messages stay within AHEAD_CHARS
+AHEAD_CHARS = 2_000_000
+
+
+def _looking_ahead(src_rows: list, pieces: Pieces):
+    """The rows, one by one; the text of each group of them is tokenized together before its first (Pieces)."""
+    start = 0
+    while start < len(src_rows):
+        end, chars = start, 0
+        while end < len(src_rows) and end - start < AHEAD_ROWS and (end == start or chars < AHEAD_CHARS):
+            # everything in a message: in an agent session most of the text can be in the tool calls
+            chars += sum(len(v if isinstance(v, str) else str(v)) for m in src_rows[end].messages for v in m.values())
+            end += 1
+        if end - start > 1:
+            pieces.look_ahead([(row.messages, row.tools) for row in src_rows[start:end]])
+        yield from src_rows[start:end]
+        start = end
+    pieces.look_ahead([])
+
+
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
                           ledger: rows.Ledger, *, max_tokens: int, long_sessions: str, ints: SharedInts,
                           later: dict[str, _Later], collector=None, history=None) -> list[_Row]:
@@ -403,7 +423,7 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
 
     out = []
     pieces = Pieces(tokenizer)
-    for row in src.rows:
+    for row in _looking_ahead(src.rows, pieces):
         sid = sample_id(src.name, row.index, row.content_hash)
         if sid in seen:
             refuse(row.index, REFUSE_DUPLICATE)

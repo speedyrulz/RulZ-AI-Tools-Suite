@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rulztrainer.posthoc_ema import describe, make_ema  # noqa: E402
+from wildcards import expand_wildcards  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -30,8 +31,13 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="cpu", help="cpu or cuda:N (the SVD of large layers is faster on a GPU)")
     ap.add_argument("--format", choices=["comfy", "peft"], default=None, help="default: the newest input's")
     args = ap.parse_args(argv)
-    report = make_ema(args.files, args.out, args.beta, args.beta2, args.sigma_rel, args.rank, args.device,
-                      args.format)
+    files = expand_wildcards(args.files)
+    try:
+        report = make_ema(files, args.out, args.beta, args.beta2, args.sigma_rel, args.rank, args.device,
+                          args.format)
+    except ValueError as e:  # (too few files, two runs mixed, a value out of range)
+        print(e, file=sys.stderr)
+        return 1
     print(describe(report))
     for path, w in zip(report["files"], report["weights"]):
         print(f"  {w:6.1%}  {Path(path).name}")

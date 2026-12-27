@@ -10,6 +10,7 @@ overwritten (the new file gets `-2`, `-3`, ...).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -23,6 +24,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from rulzllm import keep
 
 FALLBACK_LLAMA_CPP = Path(r"C:\coding\llama.cpp")
 # install.bat / install.sh clone llama.cpp's converter scripts (pinned commit) here; module-level so tests can repoint it
@@ -198,7 +201,12 @@ def _run_converter(cmd: list[str], part: Path, final: Path, what: str, timeout: 
     if shared and final.is_file():
         part.unlink(missing_ok=True)
         return final
-    os.replace(part, final)
+    try:  # (a virus scanner can still be reading the new file, on Windows)
+        keep.replace(part, final, tries=keep.LARGE_TRIES)
+    except BaseException:  # also Ctrl+C during the wait
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
     return final
 
 

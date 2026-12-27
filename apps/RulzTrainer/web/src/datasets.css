@@ -98,7 +98,8 @@ p.ds-filter__hint { margin: 0; }
 .ds-job__text { overflow-wrap: anywhere; }
 .ds-up { display: flex; flex-direction: column; gap: var(--space-2); }
 .ds-up__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.ds-up__item { display: flex; flex-direction: column; gap: var(--space-1\.5); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
+/* (a queue may hold thousands of files: the rows out of sight are not laid out again at every step) */
+.ds-up__item { display: flex; flex-direction: column; gap: var(--space-1\.5); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); content-visibility: auto; contain-intrinsic-size: auto 44px; }
 .ds-up__line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font: var(--text-ui); }
 .ds-up__line > span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .ds-up__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

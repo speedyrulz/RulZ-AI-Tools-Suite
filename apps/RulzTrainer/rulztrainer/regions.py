@@ -309,6 +309,7 @@ class RegionMap:
     parts_print: str = ""  # what built `parts`: a mismatch rebuilds the map
     weights_print: str = ""  # what built `weight` and `prior` (weights_print): a mismatch rebuilds the map
     face_print: str = ""  # "1" when the face analysis had a face for the image when the map was built, else "0"
+    mask_source: str = ""  # what made the person mask (mask_source), "" for a map built without one
 
 
 def build_weight_map(bw: int, bh: int, face_bbox_px, person_mask: np.ndarray | None, face_w: float, body_w: float,
@@ -345,6 +346,24 @@ def weights_print(cfg, person: bool) -> str:
     other region weights, or person masks where the cached map was built without them)."""
     return (f"face={cfg.face_loss_weight!r}|body={cfg.body_loss_weight!r}|bg={cfg.background_loss_weight!r}"
             f"|margin={cfg.face_margin!r}|feather={cfg.region_feather_cells!r}|person={int(bool(person))}")
+
+
+HULL_MASKS = "landmarks"  # MediaPipe's landmark hull
+
+
+def mask_source(person_mask_fn) -> str:
+    """What makes a run's person masks: SAM 3 and its model (SilhouetteScorer.mask_source), else the landmark hull."""
+    if person_mask_fn is None:
+        return ""
+    return getattr(getattr(person_mask_fn, "__self__", None), "mask_source", "") or HULL_MASKS
+
+
+def _mask_stale(cfg, have: str, want: str) -> bool:
+    """A map whose person mask another source made is built again, but SAM 3's stays when the hull only stands in for
+    a SAM 3 that did not load. A map from before the source was recorded stays too: what made it is not known."""
+    if not have or not want or have == want:
+        return False
+    return want != HULL_MASKS or cfg.body_backend != "mediapipe+sam3"
 
 
 def parts_print(cfg, bw: int, bh: int) -> str:
@@ -444,6 +463,8 @@ def save_region_map(path: Path, rm: RegionMap) -> None:
         meta["weights_print"] = rm.weights_print
     if rm.face_print:
         meta["face_print"] = rm.face_print
+    if rm.mask_source:
+        meta["mask_source"] = rm.mask_source
     path.parent.mkdir(parents=True, exist_ok=True)
     save_safetensors(tensors, path, metadata=meta)
 
@@ -460,7 +481,7 @@ def load_region_map(path: Path) -> RegionMap | None:
     fc = tuple(int(v) for v in meta["face_cells"].split(",")) if meta.get("face_cells") else None
     kps = json.loads(meta["kps"]) if meta.get("kps") else None
     return RegionMap(weight, prior, fc, kps, meta.get("has_person") == "1", parts, meta.get("parts_print", ""),
-                     meta.get("weights_print", ""), meta.get("face_print", ""))
+                     meta.get("weights_print", ""), meta.get("face_print", ""), meta.get("mask_source", ""))
 
 
 def _stale(path: Path, key: str, want: str) -> bool:
@@ -484,14 +505,15 @@ def _map_meta(path: Path) -> dict | None:
         return None
 
 
-def _map_stale(it, recache: bool, wprint: str, parts_want: str | None, analysis: dict[str, dict]) -> bool:
-    """A cached region map built another way than this run would build it: other weights, no parts or other parts,
-    or a face the analysis has (or no longer has) since. A map from before face_print is rebuilt only when it has no
-    face and the analysis now has one (it was built while no detector ran)."""
-    if recache or not it.region_path.exists():
+def _map_stale(it, cfg, wprint: str, parts_want: str | None, analysis: dict[str, dict], masks: str = "") -> bool:
+    """A cached region map built another way than this run would build it: other weights, person masks of another
+    source (masks: this run's), no parts or other parts, or a face the analysis has (or no longer has) since. A map
+    from before face_print is rebuilt only when it has no face and the analysis now has one (it was built while no
+    detector ran)."""
+    if cfg.recache or not it.region_path.exists():
         return True
     meta = _map_meta(it.region_path)
-    if meta is None or meta.get("weights_print") != wprint:
+    if meta is None or meta.get("weights_print") != wprint or _mask_stale(cfg, meta.get("mask_source", ""), masks):
         return True
     if parts_want is not None and meta.get("parts_print") != parts_want:
         return True
@@ -539,8 +561,9 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
     counts = {"face": 0, "person": 0, "none": 0}
     workers = person_mask_fns or [(person_mask_fn, "cpu")]
     wprint = weights_print(cfg, any(fn is not None for fn, _ in workers))
+    masks = next((mask_source(fn) for fn, _ in workers if fn is not None), "")
     todo = [it for it in items if it.region_path is not None and _map_stale(
-        it, cfg.recache, wprint, parts_print(cfg, it.width, it.height) if parts_fn is not None else None, analysis)]
+        it, cfg, wprint, parts_print(cfg, it.width, it.height) if parts_fn is not None else None, analysis, masks)]
     if len(workers) > 1:
         log.info("Region maps: %d images split across %s", len(todo), ", ".join(str(d) for _, d in workers))
     done_n = [0]
@@ -570,17 +593,19 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
         bbox_px = remap_bbox(rec["bbox"], rec["W"], rec["H"], it.width, it.height, it.src_box)
         if rec.get("kps"):
             kps_px = remap_points(rec["kps"], rec["W"], rec["H"], it.width, it.height, it.src_box)
-    mask = None
+    mask, masks = None, mask_source(person_mask_fn)
     if person_mask_fn is not None:
         try:
             mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box, pictures))
         except Exception as e:  # noqa: BLE001
             log.warning("person mask failed for %s: %s", it.key, e)
+            masks = ""
             wprint = weights_print(cfg, False)  # built without a mask, and says so: the next run with masks rebuilds it
     rm = build_weight_map(it.width, it.height, bbox_px, mask, cfg.face_loss_weight, cfg.body_loss_weight,
                           cfg.background_loss_weight, cfg.face_margin, cfg.region_feather_cells)
     rm.kps = kps_px
     rm.weights_print = wprint
+    rm.mask_source = masks
     rm.face_print = "1" if rec and rec.get("bbox") else "0"  # the analysis' face, as _map_stale reads it (a face
     # outside this crop counts: else the map was rebuilt on every run)
     if parts_fn is not None:

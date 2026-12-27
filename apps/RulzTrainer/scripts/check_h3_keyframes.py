@@ -10,7 +10,7 @@ prints the PSNR of each frame against them.
 
 MODEL is MiniMax H3's FL2VA diffusion model (a ComfyUI single file, or `--model-path MiniMaxAI/MiniMax-H3` for the
 diffusers folder); the text encoder, VAE and any other TrainConfig field can also come from a saved run's config:
-`--config run.json` (the flags override it). --lora may be given more than once (a trained LoRA, the FL2VA Turbo LoRA
+`--config config.yaml` (the flags override it). --lora may be given more than once (a trained LoRA, the FL2VA Turbo LoRA
 with --steps 8). Needs a GPU: it loads the whole model.
 
 The comparable ComfyUI workflow is NOT the "MiniMax H3 Image to Video" node: that node also shows the pictures to the
@@ -26,7 +26,6 @@ Nothing runs at import."""
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -70,7 +69,7 @@ def parse_args(argv=None):
     p.add_argument("--text-encoder-file", default="", help="text_encoders/*.safetensors (MiniMax H3's Qwen3-VL)")
     p.add_argument("--vae-file", default="", help="vae/*.safetensors (MiniMax H3's video VAE)")
     p.add_argument("--tokenizer-path", default="", help="folder with the tokenizer (empty: downloaded)")
-    p.add_argument("--config", default="", help="a TrainConfig JSON (a run's config.json) to start from")
+    p.add_argument("--config", default="", help="a saved run's config.yaml to start from")
     p.add_argument("--lora", action="append", default=[], type=lora_arg, help="path[:strength]; may repeat")
     p.add_argument("--start", required=True, help="the first frame (a picture, or a video's first frame)")
     p.add_argument("--end", default="", help="the last frame (optional)")
@@ -95,7 +94,7 @@ def build_config(args):
         raise SystemExit("--frames must be above 1: keyframes condition a clip (it is snapped up to 17n + 5)")
     if args.model and args.model_path:
         raise SystemExit("Name the model once: a diffusion model file, or --model-path, not both")
-    base = json.loads(Path(args.config).read_text("utf-8")) if args.config else {}
+    base = TrainConfig.load(args.config).to_dict() if args.config else {}
     base.update(model_arch="minimax_h3", device=args.device, text_encoder_device=args.device,
                 sample_frames=snap_frames(args.frames), sample_start_images=[str(args.start)],
                 sample_end_images=[str(args.end)] if args.end else [])

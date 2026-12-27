@@ -1,5 +1,5 @@
 // The Check panel and the Look panel of the dataset page (phase 5, slice 2 of the server).
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
@@ -172,6 +172,18 @@ type JobRef = { id: string }
 
 // ---------------------------------------------------------------- look filter
 
+/** One scored picture. A dataset has thousands, and one click changes one of them. */
+const LookRow = memo(function LookRow({ id, name, score, on, off, onToggle }: { id: string; name: string; score: number | null; on: boolean; off: boolean; onToggle: (n: string) => void }) {
+  return (
+    <li className={`ds-lk__row${on ? ' ds-lk__row--on' : ''}`}>
+      <img src={thumbUrl(id, name)} alt="" loading="lazy" />
+      <span className="ds-lk__name" title={name}>{name}</span>
+      <span className="rz-tnum">{typeof score === 'number' ? score.toFixed(2) : 'no score'}</span>
+      <button type="button" className="rz-chip" aria-pressed={on} aria-label={`Mark ${name}`} disabled={off} onClick={() => onToggle(name)}>{on ? 'Marked' : 'Mark'}</button>
+    </li>
+  )
+})
+
 export function LookPanel({ id, store, inUse, look, mode: asked, onMode, readError, reload, baselines, onChanged }: { id: string; store: JobStore; inUse: string | null; look: LookData | null; mode: LookMode | null; onMode: (m: LookMode) => void; readError: string | null; reload: () => void; baselines: Set<string>; onChanged: () => void }) {
   // the kind shown: the one chosen here, else the one the server names (the last scanned or marked)
   const mode: LookMode = asked ?? look?.mode ?? 'face'
@@ -195,7 +207,8 @@ export function LookPanel({ id, store, inUse, look, mode: asked, onMode, readErr
     setBoth(look?.marks ?? [])
   }, [look])
   const scores = look?.scores ?? {}
-  const names = worstFirst(scores, Object.keys(scores))
+  const names = useMemo(() => { const s = look?.scores ?? {}; return worstFirst(s, Object.keys(s)) }, [look?.scores])
+  const marked = useMemo(() => new Set(marks), [marks])
   const scan = async () => {
     setBusy(true)
     setError(null)
@@ -239,6 +252,10 @@ export function LookPanel({ id, store, inUse, look, mode: asked, onMode, readErr
     wanted.current = { marks: next, mode }
     void pump()
   }
+  // (the same function at every drawing, so the rows that did not change are not drawn again)
+  const toggleNow = useRef(toggle)
+  toggleNow.current = toggle
+  const onToggle = useCallback((n: string) => toggleNow.current(n), [])
   const suggest = async () => {
     setBusy(true)
     setError(null)
@@ -287,12 +304,7 @@ export function LookPanel({ id, store, inUse, look, mode: asked, onMode, readErr
           <p className="rz-muted">{plural(marks.length, 'picture')} marked, worst scores first.{typeof look?.median === 'number' ? ` Median ${look.median.toFixed(2)}.` : ''}{typeof look?.cutoff === 'number' ? ` Cutoff ${look.cutoff.toFixed(2)}.` : ''}</p>
           <ul className="ds-lk">
             {names.map((n) => (
-              <li key={n} className={`ds-lk__row${marks.includes(n) ? ' ds-lk__row--on' : ''}`}>
-                <img src={thumbUrl(id, n)} alt="" loading="lazy" />
-                <span className="ds-lk__name" title={n}>{n}</span>
-                <span className="rz-tnum">{typeof scores[n] === 'number' ? (scores[n] as number).toFixed(2) : 'no score'}</span>
-                <button type="button" className="rz-chip" aria-pressed={marks.includes(n)} aria-label={`Mark ${n}`} disabled={!look} onClick={() => toggle(n)}>{marks.includes(n) ? 'Marked' : 'Mark'}</button>
-              </li>
+              <LookRow key={n} id={id} name={n} score={scores[n]} on={marked.has(n)} off={!look} onToggle={onToggle} />
             ))}
           </ul>
         </>

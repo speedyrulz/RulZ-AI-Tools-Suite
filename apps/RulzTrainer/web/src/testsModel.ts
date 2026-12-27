@@ -325,6 +325,22 @@ export function restoreState(saved: PanelState, o: TestOptions): PanelState {
   return { ...saved, target: o.target, extras, rows, soups, base: saved.base ?? true, companions: saved.companions ?? [], ticks: saved.ticks.filter((u) => live.has(u)), devices: saved.devices.filter((d) => free.has(d)) }
 }
 
+/**
+ * The form after Run on changed: the picks start over (`next` is the new target's own start), but what the person typed
+ * does not depend on the machine and comes along: the name, seeds, strengths, prompts and "Also render without the LoRA".
+ * A field still as `from` (the options `saved` was filled in from, null when not known) filled it takes the new target's.
+ */
+export function carryTyped(saved: PanelState, from: TestOptions | null, next: PanelState): PanelState {
+  const was = from && from.target === saved.target ? initialState(from) : null
+  const texts = (s: PanelState): string => JSON.stringify(s.prompts.map((p) => [p.kind, p.text]))
+  const out = { ...next, base: saved.base ?? true }
+  if (saved.name !== was?.name) out.name = saved.name
+  if (saved.seeds !== was?.seeds) out.seeds = saved.seeds
+  if (saved.strengths !== was?.strengths) out.strengths = saved.strengths
+  if (!was || texts(saved) !== texts(was)) out.prompts = saved.prompts.map((p) => ({ ...p, uid: out.uid++ }))
+  return out
+}
+
 export const rowKeys = (s: PanelState): string[] => s.rows.map((r) => r.key)
 
 export function setFile(s: PanelState, uid: number, key: string): PanelState {

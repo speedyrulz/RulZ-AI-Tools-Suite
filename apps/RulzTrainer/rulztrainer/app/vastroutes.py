@@ -55,6 +55,7 @@ ANSWERS_KEPT_FOR = 24 * 3600.0  # seconds a kept rent / start / destroy answer i
 OFFERS_KEPT_FOR = 1800.0  # seconds an offer of a search can be rented without searching again
 OFFERS_KEPT = 3000
 TEMPLATES_KEPT_FOR = 600.0
+TEMPLATES_RETRY = 10.0  # a list that could not be read is asked for again after this long
 DESTROY_TOKEN_FOR = 600.0  # seconds a destroy check's confirm token stays good
 DESTROY_TOKENS_KEPT = 100
 RENT_KEYS_FILE = "app_rent_keys.json"
@@ -514,14 +515,16 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
                 V.safe_text(error, 300))
 
     def templates(m) -> tuple[list, str]:
-        now = clock()
-        if templates_cache["items"] is not None and now - templates_cache["at"] < TEMPLATES_KEPT_FOR:
+        """The account's templates and why they could not be read ("" when they could). After a failed read the last
+        good list stands in, and the next try is soon: one lost connection must not hide a template for ten minutes."""
+        kept = TEMPLATES_RETRY if templates_cache["error"] else TEMPLATES_KEPT_FOR
+        if templates_cache["items"] is not None and clock() - templates_cache["at"] < kept:
             return templates_cache["items"], templates_cache["error"]
         try:
             items, error = list(m.templates()), ""
         except Exception as e:  # noqa: BLE001
-            items, error = [], V.error_text(e, "The templates could not be read.")
-        templates_cache.update(at=now, items=items, error=error)
+            items, error = templates_cache["items"] or [], V.error_text(e, "The templates could not be read.")
+        templates_cache.update(at=clock(), items=items, error=error)
         return items, error
 
     def template_view(t: dict) -> dict:
@@ -1452,8 +1455,11 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
                          "price_per_hour": V.money(price)}, False
         template = None
         if tkey != "builtin":
-            items, _ = templates(m)
+            items, terror = templates(m)
             template = next((t for t in items if t.get("hash_id") == tkey), None)
+            if template is None and terror:
+                return 502, {"error": "template", "message": "Your vast.ai templates could not be read, so nothing was "
+                                                             "rented. Try again in a moment."}, False
             if template is None:
                 return 409, {"error": "template", "message": "That template is not on your vast.ai account (any "
                                                              "more)."}, False

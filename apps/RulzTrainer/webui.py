@@ -44,7 +44,7 @@ from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_
                                 TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
-from rulztrainer.train_queue import StartDeferred, TrainQueue
+from rulztrainer.train_queue import StartDeferred, TrainQueue, replace_file
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import notify_media
@@ -10361,6 +10361,9 @@ def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=N
     counted as images). The new UI's copy job passes
     progress(done, total) (called after each file looked at) and cancel() -> True to stop before the next file (the
     answer then has "cancelled": True; the files copied so far stay)."""
+    import contextlib
+    import uuid
+
     src, dest = Path(src), Path(dest)
     if not src.is_dir():
         raise ValueError(f"Folder not found: {src}")
@@ -10397,7 +10400,23 @@ def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=N
                 out["kept"] += 1
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, target)
+        # Written under a hidden name first: a copy that breaks half way (a full disk, a drive pulled out) must not leave
+        # a cut file under the real name, which the next copy would keep as "already there".
+        part = upload_part_path(target, f"copy{uuid.uuid4().hex[:12]}")
+        try:
+            shutil.copyfile(p, part)
+            if arrived := target.exists():  # (an upload of the same name finished meanwhile: it stays)
+                part.unlink(missing_ok=True)
+            else:
+                replace_file(part, target)  # (Windows: a virus scanner can hold the new file for a moment)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
+            raise
+        if arrived:
+            out["kept"] += not in_control
+            continue
+        shutil.copystat(p, target)  # (last: with the source's old date the part file would look like a stale upload)
         if in_control:
             control_copied += 1
         else:
