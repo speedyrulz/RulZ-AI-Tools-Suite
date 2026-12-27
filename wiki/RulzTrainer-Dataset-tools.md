@@ -283,6 +283,7 @@ likeness unchanged. Turn on **LoRA Isolation** (Train tab) and RulZ AI Trainer a
 - **DOP**: every second step each picture also trains with its trigger removed, held to what the model predicts without
   the LoRA, so without the trigger the LoRA changes nothing. `gweltman at a cafe` becomes `a man at a cafe`, and
   `gweltman, a young man walking` becomes `a young man walking` (up to 5.27.0: `a man, a young man walking`).
+  In doubt the word is swapped: `rexodog, a red dog leash` becomes `a dog, a red dog leash`.
 - **A fused trigger**: `gwelt, a man` trains as `gweltman`. **Prompt with the joined word** in ComfyUI. Your caption files
   are never changed.
 - **Side-by-side pairs**: each person gets 16 pictures of their photo next to a generated stranger, so the LoRA learns
