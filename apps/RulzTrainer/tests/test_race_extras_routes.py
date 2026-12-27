@@ -24,12 +24,12 @@ from rulztrainer.app.state import Hooks  # noqa: E402
 HERE = ("127.0.0.1", 50000)
 
 
-def client(classic="real", remote=False) -> TestClient:
+def client(classic="real", remote=False, draft=lambda: SimpleNamespace(trigger=lambda: "")) -> TestClient:
     hooks = Hooks(classic=(lambda n: getattr(webui, n, None)) if classic == "real" else classic)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_mod.api_error_handler)
     router = APIRouter(prefix="/api/v1")
-    raceextrasroutes.register(router, SimpleNamespace(hooks=hooks), json_body=api_mod.json_body, no_store=api_mod.NO_STORE)
+    raceextrasroutes.register(router, SimpleNamespace(hooks=hooks, draft=draft), json_body=api_mod.json_body, no_store=api_mod.NO_STORE)
     app.include_router(router)
     return TestClient(app, base_url="http://127.0.0.1:7870", client=("100.64.0.9", 5) if remote else HERE,
                       raise_server_exceptions=False)
@@ -84,6 +84,23 @@ def test_the_classic_button_writes_the_same_text():
 def test_suggested_prompts_refuse_bad_bodies(body):
     r = client().post("/api/v1/suggested-prompts", json=body)
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
+
+
+def test_without_a_trigger_word_the_drafts_own_is_used():
+    """The word may be set on a dataset only: the page sends the one it shows, and any other caller that sends none gets
+    the prompts for the run the draft starts, not for "the character"."""
+    from rulztrainer.app import draft
+
+    d = draft.Draft(webui.headless_form, None, log=lambda _line: None, gpus=lambda: ["cpu"])
+    row = {"path": "data/anna", "resolutions": [], "repeats": 1, "trigger": "anna1"}
+    assert d.patch({"id": d.id, "rev": d.rev, "set": {"datasets": [row]}})[0] == 200
+    c, rev = client(draft=lambda: d), d.rev
+    for body in ({"goal": "character"}, {"goal": "character", "trigger": " "}, {"goal": "character", "trigger": None}):
+        r = c.post("/api/v1/suggested-prompts", json=body)
+        assert r.json()["prompts"] == G.suggested_prompts("character", "anna1", "face_focus")
+    sent = c.post("/api/v1/suggested-prompts", json={"goal": "character", "trigger": "bob7"}).json()
+    assert sent["prompts"] == G.suggested_prompts("character", "bob7", "face_focus")
+    assert d.rev == rev
 
 
 def test_suggested_prompts_read_only_so_a_remote_browser_may_ask():
