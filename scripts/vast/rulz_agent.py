@@ -2987,6 +2987,21 @@ def _system_place(rows, raw, stage, total, progress):
     return {"files": files, "bytes": total}
 
 
+def _echo_off(fd, limit=5.0):
+    """Waits until the program on this pseudo-terminal reads a password (echo off), at most `limit` seconds. unzip
+    prints its prompt first and then turns echo off, which throws away what was already typed: a password sent in
+    between was lost, and unzip waited for it until STALL."""
+    import termios
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            if not termios.tcgetattr(fd)[3] & termios.ECHO:
+                return
+        except termios.error:  # it ended: the next read says so
+            return
+        time.sleep(0.005)
+
+
 def system_unzip(zip_path, stage, password, progress=None, unzip="unzip", cancel=None):
     """ZipCrypto through Info-ZIP's unzip (Linux). The password goes to unzip's own prompt through a pseudo-terminal:
     never on a command line, in the environment or on disk. Same rules as extract_zip: every entry is checked first
@@ -3037,6 +3052,7 @@ def system_unzip(zip_path, stage, password, progress=None, unzip="unzip", cancel
                             wrong = True
                             os.kill(pid, signal.SIGKILL)
                             break
+                        _echo_off(fd)
                         os.write(fd, secret)
                     grown = time.time()
                 if time.time() - last > 10.0:
