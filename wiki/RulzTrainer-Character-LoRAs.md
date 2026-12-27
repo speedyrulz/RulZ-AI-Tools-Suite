@@ -364,6 +364,8 @@ until its next probe, then the next one does, and after every round the lowest-s
 enough behind, see *Smallest gap to drop* below). The winner trains on to the end with the run's own file names.
 
 - **Two GPUs:** *One configuration per GPU at the same time* runs two contenders side by side.
+  Up to 5.27.0 a probe or a round of samples could copy one contender's weights over another's (same kind and rank of
+  LoRA); run such a race again before you trust its winner.
 - **Race table** (Monitor): each contender's scores and the step they were probed at, and a **Drop** button that takes one
   out by hand.
 - **Likeness chart:** each contender's face, body and combined lines in its own colour, named after it.
