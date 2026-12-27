@@ -52,8 +52,18 @@ const tooLarge = (message: string): boolean =>
 
 /** Asked by the heartbeat: the computer answers null for it from a map lookup, which is as cheap as a request gets. */
 const HEARTBEAT_JOB = 'rulz-heartbeat'
+/** How long check() waits for an answer. A big one on the way holds up everything behind it, and the browser says nothing
+ *  about a message before all of it is in: 0.5 MB takes 50 s on weak mobile data. */
+const CHECK_TIMEOUT_MS = 10_000
+const CHECK_TIMEOUT_TRANSFER_MS = 90_000
+/** Requests whose answer can be a whole story, or a long part of one. */
+const BIG_CHANNELS: ReadonlySet<string> = new Set([
+  'adventure:get', 'adventure:exportMarkdown', 'novel:openProject', 'novel:readFile', 'novel:readSnapshot',
+  'guided:get', 'guided:scenes', 'guided:scene', 'guided:versionText', 'guided:replyText', 'guided:book', 'guided:bookText'
+])
 
 interface Pending {
+  channel: string
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -77,6 +87,10 @@ export class RemoteLink {
   private nextId = 1
   backgroundIdle = false
   private readonly pending = new Map<string, Pending>()
+  /** Messages received on any connection: check() sees by it that a slow line still moves. */
+  private received = 0
+  /** The connection check() is asking about now: the heartbeat does not ask twice at the same time. */
+  private checking: SocketLike | null = null
   private readonly listeners = new Map<string, Set<(payload: unknown) => void>>()
   private readonly stateListeners = new Set<(s: LinkState) => void>()
 
@@ -121,14 +135,32 @@ export class RemoteLink {
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
     if (!this.connected) return this.state.kind === 'denied' || this.state.kind === 'outdated' ? undefined : this.retryNow()
     const socket = this.ws
+    if (!socket || this.checking === socket) return
+    this.checking = socket
     try {
-      await this.request('writing:job', [HEARTBEAT_JOB], 10000)
-    } catch (e) {
-      // An answer, even an error, means the connection works; only a timeout or a closed socket doesn't.
-      if (e instanceof RemoteError) return
-      if (!this.computer || this.ws !== socket) return
+      if ((await this.answers(socket)) || !this.computer || this.ws !== socket) return
       this.drop()
       this.open()
+    } finally {
+      if (this.checking === socket) this.checking = null
+    }
+  }
+
+  /** Whether the computer answers a quick request, however long that takes while the line is moving data. */
+  private async answers(socket: SocketLike): Promise<boolean> {
+    for (;;) {
+      const received = this.received
+      const transfer = [...this.pending.values()].some((p) => BIG_CHANNELS.has(p.channel))
+      try {
+        await this.request('writing:job', [HEARTBEAT_JOB], transfer ? CHECK_TIMEOUT_TRANSFER_MS : CHECK_TIMEOUT_MS)
+        return true
+      } catch (e) {
+        // An answer, even an error, means the connection works; only a timeout or a closed socket doesn't.
+        if (e instanceof RemoteError) return true
+        // Slow, not dead: something came in meanwhile.
+        if (this.ws === socket && this.received !== received) continue
+        return false
+      }
     }
   }
 
@@ -160,7 +192,7 @@ export class RemoteLink {
         this.pending.delete(id)
         reject(new Error('Your computer took too long to answer.'))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { channel, resolve, reject, timer })
       try {
         ws.send(message)
       } catch {
@@ -204,6 +236,7 @@ export class RemoteLink {
     }
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return
+      this.received++
       let msg: Record<string, unknown>
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>
