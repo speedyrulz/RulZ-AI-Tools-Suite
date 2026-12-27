@@ -126,9 +126,9 @@ def sampling(cfg) -> dict:
     if cfg.sample_lora and cfg.sample_lora != "auto":
         out["sample_lora"] = _lora_name(cfg.sample_lora)
     elif cfg.sample_lora == "auto" and cfg.samples_on_base_model():
-        from .config import ARCH_SAMPLE_LORA
+        from .config import auto_sample_lora
 
-        found = ARCH_SAMPLE_LORA.get(cfg.arch_name())
+        found = auto_sample_lora(cfg.arch_name(), cfg.preview_recipe)
         if found:
             out["sample_lora"] = _basename(found["file"])
     if "sample_lora" in out and cfg.sample_lora_strength != 1.0:

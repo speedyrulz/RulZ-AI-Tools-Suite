@@ -58,7 +58,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_ED
     alpha_lr_factor, SELF_SETTING_RATE, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
-from .config import ARCH_GUIDANCE_LORA, EVERY_KEYS, side_to_mp, training_adapter_in_finetune
+from .config import ARCH_GUIDANCE_LORA, EVERY_KEYS, PREVIEW_SAMPLER_FAMILIES, preview_recipe_for, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       drop_unreadable, dropout_text_path, dropout_texts, ideogram4_caption_warning, items_for_side,
@@ -1660,12 +1660,9 @@ class Trainer(RaceParallelMixin):
         return render_prompt(self, prompt, what)
 
     def negative_prompt(self, what: str = "still") -> str:
-        """The sample / probe negative prompt: the config's, or the architecture's default (FIBO 2.0: the null
-        caption; PAN 2: its structured negative for the render's length)."""
-        if self.cfg.sample_negative:
-            return self.cfg.sample_negative
-        frames = render_frames(self, what)
-        return self.arch.render_negative(frames) if frames > 1 else self.arch.default_negative
+        """The sample / probe negative prompt: the config's, else the preview recipe's, else the architecture's default
+        (FIBO 2.0: the null caption; PAN 2: its structured negative for the render's length)."""
+        return self.arch.preview_negative(self.cfg, render_frames(self, what))
 
     def side_devices(self) -> list[str]:
         """GPUs that side jobs (samples, probes, caching, SAM 3 masks) are split across."""
@@ -2729,6 +2726,8 @@ class Trainer(RaceParallelMixin):
             log.warning("sample_model_path is ignored for a fine-tune: samples and probes render the fine-tuned model "
                         "itself")
             cfg.sample_model_path = ""
+        for m, _, _ in self.replicas:  # (the reward stage renders on them even with a sampling model)
+            self._set_preview_recipe(m)
         if not cfg.sample_model_path:
             for m, _, _ in self.replicas:
                 self._attach_sampling_loras(m)
@@ -6477,9 +6476,17 @@ class Trainer(RaceParallelMixin):
         pair.turbo_lora_attached = True
         self.lightning = dict(files)
 
+    def _set_preview_recipe(self, model) -> None:
+        """Tell a model which preview recipe it renders with (the samplers and arch.sample_sigmas read it, as they read
+        turbo_lora_attached). Nothing is set for the trainer's own recipe ("")."""
+        recipe = getattr(self.cfg, "preview_recipe", "")
+        if recipe and getattr(self.arch, "name", "") in PREVIEW_SAMPLER_FAMILIES:
+            model.preview_recipe = recipe
+
     def _attach_sampling_loras(self, model) -> None:
         """Attach the sampling-only LoRAs (turbo + optional secondary) to a model."""
         cfg = self.cfg
+        self._set_preview_recipe(model)
         if getattr(self, "pair", None) is not None and model is self.pair:
             self._attach_lightning_pair(model)
             if cfg.sample_lora and cfg.sample_lora != "auto":
@@ -6492,9 +6499,13 @@ class Trainer(RaceParallelMixin):
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
                 self.arch.check_lora_file(path, model=model)
-                n = lora_mod.attach_extra_lora(model, path, strength,
-                                               rename=getattr(self.arch, "lora_module_name", None),
-                                               convert=getattr(self.arch, "extra_lora_converter", None))
+                # a preview recipe applies MiniMax H3's AdaLN layers to a pruned model too, as Fizgig does
+                h3 = getattr(self.arch, "name", "") == "minimax_h3"
+                adaln = {"adaln": True} if h3 and getattr(cfg, "preview_recipe", "") else {}
+                rename = (self.arch.sampling_lora_rename(cfg) if getattr(cfg, "preview_recipe", "")
+                          else getattr(self.arch, "lora_module_name", None))
+                n = lora_mod.attach_extra_lora(model, path, strength, rename=rename,
+                                               convert=getattr(self.arch, "extra_lora_converter", None), **adaln)
                 log.info("%s %s: matched %d modules (strength %g, sampling only)", label, path, n, strength)
                 if not n:  # a LoRA of another model (a Krea 2 turbo LoRA kept after switching to MOSS-Image)
                     raise ValueError(f"The {label} {path} matches no layer of this {self.arch.label} model: pick one "
@@ -6522,7 +6533,10 @@ class Trainer(RaceParallelMixin):
         them, a few steps or no guidance without one leaves them unfinished."""
         cfg = self.cfg
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
-        steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
+        recipe = preview_recipe_for(getattr(self.arch, "name", ""), getattr(cfg, "preview_recipe", ""))
+        full = recipe.get("full")  # (its own settings without a turbo LoRA: never warned about)
+        steps0, cfg0 = full or (self.arch.default_sample_steps, self.arch.default_sample_cfg)
+        turbo_cfg = recipe.get("turbo", {}).get("cfg") if cfg.turbo_lora else None  # (MOSS-Image's turbo uses CFG 2)
         grid = getattr(self.arch, "distilled_sample_steps", None)
         sampling = bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
         levels = cfg.sample_levels()
@@ -6535,10 +6549,10 @@ class Trainer(RaceParallelMixin):
                 continue
             if grid and steps != grid:
                 log.warning(distilled_steps_message(what, steps, grid, self.arch.label))
-            if distilled and guidance != 1.0:
+            if distilled and guidance != 1.0 and guidance != turbo_cfg:
                 log.warning("%s use CFG %g with a turbo (distilled) sampler, which samples without guidance: set CFG "
                             "1 or the images come out overcooked", what, guidance)
-            elif not distilled and (steps < 12 or guidance <= 1.0):
+            elif not distilled and (steps < 12 or guidance <= 1.0) and (steps, guidance) != full:
                 log.warning("%s render %d steps at CFG %g without a turbo LoRA or turbo sampling model, so they come "
                             "out unfinished; %s samples at %d steps, CFG %g", what, steps, guidance, self.arch.label,
                             steps0, cfg0)
@@ -8498,6 +8512,8 @@ class Trainer(RaceParallelMixin):
         steps_t = cfg.reward_sample_steps or cfg.probe_steps
         dev = norm_device(self.device)
         skip = [cfg.sample_skip_layer] if self.arch.name == "moss_image" and cfg.sample_skip_layer >= 0 else None
+        if getattr(model, "preview_recipe", "") and getattr(model, "turbo_lora_attached", False):
+            skip = None  # Fizgig's turbo previews skip no layer
         neg_row = load_text_embeds(policy_text_cfg(cfg), self.negative_prompt())  # (the policy is the model that trains)
         out_dir = self.job_dir / "reward"
         out_dir.mkdir(exist_ok=True)

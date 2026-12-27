@@ -347,6 +347,7 @@ def test_turbo_none_follows_a_loaded_model_archs_sample_defaults():
         if arch:
             f.from_config(TrainConfig(model_path=path, model_arch=arch, sample_steps=8, sample_cfg=1.0))
         else:
+            f.w["preview_recipe"].value = ""  # (the classic recipe's turbo values, as the loads here)
             f.w["model_preset"].value = "Krea-2-Raw"
         assert (f.w["sample_steps"].value, f.w["sample_cfg"].value) == (8, 1.0)
         f.w["turbo_mode"].value = "none"

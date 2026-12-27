@@ -39,7 +39,7 @@ Captions should be full scene captions (framing, subject, background, lighting).
 
 ## Previews
 
-There is no turbo LoRA. Base samples 50 steps at CFG 3.5, so previews are slow. For quick previews set the distilled black-forest-labs/flux-3-image-klein as the sampling model and sample 16 steps at CFG 1. See [Sampling model](topic:sampling-model).
+There is no turbo LoRA. A new setup (the Fizgig [preview recipe](setting:preview_recipe)) samples and probes on the distilled black-forest-labs/flux-3-image-klein as the sampling model, 16 steps at CFG 1, probes at 1024 px. It is gated: accept its license on Hugging Face first. Cleared, or in a setup saved before 5.32, Base samples 50 steps at CFG 3.5, which is slow. Probe scores of the two are not comparable. See [Sampling model](topic:sampling-model).
 
 ## Using the LoRA
 

@@ -19,8 +19,8 @@ A Turbo LoRA is a ComfyUI-format LoRA, for example an 8-step distill. It is appl
 
 ## Settings
 
-- **Turbo LoRA** (`turbo_lora`, default auto): auto downloads the model's own LoRA, at CFG 1. Other choices are none (empty) or a `.safetensors` path.
-- **Turbo LoRA strength** (`turbo_lora_strength`, default 1.0): how strong it is.
+- **Turbo LoRA** (`turbo_lora`, default auto): auto downloads the model's own LoRA. Other choices are none (empty) or a `.safetensors` path.
+- **Turbo LoRA strength** (`turbo_lora_strength`): how strong it is.
 - **Low-noise Turbo LoRA file** (`turbo_lora_2`): for Wan 2.2 A14B only. It is the Lightning LoRA of the low-noise expert. `turbo_lora` is the high-noise one's.
 
 Set **Sample steps** (`sample_steps`) to match the LoRA's step count.
@@ -33,14 +33,24 @@ Empty (the default) keeps the model's own schedule. Likeness probes, held-out ph
 
 ## What auto picks
 
-| Model | Steps |
+A new setup uses the Fizgig [preview recipe](setting:preview_recipe); a setup saved before 5.32 keeps the Classic one. Probe scores made under different recipes are not comparable.
+
+| Model | Fizgig (new setups): steps, CFG, strength | Classic: steps (CFG 1, strength 1) |
+| --- | --- | --- |
+| MOSS-Image | 8, CFG 2, 0.6, with Fizgig's SFT Look sampling LoRA | 12 |
+| Krea 2 | 10, CFG 1, 0.7 | 8 |
+| MiniMax H3 | 6, CFG 1, 0.75 (another turbo LoRA) | 8 |
+| SDXL | starts without one: 30 steps at CFG 3 | 8 |
+| Qwen-Image 2.1, Ideogram 4 | 8, CFG 1, 1.0 | 8 |
+| FIBO 2.0 | 4, CFG 1, 1.0 | 4 |
+
+| Model (both recipes, CFG 1) | Steps |
 | --- | --- |
-| MOSS-Image | 12 |
-| Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL, Ideogram 4 | 8 |
-| FIBO 2.0 | 4 |
 | Wan 2.2 A14B (T2V and I2V; Lightning LoRAs, one per expert) | 4 |
 | LTX-2.3, LTX-2.5 (distilled LoRAs) | 8 |
 
 For Ideogram 4 only, a new setup starts with the turbo LoRA off, though one exists (community reports say it wrecks character LoRAs at CFG 1); a saved setup's own value is never changed. Models not in the table have none. Ideogram 4.6 renders in 12 steps at CFG 1 by itself.
+
+Under the Fizgig recipe the likeness probes render as the samples do, at Fizgig's preview size, and some models preview on a distilled [sampling model](topic:sampling-model) instead of a turbo LoRA: Anima on Anima Turbo (10 steps), Z-Image Base on Z-Image Turbo (8 steps), FLUX 3 Klein on the distilled Klein (16 steps), all at CFG 1.
 
 See also [Sampling model](topic:sampling-model), [Turbo LoRA](setting:turbo_lora).

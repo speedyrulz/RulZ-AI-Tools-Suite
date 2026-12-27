@@ -31,6 +31,9 @@ REVIEW_CASES = {
     "lora_alpha": {"lora_rank": 32, "lora_alpha": 8, "learning_rate": 0.0003},
     "finetune": {"finetune": True},
 }
+# the recording is older than the preview recipe: the review is compared on the classic one (set first, so the
+# case's own settings act on its values)
+REVIEW_CASES = {name: {"preview_recipe": "", **case} for name, case in REVIEW_CASES.items()}
 RACE_CASES = {
     "one_row": {"race_configs": RACE_ROWS[:1], "probe_every": 50},
     "probes_off": {"race_configs": RACE_ROWS, "probe_every": 0},
