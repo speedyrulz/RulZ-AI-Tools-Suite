@@ -35,7 +35,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .pictures import IMAGE_EXTS
+from .pictures import IMAGE_EXTS, without_originals
 
 log = logging.getLogger("rulztrainer")
 
@@ -114,7 +114,7 @@ def picture_files(folder: str | Path, limit: int | None = None) -> list[Path]:
                         out.append(Path(e.path))
                 except OSError:
                     continue
-    return out
+    return without_originals(out)
 
 
 # ------------------------------------------------------------ one configuration of a race (--racer)

@@ -33,6 +33,7 @@ import statistics
 from pathlib import Path
 
 from . import ignoremask
+from .pictures import ORIGINAL_EXTS, without_originals
 
 log = logging.getLogger("rulztrainer")
 
@@ -186,7 +187,8 @@ def load_scores(folder, kind: str = "face") -> dict | None:
         if name == FIZGIG_FILE:  # keyed by stem: match the images in the folder itself
             from .dataset import IMAGE_EXTS
 
-            stems = {q.stem: q for q in folder.iterdir() if q.is_file() and q.suffix.lower() in IMAGE_EXTS}
+            found = [q for q in folder.iterdir() if q.is_file() and q.suffix.lower() in IMAGE_EXTS]
+            stems = {q.stem: q for q in without_originals(found)}
             scores = {str(stems[k]): v for k, v in scores.items() if k in stems}
             stamps = {}
         else:
@@ -241,21 +243,38 @@ def _free(target: Path, image: Path | None) -> bool:
     return True
 
 
-def _stem_shared(p: Path, media=None) -> bool:
-    """Another picture (`media`: another set of endings) with p's stem is in p's folder."""
-    from .dataset import IMAGE_EXTS
-
-    media = IMAGE_EXTS if media is None else media
-    key = os.path.normcase(p.stem)  # (on Windows a.png and A.jpg share a.txt)
+def _near(p: Path, media, fold=os.path.normcase) -> list[Path]:
+    """The other files in p's folder with p's stem and an ending in `media`."""
+    key = fold(p.stem)  # (normcase: on Windows a.png and A.jpg share a.txt)
     try:
         # the names first, the disk last: is_file() for every entry of a folder of 20,000 pictures took 0.3 s, once for
         # each picture moved, and far longer on a network drive
         with os.scandir(p.parent) as entries:
-            near = [e.name for e in entries if os.path.normcase(e.name).startswith(key)]
-        return any(os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in media and q.is_file()
-                   for q in (p.parent / n for n in near))
+            near = [e.name for e in entries if fold(e.name).startswith(key)]
+        return [q for q in (p.parent / n for n in near)
+                if fold(q.stem) == key and q != p and q.suffix.lower() in media and q.is_file()]
     except OSError:
-        return False
+        return []
+
+
+def _stem_shared(p: Path, media=None) -> bool:
+    """Another picture (`media`: another set of endings) with p's stem is in p's folder. The .jfif or .jpe original of p
+    (pictures.originals) is none: the caption is p's alone."""
+    from .dataset import IMAGE_EXTS
+
+    media = IMAGE_EXTS if media is None else media
+    return bool(_near(p, media if p.suffix.lower() in ORIGINAL_EXTS else media - ORIGINAL_EXTS))
+
+
+def _originals_of(p: Path) -> list[Path]:
+    """The .jfif and .jpe files beside image `p` that are its originals and no other picture's. They go where it goes:
+    left alone in the folder they would be pictures themselves, and the photo that was taken out would train on."""
+    from .dataset import IMAGE_EXTS
+
+    if p.suffix.lower() in ORIGINAL_EXTS:
+        return []
+    near = _near(p, IMAGE_EXTS, str.lower)  # (lower: as pictures.originals compares the names)
+    return near if all(q.suffix.lower() in ORIGINAL_EXTS for q in near) else []
 
 
 def _rename(src: Path, target: Path) -> None:
@@ -273,16 +292,31 @@ def _rename(src: Path, target: Path) -> None:
         raise
 
 
-def _move(src: Path, dest: Path, image: bool = False) -> Path:
+def _move(src: Path, dest: Path, image: bool = False, beside=()) -> Path:
     """Move `src` to `dest`, or to dest_2, dest_3 ... when that is taken; for an image (`image`), the first numbered
-    name whose caption names are free as well (_free)."""
+    name whose caption names are free as well (_free), and the names of its originals (`beside`, _originals_of)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     target, n = dest, 2
-    while not (_free(target, src) if image else not target.exists()):
+    while not (_free(target, src) and not any(os.path.lexists(target.with_suffix(q.suffix)) for q in beside)
+               if image else not target.exists()):
         target = dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
         n += 1
     _rename(src, target)
     return target
+
+
+def _move_originals(beside: list[Path], target: Path, done: list) -> list[str]:
+    """The originals of an image (`beside`, _originals_of it before it moved to `target`) go along. Returns what could
+    not go along; `done` as in _move_captions."""
+    errors = []
+    for q in beside:
+        dest = target.with_suffix(q.suffix)
+        try:
+            _rename(q, dest)
+            done.append((q, dest, "move"))
+        except OSError as e:
+            errors.append(f"{q.name}: {e}")
+    return errors
 
 
 def _move_captions(p: Path, target: Path, done: list | None = None) -> list[str]:
@@ -408,9 +442,9 @@ def _note_origin(folder: Path, place: str, was: str | None) -> None:
 
 
 def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> tuple[list[str], list[str]]:
-    """Move images, their captions and their ignored areas into <folder>/excluded_by_look/ (same sub-folders); nothing
-    is deleted. Returns (moved images, errors). `places` is filled with {image as moved: where it went} (the name may
-    be numbered).
+    """Move images, their captions, their ignored areas and their .jfif or .jpe originals (_originals_of) into
+    <folder>/excluded_by_look/ (same sub-folders); nothing is deleted. Returns (moved images, errors). `places` is
+    filled with {image as moved: where it went} (the name may be numbered).
     `whole` (one picture set aside by the person): a picture whose caption cannot go along stays where it is, and the
     name it had is remembered when it had to take another, so that it comes back under its own."""
     folder = Path(folder)
@@ -426,14 +460,16 @@ def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> 
             continue
         if rel.parts and rel.parts[0] == EXCLUDED_DIR:
             continue
+        beside = _originals_of(p)
         try:
-            target = _move(p, folder / EXCLUDED_DIR / rel, image=True)
+            target = _move(p, folder / EXCLUDED_DIR / rel, image=True, beside=beside)
         except OSError as e:
             errors.append(f"{p.name}: {e}")
             continue
         done: list = []
         own = p if p.is_relative_to(folder) else folder / rel
-        problems = _move_captions(p, target, done) + _move_mask(folder, own, target, done)
+        problems = (_move_originals(beside, target, done) + _move_captions(p, target, done)
+                    + _move_mask(folder, own, target, done))
         errors += problems
         if problems and whole:
             errors += _undo(p, target, done)
@@ -450,10 +486,11 @@ def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> 
 
 
 def excluded_images(folder) -> list[Path]:
+    """The pictures set aside, without the originals that went along with them."""
     from .dataset import IMAGE_EXTS
 
     d = Path(folder) / EXCLUDED_DIR
-    return sorted(p for p in d.rglob("*") if p.suffix.lower() in IMAGE_EXTS) if d.is_dir() else []
+    return without_originals(sorted(p for p in d.rglob("*") if p.suffix.lower() in IMAGE_EXTS)) if d.is_dir() else []
 
 
 def move_back(folder, names=None) -> tuple[list[str], list[str]]:
@@ -474,13 +511,15 @@ def move_back(folder, names=None) -> tuple[list[str], list[str]]:
             errors.append(f"{p.name}: a link out of {EXCLUDED_DIR}; left where it is")
             continue
         place = p.relative_to(root).as_posix()
+        beside = _originals_of(p)
         try:
-            target = _move(p, folder / origins.get(place, place), image=True)
+            target = _move(p, folder / origins.get(place, place), image=True, beside=beside)
         except OSError as e:
             errors.append(f"{p.name}: {e}")
             continue
         done: list = []
-        problems = _move_captions(p, target, done) + _move_mask(folder, p, target, done)
+        problems = (_move_originals(beside, target, done) + _move_captions(p, target, done)
+                    + _move_mask(folder, p, target, done))
         errors += problems
         if problems and names is not None:
             errors += _undo(p, target, done)

@@ -3438,6 +3438,8 @@ The classic refusals (the dataset itself or a folder inside it, not a folder) co
   "json_captions", "family", "control_note"?, "left_out"?}`.
   - `left_out`: a sentence with the count per type and a few names of the pictures of a type that is not read (.heic,
     .tif ...), from `pictures.left_out_note`; absent when there are none. The dataset page shows it as a warning.
+  - A `.jfif` or `.jpe` beside a picture of the same name and another type is that picture's original
+    (`pictures.originals`): it is not in `pictures`, not in `total` and not in `left_out`.
   - A caption that is a link out of the dataset (its resolved file is elsewhere) or cannot be read (locked, no right)
     is not read: that picture's `caption` has `"error"` (a sentence), `text` "" and `stamp` "none"; the rest of the
     page answers as usual.
@@ -3735,8 +3737,8 @@ failed: Not started: ..." when refused).
   `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
   "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
   409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
-  cleared. A picture whose caption or ignored areas cannot follow is moved back and reported in `errors`, so a
-  pair is never split.
+  cleared. Its `.jfif` or `.jpe` original moves with it, uncounted, both ways. A picture whose caption, ignored areas
+  or original cannot follow is moved back and reported in `errors`, so a pair is never split.
 - `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
   [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
   others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,

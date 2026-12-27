@@ -83,6 +83,14 @@ regularisation set; that is set on the Train tab, not here
     and the log say how many of each type and name a few.
   - Save them as JPG or PNG to train on them. RulZ Image Preparer converts HEIC, HEIF and TIFF.
   - An original next to its converted copy (`IMG_1.heic` beside `IMG_1.jpg`) is not counted as left out.
+- **`.jfif` and `.jpe` originals:** versions up to 5.27.0 did not read these two types, so many folders hold one next to
+  the JPG made from it.
+  - Beside a picture of the same name (`a.jfif` and `a.jpg`, or `a.png`) it is that picture's original. It does not
+    train, is not shown or counted, and the log names it. This also holds for control pictures, the regularisation
+    folder and folders of likeness references.
+  - Copies, zips and sends keep the file, and **Set aside** takes it along with its picture.
+  - Alone, it trains like any picture. In a regularisation folder it then needs a caption, and in an edit dataset a
+    control picture, or the run stops. The start warnings name such files before the run.
 - **Two pictures, one caption:** `a.jpg` and `a.png` in one folder both train with `a.txt`. If they are different
   pictures, one of them has the wrong caption. The log, the start warnings and **Check dataset** name them.
   - Give each its own name and caption file. If they are the same picture, keep one, or it trains twice.
