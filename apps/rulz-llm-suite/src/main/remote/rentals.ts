@@ -182,6 +182,8 @@ interface Rec {
   nextProbeAt: number
   lastProbeAt: number
   armedByProbe: boolean
+  /** The app sent limits to the instance and has not switched them off there since. */
+  limitsSent: boolean
   error: string
   notes: string[]
 }
@@ -476,6 +478,7 @@ export class RentalManager implements RentalDirectory {
       nextProbeAt: 0,
       lastProbeAt: 0,
       armedByProbe: false,
+      limitsSent: false,
       error: '',
       notes: []
     }
@@ -1230,10 +1233,35 @@ export class RentalManager implements RentalDirectory {
     }
     if (rec.uses.size) throw new Error(`It is in use (${[...rec.uses.values()].map((u) => u.what).join(', ')}).`)
     rec.setup?.abort.abort()
+    let limitsLeft = ''
+    if (rec.rentalStatus === 'running' && this.mayHaveLimits(rec)) {
+      // The watchdog runs on the instance by itself: with its limits left there, it would stop an instance that the user
+      // was told keeps running.
+      const before = { autoStop: rec.autoStop, capAt: rec.capAt }
+      rec.autoStop = { ...ATTACHED_AUTO_STOP }
+      rec.capAt = null
+      this.dropStaleCountdown(rec)
+      await this.armWatchdog(rec)
+      await rec.arming
+      if (this.recs.get(rentalId) !== rec) return this.state()
+      if (rec.uses.size) {
+        // Taken into use while this waited: it stays, with the limits it had.
+        Object.assign(rec, before)
+        this.rearm(rec)
+        this.emit()
+        throw new Error(`It is in use (${this.useList(rec)}).`)
+      }
+      if (rec.armFailed) limitsLeft = rec.watchdog.error ?? 'It could not be reached.'
+    }
     this.deps.ops.disconnect(rentalId)
     this.recs.delete(rentalId)
     await this.saveNow()
     this.emit()
+    if (limitsLeft) {
+      throw new Error(
+        `The app no longer uses the instance, but its auto-stop could not be switched off there, so it may still stop by itself. Attach it again when it can be reached, and the app switches it off. ${limitsLeft}`
+      )
+    }
     return this.state()
   }
 
@@ -1450,19 +1478,28 @@ export class RentalManager implements RentalDirectory {
     return run
   }
 
+  /** Whether an attached instance has, or may have, limits of its watchdog switched on. */
+  private mayHaveLimits(rec: Rec): boolean {
+    return rec.autoStop.enabled || rec.autoStop.capHours !== null || rec.armedByProbe || rec.limitsSent
+  }
+
   private async armNow(rec: Rec, seq: number): Promise<void> {
     const id = rec.inst.id
     const a = rec.autoStop
-    const wanted = rec.origin === 'app' || a.enabled || a.capHours !== null || rec.armedByProbe
+    const on = a.enabled || a.capHours !== null
+    const wanted = rec.origin === 'app' || this.mayHaveLimits(rec)
     if (!wanted) {
       rec.watchdog = { state: 'not-armed' }
       rec.armFailed = false
       this.emit()
       return
     }
+    // Noted before the answer: a lost connection does not tell whether the limits arrived.
+    if (on) rec.limitsSent = true
     try {
       const res = await this.deps.ops.armWatchdog(id, { autoStop: { ...a }, capAt: a.capHours !== null ? rec.capAt : null, origin: rec.origin })
       rec.armFailed = false
+      if (!on) rec.armedByProbe = rec.limitsSent = false
       // Newer limits are waiting to be sent: these are not the ones that count.
       if (seq !== rec.armSeq) return
       rec.watchdog = res.armed ? { state: 'armed' } : { state: 'not-armed', ...(res.error ? { error: this.scrub(res.error) } : {}) }
