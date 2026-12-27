@@ -344,7 +344,7 @@ REPO_RE = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+(?:#\w+)?")
 OWN_FOLDERS = ("models", "output", "datasets")  # the install folder's own: "models/x" is a path, not a repo
 NO_SETTINGS = "Its settings are not known: neither its run's record nor the file itself has them."
 HEADER_MAX = 100 * 1024 * 1024  # bytes: safetensors' own limit
-FETCH_KEY = "test_fetches_models"  # in a config file made here, for an instance on 5.28 to 5.30: later ones always fetch
+FETCH_KEY = "test_fetches_models"  # in a config file made here, for an instance on 5.28 to 5.31.0: later ones always fetch
 
 
 @dataclass(frozen=True)
@@ -1613,7 +1613,7 @@ def tail_of(text: str, lines: int = 12) -> str:
 
 
 DONE_CELLS = "done_cells.json"  # keep: the pictures rendered so far, written after each one
-FETCHED_KEY = "model_files_fetched"  # in results.json and done_cells.json: rendered with with_downloads(). Before 5.30.1
+FETCHED_KEY = "model_files_fetched"  # in results.json and done_cells.json: rendered with with_downloads(). Before 5.31.1
 #                                      a run's "auto" turbo LoRA was left out, and such pictures do not mix with new ones
 
 

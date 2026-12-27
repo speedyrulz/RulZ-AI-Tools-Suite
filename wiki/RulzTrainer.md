@@ -82,7 +82,8 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
-| 5.30.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
+| 5.31.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
+| 5.31.0 | New Ideogram 4 setups use the **Guidance LoRA** for previews. Saved configurations keep their own choice. |
 | 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
 | 5.29.2 | Fixes from an audit: rented machines that kept billing after a Stop, one failed save that ended a whole run or race, and faster uploads. |
 | 5.29.1 | Two fixes: test images with a LoRA from Google Drive work, and a run whose Training GPU was left empty starts instead of ending at once. |
@@ -130,17 +131,20 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
-- **5.30.1: Test LoRAs renders with the same model files as training.**
+- **5.31.1: Test LoRAs renders with the same model files as training.**
   - When a run left its model files empty and its turbo LoRA on *auto* (the defaults), a test took the whole model repo
     from Hugging Face and left the turbo LoRA out, but still used the few steps and CFG 1 meant for it. Such pictures can look unfinished
     and score lower than the LoRA deserves.
   - **Repeat older tests of such runs.** Models without a turbo LoRA of their own, and runs where you picked the
     files yourself, were not affected by the missing turbo LoRA.
   - A test that is continued after the update renders its older pictures again, so that the two kinds do not mix.
+- **5.31.0: The Guidance LoRA is on for new Ideogram 4 setups.**
+  - Picking Ideogram 4 on the page sets **Guidance LoRA** to ostris' unconditional LoRA (109 MB, downloaded at the first run). Choose *None* to switch it off.
+  - Saved configurations keep their own choice, so their previews do not change. Do not compare likeness scores of a run with it and one without.
 - **5.30.0: Guidance LoRA for Ideogram 4 previews.**
   - Ideogram guides its samples with a second model that sees no prompt. The Trainer has one model, so the model you train did that pass, and previews could look distorted while the LoRA was fine.
   - The new **Guidance LoRA** setting (`guidance_lora`, advanced) can switch ostris' unconditional LoRA (109 MB, downloaded) or a file of your own on in that pass alone. It is never on in training.
-  - It is off by default, because it changes previews and likeness scores.
+  - It is off by default in this version, because it changes previews and likeness scores.
   - On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs.
   - **Write Ideogram 4 sample prompts as full JSON captions.** A plain sentence can give a grey *Image blocked by safety filter* card on the base model, whatever it says: every plain prompt tried on 27 Dec 2026 did, a mountain lake too. Full JSON captions (style, background and elements filled in) gave pictures for most of the same prompts, not all.
 - **5.29.2: Fixes from an audit.** *Rented machines:* a Stop that vast.ai accepts but does not carry out is sent again, with an alert. One dropped connection in the last check no longer keeps a machine from being destroyed, and a machine that arrives late is used instead of billing unnoticed. *Saves:* one checkpoint that can't be written (for example a full disk) no longer ends the run or a race with one configuration per GPU; it ends when three in a row fail. *Speed:* datasets with many small pictures go up in one stream: 1,000 pictures took about 5 seconds instead of about 110 in our test. *Zips with a password* no longer sometimes wait 5 minutes on Linux before they unpack. *Caches:* a different text encoder file is noticed, so the captions are encoded again (once for each encoder file with a name of its own). *Reports* read the whole of a resumed run.
