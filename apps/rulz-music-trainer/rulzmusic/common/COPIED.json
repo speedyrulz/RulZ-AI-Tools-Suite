@@ -2,9 +2,9 @@
   {
     "file": "rulzmusic/common/atomic.py",
     "source": "apps/RulzTrainer/rulztrainer/atomic.py",
-    "source_version": "4.9.0",
+    "source_version": "5.28.0",
     "status": "same",
-    "source_sha256": "b65757c9b01e011baff6491be5050287af0b0c38d01c51ffa5869cfcc44ea948"
+    "source_sha256": "21677ccd5223c53a0472beefb44075d0d9555b2ce5e9d44a008efc416c1c99b2"
   },
   {
     "file": "rulzmusic/common/ema.py",
@@ -16,16 +16,16 @@
   {
     "file": "rulzmusic/common/checkpointing.py",
     "source": "apps/RulzTrainer/rulztrainer/checkpointing.py",
-    "source_version": "4.71.0",
+    "source_version": "5.28.0",
     "status": "same",
-    "source_sha256": "c8ddb59449405e624582c9fc9aa36d3405c2cbbabaef23cc5a3e4073a2331a2e"
+    "source_sha256": "dd80e75a96fcd9d9fa45853acf509ab203b25fe443896e8a19818f6bb8e34df8"
   },
   {
     "file": "rulzmusic/common/oom_recovery.py",
     "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
-    "source_version": "4.149.1",
+    "source_version": "5.28.0",
     "status": "adapted",
-    "source_sha256": "e9403c8b090b23b3cce207dcf73e6868e3ef09c1633fadf38ea9ab2e75d8af55"
+    "source_sha256": "053bab52a1801f33647c9e64e477ac0d06d7b53cede47393247fe98780515e7c"
   },
   {
     "file": "rulzmusic/common/machine.py",
@@ -37,9 +37,9 @@
   {
     "file": "rulzmusic/common/lora.py",
     "source": "apps/RulzTrainer/rulztrainer/lora.py",
-    "source_version": "5.7.0",
+    "source_version": "5.28.0",
     "status": "adapted",
-    "source_sha256": "6c5f358eb3153842dbae1b0f356a01ea53e4c52aa59f4f610d90d180131a8c02"
+    "source_sha256": "7a074615e5d9a796801541a7d072cfbebf316bbb20d54245b965cdaa7a18ee56"
   },
   {
     "file": "rulzmusic/common/optimizers/__init__.py",
@@ -51,9 +51,9 @@
   {
     "file": "rulzmusic/common/optimizers/automagic3.py",
     "source": "apps/RulzTrainer/rulztrainer/optimizers/automagic3.py",
-    "source_version": "4.169.1",
+    "source_version": "5.28.0",
     "status": "adapted",
-    "source_sha256": "e4d6ab4eaf04bb03db69b483f858539f6f527f210f1ddd81ae2bfcc7bbdf4fa6"
+    "source_sha256": "adce9340ea446997b05cd2138618c51fa684e2641a7d4c216d65ba771e81ab97"
   },
   {
     "file": "rulzmusic/common/optimizers/automagic4.py",
@@ -79,15 +79,15 @@
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "5.7.0",
+    "source_version": "5.28.0",
     "status": "adapted",
-    "source_sha256": "34ea66e1926d20e40a77f3c35e2e792d1b8ab529d15fa612f38a8ccda8a16f97"
+    "source_sha256": "e5ecf2a50f37ccf998d204a16774045afc4d4ad7355045789f0537ac5094dac8"
   },
   {
     "file": "rulzmusic/common/finetune.py",
     "source": "apps/RulzTrainer/rulztrainer/finetune.py",
-    "source_version": "5.7.0",
+    "source_version": "5.28.0",
     "status": "adapted",
-    "source_sha256": "b538b9ab7192694a5957619025b3ba5948747720efae2fb367fecd77c551b0f6"
+    "source_sha256": "8579faaa410b90db5426ccf422c13ec91e32f5f4454df634c2eff497d241252e"
   }
 ]

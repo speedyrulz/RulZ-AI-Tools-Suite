@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -28,32 +29,56 @@ def _replace(tmp: Path, path: Path) -> None:
 
 
 STALE_TMP_SECONDS = 600  # a temporary file this old, of a writer that is gone, was left by a killed save
+_TMP_NAME = re.compile(r".+\.(\d+)-[0-9a-f]{8}\.tmp", re.DOTALL)  # writing()'s own names: <name>.<pid>-<hex>.tmp
+_swept: dict[str, float] = {}  # folder: when this process last looked for leftovers there (time.monotonic)
+_swept_lock = threading.Lock()
+
+
+def _sweep_due(folder: str) -> bool:
+    """True for the first write into `folder` and then for one write every STALE_TMP_SECONDS. Listing the folder for
+    every write made caching quadratic: it holds one file per picture and resolution, and every one of them is a
+    write (19,000 latents: about 500 s of listing on top of 28 s of writing)."""
+    now = time.monotonic()
+    with _swept_lock:
+        last = _swept.get(folder)
+        if last is not None and now - last < STALE_TMP_SECONDS:
+            return False
+        _swept[folder] = now  # taken before the listing: the other threads that write there do not wait for it
+        return True
+
+
+def _drop_stale(old: str, pid: int | None) -> None:
+    """Remove the temporary file `old` of process `pid` (None: not known) if it is old and that process has ended."""
+    import psutil
+
+    with contextlib.suppress(OSError, ValueError, OverflowError):  # (OverflowError: a number no system has as a pid)
+        if time.time() - os.stat(old).st_mtime < STALE_TMP_SECONDS:
+            return
+        if pid is not None and (pid == os.getpid() or psutil.pid_exists(pid)):
+            return
+        os.unlink(old)
 
 
 def _sweep(path: Path) -> None:
-    """Remove the temporary files killed writers left beside `path` (each writer names its own, so the next save no
-    longer overwrites one): <name>.<pid>-<hex>.tmp of a process that has ended, and the old fixed <name>.tmp, once
-    STALE_TMP_SECONDS old. A fine-tune's deltas file can leave several GB this way."""
+    """Remove the temporary files killed writers left in `path`'s folder (each writer names its own, so the next save
+    no longer overwrites one): <name>.<pid>-<hex>.tmp of a process that has ended, once STALE_TMP_SECONDS old. All
+    names at once, as the folder is only listed now and then (_sweep_due). The old fixed <name>.tmp could be another
+    program's file, so only `path`'s own is looked at. A fine-tune's deltas file can leave several GB this way."""
     try:
-        import psutil
+        import psutil  # noqa: F401  (_drop_stale asks it)
     except ImportError:
         return
-    pattern = re.compile(re.escape(path.name) + r"(?:\.(\d+)-[0-9a-f]{8})?\.tmp")
+    _drop_stale(f"{path}.tmp", None)
+    folder = os.path.abspath(path.parent)
+    if not _sweep_due(folder):
+        return
     try:
-        siblings = [p for p in path.parent.iterdir() if p.name.startswith(path.name + ".") and p.name.endswith(".tmp")]
+        with os.scandir(folder) as entries:
+            found = [m for m in (_TMP_NAME.fullmatch(e.name) for e in entries if e.name.endswith(".tmp")) if m]
     except OSError:
         return
-    now = time.time()
-    for old in siblings:
-        m = pattern.fullmatch(old.name)
-        if not m or (m.group(1) and int(m.group(1)) == os.getpid()):
-            continue
-        with contextlib.suppress(OSError, ValueError):
-            if now - old.stat().st_mtime < STALE_TMP_SECONDS:
-                continue
-            if m.group(1) and psutil.pid_exists(int(m.group(1))):
-                continue
-            old.unlink()
+    for m in found:
+        _drop_stale(os.path.join(folder, m.group()), int(m.group(1)))
 
 
 @contextlib.contextmanager
