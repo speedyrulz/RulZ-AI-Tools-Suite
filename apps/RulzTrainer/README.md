@@ -7784,7 +7784,8 @@ preview size. Sample sizes stay this trainer's own.
 | Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
 | Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
 | FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
-| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, Z-Image Turbo, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
+| Z-Image Turbo | the model itself; a new setup now gets its own values (before: 30 steps at CFG 4) | 8 | 1 | 1024 |
+| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
 
 - **`preview_recipe: fizgig`** is what a new setup on the page or in the wizard starts with. **Empty** (*Classic* on the
   page) is how the trainer rendered before 5.32.0.
@@ -7803,7 +7804,8 @@ preview size. Sample sizes stay this trainer's own.
   second-order `res_multistep` sampler, and the pass without the prompt skips layer 22 in the first half of the schedule.
 - **MiniMax H3** uses the same schedule and `res_multistep`, for video and sound. The turbo LoRA was made for the full
   model; its time-modulation (AdaLN) layers are converted while sampling, so the pruned model files take them too.
-- **SDXL** reads long sample and negative prompts whole, in 77-token pieces (captions in training are still cut at 77). Fizgig tuned these values on Juggernaut XL v9; this
+- **SDXL** reads long sample and negative prompts whole, in 77-token pieces (training captions, and the
+  prompts of self-training and the reward stage, are still cut at 77). Fizgig tuned these values on Juggernaut XL v9; this
   trainer's default is SDXL Base 1.0.
 - **Without a turbo LoRA or sampling model:** Qwen-Image 2.1 25 steps at CFG 3, MiniMax H3 20 at CFG 1, Z-Image Base 25 at
   CFG 4.

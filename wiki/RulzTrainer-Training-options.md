@@ -1146,7 +1146,8 @@ Change it with **Preview recipe** in the Samples settings.
 | Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
 | Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
 | FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
-| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, Z-Image Turbo, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
+| Z-Image Turbo | the model itself; a new setup now gets its own values (before: 30 steps at CFG 4) | 8 | 1 | 1024 |
+| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
 
 - Do not compare likeness scores between the two recipes: the pictures are made differently.
 - Changing the recipe moves only the values that are still the other recipe's. Values you typed stay.
