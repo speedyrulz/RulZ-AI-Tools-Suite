@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import type { EngineOptionSupport, LoadConfig, ModelEntry } from '@shared/types'
 import { decensorExtraArg, moeCacheExtraArg, specTypeExtraArg } from '@shared/engineOptions'
 import { HelpProbe } from './helpProbe'
+import { loadModeFromHelp, type LoadModeSupport } from './loadMode'
 import type { runCapture } from './process'
 
 /** Whether a build lists an option; 'failed' = it could not be asked. */
@@ -72,6 +73,11 @@ export class EngineOptions {
     const help = await this.probe.help(exe)
     this.last = help === null ? ALL_FAILED : parseEngineHelp(help)
     return this.last
+  }
+
+  /** How the build takes the mmap and mlock settings. Never rejects. */
+  async loadMode(exe: string): Promise<LoadModeSupport> {
+    return loadModeFromHelp(await this.probe.help(exe))
   }
 
   /** The latest answer, for code that cannot wait (the memory estimate); null before the first one. */

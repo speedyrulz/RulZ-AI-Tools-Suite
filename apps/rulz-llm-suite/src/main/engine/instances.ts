@@ -14,6 +14,7 @@ import type { FillPlan } from '../models/fillSplit'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
 import { checkDecensorFile, engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
+import { loadModeNote, wantsLoadMode } from './loadMode'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
 import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots, type LoadProgress } from './progress'
@@ -874,6 +875,9 @@ export class InstanceManager {
     // What the build can do, asked before the prompt cache run is begun: nothing here may throw after that.
     const engineOptions = await this.resolveEngineOptions(cfg, model, exe)
     this.checkDisposed()
+    // Asked only when the settings need an argument; without a probe the current form is used.
+    const loadMode = wantsLoadMode(cfg) ? await this.deps.engineOptions?.loadMode(exe) : undefined
+    this.checkDisposed()
     const expertFile = engineOptions.moeCacheFile && !opts?.noDiskCache ? await this.expertFile(model) : null
     this.checkDisposed()
     const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
@@ -883,6 +887,7 @@ export class InstanceManager {
     let handle: ServerHandle
     let fillPlan: FillPlan | null | undefined
     const fillNotes: string[] = []
+    const modeNote = loadMode && loadModeNote(cfg, loadMode)
     try {
       this.checkDisposed()
       port = await freePort()
@@ -896,7 +901,7 @@ export class InstanceManager {
         // Same form as the other left-out options: the benchmark skips a combination that asked for the cache and did not get it.
         if (engineOptions.moeCache && fillPlan?.cacheUnneeded) fillNotes.push('[option skipped] Automatic GPU cache: the whole model fits on the GPUs without it')
       }
-      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan, moeCacheFile: expertFile })
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan, moeCacheFile: expertFile, loadMode })
       handle = startLocalServer({
         exe,
         args,
@@ -930,7 +935,7 @@ export class InstanceManager {
       // For what is really launched: a cache that was left out is not in it.
       estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', fillPlan)
     }
-    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes])
+    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes, ...(modeNote ? [modeNote] : [])])
     if (engineOptions.moeCache && !fillPlan?.cacheUnneeded) {
       run.moeCacheAsked = true
       if (expertFile) run.moeCacheFile = expertFile

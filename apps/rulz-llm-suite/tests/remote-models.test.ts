@@ -348,6 +348,7 @@ describe('buildRemoteArgs', () => {
     const a = build(cfg({ threads: 12, useMlock: true, splitMode: 'single', mainGpu: 1 }))
     expect(a).not.toContain('--threads')
     expect(a).not.toContain('--mlock')
+    expect(a).not.toContain('--load-mode')
     expect(a).not.toContain('--main-gpu')
     expect(flag(a, '--split-mode')).toBe('none')
     const b = build(cfg({ splitMode: 'custom', tensorSplit: '3, 1' }))
