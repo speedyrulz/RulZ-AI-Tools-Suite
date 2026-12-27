@@ -17,6 +17,7 @@ Averages follow the trainer's probes: the raw face scores of the images with a f
 gets its own normalized face, body, gold face and overall score."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import logging
@@ -104,6 +105,13 @@ def body_model(kind: str, models_dir: str, device: str = "cuda:0", backend: str 
                             "the license on huggingface.co and log in with 'hf auth login'.", e)
         _MODELS[key] = bodysim.BodyScorer(models_dir, silhouette=sil)
     return _MODELS[key]
+
+
+def _held(scorer):
+    """Context manager: the body scorer's SAM 3 (if it has one) stays on its GPU for a batch of images, instead of
+    going there and back for each. It is on the CPU again afterwards, also after an error or an interrupt."""
+    sil = getattr(scorer, "silhouette", None)
+    return sil.hold() if sil is not None else contextlib.nullcontext()
 
 
 def _snapshot(scorer) -> dict:
@@ -207,7 +215,8 @@ def build_references(face_paths, body_paths, *, face_provider="cpu", det_size=64
             refs.notes.append("No face found in any face reference: face scoring is off")
     if body_paths:
         scorer = body_model(body_kind, models_dir, body_device, body_backend, sam3_model)
-        refs.body_info = scorer.set_references(body_paths)
+        with _held(scorer):
+            refs.body_info = scorer.set_references(body_paths)
         if scorer.ready:
             refs.body, refs.body_state = scorer, _snapshot(scorer)
         else:
@@ -349,21 +358,22 @@ def score_rows(refs: RefSet, items, progress=None, interrupted=None) -> list[dic
     if refs.body is not None:
         _restore(refs.body, refs.body_state)
     rows = []
-    for i, (label, path) in enumerate(items):
-        if interrupted:
-            interrupted()
-        row = {"index": i + 1, "image": label, "path": str(path), "faces": None, "face_cosine": None,
-               "face_raw": None, "best_face_ref": None, "gold_cosine": None, "gold_raw": None, "body_raw": None,
-               "body_compared": None, "face_skipped": ""}
-        if refs.face is not None:  # with the probes' subject check: an ambiguous or tiny face stays unscored
-            s = refs.face.score(path, gold=refs.has_gold, qc=True)
-            row.update(faces=s.faces, face_cosine=s.cosine, face_raw=s.percent, best_face_ref=refs.label(s.best_ref),
-                       gold_cosine=s.gold_cosine, gold_raw=s.gold_percent, face_skipped=s.skipped)
-        if refs.body is not None:
-            row["body_raw"], row["body_compared"] = refs.body.score(path)
-        rows.append(row)
-        if progress:
-            progress(i + 1)
+    with _held(refs.body):
+        for i, (label, path) in enumerate(items):
+            if interrupted:
+                interrupted()
+            row = {"index": i + 1, "image": label, "path": str(path), "faces": None, "face_cosine": None,
+                   "face_raw": None, "best_face_ref": None, "gold_cosine": None, "gold_raw": None, "body_raw": None,
+                   "body_compared": None, "face_skipped": ""}
+            if refs.face is not None:  # with the probes' subject check: an ambiguous or tiny face stays unscored
+                s = refs.face.score(path, gold=refs.has_gold, qc=True)
+                row.update(faces=s.faces, face_cosine=s.cosine, face_raw=s.percent, face_skipped=s.skipped,
+                           best_face_ref=refs.label(s.best_ref), gold_cosine=s.gold_cosine, gold_raw=s.gold_percent)
+            if refs.body is not None:
+                row["body_raw"], row["body_compared"] = refs.body.score(path)
+            rows.append(row)
+            if progress:
+                progress(i + 1)
     return rows
 
 
