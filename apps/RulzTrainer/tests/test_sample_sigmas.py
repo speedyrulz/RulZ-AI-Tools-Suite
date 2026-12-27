@@ -44,6 +44,26 @@ def test_text_that_is_no_list_of_noise_levels_is_refused_at_config_time(bad):
         TrainConfig(sample_sigmas=bad).validate()
 
 
+@pytest.mark.parametrize("text", [
+    "1,0, 0,75, 0,5, 0,25", "1,0, 0,75", "0,9 0,5", "0,9, 0,5", "1,0 0,75", "1, 0,75, 0,5", "1,0;0,75;0,5",
+    "1,0,0,75,0,5,0,25", "0,9,0,5", "[1,0, 0,75]", ["1,0", "0,75"], "1.0, 0,75", "0,05 0,5", "0,75"])
+def test_decimal_commas_are_refused_and_told_to_be_points(text):
+    """The usual way to write 0.75 on a German Windows. "1,0, 0,75" was read as 1, 0, 0 and 75: a list of timesteps."""
+    with pytest.raises(ValueError, match=r"^sample_sigmas .*decimal comma.*point"):
+        TrainConfig(sample_sigmas=text).validate()
+
+
+@pytest.mark.parametrize("text, want", [
+    ("1, 0.75, 0.5", (1.0, 0.75, 0.5, 0.0)), ("1,0.75,0.5", (1.0, 0.75, 0.5, 0.0)),
+    ("1.0,0.75,0.5,0", (1.0, 0.75, 0.5, 0.0)), ("1000, 750, 500", (1.0, 0.75, 0.5, 0.0)),
+    ("1000,750,500", (1.0, 0.75, 0.5, 0.0)), ("1000,750,500,0", (1.0, 0.75, 0.5, 0.0)),
+    ("0,250,500,750,1000", (1.0, 0.75, 0.5, 0.25, 0.0)), ("0, 250, 500", (0.5, 0.25, 0.0)),
+    ("0,0.5,1", (1.0, 0.5, 0.0)), ("1,0", (1.0, 0.0)), ("0,1", (1.0, 0.0)), ("1000,0, 500,0", (1.0, 0.5, 0.0)),
+    ([0, 250, 1000], (1.0, 0.25, 0.0)), ("1, 0, 0.5", (1.0, 0.5, 0.0))])
+def test_a_list_with_commas_and_no_spaces_is_still_a_list(text, want):
+    assert samplesigmas.parse(text) == pytest.approx(want)
+
+
 def test_the_config_reads_text_a_yaml_list_a_number_and_nothing(tmp_path):
     f = tmp_path / "c.yaml"
     for line, text in (("sample_sigmas: 1.0, 0.75", "1.0, 0.75"), ("sample_sigmas: [1.0, 0.75]", "1.0, 0.75"),
@@ -391,6 +411,41 @@ def test_the_review_shows_how_many_steps_the_list_makes():
     assert unread["Previews"].startswith("30 steps, CFG")
 
 
+def test_the_review_shows_the_levels_as_they_were_read():
+    import webui
+
+    for text, shown in (("1000, 750, 500", "1, 0.75, 0.5, 0"), ("75 25", "0.075, 0.025, 0")):
+        rows = dict(webui.extra_review_rows(TrainConfig(model_arch="krea2", sample_sigmas=text)))
+        assert rows["Previews"].endswith(f"(read as {shown})"), text
+    assert "read as" not in dict(webui.extra_review_rows(TrainConfig()))["Previews"]
+
+
+def test_both_pages_warn_about_a_list_that_starts_too_low(tmp_path):
+    """The log's warning, before the run instead of after its start: the classic page asks before Start (start_warnings)
+    and its review lists it, the new page's summary shows it."""
+    import webui
+
+    from PIL import Image
+
+    data = tmp_path / "data"
+    data.mkdir()
+    Image.new("RGB", (64, 64)).save(data / "a.png")
+    (data / "a.txt").write_text("a woman", encoding="utf-8")
+
+    def said(text):
+        cfg = TrainConfig(model_arch="krea2", dataset_dir=str(data), output_dir=str(tmp_path / "out"), sample_sigmas=text)
+        lists = (webui.start_warnings(cfg),
+                 [t for level, t in webui.review_issues(cfg, None, webui.datasets_summary([str(data)]), 1)
+                  if level == "warning"],
+                 [i["message"] for i in webui.train_summary(cfg, 1)["issues"] if i["level"] == "warning"])
+        return [[t for t in found if "sample_sigmas" in t] for found in lists]
+
+    low = said("75, 25")
+    assert all(len(found) == 1 and "starts at 0.075" in found[0] for found in low) and low[0] == low[1] == low[2]
+    assert said("1, 0.5") == said("0.9, 0.5") == said("") == [[], [], []]
+    assert said("fast") == [[], [], []]  # (an error of its own)
+
+
 def test_both_pages_say_what_is_wrong_with_the_text(tmp_path, monkeypatch):
     from tests.test_conflicts import Train
 
@@ -401,6 +456,8 @@ def test_both_pages_say_what_is_wrong_with_the_text(tmp_path, monkeypatch):
     page.change({"datasets": [{"path": str(tmp_path / "data")}], "trigger_word": "ohwx", "model_preset": "Krea-2-Raw"})
     page.change({"sample_sigmas": "1.0, fast"})
     assert page.get()["issues"][0]["message"].startswith("sample_sigmas '1.0, fast': give noise levels")
+    page.change({"sample_sigmas": "1,0, 0,75, 0,5, 0,25"})
+    assert "decimal comma" in page.get()["issues"][0]["message"]
     page.change({"sample_sigmas": " 1.0, 0.5 "})
     assert not any("sample_sigmas" in i["message"] for i in page.get()["issues"])
     form = page.ui.draft().form  # (the classic form's own code reads the same boxes)

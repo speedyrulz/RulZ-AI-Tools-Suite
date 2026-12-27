@@ -6393,9 +6393,8 @@ class Trainer(RaceParallelMixin):
         log.info("sample_sigmas: samples render %d steps at the noise levels %s, with no shift on top; sample_steps (%d) "
                  "is not used%s. Likeness probes, self-training pictures and LoRA tests keep the model's own schedule",
                  len(levels) - 1, samplesigmas.shown(levels), self.cfg.sample_steps, experts)
-        if levels[0] < samplesigmas.START:
-            log.warning("sample_sigmas starts at %g, but a sample starts from pure noise (level 1), so the model is told "
-                        "less noise than there is and samples come out wrong: start the list at 1 (or 1000)", levels[0])
+        if samplesigmas.low_start(levels):  # (said on the pages before the run too)
+            log.warning("%s", samplesigmas.low_start(levels))
 
     def _get_sample_model(self):
         """Lazily load the separate sampling model (kept on CPU between samplings) with matching LoRA slots."""

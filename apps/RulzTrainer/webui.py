@@ -53,7 +53,7 @@ from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
-from rulztrainer import ignoremask, modellink
+from rulztrainer import ignoremask, modellink, samplesigmas
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
@@ -12974,7 +12974,8 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
     except ValueError:  # (sample_sigmas is no list of noise levels: the issues above the rows say so)
         levels = ()
     steps = f"{len(levels) - 1} steps at your own noise levels" if levels else f"{cfg.sample_steps} steps"
-    rows.append(("Previews", f"{steps}, CFG {cfg.sample_cfg:g}{turbo}"))
+    read = f" (read as {samplesigmas.shown(levels)})" if levels else ""
+    rows.append(("Previews", f"{steps}, CFG {cfg.sample_cfg:g}{turbo}{read}"))
     options = []
     if cfg.timestep_sampling != "logit_normal":
         options.append(f"{cfg.timestep_sampling} timesteps")
@@ -13099,8 +13100,8 @@ def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
 def start_warnings(cfg: TrainConfig) -> list[str]:
     """The usual mistakes, said before a run starts (never a block): images with no caption, pictures of a type that is
     not read, pictures that share one caption file, captions that already hold the trigger word (RulZ AI Trainer puts it
-    at the start of every caption, so it would be there twice) and a learning rate well outside the model's usual
-    range."""
+    at the start of every caption, so it would be there twice), sample noise levels that do not start at pure noise and a
+    learning rate well outside the model's usual range."""
     import re
 
     from rulztrainer.archs import get_arch
@@ -13202,6 +13203,12 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     if silent:
         out.append(silent)
     out += sound_start_notes(cfg, arch.name if arch is not None else None)  # H3 samples that cannot be heard; recordings left out
+    try:
+        low = samplesigmas.low_start(cfg.sample_levels())  # the samples' own noise levels, misread or typed wrong
+    except ValueError:  # (no list of noise levels: validate() says so)
+        low = ""
+    if low:
+        out.append(low)
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
