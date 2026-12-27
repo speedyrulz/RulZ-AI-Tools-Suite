@@ -1168,6 +1168,21 @@ class Drive:
                  "here": bool(pc) and marks.get("pc") == pc} for row, marks in self._lent_rows()]
         return sorted(rows, key=lambda r: (r["since"] or 0, r["until"], r["name"]))
 
+    def lent_of(self, entries) -> set[str]:
+        """The ids of these kept files ({"id", "name", ...}, with "sha256" when it is known) that are being lent now: by
+        this program, or by another one, whose copies are told by the name and the bytes. One that cannot be told
+        apart counts as lent."""
+        entries = list(entries)
+        with _LOANS_LOCK:
+            mine = {loan.entry["id"] for loan in _LOANS if loan.drive.path == self.path and not loan.left.is_set()}
+        out = {e["id"] for e in entries if e["id"] in mine}
+        if len(out) < len(entries):
+            pc = self._this_pc(make=False)
+            copies = [_seen(row) for row, marks in self._lent_rows() if not _lend_over(row["id"], marks, pc)]
+            out |= {e["id"] for e in entries for c in copies
+                    if c["name"] == e["name"] and (not (c["sha256"] and e.get("sha256")) or c["sha256"] == e["sha256"])}
+        return out
+
     def sweep_lent(self) -> int:
         """Delete the copies whose time is over or whose program on this PC has ended, and say how many. Google is the
         only record of them. Another PC's are left alone until their time is over. Every copy is tried before the first
@@ -1794,6 +1809,11 @@ STATES = {"none", "starting", "running", "done", "expired", "refused", "changed"
 UNUSABLE = "The instance's answer is not one this computer can use."
 
 
+class CachePack(str):
+    """As the `job` of hash_files and send_file: not a job but a dataset's name, whose cache pack is meant (the agent's
+    --cachepack: the one file cache-pack-state names, nothing else)."""
+
+
 def _whole(value, most: int = SIZE_MAX) -> bool:
     return type(value) is int and 0 <= value <= most
 
@@ -1815,14 +1835,16 @@ def _cancelled(cancel) -> None:
 def _ask(remote, command: str, job: str, config: dict, *, timeout: float, sleep, cancel) -> dict:
     """One agent command's answer. A dropped or hung ssh, and an answer that is none, are asked again (each command can
     be asked twice); a refusal is DriveError "instance", without the instance's text: it can say anything, the address
-    it was given too. rulz_remote.Unreachable (no such instance, or no way in) is let through, as in rulz_files."""
+    it was given too. job: a job's name, or a CachePack. rulz_remote.Unreachable (no such instance, or no way in) is let
+    through, as in rulz_files."""
     sent, answered = json.dumps(config).encode("ascii"), False
+    whose = ("--cachepack", str(job)) if isinstance(job, CachePack) else (job,)
     for drop in range(MAX_DROPS + 1):
         _cancelled(cancel)
         if drop:
             sleep(min(60, 2 ** drop))
             _cancelled(cancel)
-        done = remote.agent(command, job, config=sent, timeout=timeout)
+        done = remote.agent(command, *whose, config=sent, timeout=timeout)
         if done.returncode in SSH_FAILED:
             answered = False
             continue
@@ -1841,8 +1863,9 @@ def _ask(remote, command: str, job: str, config: dict, *, timeout: float, sleep,
 
 def hash_files(remote, job: str, paths, *, timeout: float = HASH_TIMEOUT, cancel=None, sleep=time.sleep) -> dict:
     """The size, time and SHA-256 of files of a job on an instance (drive-hash). paths: <job>/<path>, as `files` gives
-    them. Returns {"files": {path: {"path", "size", "mtime", "sha256"}}, "missing": [paths], "changed": [paths written
-    while they were read]}: every path is in exactly one. For large files ask for one or a few at a time."""
+    them; with a CachePack as job, that pack's own path. Returns {"files": {path: {"path", "size", "mtime", "sha256"}},
+    "missing": [paths], "changed": [paths written while they were read]}: every path is in exactly one. For large files
+    ask for one or a few at a time."""
     paths = list(dict.fromkeys(paths))
     if not paths:
         return {"files": {}, "missing": [], "changed": []}
@@ -1895,13 +1918,15 @@ def _settle(drive: Drive, entry: dict, sleep, patient: bool) -> bool:
 
 def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: Callable[[dict], None],
               began: dict | None = None, progress: Callable[[int, int], None] | None = None, cancel=None,
-              sleep=time.sleep, poll: float = 5.0, clock=time.monotonic) -> dict:
+              sleep=time.sleep, poll: float = 5.0, clock=time.monotonic, marks: dict | None = None) -> dict:
     """Have an instance send one file of a job to Drive, and return its record once Google has confirmed it.
 
-    file: {"path", "size", "mtime", "sha256"} from hash_files. to: where it goes below the app's folder
-    (<instance>/<job>/<path below the job>). pending(record): called with {"id", "name", "parent", "size", "mtime",
-    "sha256", "began"} before that upload's address leaves this PC; it must write the record down, and an error of its
-    own ends the call with nothing sent. A session that ended gets a new one, with a new id, and pending again.
+    job: the job's name, or a CachePack: its dataset's cache pack. file: {"path", "size", "mtime", "sha256"} from
+    hash_files. to: where it goes below the app's folder (<instance>/<job>/<path below the job>). marks: what the file
+    in Drive is marked with, {"rulz": one of KEPT, "uid"} (None: nothing). pending(record): called with {"id", "name",
+    "parent", "size", "mtime", "sha256", "began"} before that upload's address leaves this PC; it must write the record
+    down, and an error of its own ends the call with nothing sent. A session that ended gets a new one, with a new id,
+    and pending again.
     began: the last such record, after a restart: Google is asked about it first, then an upload of it that still goes
     on is followed; one for other bytes than `file` is left to the caller. progress(bytes, size): the instance's word.
 
@@ -1937,7 +1962,7 @@ def send_file(drive: Drive, remote, job: str, file: dict, to: str, *, pending: C
                 if sessions == MAX_SESSIONS:
                     break
                 _cancelled(cancel)
-                upload = drive.begin(to, size, file["sha256"])
+                upload = drive.begin(to, size, file["sha256"], marks=marks)
                 sessions += 1
                 entry = {**upload.entry(), "mtime": file["mtime"], "began": round(time.time())}
                 pending(dict(entry))

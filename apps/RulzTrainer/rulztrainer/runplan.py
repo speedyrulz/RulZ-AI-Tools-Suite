@@ -176,6 +176,11 @@ WAN14_CONFIG = dict(in_channels=16, out_channels=16, num_attention_heads=40, att
                     ffn_dim=13824)
 
 
+# where only a file of this PC can be read (scripts/vast/rulz_plan.py has the same line for the Fleet, Colab and
+# workflows)
+DRIVE_LORA_LINE = "This LoRA is in Google Drive. Use Send to vast.ai, or download it to this PC first."
+
+
 def first_checks(cfg, say=None, wait=None) -> list[str]:
     """The trainer's first checks before it reads any model (Trainer._run, after a model link's download): an edit
     run's settings and refusals, Wan 2.2 A14B's settings and refusals, TrainConfig.validate(), then the settings that
@@ -183,7 +188,12 @@ def first_checks(cfg, say=None, wait=None) -> list[str]:
     (edit_run_settings, expert_pair_settings, validate): a caller that only asks (the new UI's blocking) gives it a
     copy. Raises what the checks raise, unwrapped. Returns the notes on what was changed; say(note) is called with
     each as it comes (the trainer logs them). wait: how long latechecks may wait for a model layout it builds (None:
-    until done, as the trainer does; seconds, or False for not at all: what is not built yet refuses nothing)."""
+    until done, as the trainer does; seconds, or False for not at all: what is not built yet refuses nothing).
+    A LoRA in Google Drive (drivelib.parse_lora) is refused here, not in validate(): a send plans the same config."""
+    from .drivelib import parse_lora
+
+    if parse_lora(cfg.resume_from):
+        raise ValueError(DRIVE_LORA_LINE)
     notes: list[str] = []
     for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
         notes.append(note)

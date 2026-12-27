@@ -42,6 +42,8 @@ INSTANCE_RE = re.compile(r"^\d{1,12}$")
 CID_RE = re.compile(r"^[cs]\d{1,3}$")
 START_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 REMOTE_LORA_RE = re.compile(r"^output/([^/\\:*?\"<>|]+)/([^/\\:*?\"<>|]+\.safetensors)$", re.IGNORECASE)
+DRIVE_KEY_RE = re.compile(r"^drive:([0-9a-f]{16})$")  # a pick of a LoRA in Google Drive: its uid (drivelib)
+DRIVE_NAME_RE = re.compile(r"^[^/\\\x00-\x1f]+\.safetensors$")
 COMPARE_MAX = 12
 LIST_MAX = 300
 TEXT_MAX = 200
@@ -52,6 +54,7 @@ STARTS_KEPT = 200
 ANSWERS_KEPT_FOR = 24 * 3600.0  # seconds a kept start / upload answer is never dropped (STARTS_KEPT bounds older ones)
 ANSWERS_LIMIT = 10_000  # kept answers at most, whatever their age (memory only: never reached by hand)
 DOWNLOADS_KEPT = 50
+DRIVE_PAUSES = (15.0, 30.0, 60.0, 120.0)  # seconds between two tries of a LoRA that Google could not hand out just now
 LISTING_TTL = 30.0  # seconds an instance's job list and file listings are reused by the options and the checks
 INSTANCE_DEADLINE = 60.0  # seconds one options, check or start request may spend asking an instance
 LOST_GRACE = 600.0  # seconds an instance may answer "No test named" for a test it had before the test counts as lost
@@ -63,6 +66,7 @@ LIST_ITEMS_MAX = 256  # prompts, seeds, strengths, devices at most
 EXPORT_DIR = "export"  # a test of this PC: the classic tab's own exports
 EXPORT_CHECKED_DIR = "export-checked"  # a test from an instance: exports made here from the checked data only
 DEFAULTS = {"name": "LoRA test", "seeds": [1, 2], "strengths": [0.8, 1.0, 1.2]}
+DRIVE_ONLY_THERE = "LoRAs in Google Drive are tested on an instance only: choose one under Run on."
 EXPORT_KINDS = {"grid": "grid", "scores": "xlsx", "report": "pdf"}
 NO_TEST = "No such test."
 NO_TESTER = "Test LoRAs is not available here."
@@ -512,6 +516,12 @@ class StartKeys:
             self._busy[key] = fingerprint
             return None
 
+    def forget(self, key: str, start_id: str) -> None:
+        """Free a key whose kept answer is that of this Google Drive start (DriveStarts): it started nothing."""
+        with self._lock:
+            if key in self._done and (self._done[key][2].get("start") or {}).get("id") == start_id:
+                del self._done[key]
+
     def finish(self, key: str, answer: dict | None, status: int = 200) -> None:
         with self._lock:
             fp = self._busy.pop(key, "")
@@ -685,14 +695,17 @@ class RemoteFollower:
 
 class Downloads:
     """Pick's "Download from instance N": one background copy per (instance, job, file) at a time
-    (tester.fetch_lora: webui.lt_fetch_lora), with its progress; the last DOWNLOADS_KEPT are kept."""
+    (tester.fetch_lora: webui.lt_fetch_lora, or the fetch start() is given), with its progress; the last
+    DOWNLOADS_KEPT are kept."""
 
     def __init__(self, tester, clock=time.time, spawn=_spawn):
         self.t, self.clock, self.spawn = tester, clock, spawn
         self._lock = threading.Lock()
         self._jobs: OrderedDict[str, dict] = OrderedDict()
 
-    def start(self, iid: str, job: str, name: str) -> dict:
+    def start(self, iid: str, job: str, name: str, fetch=None) -> dict:
+        """fetch(progress=, on_size=): how the file comes to <downloads>/<instance>/<job>/<file> when not from there."""
+        fetch = fetch or (lambda **k: self.t.fetch_lora(iid, job, name, **k))
         with self._lock:
             for did, j in self._jobs.items():
                 if (j["instance"], j["job"], j["file"]) == (iid, job, name) and j["state"] == "running":
@@ -706,14 +719,13 @@ class Downloads:
                 if self._jobs[old]["state"] == "running":
                     break
                 self._jobs.popitem(last=False)
-        self.spawn(lambda: self._run(did))
+        self.spawn(lambda: self._run(did, fetch))
         with self._lock:
             return self._view(did, self._jobs[did])
 
-    def _run(self, did: str) -> None:
+    def _run(self, did: str, fetch) -> None:
         with self._lock:
             j = self._jobs[did]
-            iid, job, name = j["instance"], j["job"], j["file"]
 
         def progress(nbytes, _files=0):
             with self._lock:
@@ -724,7 +736,7 @@ class Downloads:
                 j["size"] = size
 
         try:
-            self.t.fetch_lora(iid, job, name, progress=progress, on_size=on_size)
+            fetch(progress=progress, on_size=on_size)
             state, err = "done", None
         except (Exception, SystemExit) as ex:  # noqa: BLE001
             state, err = "failed", redact(str(ex) or type(ex).__name__)
@@ -752,6 +764,144 @@ class Downloads:
         with self._lock:
             return any((j["instance"], j["job"], j["file"]) == (str(iid), job, name) and j["state"] == "running"
                        for j in self._jobs.values())
+
+
+class DriveStarts:
+    """The starts whose LoRAs an instance first fetches from Google Drive: one background job for each, which has them
+    fetched (tester.send_drive_lora) and then starts the test (tester.start_remote). States: fetching, starting (the
+    test is being sent: no cancel any more), and at the end started, unknown (it may have started), failed or cancelled
+    (nothing was started). Kept in memory only: a Trainer that is closed on the way starts nothing, and what the
+    instance has of a file is used by the next start.
+
+    One job at a time for an instance. A press (key) has one job; begin() gives another one only after it failed."""
+
+    ENDED = ("started", "unknown", "failed", "cancelled")
+
+    def __init__(self, tester, clock=time.time, spawn=_spawn, wait=None):
+        """wait(event, seconds) -> whether the event came (tests)."""
+        self.t, self.clock, self.spawn = tester, clock, spawn
+        self.wait = wait or (lambda event, seconds: event.wait(seconds))
+        self._lock = threading.Lock()
+        self._jobs: OrderedDict[str, dict] = OrderedDict()
+
+    def begin(self, key: str, iid: str, spec: dict, loras: list[dict], pictures: int, on_started=None) -> dict | None:
+        """The view of the new job; None when another one is on its way to that instance. loras: [{"cid", "uid",
+        "name", "size", "settings"}]. on_started(test id): called once the test has a folder here."""
+        with self._lock:
+            if any(j["instance"] == iid and j["state"] not in self.ENDED for j in self._jobs.values()):
+                return None
+            sid = secrets.token_urlsafe(12)
+            files = {(f["uid"], f["name"], f["settings"]): f for f in loras}
+            j = {"id": sid, "key": key, "instance": iid, "spec": spec, "loras": loras, "files": list(files.values()),
+                 "state": "fetching", "done": 0, "at": 0, "note": None, "error": None, "test_id": None, "message": None,
+                 "folder": False, "pictures": pictures, "created": self.clock(), "ended": None,
+                 "cancel": threading.Event(), "on_started": on_started}
+            self._jobs[sid] = j
+            for old in list(self._jobs):
+                if len(self._jobs) <= DOWNLOADS_KEPT:
+                    break
+                if self._jobs[old]["state"] in self.ENDED:
+                    del self._jobs[old]
+            view = self._view(j)
+        self.spawn(lambda: self._run(j))
+        return view
+
+    def _set(self, j: dict, **changes) -> None:
+        with self._lock:
+            j.update(changes)
+
+    def _run(self, j: dict) -> None:
+        try:
+            for i, lora in enumerate(j["files"]):
+                self._set(j, at=i)
+                self._fetch(j, lora)
+                with self._lock:
+                    j["done"] = sum(f["size"] for f in j["files"][:i + 1])
+            with self._lock:  # (a cancel comes before this, or not at all)
+                if j["cancel"].is_set():
+                    raise InterruptedError
+                j.update(state="starting", note=None)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            if j["cancel"].is_set():
+                self._set(j, state="cancelled", note=None, ended=self.clock())
+            else:
+                self._set(j, state="failed", note=None, ended=self.clock(), error=self._words(e))
+            return
+        try:
+            got = self.t.start_remote(j["instance"], j["spec"], {f["cid"]: {"uid": f["uid"], "name": f["name"]}
+                                                                 for f in j["loras"]})
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (it may have been sent: never a second time)
+            got = {"test_id": j["spec"]["test_id"], "started": None, "folder": False,
+                   "message": f"The test may have started: {self._words(e)}"}
+        if got.get("test_id") is None:  # not sent, or refused
+            self._set(j, state="failed", error=redact(got["message"]), ended=self.clock())
+            return
+        self._set(j, state="started" if got["started"] else "unknown", test_id=got["test_id"], ended=self.clock(),
+                  message=redact(got["message"]), folder=bool(got.get("folder", True)))
+        if j["folder"] and j["on_started"] is not None:
+            j["on_started"](got["test_id"])
+
+    def _fetch(self, j: dict, lora: dict) -> None:
+        """One LoRA and its settings onto the instance. Google's passing troubles (rate, offline) are waited out."""
+        before = sum(f["size"] for f in j["files"][:j["at"]])
+
+        def progress(done, _total=0):
+            with self._lock:
+                j["done"], j["note"] = before + min(lora["size"], int(done or 0)), None
+
+        for pause in (*DRIVE_PAUSES, None):
+            try:
+                return self.t.send_drive_lora(j["instance"], lora["uid"], lora["name"], lora["settings"],
+                                              progress=progress, cancel=j["cancel"].is_set)
+            except Exception as e:  # noqa: BLE001
+                if pause is None or getattr(e, "kind", "") not in ("rate", "offline") or not getattr(e, "waits", False):
+                    raise
+                self._set(j, note=f"{self._words(e)} Trying again in {pause:g} seconds.")
+                if self.wait(j["cancel"], pause):
+                    raise
+
+    @staticmethod
+    def _words(e: BaseException) -> str:
+        """An error's own text when it was written to be shown (DriveError, FilesError, a plain OSError, a refusal of
+        rulz_remote), else its kind: any other could name a file's id or address."""
+        said = getattr(e, "message", "") or (str(e) if type(e) is OSError or isinstance(e, SystemExit) else "")
+        return redact(str(said)) if said else type(e).__name__
+
+    def cancel(self, sid: str) -> bool:
+        """End a job before its test is sent; False when it is past that. It is "cancelled" once it has let go."""
+        with self._lock:
+            j = self._jobs[sid]
+            if j["state"] == "fetching":
+                j["cancel"].set()
+            return j["state"] in ("fetching", "failed", "cancelled")  # (the last two started nothing)
+
+    def failed(self, key: str) -> str | None:
+        """The id of a press's newest job when that failed (nothing was started), else None."""
+        with self._lock:
+            j = next((j for j in reversed(self._jobs.values()) if j["key"] == key), None)
+            return j["id"] if j is not None and j["state"] == "failed" else None
+
+    def get(self, sid) -> dict | None:
+        with self._lock:
+            j = self._jobs.get(str(sid))
+            return self._view(j) if j is not None else None
+
+    def list(self) -> list[dict]:
+        """Newest first."""
+        with self._lock:
+            return [self._view(j) for j in reversed(self._jobs.values())]
+
+    def _view(self, j: dict) -> dict:
+        size, state_ = sum(f["size"] for f in j["files"]), j["state"]
+        cancelling = state_ == "fetching" and j["cancel"].is_set()
+        return {"id": j["id"], "state": state_, "cancelling": cancelling,
+                "can_cancel": state_ == "fetching" and not cancelling, "instance": j["instance"],
+                "name": _text(j["spec"].get("name")), "pictures": j["pictures"], "created": j["created"],
+                "bytes": j["done"], "size": size,
+                "frac": min(1.0, j["done"] / size) if size else None, "file": _text(j["files"][j["at"]]["name"]),
+                "file_number": j["at"] + 1, "files": len(j["files"]), "note": j["note"], "error": j["error"],
+                "message": j["message"], "test_id": j["test_id"],
+                "url": f"{URL}/{j['instance']}/{j['test_id']}" if j["folder"] else None}
 
 
 def fetched_urls(iid: str, job: str, name: str) -> dict:
@@ -892,7 +1042,7 @@ def test_view(T, t: TestFolder, follower) -> dict:
 def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict,
              no_store: dict) -> None:
     hooks = ui.hooks
-    state = {"follower": None, "downloads": None}
+    state = {"follower": None, "downloads": None, "starts": None}
     keys = StartKeys(keep_for=ANSWERS_KEPT_FOR)
     listing_cache: dict = {}
     listing_lock = threading.Lock()
@@ -912,6 +1062,8 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                 state["follower"] = RemoteFollower(T)
             if state["downloads"] is None:
                 state["downloads"] = Downloads(T)
+            if state["starts"] is None:
+                state["starts"] = DriveStarts(T)
         return T
 
     class InstanceDown(Exception):
@@ -993,6 +1145,66 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return [{"key": f"job:{job}::{f['name']}", "label": _label(f["label"]), "name": f["name"],
                  "step": step_of(f["label"]), "size": f.get("size"), "unavailable": None}
                 for f in info.get("files") or []]
+
+    def drive_loras(T, fresh: bool = False) -> list[dict]:
+        """T.drive_loras (it reads every run record of the Fleet), reused for LISTING_TTL seconds."""
+        return [dict(r) for r in cached(("drive", PC), T.drive_loras, fresh)]
+
+    def drive_rows(T, iid: str, uids=None, deadline: Deadline | None = None, fresh: bool = False) -> list[dict]:
+        """The LoRAs of Google Drive, or those of these uids: T.drive_loras's rows with "key", "label", "reason" (why it
+        cannot be tested on this instance), "note" and, without a reason, "settings" (its config). The two files of a
+        high / low noise pair are left out. The instance is asked once, for the files the settings name; Google is
+        not."""
+        rows = [r for r in drive_loras(T, fresh) if not r["pair"] and DRIVE_NAME_RE.match(r["name"]) and
+                (uids is None or r["uid"] in uids)][:LIST_MAX]
+        found, problem = {}, T.drive_problems()[1] if rows else ""
+        for r in rows:
+            stem, job = r["name"][:-len(".safetensors")], r["job"]
+            r.update(key=f"drive:{r['uid']}", reason=problem or None, note=None, settings=None,
+                     label=f"{job} · {T.file_label(stem, job)}" if job and stem.startswith(job) else stem)
+            try:
+                found[r["uid"]] = loratest.moved_settings(r["about"], r["name"])
+            except loratest.SpecError as e:
+                r["reason"] = str(e)
+        paths = tuple(sorted({p for f in found.values() for p in (*f.needs, *f.wants)}))
+        there, down = set(), ""
+        if paths:
+            try:
+                there = cached(("there", iid, paths), lambda: T.there(iid, paths), deadline=deadline)
+            except InstanceDown as e:
+                down = str(e)
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                down = f"Instance {iid} did not answer: {e}"
+        for r in rows:
+            f = found.get(r["uid"])
+            if f is None:
+                continue
+            if down and (f.needs or f.wants):
+                r["reason"] = down
+                continue
+            try:
+                r["settings"], note = loratest.settings_there(f, there)
+                r["note"] = note or None
+            except loratest.SpecError as e:
+                r["reason"] = str(e)
+        return rows
+
+    def drive_options(T, iid: str | None, deadline: Deadline | None) -> dict:
+        """The options' part about Google Drive. Never a reason for the options to fail."""
+        out = {"loras": [], "error": None, "note": None}
+        try:
+            if iid is None:
+                out["note"] = DRIVE_ONLY_THERE if any(not r["pair"] for r in drive_loras(T)) else None
+                return out
+            rows = drive_rows(T, iid, deadline=deadline)
+            lacks, cannot = T.drive_problems()
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            return {**out, "error": f"The LoRAs in Google Drive could not be listed ({type(e).__name__})."}
+        out["loras"] = [{"key": r["key"], "label": _text(r["label"]), "name": _text(r["name"]),
+                         "job": _text(r["job"]) or None, "size": r["size"], "at": r["at"] or None,
+                         "ok": r["reason"] is None, "reason": redact(r["reason"]), "note": r["note"]} for r in rows]
+        out["error"] = redact(lacks or (cannot if rows else "")) or None  # (who has none there is told nothing)
+        return out
 
     def parse_steps(text: str) -> dict:
         out = {}
@@ -1210,6 +1422,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             busy = T.busy([g for g, _ in names])
             live = T.live_test()
             gpus = gpu_rows(T, names, busy)
+            drive = drive_options(T, None, None)
         else:
             live = None
             deadline = Deadline()
@@ -1267,6 +1480,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                                    "run_id": (listing.get("run_ids") or {}).get(job), "running": j["running"],
                                    "reason": None, "files": None})
             gpus = gpu_rows(T, listing.get("gpus") or [], {})
+            drive = drive_options(T, iid, deadline)
             for rid, run in compared:  # trigger and subject for the presets: the first local config there is
                 if first_cfg is not None:
                     break
@@ -1285,7 +1499,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return reply({"target": iid or PC, "targets": targets, "runs": out_runs, "others": others,
                       "presets": presets, "trigger_found": found,
                       "defaults": {**DEFAULTS, "devices": [free] if free else []}, "gpus": gpus,
-                      "live": live, "contact": contact, "on_instance": bool(T.on_instance())})
+                      "live": live, "contact": contact, "on_instance": bool(T.on_instance()), "drive": drive})
 
     @api.get("/tests/options/files")
     def api_test_option_files(target: str = "", job: str = "") -> Response:
@@ -1304,14 +1518,28 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     # ---- check and start
 
-    def draft_picks(T, draft: dict, iid: str | None) -> tuple[list[dict], list[dict]]:
-        """(the picks for lt_form_spec, [{key, label, reason}]) from the draft's pick keys (400 for an unknown key)."""
+    def drive_pick(T, r: dict) -> dict:
+        """The pick of a drive_rows row, for lt_form_spec: the paths its files will have on the instance. "drive" is
+        what DriveStarts needs, "cfg" its settings (None when it cannot be tested)."""
+        settings = loratest.settings_file(r["settings"]) if r["settings"] is not None else b""
+        lora, config = T.drive_dests(r["uid"], r["name"], settings)
+        return {"path": lora, "config": config, "spec_lora": lora, "spec_config": config, "run_id": r["run_id"],
+                "label": r["label"], "cfg": r["settings"],
+                "drive": {"uid": r["uid"], "name": r["name"], "size": r["size"], "settings": settings}}
+
+    def draft_picks(T, draft: dict, iid: str | None, fresh: bool = False) -> tuple[list[dict], list[dict]]:
+        """(the picks for lt_form_spec, [{key, label, reason}]) from the draft's pick keys (400 for an unknown key).
+        fresh: the list of Google Drive's LoRAs is read again (a start)."""
         raw = draft.get("picks")
         if not isinstance(raw, list):
             raise ApiError(400, "bad_request", "picks: a list of file keys.")
         keys_ = [p.get("key") if isinstance(p, dict) else p for p in raw]
-        if not all(isinstance(k, str) and "::" in k for k in keys_) or len(set(keys_)) != len(keys_):
+        if (not all(isinstance(k, str) and ("::" in k or DRIVE_KEY_RE.match(k)) for k in keys_)
+                or len(set(keys_)) != len(keys_)):
             raise ApiError(400, "bad_request", "picks: each a file key from /tests/options, once.")
+        uids = {m[1] for m in map(DRIVE_KEY_RE.match, keys_) if m}
+        if uids and iid is None:
+            raise ApiError(400, "bad_request", DRIVE_ONLY_THERE)
         picks, rows = [], []
         if iid is None:
             options = {o["key"]: o for o in T.run_options()}
@@ -1334,7 +1562,17 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         else:
             run_ids = None
             deadline = Deadline()
+            in_drive = {r["key"]: r for r in drive_rows(T, iid, uids, deadline, fresh)} if uids else {}
             for k in keys_:
+                if DRIVE_KEY_RE.match(k):
+                    if k not in in_drive:
+                        raise ApiError(400, "bad_request", "A picked LoRA is no longer in the list of files in Google "
+                                                           "Drive: open the options again.")
+                    r = in_drive[k]
+                    picks.append(drive_pick(T, r))
+                    rows.append({"key": k, "label": _text(r["label"]), "reason": redact(r["reason"]),
+                                 "note": r["note"]})
+                    continue
                 jkey, _, name = k.rpartition("::")
                 cname, jkey = split_cfg(jkey)
                 if not jkey.startswith("job:"):
@@ -1374,14 +1612,14 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                 rows.append({"key": k, "label": _text(label), "reason": None})
         return picks, rows
 
-    def draft_spec(T, body: dict):
+    def draft_spec(T, body: dict, fresh: bool = False):
         """(target instance or None, spec or None, refusal, pictures, pick rows, devices) for a draft, by the classic
         form's rules (lt_form_spec), without the full validation."""
         draft = body.get("draft")
         if not isinstance(draft, dict):
             raise ApiError(400, "bad_request", "Give the draft: {\"draft\": {...}}.")
         iid = target_of(T, draft.get("target"))
-        picks, rows = draft_picks(T, draft, iid)
+        picks, rows = draft_picks(T, draft, iid, fresh)
         soups = draft.get("soups") or []
         if not isinstance(soups, list) or not all(isinstance(s, list) and all(_int(i) is not None and
                                                                                0 <= i < len(picks) for i in s)
@@ -1418,6 +1656,25 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                                    **({"companions": extra} if extra else {}))
         return iid, spec, why, n, rows, devices, picks
 
+    def drive_reasons(picks: list[dict], rows: list[dict]) -> str:
+        """Why the picks from Google Drive cannot be tested, or not together ("" when they can): said here, before
+        anything is fetched. Whether they go with the instance's own files, the instance checks at the start."""
+        first = None
+        for i, (p, row) in enumerate(zip(picks, rows)):
+            if p.get("drive") is None:
+                continue
+            if row["reason"] is None and first is not None:
+                for keyset, what in ((loratest.BASE_KEYS, "another base model than the first LoRA of Google Drive"),
+                                     (loratest.LAYOUT_KEYS, "another LoRA layout than the first LoRA of Google Drive")):
+                    try:
+                        loratest._same([(f"c{first + 1}", picks[first]["cfg"]), (f"c{i + 1}", p["cfg"])], keyset, what)
+                    except loratest.SpecError as e:
+                        row["reason"] = redact(str(e))
+                        break
+            first = i if first is None and p["cfg"] is not None else first
+        return next((f"{row['label']}: {row['reason']}" for p, row in zip(picks, rows)
+                     if p.get("drive") is not None and row["reason"]), "")
+
     def pick_reasons(T, picks: list[dict], rows: list[dict]) -> None:
         """Per pick: why it cannot share one renderer with the first pick (another base model or LoRA layout)."""
         cfgs = []
@@ -1449,11 +1706,12 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         out = {"contestant": "c1", "label": _text(picks[0]["label"]), "model": None, "render": None,
                "references": None, "note": "The first LoRA's run decides the model, the render settings and the "
                                            "references for every picture."}
-        if iid is not None:
+        cfg = picks[0].get("cfg")  # (a LoRA of Google Drive: its settings are made here)
+        if iid is not None and cfg is None:
             out["note"] += " The instance reads them when it starts the test."
             return out
         try:
-            cfg = T.read_config(picks[0]["config"])
+            cfg = T.read_config(picks[0]["config"]) if cfg is None else cfg
         except Exception:  # noqa: BLE001
             return out
         model = Path(str(cfg.get("transformer_file") or cfg.get("model_path") or cfg.get("model_file") or "")).name
@@ -1468,15 +1726,15 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         out["references"] = {"face": len(cfg.get("face_refs") or []), "body": len(cfg.get("body_refs") or [])}
         return out
 
-    def check(T, body: dict, for_start: bool = False) -> dict:
-        """(the check's answer, the spec or None, the target instance or None). for_start: a live test is left to
-        the start itself (lt_start refuses it inside the start lock, in the classic words)."""
+    def check(T, body: dict, for_start: bool = False) -> tuple:
+        """(the check's answer, the spec or None, the target instance or None, the picks). for_start: a live test is
+        left to the start itself (lt_start refuses it inside the start lock, in the classic words)."""
         try:
-            iid, spec, why, n, rows, devices, picks = draft_spec(T, body)
+            iid, spec, why, n, rows, devices, picks = draft_spec(T, body, for_start)
         except InstanceDown as e:
             target = (body.get("draft") or {}).get("target") if isinstance(body.get("draft"), dict) else None
             return {"ok": False, "target": str(target or PC), "pictures": 0, "estimate": "",
-                    "refusal": redact(str(e)), "picks": [], "driver": None, "devices": [], "live": None}, None, None
+                    "refusal": redact(str(e)), "picks": [], "driver": None, "devices": [], "live": None}, None, None, []
         live = None
         if spec is not None:
             if iid is None:
@@ -1485,30 +1743,52 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                 if not why and live and not for_start:
                     why = f"Test {live} is still running; wait for it or stop it first."
             else:
-                why = T.precheck(spec) or ""
+                why = T.precheck(spec) or drive_reasons(picks, rows)
         if iid is None:
             pick_reasons(T, picks, rows)
         return {"ok": spec is not None and not why, "target": iid or PC, "pictures": n,
                 "estimate": T.estimate(n, max(1, len(devices))) if n else "", "refusal": redact(why) or None,
-                "picks": rows, "driver": driver(T, picks, iid), "devices": devices, "live": live}, spec, iid
+                "picks": rows, "driver": driver(T, picks, iid), "devices": devices, "live": live}, spec, iid, picks
 
     @api.post("/tests/check")
     def api_test_check(body=Depends(json_body)) -> Response:
         """Check a draft without a GPU: the classic form's checks and the full validation (an instance: the checks that
         need no files there). Nothing is written."""
         T = tester()
-        answer, _, _ = check(T, as_dict(body))
+        answer, *_ = check(T, as_dict(body))
         return reply(answer)
+
+    def followed(T, iid: str, tid: str) -> None:
+        try:
+            follow(T, open_test(T, iid, tid))
+        except ApiError:
+            pass
+
+    def start_answer(view: dict) -> dict:
+        """POST /tests's answer for a start that fetches from Google Drive first: as for every other one (started: False
+        while nothing is, None when it may have started), with the job."""
+        n = view["files"]
+        said = {"cancelled": "Cancelled: the test was not started.", "failed": f"Not started: {view['error']}"}
+        return {"started": {"started": True, "unknown": None}.get(view["state"], False), "test_id": view["test_id"],
+                "where": view["instance"], "url": view["url"], "repeat": False, "start": view,
+                "message": view["message"] or said.get(view["state"]) or
+                f"Instance {view['instance']} fetches {'a LoRA' if n == 1 else f'{n} LoRAs'} from Google Drive; the "
+                "test starts when that is done."}
 
     @api.post("/tests")
     def api_test_start(body=Depends(json_body)) -> Response:
-        """Start a test (the classic Start test). Idempotent by start_key."""
+        """Start a test (the classic Start test). Idempotent by start_key. With a LoRA from Google Drive the answer is
+        a job (202, "start"): the instance fetches the files first, GET /tests/starts/{id} follows it, and a repeat
+        gets the same job as it is now, never a second one unless it failed."""
         T = tester()
         b = as_dict(body)
         need_confirm(b, "start the test")
         key = b.get("start_key")
         if not isinstance(key, str) or not START_KEY_RE.match(key):
             raise ApiError(400, "bad_request", "start_key: 8 to 80 letters, digits, - or _ (one per Start press).")
+        failed = state["starts"].failed(key)
+        if failed is not None:  # its files did not arrive, or the instance refused: nothing runs, the key may try again
+            keys.forget(key, failed)
         got = keys.begin(key, fingerprint(b.get("draft")))
         if got is StartKeys.BUSY:
             raise ApiError(409, "in_progress", "This start is still on its way.")
@@ -1517,10 +1797,12 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                                                     "one for each Start press.")
         if got is not None:
             status, kept = got
+            if "start" in kept:
+                kept = start_answer(state["starts"].get(kept["start"]["id"]) or kept["start"])
             return reply({**kept, "repeat": True}, status)
         answer, status = None, 200
         try:
-            checked, spec, iid = check(T, b, for_start=True)
+            checked, spec, iid, picks = check(T, b, for_start=True)
             if not checked["ok"]:
                 return reply({"error": "not_started", "message": checked["refusal"] or "The test is not ready.",
                               "check": checked}, 409)
@@ -1531,6 +1813,15 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                     return reply({"error": "not_started", "message": redact(msg)}, 409)
                 answer = {"started": started, "test_id": tid, "where": PC, "message": redact(msg),
                           "url": f"{URL}/{PC}/{tid}", "repeat": False}
+            elif any(p.get("drive") for p in picks):
+                spec["test_id"] = loratest.new_test_id()  # (made before anything is sent: a lost answer has a name)
+                loras = [{"cid": c["id"], **p["drive"]} for c, p in zip(spec["contestants"], picks) if p.get("drive")]
+                view = state["starts"].begin(key, iid, spec, loras, checked["pictures"],
+                                             on_started=lambda tid: followed(T, iid, tid))
+                if view is None:
+                    return reply({"error": "not_started", "message": f"Another test is on its way to instance {iid}: "
+                                  "wait until it has started, or cancel it."}, 409)
+                answer, status = start_answer(view), 202
             else:
                 got = T.start_remote(iid, spec)
                 tid = got.get("test_id")
@@ -1542,10 +1833,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                     return reply(answer, status)
                 answer = {"started": got["started"], "test_id": tid, "where": iid,
                           "message": redact(got["message"]), "url": f"{URL}/{iid}/{tid}", "repeat": False}
-                try:
-                    follow(T, open_test(T, iid, tid))
-                except ApiError:
-                    pass
+                followed(T, iid, tid)
             return reply(answer, status)
         finally:
             keys.finish(key, answer, status)
@@ -1572,6 +1860,33 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return reply({"tests": out, "live": T.live_test()})
 
     # (the fixed paths come before /tests/{where}/{id})
+
+    def drive_start(sid: str) -> dict:
+        tester()
+        view = state["starts"].get(sid)
+        if view is None:
+            raise ApiError(404, "start", "No such start (it ended long ago, or the Trainer restarted meanwhile). If "
+                                         "its test is not in the list, start it again: what has arrived is used.")
+        return view
+
+    @api.get("/tests/starts")
+    def api_test_starts() -> Response:
+        """The starts that fetch from Google Drive first, newest first (a page that was reloaded finds its own)."""
+        tester()
+        return reply({"starts": state["starts"].list()})
+
+    @api.get("/tests/starts/{sid}")
+    def api_test_start_state(sid: str) -> Response:
+        return reply(drive_start(sid))
+
+    @api.post("/tests/starts/{sid}/cancel")
+    def api_test_start_cancel(sid: str, body=Depends(json_body)) -> Response:
+        """Cancel: no test is started. 409 once the test is being sent, or the job has ended."""
+        need_confirm(as_dict(body), "cancel the start")
+        drive_start(sid)
+        if not state["starts"].cancel(sid):
+            raise ApiError(409, "too_late", "It is too late to cancel this start: follow the test, and stop it there.")
+        return reply(drive_start(sid))
 
     @api.get("/tests/downloads/{did}")
     def api_test_download_state(did: str) -> Response:
@@ -1679,6 +1994,35 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     # ---- Pick
 
+    def drive_mark(t: TestFolder, cid: str) -> tuple[str, str] | None:
+        """(uid, file name) of a column whose LoRA came from Google Drive, as this PC noted it when it sent the test."""
+        kept = t.mark.get("drive") if t.instance is not None and isinstance(t.mark.get("drive"), dict) else {}
+        row = kept.get(cid) if isinstance(kept.get(cid), dict) else {}
+        uid, name = row.get("uid"), row.get("name")
+        if not isinstance(uid, str) or not DRIVE_KEY_RE.match(f"drive:{uid}") or not isinstance(name, str) \
+                or not DRIVE_NAME_RE.match(name) or ".." in name:
+            return None
+        return uid, name
+
+    def copy_of(T, t: TestFolder, job: str, name: str, best) -> dict:
+        """pick_info of an instance's file: <Fleet downloads>/<instance>/<job>/<name>, whether it is here or not."""
+        pulls = T.pulls()
+        folder = contained(pulls, f"{t.instance}/{job}", want_dir=True) if pulls is not None else None
+        here = (folder is not None and contained(folder, name) is not None
+                and not state["downloads"].running(t.instance, job, name))
+        label = T.file_label(name[:-len(".safetensors")], job)
+        return {"file": name, "label": label, "step": step_of(label), "strength": best, "where": t.instance,
+                "local": here, "instance": t.instance, "job": job,
+                "fetched": fetched_urls(t.instance, job, name) if here else None}
+
+    def drive_settings(T, uid: str, name: str) -> bytes | None:
+        """The settings of a LoRA of Google Drive, for the config.yaml beside Pick's copy; None when there are none."""
+        about = next((r["about"] for r in T.drive_loras() if r["uid"] == uid), None)
+        try:
+            return loratest.settings_file(loratest.moved_settings(about, name).cfg)
+        except loratest.SpecError:
+            return None
+
     def pick_info(T, t: TestFolder, cid: str) -> dict:
         c = next((x for x in t.spec["contestants"] if x["id"] == cid), None)
         soup = next((x for x in t.spec["soups"] if x["id"] == cid), None)
@@ -1691,7 +2035,8 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             raise ApiError(409, "cannot_pick", "This test has no notes from this PC (remote.json), so which file it "
                                                "tested is not known here.")
         run_id = t.run_ids().get(cid)
-        if not run_id:
+        in_drive = drive_mark(t, cid)
+        if not run_id and in_drive is None:
             raise ApiError(409, "cannot_pick", "Only a LoRA from a saved run can be picked (a loose folder has no "
                                                "run to pick it in).")
         best = (t.results or {}).get("best_strength", {}).get(cid)
@@ -1704,6 +2049,10 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             return {"run_id": run_id, "file": name, "label": T.file_label(p.stem, job), "step": step_of(
                 T.file_label(p.stem, job)), "strength": best, "where": PC, "local": p.is_file(), "instance": None,
                 "job": job, "fetched": None}
+        if in_drive is not None:
+            uid, name = in_drive
+            return {"run_id": run_id, "source": "drive", **copy_of(T, t, f"{T.drive_folder}{uid}", name, best),
+                    "label": next((x["label"] for x in t.spec["contestants"] if x["id"] == cid), "") or name}
         # only what this PC noted when it sent the test (remote.json), never the downloaded spec.json
         kept = t.mark.get("loras") if isinstance(t.mark.get("loras"), dict) else {}
         lora = kept.get(cid) if isinstance(kept.get(cid), str) else None
@@ -1713,15 +2062,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         m = REMOTE_LORA_RE.match(lora)
         if m is None or m.group(1).startswith((".", "_")) or ".." in lora:
             raise ApiError(409, "cannot_pick", "This test's notes do not say which file of the instance it tested.")
-        job, name = m.group(1), m.group(2)
-        pulls = T.pulls()
-        folder = contained(pulls, f"{t.instance}/{job}", want_dir=True) if pulls is not None else None
-        here = (folder is not None and contained(folder, name) is not None
-                and not state["downloads"].running(t.instance, job, name))
-        label = T.file_label(name[:-len(".safetensors")], job)
-        return {"run_id": run_id, "file": name, "label": label, "step": step_of(label), "strength": best,
-                "where": t.instance, "local": here, "instance": t.instance, "job": job,
-                "fetched": fetched_urls(t.instance, job, name) if here else None}
+        return {"run_id": run_id, **copy_of(T, t, m.group(1), m.group(2), best)}
 
     @api.get("/tests/{where}/{tid}/pick/{cid}")
     def api_test_pick(where: str, tid: str, cid: str) -> Response:
@@ -1732,14 +2073,19 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     @api.post("/tests/{where}/{tid}/pick/{cid}/download")
     def api_test_pick_download(where: str, tid: str, cid: str, body=Depends(json_body)) -> Response:
         """Download from instance N: copy the picked file into <Fleet downloads>/<instance>/<job>/ in the background;
-        GET /tests/downloads/{id} follows it."""
+        GET /tests/downloads/{id} follows it. A LoRA of Google Drive comes from there, into a folder of its own."""
         T = tester()
         need_confirm(as_dict(body), "download the file")
         t = open_test(T, where, tid)
         if t.instance is None:
             raise ApiError(400, "bad_request", "This test ran on this PC; its files are here.")
         info = pick_info(T, t, cid)
-        return reply(state["downloads"].start(t.instance, info["job"], info["file"]))
+        in_drive = drive_mark(t, cid)
+
+        def from_drive(**k):
+            return T.fetch_drive_lora(t.instance, *in_drive, drive_settings(T, *in_drive), **k)
+
+        return reply(state["downloads"].start(t.instance, info["job"], info["file"], from_drive if in_drive else None))
 
     @api.post("/tests/{where}/{tid}/pick/{cid}")
     def api_test_pick_remember(where: str, tid: str, cid: str, body=Depends(json_body)) -> Response:

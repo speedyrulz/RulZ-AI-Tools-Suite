@@ -236,3 +236,159 @@ uses(uid) -> [dataset names]                           # over the datasets folde
 class CachePack(str)       # as `job` of hash_files and send_file: the agent's --cachepack <dataset name>
 send_file(..., marks=None)
 ```
+
+## 14. The web API (for the page's builder)
+
+All paths are below `/api/v1`. A refusal is `{"error": <code>, "message": <a sentence that may be shown>}` with the HTTP
+status; more keys are named here. Every POST, PUT and DELETE wants the page's token. **PC only**: 403 `local_only` from
+another device. **Not on an instance**: 403 `instance`. No answer holds a file id or an address of Google; files are named
+by their uid (16 hex). Times are seconds since the epoch.
+
+### The connection (`driveroutes.py`; PC only, not on an instance)
+
+- `GET /fleet/drive`: as before.
+- `DELETE /fleet/drive`, body empty or `{"reset"?: bool, "leave"?: bool}`:
+  - 409 `in_use` (without `reset`): `{"error", "message", "uses": [{"run": key | null, "job", "kinds": [..]}],
+    "datasets": [name], "caches": [name]}`. `uses` are the download rules (as before), `datasets` the datasets with their
+    zip in Drive, `caches` those of them with a saved cache there. Nothing has changed. `reset` sets the rules to This PC;
+    datasets and caches stay listed and can be used again after the next sign-in with the same account.
+  - 409 `lent`: `{"error", "message", "names": [file name]}`: a copy that a rental downloads now could not be deleted.
+    `names` is empty when Google could not be asked. It is still connected; the rules are already reset if `reset` was
+    given. Send the same body again with `"leave": true` to go on with the copies left shared.
+  - 200: `GET /fleet/drive` and `"message"`.
+- `PUT /fleet/drive/client`: the body as before plus `"leave"?: bool`; 409 `lent` as above.
+
+### The library (`drivelibroutes.py`)
+
+`GET /drive/library` (any device; empty with `line` on an instance):
+
+```
+{"state": "off" | "waiting" | "ready" | "again", "connected": bool, "local": bool,
+ "line": text ("" when connected), "problem": text | null (the list cannot be used: offer Rebuild when it says so),
+ "items": [{"uid", "name", "kind": "lora" | "dataset" | "cache", "size", "at": time | null,
+            "from": job name | "" , "state": "uploading" | "ready",
+            "problem": why Google no longer has it so | null (the last check's answer),
+            "used_by": [{"kind": "dataset" | "settings" | "send", "name": dataset name | "", "text": sentence}],
+            "removable": bool, "reason": why not | null,
+            "dataset": dataset name | null, "value": the setting's text for resume_from | null, "pair": bool}],
+ "checked_at": time | null,
+ "lent": [{"name", "since": time | null, "until": time, "here": bool}] | null (null: Google could not say, see lent_error),
+ "lent_error": text | null, "jobs": [job]}
+```
+
+Newest first. LoRAs of runs are in it too (`from` = the job, `removable` false). `value` is null for everything that cannot
+be continued from: other kinds, an unfinished upload, one half of an expert pair. `lent` is up to 20 s old.
+
+- `POST /drive/library/check` `{}`: asks Google about every file and settles unfinished uploads. Answer: the list.
+- `POST /drive/library/rebuild` `{}`: takes in what Drive has with this app's mark. Answer: the list and `"added": n`.
+- `DELETE /drive/library/{uid}` `{"confirm": true}` (after a question that names the file): the list and `"message"`. 409
+  `in_use` with `"uses"` (as `used_by`, also the kinds `lent` and `unknown`: it cannot be read what uses it), 409
+  `run`, 409 `busy` (an upload goes on), 409 `library`
+  (damaged list), 409 `drive` (Google's refusal), 404 `not_found`. A file that the user renamed or moved stays in Drive.
+- These three: any device, not on an instance; 409 `not_connected` when Drive is off.
+- `POST /drive/loras` `{"path": a .safetensors file of this PC}` (PC only, not on an instance): `{"job"}`; 400 `file`
+  (not such a file), 409 `not_connected`, 409 `library`. The result: `{"uid", "name", "already": bool}`.
+- `POST /drive/loras/{uid}/download` `{}` (PC only, not on an instance): `{"job"}`; the result `{"uid", "name", "path",
+  "already"}`. It goes to `Google Drive/` below the downloads folder; `path` can go into `resume_from`. 409 `folder`: the
+  downloads folder is not there.
+- `GET /drive/jobs/{id}` and `POST /drive/jobs/{id}/cancel` `{}`: `{"job"}`; 404 `job` after 10 minutes or a restart.
+- job: `{"id", "kind": "upload" | "download", "state": "running" | "done" | "failed" | "cancelled", "progress": 0..1,
+  "text", "name", "uid": uid | null, "result"?, "error"?}`. The same press while it runs answers the same job.
+
+### Datasets (`datasetroutes.py`; not on an instance)
+
+`GET /datasets` has one more key at the top: `"drive": {"available": bool, "connected": bool, "line": text ("" when
+connected: why not), "jobs": [job]}` (the saves, newest first; `available` false on an instance). Every dataset has two
+more keys, always there:
+
+```
+"drive_save": "save" (no zip yet) | "again" (the folder changed since the zip was made) | "same" (nothing changed;
+              saving once more can still give it another password) | null (do not offer it)
+"drive": null | {"name", "uid", "size", "encrypted": bool, "has_password": bool, "missing_password": bool,
+                 "packed": bool (false: a zip of the user's own), "changed_here": bool, "save_cache": bool,
+                 "cache": {"size", "saved": time} | null, "note": text | ""}
+```
+
+- A dataset with its folder here keeps `source: "folder"` and has `drive` as well. `source: "drive"` is one whose folder is
+  not on this PC: `exists` false, `images` null, `deletable` false; only the routes below work on it.
+- `missing_password`: ask for it (PUT password); until then the dataset cannot be sent. `changed_here`: a send uploads the
+  folder from this PC instead of the zip.
+- `note` is a line to show beside the zip ("The zip in Google Drive was not made from this folder.").
+- The plan of `POST /datasets/{id}/delete` says in `why` that the zip stays in Google Drive, and when the folder has changes
+  that the zip has not. After it, the dataset stays in the list with `source: "drive"`.
+
+Routes (each PUT, and Remove with `apply`, answers `"datasets"`, the new list, as well). `remote_note` can be in the answers
+that take a password, as with Hugging Face.
+
+- `POST /datasets/{id}/drive` `{"password"?: text | null}`: Save, and Save again. Left out or null: the zip keeps the password
+  it has (a first save has none). `""`: no password. The page asks for it twice and sends it once. Answer `{"job"}`. 409
+  `refused` (on Hugging Face already, not in the datasets folder, a folder name that Windows cannot take), `not_connected`,
+  `busy`; 404 `missing` (no folder here); 503 `unavailable`.
+- `POST /datasets/drive-zip` `{"path": a .zip of this PC, "name", "password"?: text}` (**PC only**): `{"id": the new dataset's
+  id, "job"}`. 400 `file`, 400 `name` (not a possible name), 409 `name` (taken), 409 `not_connected`. The dataset is in the
+  list when the job is done.
+- job: that of `GET /datasets/jobs/{job}` with `kind: "drive"` and `"name"` (cancel: `POST /datasets/jobs/{job}/cancel`).
+  `result`: `{"name", "id", "size", "encrypted"}`. A failed one has `error` and often `error_kind`: `"password"` (the zip needs
+  one, or it is wrong: ask again), `"disk"`, `"zip"`, or Google's (`"quota"`, `"again"`, `"offline"`, `"rate"`, ...).
+- `PUT /datasets/{id}/drive/save_cache` `{"on": bool}`: `{"id", "name", "save_cache"}`.
+- `PUT /datasets/{id}/drive/password` `{"password": text}`: the password this PC keeps for the zip (`""` forgets it; the zip
+  does not change): `{"id", "name", "has_password"}`. 409 `drive` with the reason (the zip has none).
+- `POST /datasets/{id}/drive/remove` `{"delete_file": bool}` answers the plan: `{"id", "name", "folder": bool (it is on this PC),
+  "size", "cache_size": n | null, "changed_here", "message", "token"}`. Then the same body with `"apply": true, "token"`:
+  `{"id", "name", "deleted_file": bool, "message", "draft_rev": n | null}`. The folder is never deleted. When Google does not
+  delete the file, `deleted_file` is false, `message` says why, and the file is still in the library's list. Without a folder
+  here the dataset leaves the list and the settings (`draft_rev`: the draft's new rev). 409 `in_use` (a send may still need
+  it, or the sends cannot be read), `changed` (ask for the plan again), `not_connected` (with `delete_file`; nothing was forgotten), `busy`.
+- 404 `drive`: that dataset has no zip in Google Drive (the last three).
+- No other answer about a dataset (pictures, look, check, undo) has these keys: its page reads them from the list.
+
+### Send (`sendroutes.py`)
+
+`POST /sends/preview`, for files of Google Drive only; everything else is as before:
+
+```
+datasets: {"name", "path": folder here | null, "files": 0, "bytes": the zip's, "kind": "hf_zip", "uploads": false,
+           "label": "Google Drive zip, downloaded by the instance",
+           "source": {"store": "drive", "uid", "size", "name": file name, "encrypted": bool, "cache": bool}}
+files:    {"key", "name", "path": null, "keys": ["resume_from"], "bytes", "kind": "link", "standard": null, "default": "link",
+           "options": [{"key": "link", "label": "The instance downloads it from Google Drive"}],
+           "source": {"store": "drive", "uid", "size", "name"}}
+```
+
+- Neither counts in `datasets_upload_bytes`, `files_bytes` or `upload_text`, and with nothing else to send `needs_confirm` is
+  false. A zip counts twice in `datasets_disk_bytes`, a LoRA once in `link_bytes`.
+- Google is asked now whether the files are still there. One that is gone, or a Drive that is not connected, is a blocker
+  (`key` `datasets`, `path` the dataset's name; or `key` `resume_from`), and `POST /sends*` with that preview answers 409
+  `blocked`: nothing is rented for it. When Google does not answer, `zip_notes` says so about the zips.
+
+### Test images with LoRAs of Google Drive (`testroutes.py`)
+
+- `GET /tests/options` has `drive`, always:
+  `{"loras": [{"key": "drive:<uid>", "label", "name", "job": text | null, "size", "at": time | null, "ok": bool,
+  "reason": text | null, "note": text | null}], "error": text | null, "note": text | null}`.
+  A row with `ok` false cannot be picked: show `reason`. Expert pairs are left out. For This PC `loras` is empty and `note` is
+  one line ("LoRAs in Google Drive are tested on an instance only: choose one under Run on."), or null when there are none.
+  `error`: the list is damaged, or (when there are rows) Drive is not connected; no Drive LoRA can be picked then. The list is
+  up to 30 s old; a start reads it fresh.
+- `POST /tests/check`: `{"key": "drive:<uid>"}` in `picks`. Such a pick's row also has `note`, and `driver` is filled when the
+  first pick is one. 400 for the target `pc` or a key that is no longer listed.
+- `POST /tests` with such a pick answers **202**, also on a repeat of the same `start_key`:
+  `{"started": false | true | null (it may have started), "test_id": null | text, "where", "url": null | text, "repeat": bool,
+  "message", "start": job}`. 409 `not_started`: the check failed, or another such start is on its way to that instance (one
+  at a time). Without such a pick nothing changes.
+- job: `{"id", "state": "fetching" | "starting" | "started" | "unknown" | "failed" | "cancelled", "cancelling": bool,
+  "can_cancel": bool, "instance", "name", "pictures", "created", "bytes", "size", "frac": 0..1 | null, "file",
+  "file_number", "files", "note" ("Trying again in N seconds"), "error", "message", "test_id", "url"}`.
+- `GET /tests/starts`: `{"starts": [job]}`, newest first. `GET /tests/starts/{id}`: the job, or 404 (also after a restart).
+  `POST /tests/starts/{id}/cancel` `{"confirm": true}`: the job, or 409 `too_late`.
+- `GET /tests/{where}/{tid}/pick/{cid}` of a LoRA in Drive: the usual fields and `"source": "drive"`, `"job": "drive-<uid>"`;
+  `run_id` can be null (hide what acts on a run). Its download goes to `<downloads>/<instance>/drive-<uid>/` with a
+  `config.yaml`.
+
+### The Train page
+
+- `resume_from` takes a library item's `value`. A start or a queue on this PC answers its usual refusal with "This LoRA is in
+  Google Drive. Use Send to vast.ai, or download it to this PC first."
+- `GET /train/datasets`: a dataset whose folder is not here has the `mark` "in Google Drive, not on this PC" (as Hugging Face
+  zips: `images` null); a run on this PC with it is refused with a sentence that names it. Its other `mark` is "changed here
+  since it was saved to Google Drive".
