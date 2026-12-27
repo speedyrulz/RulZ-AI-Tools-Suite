@@ -789,7 +789,8 @@ def build(state: AppState) -> None:
                             vram_gb=float(vram.value) if vram.value else None,
                             trigger=(trigger_in.value or "").strip() or None,
                             variant=variant_select.value or None,
-                            base_config=settings.expand(base) if base else None)
+                            base_config=settings.expand(base) if base else None,
+                            preview_recipe=bridge.preview_recipe_for(common.get_trainer()))
         return g
 
     def remember_variant(mid: str | None, variant: str | None) -> None:

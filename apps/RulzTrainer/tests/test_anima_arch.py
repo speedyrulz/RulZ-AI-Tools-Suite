@@ -655,7 +655,7 @@ def test_prepare_cache_encodes_the_render_prompts_again_for_a_turbo_sampling_mod
         return SimpleNamespace(
             cfg=cfg, model_dir=None, isolation=None, status=SimpleNamespace(update=lambda **kw: None),
             arch=SimpleNamespace(sampling_text_cfg=arch.sampling_text_cfg, get_text_encoder=get_text_encoder,
-                                 encode_prompts=encode_prompts, default_negative="bad", snap_frames=lambda n: 1,
+                                 encode_prompts=encode_prompts, default_negative="bad", preview_negative=lambda cfg, frames=1: "bad", snap_frames=lambda n: 1,
                                  supports_video=False, latent_tag="_qwenvae"),
             _samples_on=lambda: True, _reward_probes=lambda: False, _person_probe_prompts=lambda: [],
             _trigger_off_prompts=lambda cfg, items: [], negative_prompt=lambda what="still": "bad",

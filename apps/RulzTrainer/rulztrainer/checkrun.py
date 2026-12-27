@@ -558,7 +558,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
                                     images=[load_image_fit(c, side, side) for _, c, _ in pairs])
         wrong = arch.encode_prompts(te, tok, caps, cfg.max_token_length,
                                     images=[load_image_fit(pairs[j][1], side, side) for j in order])
-        negative = arch.encode_prompts(te, tok, [cfg.sample_negative or arch.render_negative()],
+        negative = arch.encode_prompts(te, tok, [arch.preview_negative(cfg)],
                                        cfg.max_token_length)[0]
         del te, tok
         torch.cuda.empty_cache()

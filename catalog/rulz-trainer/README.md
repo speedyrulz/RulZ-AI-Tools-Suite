@@ -1720,7 +1720,8 @@ section) and samples with its own turbo LoRA by default where it has one
 - **Flow matching loss** on noise levels (timesteps) drawn from a curve you can choose.
 - **LoRA** on the DiT's attention and feed-forward layers, in all blocks or the ones you pick. The text encoder stays
   frozen.
-- **Samples** use MOSS-Image's turbo LoRA by default (12 steps, CFG 1, shift 5).
+- **Samples** use MOSS-Image's turbo LoRA by default (8 steps, CFG 2 in a new setup; 12 steps, CFG 1 in one saved before
+  5.32.0: [Preview recipe](#preview-recipe-fizgig-or-classic-preview_recipe)).
 
 The settings of this section and their defaults:
 
@@ -2015,8 +2016,9 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
   - The exported file simply omits the untrained blocks.
   - Optionally also the two text-projection blocks inside the DiT.
   - The Qwen text encoder stays frozen, as the authors recommend.
-- **Samples** use MOSS-Image's turbo LoRA by default (12 steps, CFG 1, shift 5; on Base also Kijai's SFT sampling
-  LoRA).
+- **Samples** use MOSS-Image's turbo LoRA by default. The values here are the Classic ones (a new setup has Fizgig's:
+  [Preview recipe](#preview-recipe-fizgig-or-classic-preview_recipe)): 12 steps, CFG 1, shift 5; on Base also Kijai's
+  SFT sampling LoRA.
   - With *Turbo LoRA* set to none they use the Euler schedule at shift 5 with 25 steps and CFG 3.5 (community values
     for Base; 20 steps and CFG 3 before 3.54.0) and the negative-branch layer-22 skip (`sample_skip_layer`, 22; the
     wizard sets it to -1, see **MOSS-Image defaults** above).
@@ -5187,7 +5189,7 @@ close it is to the person.
 
 - **Face:** a headshot from `probe_face_prompt`, square, at `probe_size`.
 - **Body:** a full-body image from `probe_body_prompt`, a 2:3 portrait with the same pixel count.
-- Both render with the turbo LoRA, cheap enough to do often. The scores go to `likeness.jsonl` and a Monitor chart.
+- Both render as the samples do ([Preview recipe](#preview-recipe-fizgig-or-classic-preview_recipe)), usually in a few steps. The scores go to `likeness.jsonl` and a Monitor chart.
 
 The controller can act on the scores: keep the best checkpoint, stop early, steer the learning rate and balance face
 against body. Each part has its own switch.
@@ -7765,6 +7767,54 @@ card holds.
 - **Not with** a race, data parallel (`model_split` is fine), torch.compile, the weight average, training states,
   `resume_from` or the region prior; rank, alpha, the adapter kind, LoRA+ and dropout do not apply.
 
+## Preview recipe: Fizgig or Classic (`preview_recipe`)
+
+Since 5.32.0 a new setup renders its samples and likeness probes the way [Fizgig](https://github.com/shootthesound/Fizgig)
+renders its previews (compared with its commit b1d698e of 27 December 2026): the same preview models and LoRAs,
+strengths, steps, CFG, sampler and default negative prompt. Likeness probes use the same recipe as samples, at Fizgig's
+preview size. Sample sizes stay this trainer's own.
+
+| Model | What renders the previews and probes | Steps | CFG | Probe size |
+|---|---|---|---|---|
+| MOSS-Image | the model with its turbo LoRA at 0.6 and Fizgig's SFT look LoRA at 1.0 (a new download, on Base) | 8 | 2 | 1024 |
+| Krea 2 | Raw with its turbo LoRA at 0.7 | 10 | 1 | 1024 |
+| Qwen-Image 2.1 | its turbo LoRA, as before | 8 | 1 | 1024 |
+| MiniMax H3 | larryvrh's turbo LoRA v4 at 0.75 (a new download) | 6 | 1 | 768 |
+| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras: slower than before | 30 | 3 | 1024 |
+| Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
+| Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
+| FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
+| Z-Image Turbo | the model itself; a new setup now gets its own values (before: 30 steps at CFG 4) | 8 | 1 | 1024 |
+| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
+
+- **`preview_recipe: fizgig`** is what a new setup on the page or in the wizard starts with. **Empty** (*Classic* on the
+  page) is how the trainer rendered before 5.32.0.
+- **Saved setups do not change.** A configuration, recipe or draft saved before 5.32.0, and a resumed run, has no
+  `preview_recipe`, and that means Classic. Other sections of this page give the Classic values.
+- **Do not compare likeness scores between the two recipes:** the pictures are made differently.
+- Changing **Preview recipe** on the page moves only the values that are still the other recipe's; a value you typed stays.
+- In a configuration file the setting decides which files `turbo_lora: auto` and `sample_lora: auto` stand for, the
+  sampler, and the negative prompt used while `sample_negative` is empty. Steps, CFG, strengths, the sampling model and
+  the sizes are their own settings: the page fills them in, a file you write by hand has to name them.
+- Models that are not in the table are not in Fizgig, or render the same under both.
+
+<details><summary>Details per model</summary>
+
+- **MOSS-Image** steps through ComfyUI's *simple* schedule. Without the turbo LoRA: 30 steps at CFG 4 with the
+  second-order `res_multistep` sampler, and the pass without the prompt skips layer 22 in the first half of the schedule.
+- **MiniMax H3** uses the same schedule and `res_multistep`, for video and sound. The turbo LoRA was made for the full
+  model; its time-modulation (AdaLN) layers are converted while sampling, so the pruned model files take them too.
+- **SDXL** reads long sample and negative prompts whole, in 77-token pieces (training captions, and the
+  prompts of self-training and the reward stage, are still cut at 77). Fizgig tuned these values on Juggernaut XL v9; this
+  trainer's default is SDXL Base 1.0.
+- **Without a turbo LoRA or sampling model:** Qwen-Image 2.1 25 steps at CFG 3, MiniMax H3 20 at CFG 1, Z-Image Base 25 at
+  CFG 4.
+- The maths was checked against Fizgig's code on the CPU with small stand-in models. SDXL, MOSS-Image, MiniMax H3,
+  Z-Image Base, Anima and Krea 2 also rendered clean samples on the real models (27 December 2026, a rented A100, runs of
+  2 steps). Not tested: FLUX 3 Klein on the real model, 16 GB cards, and the same picture side by side with Fizgig's.
+
+</details>
+
 ## Sampling with a different model
 
 `sample_model_path` (a `.safetensors` file, a diffusers folder or a repo id) plus `sample_model_quant` use another
@@ -7776,7 +7826,8 @@ system RAM for the duration (so RAM must hold both models; quantize the sampling
 
 Samples and probes render with a turbo (step-distilled) LoRA by default: `turbo_lora: auto` downloads the model
 family's own and the sampling defaults are the ones it is made for. It is applied only while generating sample and
-probe images, never during training steps.
+probe images, never during training steps. The table gives the Classic values; new setups use Fizgig's where the
+[preview recipe](#preview-recipe-fizgig-or-classic-preview_recipe) has them.
 
 Since 4.63.0 a Turbo LoRA file of your own (`turbo_lora`, and `turbo_lora_2` for Wan 2.2 A14B's pair) that is no
 longer on disk stops Start and shows in Check settings, naming the setting and the path, instead of failing after the

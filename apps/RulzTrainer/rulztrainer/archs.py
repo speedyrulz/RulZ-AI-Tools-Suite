@@ -26,7 +26,7 @@ from typing import Iterable
 import torch
 from torch import nn
 
-from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter
+from .config import ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, TrainConfig, is_undistill_adapter, preview_recipe_for
 
 log = logging.getLogger("rulztrainer")
 
@@ -211,6 +211,18 @@ class Arch:
         """A prompt as a render (or a training clip) of `frames` frames reads it."""
         return prompt
 
+    def preview_prompt(self, cfg: TrainConfig, prompt: str) -> str:
+        """The prompt of a sample, probe or LoRA test as the text encoder is given it (and the text cache holds it)."""
+        return prompt
+
+    def preview_negative(self, cfg: TrainConfig, frames: int = 1) -> str:
+        """The negative prompt of a sample or probe: the config's (sample_negative), else the preview recipe's, else
+        the family's own (of the render's length)."""
+        text = cfg.sample_negative or preview_recipe_for(self.name, cfg.preview_recipe).get("negative", "")
+        if text:
+            return text
+        return self.render_negative(frames) if frames > 1 else self.default_negative
+
     def render_negative(self, frames: int = 1) -> str:
         return self.default_negative
 
@@ -220,6 +232,10 @@ class Arch:
         the cache holds the LLM adapter's output, and a Turbo sampling model's adapter is not Base's). Captions for
         training always use `cfg`."""
         return cfg
+
+    def sampling_lora_rename(self, cfg: TrainConfig):
+        """The renaming of a sampling-only LoRA's module names (lora.attach_extra_lora), or None."""
+        return getattr(self, "lora_module_name", None)
 
     def check_lora_file(self, path, model=None, cfg: TrainConfig | None = None) -> None:
         """Refuse a LoRA file that cannot belong to this model (a file made for a model with more blocks, a layer the
@@ -479,6 +495,20 @@ class MossArch(Arch):
     def thin_text_len(self, embeds, mask) -> int:
         # the model keeps only the masked text rows (moss/model.py:216)
         return int(mask.sum()) if mask is not None else int(embeds.shape[1])
+
+    def sampling_lora_rename(self, cfg):
+        """Under a preview recipe also a kohya file's text-adapter layers (text_embedder_blocks_0_qkv), which the
+        recipe's look LoRA has."""
+        if not cfg.preview_recipe:
+            return super().sampling_lora_rename(cfg)
+        return lambda name: re.sub(r"^text_embedder_blocks_(\d+)_", r"text_embedder.blocks.\1.", name)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        if getattr(model, "preview_recipe", "") == "fizgig":  # ComfyUI's "simple" schedule, as sampler.sample takes
+            from .sampler import simple_sigmas
+
+            return simple_sigmas(steps, shift)
+        return super().sample_sigmas(model, steps, height, width, shift)
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .sampler import sample
@@ -1621,6 +1651,10 @@ class MiniMaxH3Arch(Arch):
     def sample_sigmas(self, model, steps, height, width, shift):
         from .h3.sampler import h3_sigmas
 
+        if getattr(model, "preview_recipe", "") == "fizgig":  # ComfyUI's "simple" schedule, as the samplers take
+            from .sampler import simple_sigmas
+
+            return simple_sigmas(steps, getattr(model, "shift_video", 12.0))
         return h3_sigmas(steps, getattr(model, "shift_video", 12.0))
 
     @staticmethod
@@ -2727,6 +2761,16 @@ class SdxlArch(Arch):
 
         kw.pop("skip_layer", None)  # sample_skip_layer is MOSS-Image's (default 22); like the other families, unused
         return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def preview_prompt(self, cfg, prompt):
+        """Read whole under a preview recipe, as preview_negative (a training caption keeps its one 77-token window)."""
+        return self._loading.chunked(prompt) if cfg.preview_recipe == "fizgig" and prompt else prompt
+
+    def preview_negative(self, cfg, frames=1):
+        """Under a preview recipe the negative is read whole, in 77-token chunks, as Fizgig encodes it: the marked text
+        is its own text cache entry, so neither way reads the other's embedding."""
+        text = super().preview_negative(cfg, frames)
+        return self._loading.chunked(text) if cfg.preview_recipe == "fizgig" else text
 
     def sample_sigmas(self, model, steps, height, width, shift):
         from .sdxl.sampler import sdxl_sigmas

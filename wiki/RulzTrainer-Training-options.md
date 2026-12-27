@@ -1130,7 +1130,33 @@ Besides memory and speed settings, the Wizard starts a character from rank/alpha
 The preview pictures made during training. They use each model's fast turbo LoRA where there is one, so they render in
 a few steps.
 
+### Preview recipe: Fizgig or Classic (5.32.0)
+
+A new setup renders its samples and likeness probes as Fizgig renders its previews: the same models, LoRAs, strengths,
+steps, CFG and sampler. **Setups you saved before 5.32.0 and resumed runs keep rendering as they did** (*Classic*).
+Change it with **Preview recipe** in the Samples settings.
+
+| Model | What renders the previews and probes | Steps | CFG | Probe size |
+| --- | --- | --- | --- | --- |
+| MOSS-Image | the model with its turbo LoRA at 0.6 and Fizgig's SFT look LoRA at 1.0 (a new download, on Base) | 8 | 2 | 1024 |
+| Krea 2 | Raw with its turbo LoRA at 0.7 | 10 | 1 | 1024 |
+| Qwen-Image 2.1 | its turbo LoRA, as before | 8 | 1 | 1024 |
+| MiniMax H3 | larryvrh's turbo LoRA v4 at 0.75 (a new download) | 6 | 1 | 768 |
+| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras: slower than before | 30 | 3 | 1024 |
+| Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
+| Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
+| FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
+| Z-Image Turbo | the model itself; a new setup now gets its own values (before: 30 steps at CFG 4) | 8 | 1 | 1024 |
+| FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, MiniMax-H3-Image | as before; only the probes change, to the samples' steps and CFG | | | 768 (Klein 9B), 2048 (H3-Image), 1024 (the others) |
+
+- Do not compare likeness scores between the two recipes: the pictures are made differently.
+- Changing the recipe moves only the values that are still the other recipe's. Values you typed stay.
+- Models that are not listed render the same under both.
+- Run on the real models (short test runs on a rented A100): SDXL, MOSS-Image, MiniMax H3, Z-Image Base, Anima and Krea 2 render clean samples. Not tested: FLUX 3 Klein on the real model, 16 GB cards, and the same picture side by side with Fizgig's.
+
 <details><summary>Turbo LoRA and sampling LoRA</summary>
+
+The files and values below are the Classic ones.
 
 Samples and probes use each model's own **turbo LoRA** by default, where it has one, so they render in 4 to 12 steps
 (see [Getting started](RulzTrainer-Getting-started#which-model)), at an aspect ratio and a resolution in megapixels
@@ -1230,7 +1256,7 @@ sampling LoRA or training adapter whose file name names another model, and **Sta
 | `sample_prompts` | empty | The prompts rendered at each sample round. `{trigger}` in a prompt (4.154.0) is filled in when the run starts: with `trigger_word`, else the first dataset's own trigger, else the first word of the first caption. With none of these it is taken out with the comma beside it. The saved config keeps `{trigger}`. The automatic test, the preset prompts and the default prompts of self-training and the reward stage read the same word. |
 | `sample_every` | 250 | Steps between sample rounds. `sample_before_training` (off) also renders at step 0. |
 | `sample_width`, `sample_height` | 1024, 1024 | Sample size. |
-| `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's values; each model family has its own defaults. Only MOSS-Image reads the shift. |
+| `sample_steps`, `sample_cfg`, `sample_shift` | 12, 1.0, 5.0 | The MOSS-Image turbo LoRA's Classic values; a new setup gets the preview recipe's, and each model family has its own. Only MOSS-Image reads the shift. |
 | `sample_sigmas` | empty | The exact noise levels the training samples step through, for example `1.0, 0.75, 0.5, 0.25` for 4 steps (from AI-Toolkit; the final 0 is added). While it is set, `sample_steps` and the shift are not used. A list with a value above 1 is read as timesteps from 0 to 1000. Write the numbers with points: a list with decimal commas (`1,0, 0,75`) is refused. The review shows the levels as they were read, and a list that starts below 0.9 gets a warning. Likeness probes, held-out photos, self-training pictures and LoRA tests keep the model's own schedule, so scores stay comparable. Wan 2.2 A14B runs the expert each level belongs to. Not for SDXL, Ostris MGIT and MiniMax-H3-Image. Not tested on a GPU yet. |
 | `sample_seed`, `sample_walk_seed` | 42, on | With the walk on, prompt number i uses seed + i; off, every prompt uses the same seed. |
 | `sample_negative` | empty | A negative prompt. |

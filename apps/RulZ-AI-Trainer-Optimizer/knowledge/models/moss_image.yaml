@@ -289,7 +289,7 @@ adjust:
       resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them.", confidence: DOC, sources: [doc_trainer_3_28]}
 evaluate:
   strength: "1.0; some users judge at 1.5 because seed variance is high. Small deltas can vanish on int8 ComfyUI weights."
-  sampler: "Base (not SFT), no turbo LoRA; er_sde or bong_tangent. If a LoRA looks like horror at about 60% likeness try skipping layer 26 (sometimes 22 or 24) on the uncond pass, but not layer 22 if you trained it."
+  sampler: "Trainer previews follow Fizgig: Base with the 8-step turbo LoRA at 0.6 (8 steps, CFG 2) and Fizgig's SFT-look LoRA. In ComfyUI judge on Base (not SFT) without a turbo LoRA; er_sde or bong_tangent. If a LoRA looks like horror at about 60% likeness try skipping layer 26 (sometimes 22 or 24) on the uncond pass, but not layer 22 if you trained it."
   steps: "About 25 (the trainer's reference is 20; SimpleTuner 50)."
   cfg: "3.5-4. A template CFG of 2.5 makes a good LoRA look broken."
   notes:
@@ -321,7 +321,7 @@ flaws:
       - "trained on SFT"
       - "judged under the 8-step DMD2 LoRA"
     fixes:
-      - set: {turbo_lora: {value: ""}}
+      - set: {turbo_lora: {value: ""}, sample_steps: {value: 30}, sample_cfg: {value: 4.0}, probe_steps: {value: 30}, probe_cfg: {value: 4.0}}
         why: "Judge without the 8-step DMD2 LoRA (it makes skin waxy) and train on the Base model (preset MOSS-Image-Base): the SFT look is smooth, bright and artificial."
         confidence: CONF
         sources: [moss_base_2026_10, moss_eval_2026_11]

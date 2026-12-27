@@ -31,9 +31,10 @@ from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_GUIDANCE_LORA, ARCH_SAMPLE_DEFAULTS, ARCH_SAMPLE_MODEL, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, FIZGIG_PREVIEWS, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
-                                detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
+                                detect_video_data_preset, effective_optimizer, preview_recipe_for, sample_size_defaults,
+                                video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
 from rulztrainer.triggers import run_trigger
 
@@ -1324,16 +1325,76 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "new_training": "datasets: a person's tick of a dataset that starts a new training clears the last run's subject "
                     "settings (new_training, on the picker's user_listeners: the browser's event, never a value set "
                     "by the program)",
+    "preview_recipe": "the preview recipe: the values that follow it move to the other recipe's (on_preview_recipe)",
 }
-def identity_recipe(values: dict) -> dict:
+
+
+# ---- the preview recipe (config.FIZGIG_PREVIEWS): what the form's sample, probe and LoRA strength values start at.
+# The one place the form's rules and the Guide take them from, so the two never move each other's values back.
+def preview_sample_model(family: str, recipe: str) -> dict | None:
+    """The sampling model a new setup of a family starts with under a recipe: {path, steps, cfg}, or None."""
+    return preview_recipe_for(family, recipe).get("model") or ARCH_SAMPLE_MODEL.get(family)
+
+
+def turbo_off_by_default(family: str, recipe: str) -> bool:
+    """A new setup of the family starts without a turbo LoRA (Ideogram 4; SDXL under Fizgig's recipe)."""
+    return family in ARCH_TURBO_DEFAULT_OFF or bool(preview_recipe_for(family, recipe).get("turbo_off"))
+
+
+def preview_defaults(family: str, recipe: str, turbo_on: bool, model_on: bool) -> dict:
+    """The values a new setup holds for this family, recipe and state: the sample steps / CFG (of the distilled
+    sampling model, else the turbo LoRA's, else full quality), the LoRA strengths and the probes' steps / CFG. A
+    family the recipe does not change (and every family under "") has the config's own probe values, which no model
+    switch moves. The sample sizes are follow_sample_size's."""
+    entry = preview_recipe_for(family, recipe)
+    model = preview_sample_model(family, recipe)
+    turbo = entry.get("turbo", {})
+    if model_on and model:
+        steps, cfg = model["steps"], model["cfg"]
+    elif turbo_on and ("steps" in turbo or family in ARCH_SAMPLE_DEFAULTS):
+        steps, cfg = (turbo["steps"], turbo["cfg"]) if "steps" in turbo else ARCH_SAMPLE_DEFAULTS[family]
+    else:  # a family without a turbo LoRA (FLUX 3 Klein) samples at full quality
+        steps, cfg = entry.get("full") or ARCH_FULL_SAMPLE[family]
+    probe = (steps, cfg) if entry else (TrainConfig.probe_steps, TrainConfig.probe_cfg)
+    return {"sample_steps": steps, "sample_cfg": cfg, "probe_steps": probe[0], "probe_cfg": probe[1],
+            "turbo_lora_strength": turbo.get("strength", TrainConfig.turbo_lora_strength),
+            "sample_lora_strength": entry.get("sample_lora", {}).get("strength", TrainConfig.sample_lora_strength)}
+
+
+def preview_probe_size(family: str, recipe: str) -> int:
+    """The face probe's side a new setup starts with."""
+    return preview_recipe_for(family, recipe).get("probe_size", sample_size_defaults(family)["probe_size"])
+
+
+def new_setup_config() -> TrainConfig:
+    """What a fresh page starts from: the dataclass defaults, under Fizgig's preview recipe with the default model's
+    values (the dataclass itself keeps "", so a saved configuration without the key renders as before)."""
+    family = TrainConfig().arch_name()
+    return TrainConfig(preview_recipe="fizgig", probe_size=preview_probe_size(family, "fizgig"),
+                       **preview_defaults(family, "fizgig", True, False))
+
+
+def classic_recipe(values):
+    """A saved set of form values from before the preview recipe existed, with "" (its old rendering) named: a
+    form that already holds a new setup's "fizgig" would otherwise keep it when they are put back. A copy when
+    anything changed. Never for a partial set of values (the Identity preset's and Undo's restores)."""
+    if isinstance(values, dict) and values and "preview_recipe" not in values:
+        return {**values, "preview_recipe": ""}
+    return values
+
+
+def identity_recipe(values: dict, probes: tuple | None = None) -> dict:
     """The form values the Identity preset sets over `values` (a form snapshot): the recipe's settings (PRESETS
     ["identity"], each one a control of the same name) and the probe prompts apply_preset fills in while they are
-    empty. Nothing else: the preset never touches a value it does not set."""
+    empty. Nothing else: the preset never touches a value it does not set. probes: (steps, CFG) a preview recipe
+    renders the model's probes with, in place of the preset's."""
     prompts = {k: str(values.get(k) or "").strip() for k in ("probe_face_prompt", "probe_body_prompt")}
     prompts["trigger_word"] = run_trigger(values)
     out = apply_preset(prompts, "identity")
     for key in ("trigger_word", "preset"):
         out.pop(key, None)
+    if probes is not None:
+        out["probe_steps"], out["probe_cfg"] = probes
     return {k: v for k, v in out.items() if k in PRESETS["identity"] or v != prompts.get(k)}
 
 
@@ -1342,6 +1403,11 @@ def identity_recipe(values: dict) -> dict:
 PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY = "_prodigyplus_held", "_base", "_explicit_arch"
 PRESET_PRIVATE_KEYS = (PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY)
 QUANT_KEYS = ("model_file_quant", "text_encoder_file_quant")  # the download formats (set_quant_options)
+
+
+def _fizgig_model_families() -> list[str]:
+    """The families Fizgig's recipe gives a sampling model of their own."""
+    return [f for f, entry in FIZGIG_PREVIEWS.items() if "model" in entry]
 
 
 def legacy_preset_snapshot(snapshot) -> bool:
@@ -1382,6 +1448,8 @@ class RulesEngine:
         self.family_released = False  # apply_family_support(release=True) ran last: values are being loaded
         # the page handlers' state (moved with them from build_page and the wizard)
         self.turbo_last = "auto"  # the turbo mode before the last change (on_turbo_mode.last)
+        self.recipe_last = ""  # the preview recipe before the last change (wire sets the form's own)
+        self.moving_previews = False  # True while a rule moves the preview values itself: their handlers stay out
         self.prodigyplus_held: dict = {}  # what the form held before prodigyplus locked its three boxes
         self.syncing_start_lr = False
         self.save_path_typed = False  # the user typed their own "Save as" path: it no longer follows the job name
@@ -1507,8 +1575,9 @@ class RulesEngine:
         family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
         family = self.effective_family()
         was, self.distilled_before = getattr(self, "distilled_before", None), self.trains_distilled(family)
+        was_big, self.big_before = getattr(self, "big_before", False), self.has_no_distilled(family)
         if family == self.target_family:
-            if not self.loading and was is not None and was != self.distilled_before:
+            if not self.loading and was is not None and (was != self.distilled_before or was_big != self.big_before):
                 self.follow_trained_variant(family)
             return
         if not self.loading:
@@ -1518,13 +1587,14 @@ class RulesEngine:
             old_turbo, old_model = self.turbo_on(), self.sample_model_on(self.target_family, was)
             self.reset_family_layers(self.target_family, family)
             # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
-            self.clear_foreign_sampling_files(family)
-            self.follow_family_source(self.target_family, family)
-            self.follow_family_turbo(self.target_family, family)
-            self.follow_family_guidance(self.target_family, family)
-            self.follow_family_sample_model(family)
-            self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on(), old_model,
-                                        self.sample_model_on(family))
+            with self.previews_moving(self.recipe() == "fizgig"):
+                self.clear_foreign_sampling_files(family)
+                self.follow_family_source(self.target_family, family)
+                self.follow_family_turbo(self.target_family, family)
+                self.follow_family_guidance(self.target_family, family)
+                self.follow_family_sample_model(family)
+                self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on(), old_model,
+                                            self.sample_model_on(family))
             self.follow_sample_size(self.target_family, family)
             self.set_quant_options(family)
             self.apply_family_support(family, notify=True)
@@ -1589,7 +1659,10 @@ class RulesEngine:
 
         cleared = []
         if foreign("sample_model_path"):
-            own = self.w["sample_model_path"].value in {m["path"] for m in ARCH_SAMPLE_MODEL.values()}
+            paths = {m["path"] for m in ARCH_SAMPLE_MODEL.values()}
+            if self.recipe() == "fizgig":
+                paths |= {preview_sample_model(f, "fizgig")["path"] for f in _fizgig_model_families()}
+            own = self.w["sample_model_path"].value in paths
             self.w["sample_model_path"].value = ""
             if not own:  # (the one follow_family_sample_model set goes without a word)
                 cleared.append("sampling model")
@@ -1608,17 +1681,21 @@ class RulesEngine:
         mode = self.w.get("turbo_mode")
         return mode is None or mode.value != "none"
 
-    def follow_family_turbo(self, old_family: str, new_family: str) -> None:
-        """Ideogram 4 (ARCH_TURBO_DEFAULT_OFF) starts without its turbo LoRA: picking it moves Turbo LoRA from auto to
-        none, and leaving it moves back the none this set. A mode the user chose (none or a file, for another model
-        too) stays, and a saved config never comes through here (the form is loading)."""
+    def follow_family_turbo(self, old_family: str, new_family: str, old_recipe: str | None = None,
+                            new_recipe: str | None = None) -> None:
+        """A family that starts without its turbo LoRA (turbo_off_by_default: Ideogram 4, SDXL under Fizgig's
+        recipe): picking it moves Turbo LoRA from auto to none, and leaving it moves back the none this set. A mode the
+        user chose (none or a file, for another model too) stays, and a saved config never comes through here (the form
+        is loading)."""
         mode = self.w.get("turbo_mode")
         if mode is None:
             return
-        if new_family in ARCH_TURBO_DEFAULT_OFF and old_family not in ARCH_TURBO_DEFAULT_OFF and mode.value == "auto":
+        old = turbo_off_by_default(old_family, self.recipe() if old_recipe is None else old_recipe)
+        new = turbo_off_by_default(new_family, self.recipe() if new_recipe is None else new_recipe)
+        if new and not old and mode.value == "auto":
             mode.value = "none"
             self.turbo_none_by_family = True
-        elif old_family in ARCH_TURBO_DEFAULT_OFF and new_family not in ARCH_TURBO_DEFAULT_OFF:
+        elif old and not new:
             if mode.value == "none" and getattr(self, "turbo_none_by_family", False):
                 mode.value = "auto"
             self.turbo_none_by_family = False
@@ -1636,83 +1713,119 @@ class RulesEngine:
         elif old and not new and mode.value == "auto":
             mode.value = "none"
 
-    def sample_model_on(self, family: str, trained: bool | None = None) -> bool:
+    def recipe(self) -> str:
+        """The form's preview recipe ("" for a form without the control)."""
+        box = self.w.get("preview_recipe")
+        return "" if box is None else box.value or ""
+
+    @contextlib.contextmanager
+    def previews_moving(self, on: bool = True):
+        """While up, the turbo mode's and the sampling model's handlers leave the preview values alone: the rule that
+        changed them moves those once, from the old defaults to the new ones."""
+        was = self.moving_previews
+        self.moving_previews = was or on
+        try:
+            yield
+        finally:
+            self.moving_previews = was
+
+    def model_name(self) -> str:
+        """The model to train as the form names it (the preset's path, or the typed one)."""
+        preset = self.w["model_preset"].value
+        return (self.w["model_path"].value or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+
+    def has_no_distilled(self, family: str) -> bool:
+        """Anima 2.9B: no Turbo of its size exists, so it gets no default sampling model."""
+        return family == "anima" and anima_29b(self.model_name())
+
+    def sample_model_on(self, family: str, trained: bool | None = None, recipe: str | None = None) -> bool:
         """Do samples render on a distilled model, in a family that starts with one as its sampling model
-        (ARCH_SAMPLE_MODEL)? The sampling model, else (also on a full fine-tune, which ignores it) the model to train:
-        `trained` says whether that is distilled, for a model just left (None: the one picked now)."""
+        (preview_sample_model)? The sampling model, else (also on a full fine-tune, which ignores it) the model to
+        train: `trained` says whether that is distilled, for a model just left (None: the one picked now)."""
+        recipe = self.recipe() if recipe is None else recipe
         box, finetune = self.w.get("sample_model_path"), self.w.get("finetune")
         path = str(box.value or "").strip() if box is not None else ""
-        if family not in ARCH_SAMPLE_MODEL:
+        if preview_sample_model(family, recipe) is None:
             return False
         if not path or (finetune is not None and finetune.value):
-            return self.trains_distilled(family) if trained is None else trained
+            return self.trains_distilled(family, recipe) if trained is None else trained
         return TrainConfig(model_arch=family, sample_model_path=path).samples_on_distilled_model()
 
-    def trains_distilled(self, family: str) -> bool:
+    def trains_distilled(self, family: str, recipe: str | None = None) -> bool:
         """Is the model to train itself the distilled one, in a family with a default sampling model?"""
-        if family not in ARCH_SAMPLE_MODEL:
+        if preview_sample_model(family, self.recipe() if recipe is None else recipe) is None:
             return False
-        preset = self.w["model_preset"].value
-        path = (self.w["model_path"].value or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-        return TrainConfig(model_path=path, model_arch=family).samples_on_distilled_model()
+        variant = self.w.get("zimage_variant")
+        return TrainConfig(model_path=self.model_name(), model_arch=family,
+                           **({"zimage_variant": variant.value or "auto"} if variant is not None else {})
+                           ).samples_on_distilled_model()
 
     def follow_trained_variant(self, family: str) -> None:
         """Base and distilled of one family (FLUX.2 Klein 9B): the distilled one samples on itself, so the default
-        sampling model goes (it would load a second time), and picking Base brings it back."""
+        sampling model goes (it would load a second time), and picking Base brings it back. Anima 2.9B likewise: it
+        has none."""
         box = self.w.get("sample_model_path")
-        if box is None:
+        model = preview_sample_model(family, self.recipe())
+        if box is None or model is None:
             return
-        if not self.distilled_before:
+        if not (self.distilled_before or self.has_no_distilled(family)):
             self.follow_family_sample_model(family)
-        elif str(box.value or "").strip() == ARCH_SAMPLE_MODEL[family]["path"]:
+        elif str(box.value or "").strip() == model["path"]:
             box.value = ""
         self.on_sample_model()
 
     def follow_family_sample_model(self, family: str) -> None:
-        """Picking FLUX.2 Klein 9B sets its distilled model as the sampling model (ARCH_SAMPLE_MODEL), as Fizgig samples.
-        One the user set stays, and so do a turbo LoRA file, a fine-tune (which ignores a sampling model) and a model to
-        train that is itself the distilled one. Leaving the family empties it (clear_foreign_sampling_files)."""
+        """Picking a family with a default sampling model (FLUX.2 Klein 9B; under Fizgig's recipe also Anima, Z-Image
+        Base and FLUX 3 Klein) sets its distilled model as the sampling model, as Fizgig samples. One the user set
+        stays, and so do a turbo LoRA file, a fine-tune (which ignores a sampling model), a model to train that is
+        itself the distilled one and Anima 2.9B. Leaving the family empties it (clear_foreign_sampling_files)."""
         box, mode, finetune = (self.w.get(k) for k in ("sample_model_path", "turbo_mode", "finetune"))
-        if (family not in ARCH_SAMPLE_MODEL or box is None or str(box.value or "").strip()
+        model = preview_sample_model(family, self.recipe())
+        if (model is None or box is None or str(box.value or "").strip()
                 or (mode is not None and mode.value == "file") or (finetune is not None and finetune.value)):
             return
-        if not self.trains_distilled(family):
-            box.value = ARCH_SAMPLE_MODEL[family]["path"]
+        if not (self.trains_distilled(family) or self.has_no_distilled(family)):
+            box.value = model["path"]
 
     def on_sample_model(self, _=None) -> None:
         """The sampling model set or cleared, or fine-tuning switched: the sample steps / CFG go to the distilled model's
         or Base's, while they are still the other one's defaults."""
-        if self.loading:
+        if self.loading or self.moving_previews:
             return
         fam, turbo = self.effective_family(), self.turbo_on()
-        if fam in ARCH_SAMPLE_MODEL:
+        if preview_sample_model(fam, self.recipe()) is not None:
             on = self.sample_model_on(fam)
             self.follow_sample_defaults(fam, fam, turbo, turbo, not on, on)
 
     def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool,
-                               old_model: bool = False, new_model: bool = False) -> None:
-        """Move the sample steps / CFG to the new family's or mode's defaults (its distilled sampling model:
-        ARCH_SAMPLE_MODEL; turbo LoRA: ARCH_SAMPLE_DEFAULTS; none: ARCH_FULL_SAMPLE), unless the user changed them from the old defaults (their own choice stays)."""
-        steps, cfg = self.w.get("sample_steps"), self.w.get("sample_cfg")
-        if steps is None or cfg is None:
-            return
-        try:
-            current = (int(steps.value), float(cfg.value))
-        except (TypeError, ValueError):
-            return
-        def defaults(family, turbo, model):  # a family without a turbo LoRA (FLUX 3 Klein) samples at full quality
-            if model and family in ARCH_SAMPLE_MODEL:
-                return ARCH_SAMPLE_MODEL[family]["steps"], ARCH_SAMPLE_MODEL[family]["cfg"]
-            return ARCH_SAMPLE_DEFAULTS.get(family, ARCH_FULL_SAMPLE[family]) if turbo else ARCH_FULL_SAMPLE[family]
+                               old_model: bool = False, new_model: bool = False, old_recipe: str | None = None,
+                               new_recipe: str | None = None) -> None:
+        """Move the sample steps / CFG, the probes' and the LoRA strengths to the new family's, mode's or recipe's
+        defaults (preview_defaults), unless the user changed them from the old defaults (their own choice stays)."""
+        old = preview_defaults(old_family, self.recipe() if old_recipe is None else old_recipe, old_turbo, old_model)
+        new = preview_defaults(new_family, self.recipe() if new_recipe is None else new_recipe, new_turbo, new_model)
+        for keys in (("sample_steps", "sample_cfg"), ("probe_steps", "probe_cfg"), ("turbo_lora_strength",),
+                     ("sample_lora_strength",)):
+            boxes = [self.w.get(k) for k in keys]
+            if any(b is None for b in boxes) or all(old[k] == new[k] for k in keys):
+                continue
+            try:
+                same = all(abs(float(b.value) - float(old[k])) < 1e-6 for b, k in zip(boxes, keys))
+            except (TypeError, ValueError):
+                continue
+            if same:
+                for box, key in zip(boxes, keys):
+                    box.value = new[key]
 
-        if current == defaults(old_family, old_turbo, old_model):
-            steps.value, cfg.value = defaults(new_family, new_turbo, new_model)
-
-    def follow_sample_size(self, old_family: str, new_family: str) -> None:
+    def follow_sample_size(self, old_family: str, new_family: str, old_recipe: str | None = None,
+                           new_recipe: str | None = None) -> None:
         """Move the sample resolution (megapixels), probe size and sample downscale to the new family's starting values
-        (config.sample_size_defaults: MiniMax-H3-Image renders 16 MP and saves half size), each one only while it is
-        still the old family's: a value the user changed stays. The aspect ratio is the user's."""
+        (config.sample_size_defaults: MiniMax-H3-Image renders 16 MP and saves half size; the probe size also follows
+        the preview recipe), each one only while it is still the old one's: a value the user changed stays. The aspect
+        ratio is the user's."""
         old, new = sample_size_defaults(old_family), sample_size_defaults(new_family)
+        old["probe_size"] = preview_probe_size(old_family, self.recipe() if old_recipe is None else old_recipe)
+        new["probe_size"] = preview_probe_size(new_family, self.recipe() if new_recipe is None else new_recipe)
         for key in ("sample_mp", "probe_size", "sample_downscale"):
             box = self.w.get(key)
             if box is None or old[key] == new[key]:
@@ -1723,6 +1836,28 @@ class RulesEngine:
                 continue
             if same:
                 box.value = new[key]
+
+    def on_preview_recipe(self, e) -> None:
+        """The preview recipe changed by hand: what a new setup holds under it (the turbo mode, the default sampling
+        model, the steps, CFG, strengths and probe size) replaces what the other recipe's would, value by value while
+        it is still that one. A load or a restore brings its own values."""
+        old, new = self.recipe_last, e.value or ""
+        self.recipe_last = new
+        if self.loading or old == new:
+            return
+        fam, turbo = self.effective_family(), self.turbo_on()
+        model_on = self.sample_model_on(fam, recipe=old)
+        with self.previews_moving():
+            self.follow_family_turbo(fam, fam, old, new)
+            before, after = preview_sample_model(fam, old), preview_sample_model(fam, new)
+            if (before or {}).get("path") != (after or {}).get("path"):
+                box = self.w.get("sample_model_path")
+                if before and box is not None and str(box.value or "").strip() == before["path"]:
+                    box.value = ""
+                self.follow_family_sample_model(fam)
+            self.follow_sample_defaults(fam, fam, turbo, self.turbo_on(), model_on, self.sample_model_on(fam), old, new)
+            self.follow_sample_size(fam, fam, old, new)
+        self.distilled_before = self.trains_distilled(fam)
 
     def set_quant_options(self, family: str) -> None:
         """The quant choices of the single files to download follow the family (Krea 2 also has fp8)."""
@@ -1976,7 +2111,7 @@ class RulesEngine:
     def on_turbo_mode(self, e) -> None:
         was = self.turbo_last != "none"
         self.turbo_last = e.value
-        if self.loading:
+        if self.loading or self.moving_previews:
             return
         fam = self.effective_family()  # (a loaded model_arch: its family's sample defaults)
         on = self.sample_model_on(fam)
@@ -2048,7 +2183,7 @@ class RulesEngine:
             elif legacy_preset_snapshot(snapshot):  # saved before 4.87.0: switching off loads it as before
                 self.preset_snapshot = TrainConfig.from_dict(snapshot)
             else:
-                self.preset_snapshot = dict(snapshot)
+                self.preset_snapshot = classic_recipe(dict(snapshot))
         except (TypeError, ValueError):
             self.preset_snapshot = None
         held = state.get("prodigyplus_held")
@@ -2132,12 +2267,17 @@ class RulesEngine:
                 snapshot[PRESET_BASE_KEY] = base_state() if base_state is not None else None
                 snapshot[PRESET_ARCH_KEY] = list(self.explicit_arch) if self.explicit_arch else None
                 self.preset_snapshot = snapshot
+                fam = self.effective_family()
+                probes = None
+                if preview_recipe_for(fam, self.recipe()):
+                    want = preview_defaults(fam, self.recipe(), self.turbo_on(), self.sample_model_on(fam))
+                    probes = (want["probe_steps"], want["probe_cfg"])
                 # only the recipe's values (setting a control the recipe does not change can still change it: the
                 # race rows re-read their text, the datasets picker starts a new run of picks), and the download
                 # formats as they are: restore() picks them for the model again first, which fills an empty one
                 quants = {k: snapshot[k] for k in QUANT_KEYS if k in snapshot}
                 with self.load_scope():
-                    self.form.restore({**quants, **identity_recipe(snapshot), "preset_toggle": True})
+                    self.form.restore({**quants, **identity_recipe(snapshot, probes), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
             elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.87.0)
                 self.form.from_config(self.preset_snapshot)
@@ -2200,6 +2340,8 @@ class RulesEngine:
             self.block_boxes = list(boxes)
             for cb in self.block_boxes:
                 cb.on_value_change(lambda e: self.text_from_blocks())
+        if role == "preview_recipe":
+            self.recipe_last = self.control(keys[0]).value or ""
         if role == "start_lr":
             self.start_lr = start_lr if start_lr is not None else Control(
                 "number", self.control(keys[0]).value, key="automagic_start_lr")
@@ -2234,6 +2376,8 @@ class RulesEngine:
                 ctl.on_value_change(self.on_turbo_mode)
             elif role == "sample_model":
                 ctl.on_value_change(self.on_sample_model)
+            elif role == "preview_recipe":
+                ctl.on_value_change(self.on_preview_recipe)
             elif role == "review":
                 ctl.on_value_change(self.request_review)
             elif role == "save_path":

@@ -406,7 +406,7 @@ def official_model(file: str, family: str) -> str | None:
 def _file_settings(cfg: dict, about: dict) -> dict:
     """The settings a file records, which hold no path at all, with the base model put back by its name."""
     from .config import (ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, WAN22_14B_FAMILIES, TrainConfig,
-                         family_named_in)
+                         family_named_in, preview_recipe_for)
 
     if about.get("merged") or cfg.get("merge_loras"):
         raise SpecError("Other LoRAs were merged into its base model, and the file does not say where they are.")
@@ -429,6 +429,8 @@ def _file_settings(cfg: dict, about: dict) -> dict:
     if (float(tc.sample_cfg) <= 1 < ARCH_FULL_SAMPLE.get(family, (0, 1.0))[1] and family not in ARCH_TURBO
             and not tc.samples_on_distilled_model()):
         usual = {**{k: v["path"] for k, v in ARCH_SAMPLE_MODEL.items()}, "anima": "circlestone-labs/Anima-Turbo"}
+        if model := preview_recipe_for(family, tc.preview_recipe).get("model"):
+            usual[family] = model["path"]
         if family not in usual:
             raise SpecError("The file does not say which distilled model its samples were made with.")
         cfg["sample_model_path"] = usual[family]
@@ -1369,6 +1371,17 @@ def make_job(**fields):
     return RenderJob(**fields)
 
 
+def render_text(cfg: dict, prompt: str) -> str:
+    """A test prompt as prepare_prompts caches it and the Renderer looks it up, under the test's shared config."""
+    if not _cfg_get(cfg, "preview_recipe"):
+        return prompt
+    from .archs import get_arch
+    from .config import TrainConfig
+
+    tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+    return get_arch(tc).preview_prompt(tc, prompt)
+
+
 def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     """Cache the prompts' text embeds under the first contestant's config (with_downloads' of it), as the trainer does before probes: the
     Renderer has no text encoder and reads each prompt (and the negative) from the cache. A prompt already there costs
@@ -1383,7 +1396,7 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
-    wanted = list(prompts) + [tc.sample_negative or arch.default_negative]
+    wanted = [arch.preview_prompt(tc, p) for p in prompts] + [arch.preview_negative(tc)]
     rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
     if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return
@@ -1837,7 +1850,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                         rel = image_rel(cid, strength, pi, seed)
                         (test_dir / rel).parent.mkdir(parents=True, exist_ok=True)
                         jobs.append(h.make_job(
-                            prompt=plan.prompts[pi], width=int(settings["width"]), height=int(settings["height"]),
+                            prompt=render_text(cfg, plan.prompts[pi]), width=int(settings["width"]), height=int(settings["height"]),
                             steps=int(settings["steps"]), cfg_scale=float(settings["cfg"]), seed=int(seed),
                             out_path=test_dir / rel, label=f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}",
                             kind=plan.kinds[pi] if plan.kinds[pi] != "both" else "sample",

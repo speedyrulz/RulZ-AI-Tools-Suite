@@ -247,6 +247,7 @@
   "sample_before_training": ["sample_before_training"],
   "sample_negative": ["sample_negative"],
   "sample_skip_layer": ["sample_skip_layer"],
+  "preview_recipe": ["preview_recipe"],
   "turbo_lora": ["turbo_mode", "turbo_lora"],
   "turbo_lora_2": ["turbo_mode", "turbo_lora_2"],
   "turbo_lora_strength": ["turbo_lora_strength"],

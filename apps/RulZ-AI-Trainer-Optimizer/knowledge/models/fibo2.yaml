@@ -35,7 +35,7 @@ facts:
   - text: "Timestep: AI Toolkit's template uses 'weighted' by accident (the author: 'may be ideal'). RulZ AI Trainer's 'reference' is Bria's own trainer recipe: sigma = sigmoid(N(shift, 1)) with probability 0.9 (the shift grows with the image's token count) and uniform otherwise."
     confidence: DOC
     sources: [fb_template_2026_10, doc_trainer_3_28]
-  - text: "Inference: dev wants 50 steps and CFG 5 (RulZ AI Trainer's previews use 30 at 5); the turbo LoRA at 0.75 on dev infers well; test likeness on dev at full steps and CFG without speed LoRAs. A slight yellow tint was reported, and ComfyUI 0.42.1 gave key errors with any FIBO LoRA as of 2026-10-24."
+  - text: "Inference: dev wants 50 steps and CFG 5 (RulZ AI Trainer's previews use the turbo LoRA at 4 steps and CFG 1, as Fizgig's do); the turbo LoRA at 0.75 on dev infers well; test likeness on dev at full steps and CFG without speed LoRAs. A slight yellow tint was reported, and ComfyUI 0.42.1 gave key errors with any FIBO LoRA as of 2026-10-24."
     confidence: REP
     sources: [fb_infer_2026_10, web_imagelora_fibo_2026_10]
   - text: "Memory: about 22 GB at 1024, batch 1 with AdamW 8-bit (one user; another report of 15 GB at batch 2 is probably a different quantisation); the trainer switches the transformer to int8 on GPUs under 22 GB and the text encoder is about 9 GB. AI Toolkit's qfloat8 gave black samples; the ConvRot int8 route works."
@@ -215,7 +215,7 @@ adjust:
 evaluate:
   strength: "1.0; the trained LoRA only, with no speed LoRA on top for the first judgement."
   sampler: "FIBO dev at its default sampler; a turbo LoRA at 0.75 on dev works as a fast second look."
-  steps: "50 on dev for the final judgement (previews use 30)."
+  steps: "50 on dev for the final judgement (trainer previews use the turbo LoRA at 4 steps, CFG 1, as Fizgig does)."
   cfg: "5 on dev."
   notes:
     - "Test likeness on dev at full steps and CFG without speed LoRAs; a distilled look hides a weak LoRA."

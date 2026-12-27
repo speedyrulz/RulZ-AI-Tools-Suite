@@ -1,0 +1,6 @@
+silu_temb_grid.pt: silu(time embedder) of the full MiniMax H3 model at 1025 model times, linspace(0, 1), as rows
+[1025, 2688] bf16, aligned with a pruned file's adaln_t_table rows.
+
+From larryvrh's ComfyUI-MiniMax-H3-Turbo node (Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0), as
+bundled by Fizgig (github.com/shootthesound/Fizgig, assets/h3_silu_temb_grid.safetensors). Only the container is
+changed here (torch.save in place of safetensors, which this repository's .gitignore excludes).

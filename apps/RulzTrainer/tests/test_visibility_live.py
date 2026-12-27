@@ -111,6 +111,8 @@ WIZARD_FAMILY_SETTINGS = {
     "Preview with Krea 2 Turbo": {"krea2"},
     "Preview with Anima Turbo": {"anima"},
     "Preview with the distilled Klein": {"flux2_klein"},
+    "Preview with Z-Image Turbo": {"zimage"},
+    "Preview with the distilled FLUX 3 Klein": {"flux3_klein"},
 }
 WIZARD_CHARACTER_ONLY = {"Trigger word on Ideogram 4"}
 

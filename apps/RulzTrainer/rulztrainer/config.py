@@ -1266,6 +1266,81 @@ GENERIC_SAMPLE_SIZE = {"sample_mp": 1.0, "probe_size": 512, "sample_downscale": 
 ARCH_SAMPLE_SIZE = {"minimax_h3_image": {"sample_mp": 16.0, "probe_size": 2048, "sample_downscale": 2}}
 
 
+# ---- the preview recipe (preview_recipe): how samples and probes render. "" = this trainer's own, as every setup saved
+# before the setting existed; "fizgig" = Fizgig's (github.com/shootthesound/Fizgig b1d698e, 27 Dec 2026), what a new setup
+# starts with. A family that is not listed renders the same under both (FLUX.2 Klein 9B, FIBO 2.0, Ideogram 4.6, Z-Image
+# Turbo already follow Fizgig; the others are not in Fizgig). Per family, only the keys that differ:
+#   turbo        the turbo LoRA turbo_lora "auto" stands for: repo / file (left out: ARCH_TURBO's), strength, steps, cfg
+#   turbo_off    True = a new setup starts with no turbo LoRA
+#   sample_lora  the sampling LoRA sample_lora "auto" stands for: repo, file, strength
+#   model        the sampling model a new setup starts with: path, steps, cfg ("variant": that variant of the family only)
+#   full         (steps, cfg) without a turbo LoRA or sampling model
+#   negative     the negative prompt when sample_negative is empty
+#   probe_size   the face probe's side a new setup starts with (Fizgig's preview size)
+PREVIEW_RECIPES = ("", "fizgig")
+FIZGIG_NEGATIVE = ("blurry, low detail, noisy, washed out, oversaturated, distorted anatomy, extra limbs, duplicate "
+                   "objects, text, watermark, logo, frame, cropped subject, flat lighting, muddy colors")
+FIZGIG_PREVIEWS: dict[str, dict] = {
+    # res_multistep on ComfyUI's simple schedule without the turbo LoRA (skip layer 22 for sigma >= the first half);
+    # plain Euler on the same schedule and no skip layer with it
+    "moss_image": {"turbo": {"strength": 0.6, "steps": 8, "cfg": 2.0},
+                   "sample_lora": {"repo": "ShootTheSound/Fizgig-MOSS-Image-SFT-Look-LoRA",
+                                   "file": "moss_image_sft_look_lora.safetensors", "strength": 1.0},
+                   "full": (30, 4.0), "negative": "worst quality, bad anatomy, watermark, jpeg artifact",
+                   "probe_size": 1024},
+    "krea2": {"turbo": {"strength": 0.7, "steps": 10, "cfg": 1.0}, "negative": FIZGIG_NEGATIVE, "probe_size": 1024},
+    "qwen_image21": {"full": (25, 3.0), "negative": FIZGIG_NEGATIVE, "probe_size": 1024},
+    # its AdaLN layers are applied at run time on the pruned files, as Fizgig does
+    "minimax_h3": {"turbo": {"repo": "larryvrh/MiniMax-H3-Turbo-Lora", "file": "minimax_h3_turbo_v4_step600.safetensors",
+                             "strength": 0.75, "steps": 6, "cfg": 1.0},
+                   "full": (20, 1.0), "probe_size": 768},
+    # DPM++ 2M SDE Karras; the negative is encoded in 77-token chunks
+    "sdxl": {"turbo_off": True, "full": (30, 3.0),
+             "negative": ("deformed iris, deformed pupils, semi-realistic, cgi, 3d, render, sketch, cartoon, drawing, "
+                          "anime, text, cropped, out of frame, worst quality, low quality, jpeg artifacts, ugly, "
+                          "duplicate, morbid, mutilated, extra fingers, mutated hands, poorly drawn hands, poorly drawn "
+                          "face, mutation, deformed, blurry, dehydrated, bad anatomy, bad proportions, extra limbs, "
+                          "cloned face, disfigured, gross proportions, malformed limbs, missing arms, missing legs, "
+                          "extra arms, extra legs, fused fingers, too many fingers, long neck,mask"),
+             "probe_size": 1024},
+    "anima": {"model": {"path": "circlestone-labs/Anima-Turbo", "steps": 10, "cfg": 1.0}, "probe_size": 1024},
+    "zimage": {"model": {"path": "Tongyi-MAI/Z-Image-Turbo", "steps": 8, "cfg": 1.0, "variant": "base"},
+               "full": (25, 4.0), "probe_size": 1024},
+    "flux3_klein": {"model": {"path": "black-forest-labs/flux-3-image-klein", "steps": 16, "cfg": 1.0},
+                    "probe_size": 1024},
+    "flux2_klein": {"probe_size": 768},
+    "fibo2": {"probe_size": 1024},
+    "ideogram46": {"probe_size": 1024},
+    "minimax_h3_image": {"probe_size": 2048},
+}
+
+
+# the families whose sampler itself differs under a preview recipe (the trainer marks their models: model.preview_recipe);
+# others that share a sampler with one of them (P-H3-Image and MiniMax-H3-Image use MiniMax H3's) are not in Fizgig's
+# recipe and keep their own
+PREVIEW_SAMPLER_FAMILIES = ("moss_image", "sdxl", "minimax_h3")
+
+
+def preview_recipe_for(family: str, recipe: str) -> dict:
+    """The family's entry of a preview recipe ({} for "" and for a family the recipe does not change)."""
+    return FIZGIG_PREVIEWS.get(family, {}) if recipe == "fizgig" else {}
+
+
+def auto_turbo_entry(family: str, recipe: str) -> dict | None:
+    """The turbo LoRA turbo_lora "auto" stands for, as {repo, file, ...}: the family's (ARCH_TURBO), with the preview
+    recipe's own file where it names one. None for a family without a turbo LoRA."""
+    if family not in ARCH_TURBO:
+        return None
+    mine = preview_recipe_for(family, recipe).get("turbo", {})
+    return {**ARCH_TURBO[family], **{k: mine[k] for k in ("repo", "file") if k in mine}}
+
+
+def auto_sample_lora(family: str, recipe: str) -> dict | None:
+    """The sampling LoRA sample_lora "auto" stands for, as {repo, file, strength}: the preview recipe's where it names
+    one, else the family's (ARCH_SAMPLE_LORA). None for a family without one."""
+    return preview_recipe_for(family, recipe).get("sample_lora") or ARCH_SAMPLE_LORA.get(family)
+
+
 def sample_size_defaults(family: str) -> dict:
     """{sample_mp, probe_size, sample_downscale} a family's samples start at (square samples: sample_aspect 1:1)."""
     return dict(ARCH_SAMPLE_SIZE.get(family, GENERIC_SAMPLE_SIZE))
@@ -1334,6 +1409,8 @@ def apply_preset(data: dict, name: str) -> dict:
         raise ValueError(f"Unknown preset {name!r}; available: {sorted(PRESETS)}")
     out = dict(data)
     out.update(PRESETS[name])
+    if data.get("preview_recipe"):  # its probes render as its samples do: the steps and CFG the config names stay
+        out.update({k: data[k] for k in ("probe_steps", "probe_cfg") if k in data})
     face_p, body_p = PRESET_PROBE_PROMPTS.get(name, ("", ""))
     subject = run_trigger(out) or "the character"
     if not out.get("probe_face_prompt"):
@@ -1794,6 +1871,9 @@ class TrainConfig:
     sample_before_training: bool = False  # generate samples at step 0 before the first training step
     sample_negative: str = ""
     sample_skip_layer: int = 22  # negative-branch skip layer; -1 disables
+    preview_recipe: str = ""  # how samples and probes render: "" = this trainer's own (every setup saved before 5.32.0) |
+    #   fizgig = Fizgig's preview recipe (FIZGIG_PREVIEWS), what a new setup starts with: the LoRAs "auto" stands for,
+    #   the sampler and the default negative prompt. Steps, CFG, strengths and sizes are their own settings
     turbo_lora: str = "auto"  # a LoRA (e.g. an 8-step distill) applied only while sampling: auto = the model family's
     #                            turbo LoRA (ARCH_TURBO, downloaded), "" = none, or a .safetensors path
     turbo_lora_2: str = "auto"  # Wan 2.2 A14B: the Lightning LoRA of the LOW-noise expert (turbo_lora is the high one's);
@@ -2820,6 +2900,9 @@ class TrainConfig:
             raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
         if not 0.0 <= float(self.lora_dropout) < 1.0:
             raise ValueError(f"lora_dropout must be 0 (off) or more and below 1, got {self.lora_dropout!r}")
+        if self.preview_recipe not in PREVIEW_RECIPES:
+            raise ValueError('preview_recipe must be "" (this trainer\'s own) or fizgig, got '
+                             f"{self.preview_recipe!r}")
         if self.sample_sampler not in SAMPLE_SAMPLERS:
             raise ValueError(f"sample_sampler must be one of {', '.join(SAMPLE_SAMPLERS)}, got {self.sample_sampler!r}")
         self.sample_lcm_noise, self.sample_lcm_noise_end = float(self.sample_lcm_noise), float(self.sample_lcm_noise_end)

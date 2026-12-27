@@ -253,7 +253,7 @@ adjust:
 evaluate:
   strength: "0.6-0.9 (0.8-1.2 worked in a Pony test; 2.0 breaks anatomy). Tune the checkpoint and the strength as a pair."
   sampler: "Euler (or the model's usual sampler) for the character alone; add a DMD2 4-step LoRA only afterwards, one LoRA at a time with a fixed seed."
-  steps: "About 30 for the character alone; DMD2 uses 4-8 steps with an LCM sampler."
+  steps: "About 30 for the character alone (trainer previews: 30 steps at CFG 3, as Fizgig's); DMD2 uses 4-8 steps with an LCM sampler."
   cfg: "About 6 for the character alone; 1 with DMD2."
   notes:
     - "Compare the character alone with the character plus DMD2 on the same seed before trusting a stack: nobody has tested whether DMD2 changes likeness."

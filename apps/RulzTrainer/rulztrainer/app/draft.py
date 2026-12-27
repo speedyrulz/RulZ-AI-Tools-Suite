@@ -55,7 +55,8 @@ ID_RE = re.compile(r"[0-9a-f]{16}")
 # the order a PATCH applies its keys in: the model first (the model, then a Custom path), then its source (whose
 # single-files choice the page offers only for a model that takes it, so it is checked on the model this PATCH
 # picks), then the turbo mode, the sampling model and the optimizer, whose rules follow the model, then the rest in the page's order
-FIRST_KEYS = ("model_preset", "model_path", "model_source", "turbo_mode", "sample_model_path", "optimizer")
+FIRST_KEYS = ("model_preset", "model_path", "model_source", "preview_recipe", "turbo_mode", "sample_model_path",
+              "optimizer")
 # a PATCH key refused for one of these when its turn comes is tried once more after the other keys (an earlier key of
 # the same PATCH may enable or show it: automagic_lr_reset_to after automagic_lr_reset, which the order puts later)
 AGAIN = ("greyed out", "hidden")
@@ -69,12 +70,12 @@ FLAG_KEYS = {"model_source": "hf_source_by_family", "turbo_mode": "turbo_none_by
 GIVE_BACK = {"model_source": rules.FILE_SOURCE, "turbo_mode": "auto"}
 # keys no rule is wired to whose value changes what a driver's change does to another key (found by
 # tests/golden/sweep_keys.py --inputs, pinned by tests/test_app_draft_fix2.py): the trigger word in the Identity
-# preset's probe prompts, the job name in the wizard's config path, the sample steps and CFG in each other's model
-# defaults, the frame count in the video training-data menu. The app's value replays the owner's of these with the
+# preset's probe prompts, the job name in the wizard's config path, the sample (and probe) steps and CFG in each
+# other's model defaults, the frame count in the video training-data menu. The app's value replays the owner's of these with the
 # owner's drivers (app_values). (The sweep also finds noise_run and soup_run, read by the Identity preset, which loads
 # the whole form back with its recipe and switches both off: an owner's value of them never reaches the preset after
 # it, so they are left out.)
-INPUT_KEYS = ("trigger_word", "job_name", "sample_steps", "sample_cfg", "train_frames")
+INPUT_KEYS = ("trigger_word", "job_name", "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "train_frames")
 # keys of the form a PATCH does not take, with the reason (served in values and fields all the same): none since stage
 # 2c, which took the race rows and the Merge LoRAs rows (ROW_KEYS)
 NOT_TAKEN: dict[str, str] = {}
@@ -782,7 +783,7 @@ class Draft:
             bad = _bad_engine(data)
             if bad:
                 raise ValueError(bad)
-            data["form"] = upgrade_controls(data["form"])
+            data["form"] = rules.classic_recipe(upgrade_controls(data["form"]))
             return {"id": None, **from_version_1(data)}
         ident = data.get("id")
         if not isinstance(ident, str) or not ID_RE.fullmatch(ident):
@@ -800,7 +801,10 @@ class Draft:
         bad = _bad_kept(kept)
         if bad:
             raise ValueError(bad)
-        return {"id": ident, "rev": rev, "form": upgrade_controls(data["form"]), "origins": upgrade_origins(origins),
+        if "preview_recipe" not in data["form"]:  # (saved before 5.32.0: "" is its own value, not the app's)
+            origins = [*origins, "preview_recipe"]
+        return {"id": ident, "rev": rev, "form": rules.classic_recipe(upgrade_controls(data["form"])),
+                "origins": upgrade_origins(origins),
                 "base": data.get("base"),
                 "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept,
                 "guide": data.get("guide"),  # (absent before 4.88.0: not set up; guide_record reads any shape)
@@ -833,7 +837,7 @@ class Draft:
         self._base_source = data.get("base_source")
         engine = data.get("engine") or {}
         form.restore_base(data.get("base"))
-        form.restore(data["form"], explicit_arch=engine.get("explicit_arch"))
+        form.restore(rules.classic_recipe(data["form"]), explicit_arch=engine.get("explicit_arch"))
         page = {k: v for k, v in engine.items() if k != "advanced"}
         page["advanced"] = False
         form.rules.restore_page_state(page)
@@ -1234,7 +1238,7 @@ class Draft:
                 # on the owner's model; the model-selecting drivers first, then the set-up, then the preset and the rest)
                 # (and what else the set-up reads of the owner's: the datasets, a driver, for the references it fills
                 # and the goal's Kinds)
-                selecting = [k for k in rest if k in G.Guide.MODEL_SELECTING or k in FIRST_KEYS[:3]
+                selecting = [k for k in rest if k in G.Guide.MODEL_SELECTING or k in FIRST_KEYS[:4]
                              or k in GUIDE_INPUTS]
                 rest = [k for k in rest if k not in selecting]
                 selecting += [k for k in GUIDE_INPUTS if k in self._origins and k not in drivers]
@@ -2070,6 +2074,7 @@ class Draft:
         captions {trigger} stays (a run fills it in when it starts); in the others it is filled in now. `unsure`: the
         prompts of an older recipe that may name the subject it was saved with (recipes.for_next_run), said."""
         settings = upgrade_controls(settings)  # (a recipe saved before 4.149.0: its one every_unit, per interval)
+        settings = {"preview_recipe": "", **settings}  # (saved before 5.32.0: it renders its previews as it did)
 
         def inner():
             current = json_safe(self.form.snapshot(self._values))
@@ -2089,7 +2094,7 @@ class Draft:
                 # values (and their record) are the ones the set-up put in on the scratch's model
                 both = {**kept, **mine}
                 status, out = scratch.patch({"id": scratch.id, "rev": scratch.rev, "set": {
-                    k: both[k] for k in (*FIRST_KEYS[:3], *G.Guide.MODEL_SELECTING) if k in both}})
+                    k: both[k] for k in (*FIRST_KEYS[:4], *G.Guide.MODEL_SELECTING) if k in both}})
                 if status != 200:
                     raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
                 status, out = scratch.guide_setup_checked(scratch.id, scratch.rev, g.goal,
