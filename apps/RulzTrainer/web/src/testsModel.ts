@@ -33,9 +33,40 @@ export interface TestOptions {
   live: string | null
   contact: { ok: boolean; error: string | null } | null
   on_instance: boolean
+  /** The LoRAs of Google Drive (docs/drive-to-rentals-contract.md, section 14). */
+  drive?: DriveOptions
 }
 
-export interface CheckPick { key: string; label: string; reason: string | null }
+/** A LoRA of Google Drive that can be tested on an instance; `ok` false: it cannot be picked and `reason` says why. */
+export interface DriveLora { key: string; label: string; name: string; job: string | null; size: number; at: number | null; ok: boolean; reason: string | null; note: string | null }
+/** For This PC `loras` is empty and `note` says where they are tested. `error`: none of them can be picked now. */
+export interface DriveOptions { loras: DriveLora[]; error: string | null; note: string | null }
+
+export type DriveStartState = 'fetching' | 'starting' | 'started' | 'unknown' | 'failed' | 'cancelled'
+/** A start that first has the instance fetch LoRAs from Google Drive (GET /tests/starts/{id}). */
+export interface DriveStartJob {
+  id: string
+  state: DriveStartState
+  cancelling: boolean
+  can_cancel: boolean
+  instance: string
+  name: string
+  pictures: number
+  created: number
+  bytes: number
+  size: number
+  frac: number | null
+  file: string
+  file_number: number
+  files: number
+  note: string | null
+  error: string | null
+  message: string | null
+  test_id: string | null
+  url: string | null
+}
+
+export interface CheckPick { key: string; label: string; reason: string | null; note?: string | null }
 export interface CheckDriver {
   contestant: string
   label: string
@@ -56,11 +87,12 @@ export interface CheckAnswer {
   live: string | null
 }
 
-export interface StartAnswer { started: boolean | null; test_id: string; where: string; message: string; url: string; repeat: boolean }
+/** `start`: the job of a test with a LoRA of Google Drive (a 202); `test_id` and `url` are null until it has started. */
+export interface StartAnswer { started: boolean | null; test_id: string; where: string; message: string; url: string; repeat: boolean; start?: DriveStartJob | null }
 
 export interface ListedTest { id: string; where: string; instance: string | number | null; name: string; state: string; state_text: string; created: string | null; url: string }
 
-export interface ViewContestant { id: string; label: string; kind: 'file' | 'soup'; of?: string[]; run_id: string | null }
+export interface ViewContestant { id: string; label: string; kind: 'file' | 'soup'; of?: string[]; run_id: string | null; source?: 'drive' }
 export interface ViewPrompt { index: number; text: string; kind: string }
 /** One "Also load" file of a test's results: how much of it the model took. */
 export interface Companion { name: string; strength: number; matched?: number | null; missed?: number | null; unread?: number | null; warning?: string | null }
@@ -138,7 +170,9 @@ export interface TestView {
 }
 
 export interface PickInfo {
-  run_id: string
+  /** Null for a LoRA of Google Drive that no run made. */
+  run_id: string | null
+  source?: 'drive'
   file: string
   label: string
   step: number | null
@@ -216,10 +250,34 @@ export interface PanelState {
 
 const usable = (f: OptFile): boolean => !f.unavailable
 
-/** The groups the panel shows: one per Compare run (with its slot), then the files added from other runs. */
+export const DRIVE_GROUP = 'drive'
+export const isDriveKey = (key: string): boolean => key.startsWith('drive:')
+export const hasDrivePick = (d: Pick<Draft, 'picks'>): boolean => d.picks.some((p) => isDriveKey(p.key))
+
+/** Why a LoRA of Google Drive cannot be picked now (null: it can). */
+export const driveReason = (l: DriveLora, o: DriveOptions): string | null => (l.ok && !o.error ? null : l.reason ?? o.error ?? 'It cannot be tested.')
+
+/** The LoRAs of Google Drive as one group of the picker (null when the answer lists none). */
+export function driveGroup(o: TestOptions): Group | null {
+  const d = o.drive
+  if (!d || !d.loras.length) return null
+  const files: OptFile[] = d.loras.map((l) => ({ key: l.key, label: l.label, name: l.name, step: null, size: l.size, unavailable: driveReason(l, d) }))
+  return { id: DRIVE_GROUP, label: 'Google Drive', slot: null, ok: true, reason: null, files, extra: false }
+}
+
+/** The words of a Google Drive LoRA in the select: label and size, the day it was added when two share a label. The reason
+ *  it cannot be picked is a sentence and stands in the list below the select. */
+export function driveOptionText(l: DriveLora, o: DriveOptions): string {
+  const twin = o.loras.filter((x) => x.label === l.label).length > 1
+  const added = twin && l.at ? `, added ${whenText(new Date(l.at * 1000).toISOString())}` : ''
+  return `${l.label}, ${bytesText(l.size)}${added}${driveReason(l, o) ? ' (cannot be tested)' : ''}`
+}
+
+/** The groups the panel shows: one per Compare run (with its slot), then the files added from other runs, then Google Drive. */
 export function groupsOf(o: TestOptions, s: PanelState, slots: Record<string, number>): Group[] {
   const runs: Group[] = o.runs.map((r) => ({ id: r.id, label: r.label, slot: slots[r.id] ?? null, ok: r.ok, reason: r.reason, files: r.files, extra: false, job: r.job }))
-  return [...runs, ...s.extras]
+  const drive = driveGroup(o)
+  return [...runs, ...s.extras, ...(drive ? [drive] : [])]
 }
 
 function defaultRows(o: TestOptions, uid: number): { rows: PickRow[]; uid: number } {
@@ -259,6 +317,7 @@ export function restoreState(saved: PanelState, o: TestOptions): PanelState {
   const known = new Set<string>()
   for (const r of o.runs) for (const f of r.files) known.add(f.key)
   for (const g of extras) for (const f of g.files) known.add(f.key)
+  for (const l of o.drive?.loras ?? []) known.add(l.key)
   const rows = saved.rows.filter((r) => known.has(r.key))
   const live = new Set(rows.map((r) => r.uid))
   const soups = saved.soups.map((x) => x.filter((u) => live.has(u))).filter((x) => x.length >= 2)
@@ -756,10 +815,10 @@ export function pickPlan(info: PickInfo): PickPlan {
 
 export const LOOSE_NO_PICK = 'This file is not from a run (a loose folder), so there is no run to pick it from.'
 
-/** Why Pick is off for a contestant (null: it can be asked). A soup is mixed, not saved; a file whose answer names no run is a loose folder (the server says 409 cannot_pick for it). `run_id` undefined: not known, ask the server. */
-export function pickBlocked(c: { kind: string; run_id?: string | null }): string | null {
+/** Why Pick is off for a contestant (null: it can be asked). A soup is mixed, not saved; a file whose answer names no run is a loose folder (the server says 409 cannot_pick for it). `run_id` undefined: not known, ask the server. A LoRA of Google Drive (`source`) can be picked without a run. */
+export function pickBlocked(c: { kind: string; run_id?: string | null; source?: 'drive' }): string | null {
   if (c.kind === 'soup') return SOUP_NO_PICK
-  if (c.run_id === null) return LOOSE_NO_PICK
+  if (c.run_id === null && c.source !== 'drive') return LOOSE_NO_PICK
   return null
 }
 

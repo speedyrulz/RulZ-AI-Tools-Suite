@@ -95,6 +95,8 @@ DESTROY_WHY_ORIGIN = "Destroy is chosen only for a send made from a browser on t
 DESTROY_WHY_RENTED = "Destroy is only for instances this app rented."
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
               "standard": "Use the standard file", "link": "The instance downloads it from the link"}
+DRIVE_FILE_LABEL = "The instance downloads it from Google Drive"  # (vastui's words)
+DRIVE_ZIP_LABEL = "Google Drive zip, downloaded by the instance"
 AFTER_LABELS = {"stop": "Stop it", "destroy": "Destroy it", "leave": "Leave it running"}
 ASSUMED_UPLOAD_MBPS = 100.0  # vastui.ASSUMED_UPLOAD_MBPS: this PC's upload speed is not known
 LINK_SOURCE_FIELDS = ("kind", "name", "size", "repo_id", "path", "commit", "version", "file", "model", "base_model")
@@ -338,7 +340,23 @@ def press_id(khash: str) -> str:
 
 
 def is_zip(d: dict) -> bool:
+    """A zip that the instance downloads itself, from Hugging Face or from Google Drive."""
     return (d or {}).get("kind") == "hf_zip"
+
+
+def from_drive(entry: dict) -> bool:
+    """vastui.from_drive: the planned dataset's or file's source is the user's Google Drive."""
+    source = (entry or {}).get("source")
+    return isinstance(source, dict) and source.get("store") == "drive"
+
+
+def drive_source_view(src: dict) -> dict:
+    """What an answer says of a file in Google Drive: its uid in the library, never a Drive file id."""
+    path = str(src.get("name") or src.get("path") or "")
+    return {"store": "drive", "uid": V.safe_text(src.get("uid") or "", 16), "size": int(V.num(src.get("size")) or 0),
+            "name": scrub(path.rsplit("/", 1)[-1], 200),
+            **({"encrypted": src["encrypted"] is True, "cache": isinstance(src.get("cache"), dict)}
+               if "encrypted" in src else {})}
 
 
 def size_text(n) -> str:
@@ -385,8 +403,10 @@ def file_view(i: int, e: dict) -> dict:
             "bytes": int(V.num(e.get("bytes")) or 0), "kind": V.safe_text(e.get("kind") or "file", 20),
             "standard": None if std is None else {"file": scrub(std.get("file") or "", 200),
                                                   "repo": scrub(std.get("repo") or "", 200)},
-            "source": source_view(e.get("source"), LINK_SOURCE_FIELDS) if link else None,
-            "options": [{"key": k, "label": HOW_LABELS[k]} for k in file_options(e)], "default": default_choice(e)}
+            "source": None if not link else drive_source_view(e["source"]) if from_drive(e) else
+            source_view(e.get("source"), LINK_SOURCE_FIELDS),
+            "options": [{"key": k, "label": DRIVE_FILE_LABEL if k == "link" and from_drive(e) else HOW_LABELS[k]}
+                        for k in file_options(e)], "default": default_choice(e)}
 
 
 def dataset_view(d: dict) -> dict:
@@ -395,8 +415,9 @@ def dataset_view(d: dict) -> dict:
     zipped = is_zip(d)
     return {"name": scrub(d.get("name") or "", 200), "path": scrub(d.get("path"), 1000) or None, "files": count,
             "bytes": int(V.num(d.get("bytes")) or 0), "kind": "hf_zip" if zipped else "folder",
-            "source": source_view(d.get("source"), ZIP_SOURCE_FIELDS) if zipped else None,
-            "uploads": not zipped}
+            "source": None if not zipped else drive_source_view(d["source"]) if from_drive(d) else
+            source_view(d.get("source"), ZIP_SOURCE_FIELDS),
+            "uploads": not zipped, **({"label": DRIVE_ZIP_LABEL} if zipped and from_drive(d) else {})}
 
 
 def plan_view(plan) -> dict:
@@ -856,6 +877,31 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         except Exception as e:  # noqa: BLE001
             raise fail(e, "The run's files could not be looked at.") from None
 
+    def drive_zips_gone(plan) -> tuple[list[dict], list[str]]:
+        """(blockers, notes) for the plan's zips in Google Drive, asked now: a zip that Google does not hold as recorded,
+        or a Drive that is not connected, is a blocker; a Google that does not answer says nothing about the file."""
+        zips = {str(d["source"].get("uid")): d for d in plan.datasets if is_zip(d) and from_drive(d)}
+        fleet = ui.hooks.fleet() if zips and ui.hooks.fleet is not None else None
+        if fleet is None:
+            return [], []
+
+        def blocked(d: dict, why: str) -> dict:
+            return {"key": "datasets", "path": str(d.get("name") or ""), "reason": why}
+
+        try:
+            library, drive = fleet.library, fleet.drive
+            if drive.status()["state"] != "ready":
+                return [blocked(d, "its zip is in Google Drive, which is not connected") for d in zips.values()], []
+            items = library.items()
+            said = {uid: "it is not in the list of files in Google Drive" for uid in zips if uid not in items}
+            said.update(library.check({uid: items[uid] for uid in zips if uid in items}, drive))
+        except Exception as e:  # noqa: BLE001  (its text may name an address)
+            print(f"[new ui] sends: asking Google about a zip: {type(e).__name__}", flush=True)
+            return [], ["Google Drive could not be asked whether the datasets' zips are still there."]
+        return [blocked(zips[uid], f"the zip in Google Drive cannot be used ({V.safe_text(why, 200)}): save the dataset "
+                                   "there again, or remove the zip on the dataset's page")
+                for uid, why in said.items() if why], []
+
     # ---- read: the sends and their progress
 
     @api.get(BASE)
@@ -906,7 +952,8 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         what the send would do: the run's job, datasets and model files with sizes and choices, settings that change
         on the instance, blockers, notes, warnings (what matters only on this PC's GPUs), the after-run choices, the
         cost with the target, the Hugging Face bucket state, and `preview` + `uploads_hash` for the send. Nothing is
-        sent, rented or written (Hugging Face is asked about the run's zip datasets, as the classic dialog does)."""
+        sent, rented or written (Hugging Face is asked about the run's zip datasets, as the classic dialog does, and
+        Google about a LoRA in Google Drive that the run continues from)."""
         b = as_dict(body)
         local = is_local_viewer(request)
         mgr = manager()
@@ -922,8 +969,11 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         gpus = gpus_of(target)
         plan = plan_of(mgr, config, gpus)
         digest = inventory_hash(plan)
+        gone, asked = drive_zips_gone(plan)  # (before a machine is rented for a run that cannot get its dataset)
+        plan.blockers = [*plan.blockers, *gone]
+        zip_notes += asked
         pid = previews.put({"config": config, "job": job, "links": dict(plan.links or {}), "hash": digest,
-                            "gpus": gpus})
+                            "gpus": gpus, "gone": gone})
         view = plan_view(plan)
         if target is not None and target["kind"] == "instance":
             painted = ignoremask.send_warning(
@@ -1158,8 +1208,8 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         if digest != pv["hash"] or b.get("uploads_hash") != pv["hash"]:
             return 409, {"error": "changed", "message": "What goes up changed since the preview (or the hash is not "
                                                         "the preview's): preview the send again."}, False
-        if plan.blockers:
-            first = plan.blockers[0]
+        if plan.blockers or pv["gone"]:
+            first = [*plan.blockers, *pv["gone"]][0]
             return 409, {"error": "blocked", "message": scrub(f"{first.get('reason') or 'A problem'}: "
                                                               f"{first.get('path') or first.get('key') or ''}", 500)}, \
                 False

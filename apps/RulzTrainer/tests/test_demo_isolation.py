@@ -958,3 +958,10 @@ def test_a_run_dispatched_before_a_restart_of_the_demo_is_answered_not_a_key_err
     assert world.fleet.load_run(key)["fill"] is False and "remote-queued" in world.machine("7070").jobs
     done = demo_vast.instance_remote(world, {"id": 7070}).agent("record", "no-such-job")
     assert done.returncode == 1 and b"[refused]" in done.stderr
+
+
+def test_the_demo_has_its_own_google_drive(tmp_path):
+    """Never this PC's Google sign-in, nor its list of the files in Google Drive."""
+    fleet = demo_runs.demo_fleet(tmp_path)
+    assert (fleet.drive.path, fleet.library.path) == (tmp_path / "vast" / "google_drive.json", tmp_path / "vast" / "drive_library.json")
+    assert fleet.drive.status()["state"] == "off"

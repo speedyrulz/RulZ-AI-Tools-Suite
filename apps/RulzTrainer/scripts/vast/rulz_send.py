@@ -53,7 +53,7 @@ from rulz_fleet import Fleet, Refused  # noqa: E402
 from rulz_ids import VAST  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
 
-from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
+from rulztrainer import drivelib, ignoremask, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
 
 STEPS = (("rent", "Rent the instance"), ("boot", "Instance starting"), ("reach", "Connect"),
@@ -110,6 +110,11 @@ NOT_RENTED = "No machine was rented."
 ENDED_FIRST = "The workflow ended this rental before it was sent."
 OF_WORKFLOW = "This send belongs to a workflow, which decides itself what happens to the machine."
 UPLOADS = "cache_uploads"  # in the state folder: the packs pulled here while they go up to Hugging Face
+# a dataset cache pack that a rental uploads to Google Drive (docs/drive-to-rentals-contract.md, section 7)
+PACK_TIMES = 20  # a pack larger than its dataset's zip times this is not uploaded
+PACK_MOST = 200 * 10 ** 9  # nor one larger than this
+PACKS_EVERY = 600.0  # seconds between two looks for packs whose upload nobody saw the end of
+PACK_LOST = 24 * 3600.0  # such an upload that Google does not have after this long is given up
 
 
 def job_name_problem(job) -> str:
@@ -136,6 +141,9 @@ class SendError(Exception):
 
 class SendBusy(SendError):
     """Another program runs the sends and does not know the rules this request needs: try again later."""
+
+
+KEPT_BACK = ("withheld", "expired")  # kinds of FilesError: Google did not hand out a file of Google Drive in time
 
 
 class _Wait(Exception):
@@ -302,10 +310,27 @@ def hf_versioned(ds: dict) -> str:
     return f"{ds['name']}_{str(ds['source']['sha256']).lower()[:8]}"
 
 
-def zip_password(source: dict) -> str | None:
-    """The zip's password from this PC's password file (rulztrainer.hfzip), read at the moment of the unpack step."""
+def drive_uids(plan) -> list[str]:
+    """The files of the Google Drive library that a plan's machine downloads: LoRAs, zips and saved caches."""
+    sources = [e["source"] for e in plan.files + plan.datasets if isinstance(e.get("source"), dict)]
+    sources += [x["cache"] for x in sources if isinstance(x.get("cache"), dict)]
+    return sorted({x["uid"] for x in sources if x.get("store") == "drive"})
+
+
+def in_drive(entry: dict) -> bool:
+    """Whether a plan's dataset or file, a source or a cache record says that its file is in the user's Google Drive."""
+    return (entry.get("source") or entry).get("store") == "drive"
+
+
+def zip_password(source: dict, name: str = "", root=None) -> str | None:
+    """The zip's password from this PC's password file (rulztrainer.hfzip), read at the moment of the unpack step. That
+    of a zip in Google Drive goes by the dataset's name in the datasets folder root and the zip's uid: the dataset may
+    have been saved again meanwhile, with another password (rulztrainer.drivezip)."""
     try:
         from rulztrainer import hfzip
+        if in_drive(source):
+            from rulztrainer import drivezip
+            return drivezip.password_for(name, root, source.get("uid") or "")
     except ImportError:
         return None
     return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
@@ -354,6 +379,11 @@ def choice_for(entry: dict, choices: dict) -> dict | None:
 # ---------------------------------------------------------------- the manager
 
 
+def _unfinished(item: dict) -> bool:
+    """Whether something is left to do for a pack in the Google Drive library that a send saved."""
+    return bool(item.get("send") and (item.get("unrecorded") or item.get("unused") or item.get("replaces")))
+
+
 class SendManager:
     """`home` is the state folder (remote.STATE by default); fleet, market and files default to real ones built on it
     (files: a module with rulz_files' functions). now / sleep are replaced by tests; executor(instance, mark, func)
@@ -398,6 +428,7 @@ class SendManager:
         self._caching: set[str] = set()  # sends whose cache step has a worker now
         self._cache_halt: set[str] = set()  # sends whose cache step is over: their worker stops at its next look
         self._staged: set[str] = set()  # the folders below UPLOADS whose upload runs in this process
+        self._packs_at = -1e18  # when the packs in Google Drive are looked at next: at the start, then PACKS_EVERY
         # uploader(func): runs a pulled pack's upload to Hugging Face after the cache step ended (a thread of this
         # process: the instance is not kept for it; a process that exits mid-upload records nothing)
         self.uploader = lambda func: threading.Thread(target=func, daemon=True, name="rulz-cache-upload").start()
@@ -957,20 +988,52 @@ class SendManager:
 
     # ---------------------------------------------------------------- the plan of a send
 
-    def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None) -> rulz_plan.SendPlan:
+    def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None,
+                drive: bool = True) -> rulz_plan.SendPlan:
         """What a config needs from this PC (slow: it walks the file system, and asks Civitai / Hugging Face about a
-        model link once, here: rulz_plan.check_links, unless `links` gives the checked sources)."""
+        model link, and Google about a LoRA in Google Drive, once, here: rulz_plan.check_links and _check_drive_loras,
+        unless `links` gives the checked sources). drive: rulz_plan.plan_send's (False for a workflow)."""
         if links is None:
-            links = rulz_plan.check_links(config)
-        return rulz_plan.plan_send(config, Path(root), gpus, links=links)
+            links = {**rulz_plan.check_links(config), **(self._check_drive_loras(config) if drive else {})}
+        return rulz_plan.plan_send(config, Path(root), gpus, links=links, drive=drive)
+
+    def _check_drive_loras(self, config: dict) -> dict:
+        """{the setting's text: what is checked of that LoRA in Google Drive, or {"error": why not}}: that it is in the
+        library or in a run's record, and that Google still has it as recorded, asked now. No file id is in it."""
+        out = {}
+        for loc, _key, value in rulz_plan.drive_loras(config):
+            if loc != (rulz_plan.DRIVE_LORA_KEY,) or value in out:
+                continue
+            uid, _name = drivelib.parse_lora(value)
+            try:
+                self.fleet._need_drive()
+                entry = self.fleet.library.lora_entry(uid, self.fleet.runs())
+                if entry is None:
+                    out[value] = {"error": self.fleet.library.problem() or drivelib.NOT_THERE.rstrip(".")}
+                    continue
+                why = self.fleet.library.check({uid: entry}, self.fleet.drive)[uid]
+                out[value] = {"error": why} if why else {"store": "drive", "uid": uid, "name": entry["name"],
+                                                         "sha256": entry["sha256"], "size": entry["size"]}
+            except (Refused, ValueError, rulz_drive.DriveError) as e:  # (LibraryError is a ValueError)
+                out[value] = {"error": clean(getattr(e, "message", None) or e).rstrip(".")}
+        return out
+
+    def drive_in_use(self, uid: str) -> bool:
+        """Whether a send on its way may still fetch this file of the Google Drive library: nobody removes it then."""
+        return any(uid in (s.get("drive_uids") or []) for s in self._peek()
+                   if s["state"] in LIVE and not s.get("queued"))
 
     def _plan(self, s: dict) -> rulz_plan.SendPlan:
         plan = self._plans.get(s["id"])
         if plan is None:  # (a model link stays pinned to the source checked when the send was made)
-            plan = rulz_plan.plan_send(s["config_in"], Path(s["root"]), s["gpus"], links=s.get("links") or {})
+            plan = rulz_plan.plan_send(s["config_in"], Path(s["root"]), s["gpus"], links=s.get("links") or {},
+                                       drive=not s.get("flow"))
             if plan.blockers:
                 raise _Fatal("The run's files changed since it was sent: " + "; ".join(
                     f"{b['reason']}: {b['path']}" for b in plan.blockers[:3]))
+            uids = drive_uids(plan)
+            if not set(uids) <= set(s.get("drive_uids") or []):  # (a dataset was saved to Google Drive again meanwhile)
+                self._mut(s["id"], lambda x: x.update(drive_uids=sorted({*uids, *(x.get("drive_uids") or [])})))
             self._plans[s["id"]] = plan
         return plan
 
@@ -1066,7 +1129,7 @@ class SendManager:
         else:
             offer = rent.get("offer")
             gpus = int(getattr(offer, "num_gpus", None) or (offer or {}).get("num_gpus") or 1) if offer else 1
-        plan = self.preview(config, root, gpus, links=links)
+        plan = self.preview(config, root, gpus, links=links, **({"drive": False} if flow else {}))
         if plan.blockers:
             raise SendError("It cannot be sent: " + "; ".join(f"{b['reason']}: {b['path'] or b['key']}"
                                                               for b in plan.blockers[:4]))
@@ -1104,7 +1167,8 @@ class SendManager:
         if not update:
             steps["update"].update(state="skipped")
         steps[first].update(state="going", started=now)
-        caches = [{"name": d["name"], "source": {k: d["source"][k] for k in ("repo_type", "repo_id", "path")},
+        caches = [{"name": d["name"], "source": {k: d["source"][k] for k in ("store", "repo_type", "repo_id", "path")
+                                                 if k in d["source"]},
                    "protected": bool(d.get("protected"))}
                   for d in plan.datasets if d.get("kind") == "hf_zip" and d.get("save_cache")]
         if not caches:
@@ -1127,6 +1191,8 @@ class SendManager:
             send["warnings"]["hours"] = hours
         if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
             send["caches"] = caches
+        if drive_uids(plan):
+            send["drive_uids"] = drive_uids(plan)
         used = bool(flow) and self.market.key_used(flow["key"])
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
             live = [x for x in data["sends"] if x["state"] in LIVE]
@@ -1483,7 +1549,8 @@ class SendManager:
                         self._warn(s["id"], "internal", f"Internal error: {type(e).__name__}")
                     except SendError:
                         pass
-            for part in (self._after_runs, self._endings, self._pending_stops, self._pending_offs, self._follow_stops):
+            for part in (self._after_runs, self._endings, self._pending_stops, self._pending_offs, self._follow_stops,
+                         self._packs):
                 try:
                     part()
                 except Exception as e:  # noqa: BLE001
@@ -2055,6 +2122,13 @@ class SendManager:
                 self._retry(sid, str(e))
             else:
                 self._fail(sid, rulz_files.scrub(str(e)))
+        except rulz_drive.DriveError as e:
+            if e.kind == "cancelled":  # by a cancel, or because this program ends: then the send goes on at its next start
+                return
+            if e.waits or e.kind == "ssh":
+                self._retry(sid, e.message)
+            else:
+                self._fail(sid, clean(e.message))
         except (SystemExit, remote.Unreachable, OSError, subprocess.SubprocessError) as e:
             self._retry(sid, str(e) or type(e).__name__)
         except Exception as e:  # noqa: BLE001
@@ -2126,12 +2200,17 @@ class SendManager:
                 if not rulz_plan.remote_ok(dest):
                     raise _Fatal(f"{name} cannot be sent: its name is not one the instance accepts ({clean(dest)}).")
 
-                def linked(d, _t, base=base, name=name, size=size):
-                    self._progress(sid, f"{name}: the instance is downloading it from the link",
-                                   (base + min(d, size)) / total)
+                place = "Google Drive" if in_drive(entry) else "the link"
 
-                self.files.fetch_from_link(remote_, entry["source"], dest, progress=linked, cancel=cancel,
-                                           sleep=self.sleep)
+                def linked(d, _t, base=base, size=size,
+                           said=f"{name}: the instance is downloading it from {place}"):
+                    self._progress(sid, said, (base + min(d, size)) / total)
+
+                if in_drive(entry):
+                    self._fetch_drive_lora(s, entry, remote_, linked, cancel)
+                else:
+                    self.files.fetch_from_link(remote_, entry["source"], dest, progress=linked, cancel=cancel,
+                                               sleep=self.sleep)
                 done += size
 
                 def got(x, p=path, d=dest):
@@ -2178,6 +2257,58 @@ class SendManager:
             s = self._mut(sid, sent) or s
         self._advance(sid, "files", f"{len(todo)} file(s) on the instance" if todo else "nothing to upload")
 
+    def _fetch_drive_lora(self, s: dict, entry: dict, remote_, progress, cancel) -> None:
+        """A LoRA of the user's Google Drive onto the instance, through a copy that is lent for it. The list, or a run's
+        record of what it replaced since, must still name the very file that was checked when the send was made. When it
+        is gone, or Google keeps refusing, and the same file is on this PC, it goes up from here, with a warning."""
+        sid, src, name = s["id"], entry["source"], entry["name"]
+        got = self.fleet.library.lora_entry(src["uid"], self.fleet.runs()) or self.fleet.replaced_file(src["sha256"])
+        if got is None or (got["sha256"], got["size"]) != (src["sha256"], src["size"]):
+            trouble = _Fatal(f"{name}: " + (self.fleet.library.problem() or drivelib.NOT_THERE))
+            said = f"{name} is not in the list of Google Drive files any more"
+        else:
+            try:
+                self.files.fetch_from_drive(remote_, self.fleet.drive, got, entry["dest"], progress=progress,
+                                            cancel=cancel, sleep=self.sleep)
+                return
+            except rulz_files.FilesError as e:
+                if e.kind not in KEPT_BACK:
+                    raise
+                trouble, said = e, f"Google Drive did not hand out {name}"
+            except rulz_drive.DriveError as e:
+                if e.kind != "gone":
+                    raise
+                trouble, said = e, f"{name} is no longer in Google Drive"
+        here = self._lora_here(s, src, cancel)
+        if here is None:
+            raise trouble
+        self._warn(sid, f"drive:{src['uid']}", f"{said}, so it is sent from this PC.")
+        self.files.upload_file(remote_, str(here), entry["dest"], sha256=src["sha256"],
+                               progress=lambda d, t: progress(d, t, said=f"{name}: uploading"), cancel=cancel,
+                               sleep=self.sleep, home=self.home)
+
+    def _lora_here(self, s: dict, src: dict, cancel) -> Path | None:
+        """A LoRA of Google Drive on this PC, by its bytes: where its run's files were downloaded to (also when the run
+        has saved another file of that name in Google Drive since), or in the output folder."""
+        places, item = [], self.fleet.library.get(src["uid"]) or {}
+        for run in self.fleet.runs():
+            for path, kept in (run.get("drive_files") or {}).items():
+                if isinstance(kept, dict) and src["name"] in (kept.get("name"), path.rpartition("/")[2]):
+                    with suppress(rulz_drive.DriveError):
+                        places.append(self.fleet.pull_folder(run).joinpath(*rulz_drive.path_parts(path)[1:]))
+        job = item.get("job")
+        if isinstance(job, str) and not job_name_problem(job):
+            folders = [Path(s["root"]) / "output"]
+            with suppress(OSError):  # (nothing was downloaded yet)
+                folders += self.fleet.pulls.iterdir()
+            places += [folder / job / src["name"] for folder in folders]
+        for place in places:
+            with suppress(OSError, ValueError):
+                if place.is_file() and place.stat().st_size == src["size"] and self.files.target_for(
+                        str(place), home=self.home, cancel=cancel)["sha256"] == src["sha256"]:
+                    return place
+        return None
+
     def _check_disk(self, s: dict, plan, files: list[dict]) -> None:
         """The free disk there against the bytes still to come, plus 10% (amendment 11)."""
         snap = self._look(s["instance"], fresh=True)
@@ -2216,10 +2347,12 @@ class SendManager:
                 raise _Retry(snap.get("error") or "the instance did not answer")
             have, marks = set(snap.get("datasets") or []), snap.get("dataset_marks") or {}
             if ds.get("kind") == "hf_zip":
-                self._hf_zip(s, ds, have, marks, done, total)
-                done += size
-                self._note(sid, f"{name}: on the instance", frac=done / total)
-                continue
+                here = self._hf_zip(s, ds, have, marks, done, total)
+                if here is None:
+                    done += size
+                    self._note(sid, f"{name}: on the instance", frac=done / total)
+                    continue
+                ds = here  # (Google did not hand out the zip: the folder goes up from this PC, as every other one)
             stage = None
             try:
                 local = Path(ds["path"]) if ds.get("kind") != "files" else None
@@ -2259,16 +2392,50 @@ class SendManager:
             self._note(sid, f"{name}: on the instance", frac=done / total)
         self._advance(sid, "datasets", f"{len(plan.datasets)} dataset(s) on the instance")
 
-    def _hf_zip(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> None:
-        """A dataset from a Hugging Face zip: the instance downloads the zip itself (a signed address from this PC,
-        never the token) and unpacks it into datasets/<name> with the mark hfzip:<sha256>. The same mark there: nothing
-        to do. That name there with other files: datasets/<name>_<sha8> (recorded in renames), so nothing is ever
-        unpacked over a folder a run may be reading. The password is read from this PC's password file only now, for
+    def _hf_zip(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> dict | None:
+        """A dataset from a Hugging Face or Google Drive zip: the instance downloads the zip itself (a signed address
+        from this PC, or that of a copy that is lent for it, never the token) and unpacks it into datasets/<name> with
+        the mark hfzip:<sha256>. The same mark there: nothing to do. That name there with other files:
+        datasets/<name>_<sha8> (recorded in renames), so nothing is ever unpacked over a folder a run may be reading.
+        The password is read from this PC's password file only now, for
         the unpack call's ssh stdin, and kept nowhere. Then, when a cache was saved for its source (contract section
-        13), that cache is put back (_put_back_cache: a failure there is only a warning)."""
-        final = self._hf_zip_folder(s, ds, have, marks, base, total)
+        13), that cache is put back (_put_back_cache: a failure there is only a warning).
+        Returns None; or, when Google Drive kept the zip back and the unchanged folder is on this PC, the dataset as
+        that folder, to be sent like every other one. The send remembers it, so that a restart does not ask Google
+        again, nor takes the folder that came there meanwhile for somebody else's."""
+        sid, name = s["id"], ds["name"]
+        folder = {"path": str(self._datasets_root(s) / name), "name": name, "kind": "folder", "bytes": ds["bytes"]}
+        if name in (s.get("from_here") or []):
+            return folder  # (_w_datasets says it when it is gone)
+        try:
+            final = self._hf_zip_folder(s, ds, have, marks, base, total)
+        except rulz_files.FilesError as e:
+            if not in_drive(ds) or e.kind not in KEPT_BACK or not self._folder_here(s, ds):
+                raise
+
+            def change(x):
+                x["from_here"] = sorted({*(x.get("from_here") or []), name})
+                x["warnings"][f"drive:{name}"] = clean(f"Google Drive did not hand out the zip of {name}, so its "
+                                                       "folder is sent from this PC.")
+            self._mut(sid, change)
+            return folder
         if isinstance(ds["source"].get("cache"), dict):
             self._put_back_cache(s, ds, final)
+        return None
+
+    def _folder_here(self, s: dict, ds: dict) -> bool:
+        """Whether the folder of a dataset whose zip is in Google Drive is on this PC and still what that zip holds: the
+        zip of this send's plan, not one that was saved meanwhile."""
+        return any(r["name"] == ds["name"] and r["here"] and r["uid"] == ds["source"].get("uid")
+                   for r in rulz_plan.drive_zips(self._datasets_root(s)))
+
+    def _fetch_zip(self, remote_, source: dict, dest: str, **ways) -> None:
+        """The instance downloads a zip or a saved cache from where it is kept."""
+        if in_drive(source):
+            self.files.fetch_zip(remote_, source, dest, drive=self.fleet.drive, entry_of=self.fleet.library.entry,
+                                 sleep=self.sleep, **ways)
+        else:
+            self.files.fetch_from_repo(remote_, source, dest, sleep=self.sleep, **ways)
 
     def _hf_zip_folder(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> str:
         """_hf_zip's dataset part; returns the folder's name on the instance."""
@@ -2291,9 +2458,10 @@ class SendManager:
         dest = self.files.zip_dest(src)
         if not rulz_plan.remote_ok(dest):
             raise _Fatal(f"{name}: the zip's name is not one the instance accepts ({clean(dest)}).")
+        place = "Google Drive" if in_drive(src) else "Hugging Face"
 
         def fetching(d, _t):
-            self._progress(sid, f"{name}: the instance downloads the zip from Hugging Face",
+            self._progress(sid, f"{name}: the instance downloads the zip from {place}",
                            (base + min(d, size) * 0.5) / total)
 
         said = [""]  # the instance's note: an old ZipCrypto zip that Python decrypts says how slow that is
@@ -2306,8 +2474,8 @@ class SendManager:
             said[0] = text
             self._note(sid, f"{name}: {text}" if text else f"{name}: unpacking on the instance")
 
-        self.files.fetch_from_repo(remote_, src, dest, progress=fetching, cancel=cancel, sleep=self.sleep)
-        password = zip_password(src)
+        self._fetch_zip(remote_, src, dest, progress=fetching, cancel=cancel)
+        password = zip_password(src, name, self._datasets_root(s))
         try:
             self.files.unzip_on_instance(remote_, dest, final, mark, password, progress=unpacking, cancel=cancel,
                                          sleep=self.sleep, note=noted)
@@ -2319,8 +2487,8 @@ class SendManager:
 
     def _put_back_cache(self, s: dict, ds: dict, final: str) -> None:
         """The cache saved for an hf_zip dataset goes back into datasets/<final>/.rulz_cache: nothing when the folder's
-        cache-state already names this pack; else the instance downloads the pack zip (fetch_from_repo, pinned to its
-        commit), unpacks it into datasets/<final>.rulzcache with the mark hfzip:<pack sha256> and the DATASET's
+        cache-state already names this pack; else the instance downloads the pack zip (_fetch_zip, pinned to its commit
+        or its bytes), unpacks it into datasets/<final>.rulzcache with the mark hfzip:<pack sha256> and the DATASET's
         password (read only now), and cache-place (at most twice) moves it in. All of it within RESTORE_LIMIT. Any
         failure, and running out of time, is a warning: the run still goes and computes its cache. A cancel of the
         send goes through. A pack made in another folder (root_same false) is a warning too: only the caches keyed
@@ -2337,14 +2505,15 @@ class SendManager:
                 self._warn(sid, key, None)
                 return
             self._note(sid, f"{name}: putting back the saved cache")
-            pack_src = {"repo_type": src["repo_type"], "repo_id": src["repo_id"],
-                        **{k: cache.get(k) for k in ("path", "sha256", "size", "commit")}}
+            pack_src = cache if in_drive(cache) else {
+                "repo_type": src["repo_type"], "repo_id": src["repo_id"],
+                **{k: cache.get(k) for k in ("path", "sha256", "size", "commit")}}
             dest = self.files.zip_dest(pack_src)
             if not rulz_plan.remote_ok(dest):
                 raise rulz_files.FilesError("its name is not one the instance accepts", "local")
             pack = f"{final}.rulzcache"
-            self.files.fetch_from_repo(remote_, pack_src, dest, cancel=cancel, sleep=self.sleep)
-            password = zip_password(src)
+            self._fetch_zip(remote_, pack_src, dest, cancel=cancel)
+            password = zip_password(src, name, self._datasets_root(s))
             try:
                 self.files.unzip_on_instance(remote_, dest, pack, mark, password, cancel=cancel, sleep=self.sleep)
             finally:
@@ -2369,7 +2538,7 @@ class SendManager:
             self._warn(sid, key, f"The saved cache of {name} could not be put back ({why}): the run computes it again.")
 
     def _datasets_root(self, s: dict) -> Path:
-        """The WebUI's datasets folder of a send (where its Hugging Face zip sources are kept: rulz_plan's default)."""
+        """The WebUI's datasets folder of a send (where its zip sources are kept: rulz_plan's default)."""
         return Path(s["root"]).resolve() / "datasets"
 
     def _cache_note(self, sid: str, text: str, frac=None) -> None:
@@ -2407,6 +2576,7 @@ class SendManager:
         started = s["steps"]["cache"].get("started") or self.now()
         if self.now() - started > CACHE_LIMIT:
             self._cache_halt.add(sid)
+            self._packs_at = min(self._packs_at, self.now() + 60.0)  # (a pack may be in Google Drive all the same)
             self._warn(sid, "cache", f"Saving the dataset caches took longer than {int(CACHE_LIMIT // 60)} minutes, so "
                                      "it was left: the next run computes what is missing.")
             self._advance(sid, "cache", "not saved: it took too long")
@@ -2470,8 +2640,11 @@ class SendManager:
         """The dataset's source as it is now ((source, "") or (None, why not)): still saving its cache, and still the
         same zip the send unpacked (a name pointed at another zip since is not saved over)."""
         try:
-            from rulztrainer import hfzip
-            src = next((x for x in hfzip.list_sources(self._datasets_root(s), digests=False)
+            if in_drive(item):
+                from rulztrainer import drivezip as zips
+            else:
+                from rulztrainer import hfzip as zips
+            src = next((x for x in zips.list_sources(self._datasets_root(s), digests=False)
                         if x["name"] == item["name"]), None)
         except Exception as e:  # noqa: BLE001
             return None, f"its source could not be read ({type(e).__name__})"
@@ -2490,7 +2663,8 @@ class SendManager:
         source and deletes the folder. Not saved, with the reason: the dataset sits in a renamed folder there (its cache
         would not match later), nothing new was computed since the saved pack was placed (cache-state: the same mark
         and the same listing), a password-protected zip whose password is no longer here (never uploaded
-        unencrypted). A dropped connection is tried again CACHE_TRIES times in all; anything else is a warning."""
+        unencrypted). A dropped connection is tried again CACHE_TRIES times in all; anything else is a warning.
+        The pack of a dataset whose zip is in Google Drive never comes here: _cache_to_drive."""
         sid, name = s["id"], item["name"]
         folder = (s.get("renames") or {}).get(name, name)
         key = f"cache:{name}"
@@ -2519,9 +2693,9 @@ class SendManager:
             if (state.get("mark") == "hfzip:" + str(saved["sha256"]).lower() and state.get("listing")
                     and state.get("listing") == state.get("placed_listing")):
                 return "cache unchanged: nothing to save", None
-        password = zip_password(src)
+        password = zip_password(src, name, self._datasets_root(s))
         try:
-            if not password and (item.get("protected") or src.get("has_password")):
+            if not password and (item.get("protected") or src.get("has_password") or src.get("encrypted")):
                 self._warn(sid, key, f"The dataset cache of {name} was not saved: the zip's password is no longer on "
                                      "this PC, and a password-protected dataset's cache is never uploaded unencrypted.")
                 return "not saved: no password", None
@@ -2531,6 +2705,8 @@ class SendManager:
                 try:
                     self._cache_note(sid, f"{name}: packing the cache on the instance", n * share)
                     remote_ = self._remote(s)
+                    if in_drive(src):
+                        return self._cache_to_drive(s, name, src, password, remote_, over, part), None
                     state = self.files.pack_on_instance(remote_, folder, password, cancel=over, sleep=self.sleep,
                                                         progress=part(0.0, 0.5, f"{name}: packing the cache on the "
                                                                                 "instance"))
@@ -2550,6 +2726,12 @@ class SendManager:
                         return "nothing to save (no cache on the instance)", None
                     why = rulz_files.scrub(e.message)
                     again = e.kind == "ssh"
+                except rulz_drive.DriveError as e:
+                    if e.kind == "cancelled":
+                        raise rulz_files.Cancelled() from None
+                    why, again = clean(e.message), e.waits or e.kind == "ssh"
+                except (Refused, ValueError) as e:  # (LibraryError is a ValueError)
+                    why, again = clean(e), False
                 except (SystemExit, remote.Unreachable, OSError, subprocess.SubprocessError) as e:
                     why, again = clean(str(e) or type(e).__name__), True
                 finally:
@@ -2565,6 +2747,187 @@ class SendManager:
                 return "not saved", None
         finally:
             password = None
+
+    # ---- a pack that the rental uploads to Google Drive (docs/drive-to-rentals-contract.md, section 7)
+    #
+    # The library's item of a pack is the one record of its upload, written before the address leaves this PC:
+    # "uploading" while Google does not have it whole, and "unrecorded" until its dataset names it. So a restart at any
+    # point, and the hour of the step running out, leave something that _settle_packs can finish.
+
+    def _cache_to_drive(self, s: dict, name: str, src: dict, password: str | None, remote_, over, part) -> str:
+        """The instance packs the cache of a dataset and uploads the pack straight to Google Drive; the word on it once
+        Google has said that it is there whole and the dataset's record names it. An upload of this very step from
+        before a restart is asked about first and gone on with: packing again would break it."""
+        from rulztrainer import drivezip, hfzip
+
+        self.fleet._need_drive()
+        sid, root, library, drive = s["id"], self._datasets_root(s), self.fleet.library, self.fleet.drive
+        key, pack = f"cache:{name}", rulz_drive.CachePack(name)
+        state = began = None
+        for uid, item in library.items("cache").items():
+            if item.get("send") != sid or item.get("dataset") != name or not item.get("unrecorded"):
+                continue
+            word = self._settle_pack(uid, item)
+            if word is not None:
+                return word
+            there = remote_.agent_json("cache-pack-state", "--name", name)
+            if isinstance(there, dict) and there.get("state") == "done":
+                there = rulz_files._pack_done(there)
+                if there["sha256"] == item["sha256"]:
+                    state, began = there, item
+                    continue
+            library.drop(uid)  # (Google does not have it and the instance no longer has that pack)
+        if state is None:
+            state = self.files.pack_on_instance(remote_, name, password, cancel=over, sleep=self.sleep, progress=part(
+                0.0, 0.5, f"{name}: packing the cache on the instance"))
+        size, uid = state["bytes"], drivelib.uid_of(state["sha256"])
+        left = None if began else drive.room()
+        why = ("it is much larger than the dataset itself" if size > min(PACK_TIMES * int(src["size"]), PACK_MOST) else
+               "Google Drive has too little room for it" if left is not None and left < size else "")
+        if why:
+            self._warn(sid, key, f"The dataset cache of {name} ({size / 1e9:.1f} GB) was not saved: {why}.")
+            return "not saved: too large"
+        about = {"dataset": name, "root": str(root), "send": sid, "zip": src["uid"], "encrypted": bool(password),
+                 "unrecorded": True}
+        kept = library.get(uid)
+        if kept is not None and kept["state"] == "ready":
+            if self._pack_there(kept):  # (these very bytes are there already)
+                library.update(uid, at=round(self.now()), **about)
+                return self._record_pack(uid)
+            library.drop(uid)
+        rows = rulz_drive.hash_files(remote_, pack, [state["path"]], cancel=over, sleep=self.sleep)["files"]
+        file = rows.get(state["path"])
+        if file is None or (file["sha256"], file["size"]) != (state["sha256"], size):
+            raise rulz_files.FilesError("the packed cache changed on the instance.", "remote")
+        entry = rulz_drive.send_file(
+            drive, remote_, pack, file, f"{drivezip.FOLDER}/{name}/{name}{hfzip.CACHE_SUFFIX}",
+            pending=lambda record: library.add("cache", record, "uploading", at=round(self.now()), **about),
+            began=began, progress=part(0.5, 1.0, f"{name}: the instance saves the cache to Google Drive"), cancel=over,
+            sleep=self.sleep, marks={"rulz": "cache", "uid": uid})
+        library.add("cache", entry, "ready")
+        return self._record_pack(uid)
+
+    def _pack_there(self, item: dict) -> bool:
+        """Whether Google has this pack whole. DriveError when that cannot be said now."""
+        found = rulz_drive.problem(item, self.fleet.drive.confirm([item["id"]])[item["id"]])
+        if found == "unsure":
+            raise rulz_drive.DriveError("offline", "Google has not said the checksum of the saved cache yet.")
+        return not found
+
+    def _settle_pack(self, uid: str, item: dict) -> str | None:
+        """What became of the upload of a pack: its word when Google has it whole (it is on record then), None when
+        Google does not have it. DriveError when that cannot be said now."""
+        if not self._pack_there(item):
+            return None
+        self.fleet.library.update(uid, state="ready")
+        return self._record_pack(uid)
+
+    def _record_pack(self, uid: str) -> str:
+        """A pack that Google has whole becomes its dataset's saved cache, and the one it replaces is removed from
+        Google Drive. One whose dataset is gone, or got another zip with a password (perhaps another one), is
+        removed itself. Every step can be done again; ValueError when the datasets' records cannot be read now, which
+        says nothing about the dataset: nothing is changed then."""
+        from rulztrainer import drivezip
+
+        library = self.fleet.library
+        item = library.get(uid)
+        name, root = item["dataset"], Path(item["root"])
+        if not root.is_dir():  # (a drive that is not connected says nothing about the dataset)
+            raise ValueError("the datasets folder is not there.")
+        row = next((r for r in drivezip.list_sources(root, digests=False, strict=True) if r["name"] == name), None)
+        if row is None or (row["uid"] != item.get("zip") and (row["encrypted"] or item.get("encrypted"))):
+            library.update(uid, unrecorded=False, unused=True)
+            with suppress(rulz_drive.DriveError, ValueError):  # (at a later look)
+                self._remove_pack(uid)
+            return "not saved: the dataset got another zip meanwhile" if row else "not saved: the dataset is gone"
+        old = (row["cache"] or {}).get("uid")
+        if old and old != uid and ((library.get(old) or {}).get("at") or 0) > (item.get("at") or 0):
+            # an upload that took longer than its cache step: a later send has saved a newer cache meanwhile
+            library.update(uid, unrecorded=False, unused=True)
+            with suppress(rulz_drive.DriveError, ValueError):  # (at a later look)
+                self._remove_pack(uid)
+            return "not saved: a newer cache was saved meanwhile"
+        if old != uid:
+            olds = [*(item.get("replaces") or []), old, *((library.get(old or "") or {}).get("replaces") or [])]
+            library.update(uid, replaces=[u for u in dict.fromkeys(olds) if u and u != uid])
+            drivezip.set_cache(name, {"uid": uid, "sha256": item["sha256"], "size": item["size"]}, root)
+        library.update(uid, unrecorded=False, unused=False)
+        with suppress(rulz_drive.DriveError, ValueError):  # (the old pack is removed at a later look)
+            self._drop_replaced(uid)
+        return f"saved ({item['size'] / 1e6:.0f} MB)"
+
+    def _drop_replaced(self, uid: str) -> None:
+        library = self.fleet.library
+        olds = (library.get(uid) or {}).get("replaces") or []
+        left = [old for old in olds if not self._remove_pack(old)]
+        if left != olds:
+            library.update(uid, replaces=left)
+
+    def _remove_pack(self, uid: str) -> bool:
+        """Delete a pack that nothing uses from Google Drive. False: it is still used, or lent to a rental. ValueError
+        when a dataset's record cannot be read, DriveError when Google cannot answer now."""
+        from rulztrainer import drivezip
+
+        library, drive = self.fleet.library, self.fleet.drive
+        item = library.get(uid)
+        if item is None or item["kind"] != "cache":
+            return True
+        if drivezip.uses(uid) or self.drive_in_use(uid) or drive.lent_of([item]):
+            return False
+        try:
+            drive.remove(item["id"], item["name"], item["parent"])
+        except rulz_drive.DriveError as e:
+            if e.waits:
+                raise
+            library.update(uid, unused=False)
+            return True  # (the user renamed or moved it: it stays there, and in the list)
+        library.drop(uid)
+        return True
+
+    def _packs(self) -> None:
+        """Now and then, and at the start: hand the packs that something is left to do for to a worker (it asks
+        Google)."""
+        now, library = self.now(), getattr(self.fleet, "library", None)
+        if now < self._packs_at or library is None:
+            return
+        self._packs_at = now + PACKS_EVERY
+        if any(_unfinished(item) for item in library.items("cache").values()):
+            self.executor("", ("packs",), self._settle_packs)
+
+    def _packs_left(self, iid: int) -> int:
+        """How many packs an instance may still be uploading although the hour of their cache step is over: these hold
+        nothing up any more (a run's own files do, see finals_done)."""
+        over = {s["id"] for s in self._live() if s["instance"] == iid and s["step"] != "cache"}
+        return sum(item["state"] == "uploading" and item.get("send") in over
+                   for item in self.fleet.library.items("cache").values())
+
+    def _settle_packs(self) -> None:
+        """Finish what an ended program, or a cache step whose hour was over, left of the packs in Google Drive."""
+        library = self.fleet.library
+        for uid, item in library.items("cache").items():
+            sid, name = item.get("send"), item.get("dataset")
+            s = self._raw(sid) or {}
+            if not _unfinished(item) or sid in self._caching or (s.get("step") == "cache" and s["state"] not in FINAL):
+                continue  # (that send's own worker does it)
+            try:
+                if item.get("unrecorded"):
+                    word = self._settle_pack(uid, item)
+                    if word is None:
+                        if self.now() - item["at"] > PACK_LOST:
+                            library.drop(uid)
+                        continue
+                    if len(s.get("caches") or []) == 1:
+                        self._warn(sid, "cache", None)  # (that the step took too long)
+                    self._warn(sid, f"cache:{name}", None)
+                    self._cache_result(sid, name, word)
+                elif item.get("unused"):
+                    self._remove_pack(uid)
+                else:
+                    self._drop_replaced(uid)
+            except (rulz_drive.DriveError, ValueError):
+                continue  # (asked again at the next look)
+            except Exception as e:  # noqa: BLE001  (one pack's trouble must not stop the others)
+                self.errors.append(f"_settle_packs: {type(e).__name__}")
 
     def _upload_job(self, s: dict, name: str, src: dict, local: Path, stage: Path):
         """The job that uploads a pulled pack (no instance needed): upload_pack, hfzip.set_cache, the folder deleted;
@@ -2939,7 +3302,8 @@ class SendManager:
         facts = {"sends_over": not others, "reachable": ok, "no_job": ok and not snap.get("job_running"),
                  "queue_empty": ok and not (snap.get("queue") or {}).get("waiting"),
                  "no_tests": ok and not snap.get("tests_running"), "no_entries": not entries_on(st, iid),
-                 "no_download": not self._downloading(iid) and not snap.get("drive_running"),
+                 "no_download": not self._downloading(iid) and (snap.get("drive_running") or 0) <= (
+                     self._packs_left(iid) if snap.get("drive_running") else 0),
                  "finals_done": all(not r.get("final_pull") and r.get("state") != "running" and not self._drive_due(r) and
                                     (action != "destroy" or not self._states_due(r, st["settings"])) for r in runs),
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}

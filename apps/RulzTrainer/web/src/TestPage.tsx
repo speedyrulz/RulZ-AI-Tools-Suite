@@ -313,7 +313,8 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                       const c = o.col
                       const look = slotLook(o.slot)
                       const mark = columnMark(c)
-                      const blocked = pickBlocked({ kind: c.kind, run_id: contestantOf.get(c.contestant)?.run_id })
+                      const from = contestantOf.get(c.contestant)
+                      const blocked = pickBlocked({ kind: c.kind, run_id: from?.run_id, source: from?.source })
                       return (
                         <div key={`h${o.index}`} className="tr-head" data-first={o.first || undefined} style={{ borderTopColor: look.token }}>
                           <div className="tr-head__name">

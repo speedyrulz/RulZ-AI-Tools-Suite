@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import importlib
 import os
 import re
 import sys
@@ -42,6 +43,12 @@ LINK_FILE = {"transformer_link": "transformer_file"}  # the setting a link stand
 # what of a checked source goes into a plan, a send and the sent config (never a token, never a signed address)
 LINK_SOURCE_KEYS = ("kind", "link", "name", "size", "sha256", "repo_id", "path", "commit", "version", "file", "model",
                     "base_model", "early_access")
+# a LoRA that is in the user's Google Drive ("drive-lora:<uid>/<name>": rulztrainer.drivelib, which alone recognises it;
+# docs/drive-to-rentals-contract.md, section 8): only to continue from, and only in the base settings. plan_send gives
+# it a files entry of kind "link" too, and `links` holds what of it was checked (never a Drive file id).
+DRIVE_LORA_KEY = "resume_from"
+DRIVE_LORA_KEYS = ("store", "uid", "name", "sha256", "size")
+DRIVE_LORA_LINE = "This LoRA is in Google Drive. Use Send to vast.ai, or download it to this PC first."
 
 
 @dataclass
@@ -113,36 +120,74 @@ def _inventory(path):
     return count, size
 
 
-def _hf_sources(datasets_root):
-    """find(path) -> (source, folder) | None over the Hugging Face zip datasets of this datasets folder: which source
-    holds the path is hfzip.source_containing's answer (the WebUI asks the same), the row is list_sources' (changed_here
-    included). Never finds anything when the module or its file cannot be read (then every dataset goes the old way)."""
+def _app_module(name):
+    """rulztrainer.<name> (the app's own folder on the path)."""
+    app = str(Path(__file__).resolve().parents[2])
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    return importlib.import_module(f"rulztrainer.{name}")
+
+
+def _zip_rows(module, root, digests=True):
+    """The saved zip sources of one module (hfzip or drivezip); none when it or its file cannot be read."""
     try:
-        app = str(Path(__file__).resolve().parents[2])
-        if app not in sys.path:
-            sys.path.insert(0, app)
-        from rulztrainer import hfzip
-        root = Path(datasets_root)
-        rows = {src["name"]: (src, (root / src["name"]).resolve()) for src in hfzip.list_sources(root)}
+        return list(_app_module(module).list_sources(root, digests=digests))
     except Exception:  # noqa: BLE001
-        return lambda p: None
+        return []
+
+
+def drive_zips(datasets_root, digests=True) -> list[dict]:
+    """The datasets of this datasets folder whose zip is in Google Drive (rulztrainer.drivezip.list_sources)."""
+    return _zip_rows("drivezip", Path(datasets_root), digests)
+
+
+def _hf_sources(datasets_root):
+    """find(path) -> (source, folder) | None over the zip datasets of this datasets folder, those of Hugging Face and
+    those of Google Drive (their row says store "drive"): which source holds the path is the module's
+    source_containing's answer (the WebUI asks the same), the row is list_sources' (changed_here included). Never finds
+    anything when a module or its file cannot be read (then every dataset goes the old way)."""
+    root = Path(datasets_root)
+    rows = {m: {src["name"]: (src, (root / src["name"]).resolve()) for src in _zip_rows(m, root)}
+            for m in ("hfzip", "drivezip")}
 
     def find(p):
-        try:
-            src = hfzip.source_containing(str(p), root) if rows else None
-        except Exception:  # noqa: BLE001
-            return None
-        return rows.get(src["name"]) if src else None
+        for module, known in rows.items():
+            try:
+                src = _app_module(module).source_containing(str(p), root) if known else None
+            except Exception:  # noqa: BLE001
+                continue
+            if src and src["name"] in known:
+                return known[src["name"]]
+        return None
     return find
 
 
 def _modellink():
-    """rulztrainer.modellink (the app's own folder on the path, as _hf_sources)."""
-    app = str(Path(__file__).resolve().parents[2])
-    if app not in sys.path:
-        sys.path.insert(0, app)
-    from rulztrainer import modellink
-    return modellink
+    """rulztrainer.modellink."""
+    return _app_module("modellink")
+
+
+def drive_loras(config: dict) -> list:
+    """(location, key, text as set) of each value of the settings a run reads that names a LoRA in Google Drive
+    (drivelib.parse_lora), wherever it stands: in the path settings, in the dataset paths, and in a race's rows."""
+    parse = _app_module("drivelib").parse_lora
+    out = []
+
+    def walk(value, loc, key):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, loc + (k,), key)
+        elif isinstance(value, (list, tuple)):
+            for i, v in enumerate(value):
+                walk(v, loc + (i,), key)
+        elif isinstance(value, str):
+            for piece in value.split(";") if key in _JOINED else [value]:
+                if parse(piece) is not None:
+                    out.append((loc, key, piece.strip()))
+    for prefix, row in [((), config), *((("race_configs", i), row) for i, row in race_rows(config))]:
+        for key in sorted(PATH_KEYS | {"datasets"}):
+            walk(row.get(key), prefix + (key,), key)
+    return out
 
 
 def config_links(config: dict) -> list:
@@ -400,19 +445,26 @@ _SECOND_GPU = ("probe_async", "sample_async", "maps_async", "sweep_async")  # re
 
 
 def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None,
-              links: dict | None = None) -> SendPlan:
+              links: dict | None = None, drive: bool = True) -> SendPlan:
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
-    dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
-    even when the folder is not on this PC, unless its files changed here since it was unpacked: then it is uploaded
-    as a folder and plan.notes says why. Its source carries "cache" ({path, sha256, size, commit}) when a dataset
-    cache was saved for it, and the entry "save_cache": True (with "protected": whether the zip has a password here)
-    when the source saves one (contract section 13); they are left out otherwise.
+    dataset folder that came from a source (or whose zip is in Google Drive) goes as kind "hf_zip" (the instance
+    downloads the zip; nothing uploads), even when the folder is not on this PC, unless its files changed here since it
+    was unpacked: then it is uploaded as a folder and plan.notes says why. Its source carries "cache" ({path, sha256,
+    size, commit}) when a dataset cache was saved for it, and the entry "save_cache": True (with "protected": whether
+    the zip has a password here) when the source saves one (contract section 13); they are left out otherwise. A zip in
+    Google Drive has source["store"] "drive" and the file's uid, always says "protected", and is a blocker when it is
+    encrypted and its password is not on this PC (docs/drive-to-rentals-contract.md, sections 6 and 13).
 
     links: {link as set: checked source or {"error": text}} (check_links: the network is asked there, once, never
     here). A model link (transformer_link) becomes one files entry of kind "link" {"keys", "path": <pinned link>,
     "name", "bytes", "kind": "link", "standard": None, "source", "dest"}: the instance downloads it (nothing uploads,
     total_bytes counts it 0); apply sets transformer_file to its dest and clears the link. A link not in `links`, one
-    whose check failed, one the offline rules refuse (modellink.link_problem) and one in a race row are blockers."""
+    whose check failed, one the offline rules refuse (modellink.link_problem) and one in a race row are blockers.
+    A LoRA in Google Drive to continue from (DRIVE_LORA_KEY) goes the same way: `links` has what was checked of it under
+    the setting's own text, and its entry's "path" is that text.
+
+    drive: False for what cannot fetch from the user's Google Drive (Colab, a workflow): a dataset whose zip is there is
+    the plain folder on this PC, a blocker without it, and a LoRA in Google Drive is a blocker."""
     root = Path(root).resolve()
     plan = SendPlan(config=copy.deepcopy(config))
     dataset_requests, references, model_requests, hf_requests, hf_refs = [], [], [], [], []
@@ -425,13 +477,26 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if found is None:
             return None
         src, folder = found
+        if src.get("store") == "drive" and not drive:
+            return None
         if src["changed_here"]:
             if src["name"] not in noted:
                 noted.add(src["name"])
-                plan.notes.append(f"{src['name']}: its files changed on this PC since the zip was unpacked, "
-                                  "so the folder is uploaded instead of downloaded from Hugging Face.")
+                plan.notes.append(f"{src['name']}: its files changed on this PC since " +
+                                  ("its zip was saved in Google Drive, so the folder is uploaded from this PC instead."
+                                   if src.get("store") == "drive" else
+                                   "the zip was unpacked, so the folder is uploaded instead of downloaded from Hugging "
+                                   "Face."))
             return None
         return src, folder
+
+    def missing(p, reason):
+        """Why p is not there: that its dataset is only in Google Drive, else `reason`."""
+        found = None if drive else find_hf(p)
+        if found is not None and found[0].get("store") == "drive" and not found[1].is_dir():
+            return (f"the zip of {found[0]['name']} is in Google Drive and its folder is not on this PC. Use Send to "
+                    "vast.ai")
+        return reason
 
     def location(value):
         p = Path(value).expanduser()
@@ -440,6 +505,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     def blocker(key, value, reason):
         plan.blockers.append({"key": key, "path": value, "reason": reason})
 
+    in_drive = {value for _, _, value in drive_loras(config)}  # (asked before anything is looked for as a file)
     reading = base_reading(config)  # a base key read only by race rows: told standard by their configs
     base_unused = (_REFS | _MODELS) - set(reading)
 
@@ -450,13 +516,15 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
                 if required:
                     blocker("dataset_dir", value, "empty path")
                 return
+            if value.strip() in in_drive:
+                return
             p = location(value)
             hf = hf_of(p)
             if hf is not None:
                 hf_requests.append((p, loc, hf))
                 return
             if not p.is_dir():
-                blocker(str(loc[-1]), value, "missing dataset folder")
+                blocker(str(loc[-1]), value, missing(p, "missing dataset folder"))
                 return
             dataset_requests.append((p, loc))
         if "datasets" in row and row["datasets"]:
@@ -467,6 +535,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if row.get("reg_dir"):
             dataset(row["reg_dir"], prefix + ("reg_dir",))
         for loc, key, val, _ in _file_settings(row, prefix, effective, None if prefix else base_unused):
+            if isinstance(val, str) and val.strip() in in_drive:
+                continue
             readers = [effective] if prefix else reading[key][0]
             p = location(val)
             if not p.exists():
@@ -476,7 +546,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
                     continue
                 if key in _REPO_KEYS and not _absolute(val) and _repo(val):
                     continue
-                blocker(key, val, "missing merge LoRA file" if key == "merge_loras" else "missing file or folder")
+                blocker(key, val, missing(p, "missing merge LoRA file" if key == "merge_loras" else
+                                          "missing file or folder"))
                 continue
             (references if key in _REFS else model_requests).append((p, loc, key, readers))
         for key, new in (("output_dir", "output"), ("models_dir", "models")):
@@ -516,6 +587,11 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     for i, row in race_rows(config):
         gather(row, ("race_configs", i), {**config, **row})
     _plan_links(plan, config, links or {}, blocker)
+    if drive:
+        _plan_drive_loras(plan, config, links or {}, blocker)
+    else:
+        for _loc, key, value in drive_loras(config):
+            blocker(key, _app_module("drivelib").parse_lora(value)[1], DRIVE_LORA_LINE.rstrip("."))
     # Parents precede children so an inner dataset is sent only once.
     dataset_requests.sort(key=lambda item: len(item[0].parts))
     used = set()
@@ -524,6 +600,13 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     def hf_entry(src, folder, key, p):
         """The plan's hf_zip entry of that source (made once), or None after a blocker (not checked yet)."""
         entry = next((e for e, f in hf_folders if e["name"] == src["name"]), None)
+        if entry is None and src.get("store") == "drive":
+            entry = _drive_zip_entry(src, folder, lambda reason: blocker(key, src["name"], reason))
+            if entry is None:
+                return None
+            used.add(src["name"].casefold())
+            hf_folders.append((entry, folder))
+            plan.datasets.append(entry)
         if entry is None:
             if not (src.get("sha256") and src.get("commit") and src.get("size")):
                 blocker(key, str(p), "Hugging Face zip not checked yet (check it in the dataset list)")
@@ -554,8 +637,9 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if hf_entry(src, folder, key, p) is None:
             continue
         if not known:
+            place = "Google Drive" if src.get("store") == "drive" else "Hugging Face"
             plan.notes.append(f"{src['name']}: holds reference files of this run ({key}), so the instance downloads "
-                              "that zip from Hugging Face too.")
+                              f"that zip from {place} too.")
         references.append((p, loc, key, effective))
 
     def container(p):
@@ -682,6 +766,72 @@ def _plan_links(plan: SendPlan, config: dict, links: dict, blocker) -> None:
             plan.files.append(entry)
         plan._rewrites.append((loc[:-1] + (LINK_FILE[key],), dest))
         plan._rewrites.append((loc, ""))
+
+
+def _drive_zip_entry(src: dict, folder: Path, blocker) -> dict | None:
+    """The hf_zip entry of a dataset whose zip is in Google Drive, or None after a blocker."""
+    if not (src.get("sha256") and src.get("uid") and src.get("size")):
+        blocker("Google Drive zip not complete: save the dataset to Google Drive again")
+        return None
+    if src.get("missing_password") or (src.get("encrypted") and not src.get("has_password")):
+        blocker("the password of its zip in Google Drive is not on this PC: enter it on the dataset's page")
+        return None
+    source = {"store": "drive", "repo_type": "drive", "repo_id": "", "path": src["path"], "commit": "",
+              "uid": src["uid"], "sha256": src["sha256"], "size": int(src["size"]),
+              "encrypted": bool(src.get("encrypted"))}
+    cache = src.get("cache")
+    if isinstance(cache, dict) and all(cache.get(k) for k in ("uid", "sha256", "size")):
+        source["cache"] = {"store": "drive", "uid": cache["uid"], "sha256": cache["sha256"], "size": int(cache["size"]),
+                           "path": cache.get("path") or _app_module("hfzip").cache_path_for(src)}
+    return {"path": str(folder) if folder.is_dir() else "", "name": src["name"], "kind": "hf_zip", "files": 0,
+            "bytes": int(src["size"]), "source": source,
+            "protected": bool(src.get("encrypted") or src.get("has_password")),  # its cache is never packed openly
+            **({"save_cache": True} if src.get("save_cache") else {})}
+
+
+def _plan_drive_loras(plan: SendPlan, config: dict, links: dict, blocker) -> None:
+    """plan_send's LoRAs in Google Drive: a files entry of kind "link" for the one to continue from, else a blocker."""
+    lib = _app_module("drivelib")
+    for loc, key, value in drive_loras(config):
+        uid, name = lib.parse_lora(value)
+        if loc[0] == "race_configs":
+            blocker(key, name, "a race configuration cannot take a LoRA from Google Drive: set it in the base settings")
+            continue
+        if loc != (DRIVE_LORA_KEY,):
+            blocker(key, name, "a LoRA in Google Drive can only be continued from (resume_from). Download it to this "
+                               "PC to use it here")
+            continue
+        if _expert_file(name):
+            blocker(key, name, PAIR_IN_DRIVE)
+            continue
+        source = links.get(value)
+        if not isinstance(source, dict):
+            blocker(key, name, "LoRA in Google Drive not checked yet")
+            continue
+        if source.get("error"):
+            blocker(key, name, f"LoRA in Google Drive: {source['error']}")
+            continue
+        clean = {k: source.get(k) for k in DRIVE_LORA_KEYS}
+        dest = link_dest(clean)
+        if (clean["store"] != "drive" or clean["uid"] != uid or not remote_ok(dest) or clean["sha256"][:16] != uid
+                or type(clean["size"]) is not int or clean["size"] <= 0):
+            blocker(key, name, "LoRA in Google Drive: its check gave no usable file name, size or sha256")
+            continue
+        if _expert_file(clean["name"]):
+            blocker(key, name, PAIR_IN_DRIVE)
+            continue
+        plan.links[value] = clean
+        plan.files.append({"keys": [key], "path": value, "name": clean["name"], "bytes": clean["size"], "kind": "link",
+                           "standard": None, "source": clean, "dest": dest})
+        plan._rewrites.append((loc, dest))
+
+
+PAIR_IN_DRIVE = ("one file of a high / low noise pair: a pair cannot be continued from Google Drive yet. Download both "
+                 "files to this PC")
+
+
+def _expert_file(name: str) -> bool:
+    return _app_module("ckptnames").split_expert(PurePosixPath(name).stem)[1] is not None
 
 
 def apply(plan: SendPlan, choices: dict) -> dict:

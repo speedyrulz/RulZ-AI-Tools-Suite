@@ -414,6 +414,7 @@ describe('Pick this file', () => {
   })
   it('does not offer a file that is from no run (a loose folder), up front', () => {
     expect(pickBlocked({ kind: 'file', run_id: null })).toContain('not from a run')
+    expect(pickBlocked({ kind: 'file', run_id: null, source: 'drive' })).toBeNull()
   })
   it('follows the download to the end', () => {
     expect(downloadPct({ state: 'running', frac: 0.456 })).toBe(46)

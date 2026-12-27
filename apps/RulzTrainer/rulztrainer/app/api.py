@@ -31,9 +31,9 @@ from starlette.responses import (FileResponse, HTMLResponse, PlainTextResponse, 
 from starlette.websockets import WebSocket
 
 from .answers import JSONResponse
-from . import (blind, cardroutes, colabroutes, compareroutes, driveroutes, fleetroutes, helproutes, keyroutes,
-               linkroutes, live, modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes, security,
-               sendroutes, state, testroutes, trainroutes, vastroutes)
+from . import (blind, cardroutes, colabroutes, compareroutes, drivelibroutes, driveroutes, fleetroutes, helproutes,
+               keyroutes, linkroutes, live, modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes,
+               security, sendroutes, state, testroutes, trainroutes, vastroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained, split_id
@@ -413,6 +413,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     keyroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # phase 7: the keys on Settings
     # Google Drive for the Fleet's downloads (on an instance too: its changes are refused there, as the keys' are)
     driveroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    drivelibroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # what is kept there (sections 5 and 14)
     intruderroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # parity: slice A
     helperroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # parity: E and F
     browseroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # parity: slice J
