@@ -3,6 +3,7 @@ once, and left out with skip_unreadable_images. A cached picture is not read aga
 training loop on test_run_safety's tiny model."""
 import dataclasses
 import logging
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,19 @@ def _cut(path, side=64):
     data = _noise(path, side).read_bytes()
     path.write_bytes(data[: len(data) // 2])
     assert D.upright_size(path) == (side, side)  # the header is whole: the scan takes it
+    return path
+
+
+def _bad_exif(path, late=False):
+    """A PNG with whole pixels and an EXIF block that is none (before the pixel data, or after it): training turns every
+    picture by its EXIF, so it cannot use this one."""
+    data = _noise(path).read_bytes()
+    body = b"eXIf" + b"garbage!"
+    chunk = (8).to_bytes(4, "big") + body + zlib.crc32(body).to_bytes(4, "big")
+    at = len(data) - 12 if late else 8 + 25  # (before IEND, or after the signature and IHDR)
+    path.write_bytes(data[:at] + chunk + data[at:])
+    with Image.open(path) as im:
+        im.load()  # the pixels alone are fine
     return path
 
 
@@ -116,6 +130,42 @@ def test_only_pictures_without_latents_are_decoded(tmp_path, reads):
     assert reads == []  # a later start costs nothing
     D.drop_unreadable(items, dataclasses.replace(cfg, recache=True))
     assert len(reads) == 3
+
+
+def _encode(items, cfg, monkeypatch):
+    """The latent caching, with a stand-in for the VAE."""
+    with monkeypatch.context() as m:
+        m.setattr(D, "get_arch", lambda c: SimpleNamespace(encode_images=lambda v, t: torch.zeros(1, 4, 2, 2),
+                                                           video_fps=24.0))
+        D.cache_latents(items, cfg, SimpleNamespace(device="cpu"))
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_picture_only_its_exif_block_breaks_is_found_too(tmp_path, monkeypatch, late):
+    """The check used to decode the pixels alone, while the caching also turns the picture by its EXIF: such a file
+    passed the check and ended the run in the caching, with skip_unreadable_images too."""
+    root = tmp_path / "set"
+    _noise(root / "a.png")
+    _bad_exif(root / "bad.png", late)
+    cfg = _cfg(root)
+    items = D.scan_dataset(cfg)
+    assert _names(items) == ["a.png", "bad.png"]  # the scan takes it
+    with pytest.raises(OSError, match="bad.png"):
+        D.drop_unreadable(items, cfg)
+    kept = D.drop_unreadable(items, dataclasses.replace(cfg, skip_unreadable_images=True))
+    assert _names(kept) == ["a.png"]
+    _encode(kept, cfg, monkeypatch)
+
+
+def test_the_caching_names_the_picture_whatever_pillow_raises(tmp_path, monkeypatch):
+    root = tmp_path / "set"
+    _bad_exif(root / "bad.png")  # (Pillow raises SyntaxError here, no OSError)
+    cfg = _cfg(root)
+    with pytest.raises(OSError, match="bad.png cannot be read"):
+        _encode(D.scan_dataset(cfg), cfg, monkeypatch)
+    monkeypatch.setattr(D, "upright_picture", lambda p: (_ for _ in ()).throw(MemoryError()))
+    with pytest.raises(MemoryError):  # says nothing about the file
+        D.load_named_fit(root / "bad.png", 32, 32)
 
 
 def test_the_check_reports_how_far_it_is(tmp_path):
@@ -230,3 +280,72 @@ def test_likeness_references_that_cannot_be_read_are_left_out(tmp_path, monkeypa
     assert T.Trainer._make_face_scorer(fake) is not None and not off
     cfg.skip_unreadable_images = False
     assert T.Trainer._make_face_scorer(fake) is None and len(off) == 1
+
+
+def test_references_from_the_dataset_are_not_decoded_again(tmp_path, reads):
+    """The dataset check has judged them (or their cached latents have), and both likeness scores ask for the same
+    ones: with the switch on every start used to decode the whole folder twice, one picture at a time."""
+    root = tmp_path / "set"
+    for i in range(3):
+        _noise(root / f"{i}.png", seed=i)
+    _cut(root / "cut.png")
+    cfg = _cfg(root, face_refs=[str(root)], body_refs=[str(root / "0.png"), str(root / "cut.png")],
+               skip_unreadable_images=True)
+    kept = D.drop_unreadable(D.scan_dataset(cfg), cfg)
+    assert sorted(reads) == ["0.png", "1.png", "2.png", "cut.png"]  # the check itself
+    reads.clear()
+    good = [str(root / f"{i}.png") for i in range(3)]
+    assert D.readable_refs(cfg.face_refs, cfg) == good and D.readable_refs(cfg.body_refs, cfg) == good[:1]
+    assert reads == []
+    for it in kept:  # a later start, everything cached (a new process: it remembers nothing)
+        it.latent_path.write_bytes(b"x")
+    D._judged.clear()
+    (root / "cut.png").unlink()
+    D.drop_unreadable(D.scan_dataset(cfg), cfg)
+    assert D.readable_refs(cfg.face_refs, cfg) == cfg.face_refs and reads == []
+    other = _noise(tmp_path / "refs" / "c.png", seed=9)  # not of the dataset: decoded once, for both scores
+    assert D.readable_refs([str(other)], cfg) == D.readable_refs([str(other)], cfg) == [str(other)]
+    assert reads == ["c.png"]
+    other.write_bytes(other.read_bytes()[:3000])  # another file under that name is judged again
+    assert D.readable_refs([str(other)], cfg) == [] and reads == ["c.png"] * 2
+
+
+def test_without_the_switch_nothing_is_kept_about_the_pictures(tmp_path, reads):
+    root = tmp_path / "set"
+    _noise(root / "a.png")
+    cfg = _cfg(root, face_refs=[str(root)])
+    D._judged.clear()
+    D.drop_unreadable(D.scan_dataset(cfg), cfg)
+    assert D.readable_refs(cfg.face_refs, cfg) is cfg.face_refs and reads == ["a.png"] and not D._judged
+
+
+# ---------------------------------------------------------------- held-out photos over a resume
+
+
+def test_a_resumed_run_keeps_its_held_out_photos_when_a_picture_comes_back(rig, monkeypatch, caplog):  # noqa: F811
+    """They are picked by their place in the sorted list, so one more picture moved the pick, and the run then scored a
+    photo it had trained on."""
+    cfg, _, _ = rig
+    root = Path(cfg.dataset_dir)
+    for path in list(root.iterdir()):
+        if path.is_file():
+            path.unlink()
+    for i in range(12):
+        _noise(root / f"p{i:02d}.png", seed=i)
+    cfg.holdout_images, cfg.skip_unreadable_images = 2, True
+    cfg.save_state, cfg.save_state_every, cfg.keep_states = True, 3, 0
+    monkeypatch.setattr(T.Trainer, "analyze_dataset", lambda self, items: items)  # (no picture parser here)
+    monkeypatch.setattr(T.Trainer, "_setup_sweep", lambda self, c, step: setattr(self, "sweep", None))
+    _prepare(cfg)
+    _cut(root / "p05.png")
+    first = T.Trainer(cfg)
+    first.run()
+    assert _names(first.holdout_items) == ["p02.png", "p09.png"]
+    _noise(root / "p05.png", seed=5)  # replaced with a good copy, as the log says
+    _prepare(cfg)
+    again = T.Trainer(dataclasses.replace(cfg, resume_state=str(first.job_dir / "state_000003")))
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        again.run()
+    assert _names(again.holdout_items) == ["p02.png", "p09.png"]
+    assert "p05.png" in _names(again.batcher.items) and len(_names(again.batcher.items)) == 10
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "held out" in r.getMessage().lower()]
