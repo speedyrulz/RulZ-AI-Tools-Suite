@@ -1926,9 +1926,9 @@ class BucketBatcher:
         return sum(self.bucket_sizes.values()) + self.reg_images()
 
     def samples_per_epoch(self) -> dict[str, float]:
-        """{picture (Item.key): how often an epoch brings it}, for the watches' epochs: once per resolution and repeat,
-        a capped dataset's pictures as often as its cap allows on average. The subject's pictures alone; sound
-        recordings are left out (the watches never hear of them)."""
+        """{picture (Item.key): how often an epoch brings it}, for the loss watch: once per resolution and repeat, a
+        capped dataset's pictures as often as its cap allows on average. The subject's pictures alone; sound
+        recordings are left out (the watch never hears of them)."""
         share = {ds: sum(q for (_, d), q in self.cap_quota.items() if d == ds)
                  / sum(1 for v in self.buckets.values() for it in v if it.dataset == ds) for ds in self.capped}
         out: dict[str, float] = {}

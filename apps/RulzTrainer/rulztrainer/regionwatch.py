@@ -273,8 +273,7 @@ class RegionWatch:
         self.holdout_gap: dict[str, float] = {}  # region -> learned on training pictures minus on held-out ones
         self.holdout_flat: dict[str, int] = {}  # region -> sweeps without a better held-out reading
         self.sweep_learned: dict[str, dict] = {}  # key -> {region: learned share since its first sweep}
-        # every sample counts towards the epoch, read or not (set_queue: the run's own image queue)
-        self.per_epoch = max(1, sum(max(1, int(getattr(it, "repeats", 1) or 1)) for it in items))
+        self.per_epoch = max(1, len(items))  # every sample counts towards the epoch, read or not
         self.stats: dict[str, PictureStat] = {str(it.key): PictureStat(str(it.key)) for it in items if tracked(it)}
         self.epoch = 0
         self.epoch_obs = 0
@@ -415,10 +414,6 @@ class RegionWatch:
         for key, sigma, row, size in buffered:
             self._ingest(self.stats[key], sigma, row, size)
         self.epoch_sum, self.epoch_n = {c: 0.0 for c in COLUMNS}, {c: 0 for c in COLUMNS}  # the baseline is 0 learned
-
-    def set_queue(self, per_epoch: dict[str, float]) -> None:
-        """The image queue the run trains from now on: {picture: how often one of its epochs brings it}."""
-        self.per_epoch = max(1, round(sum(per_epoch.values())))
 
     def epoch_complete(self) -> bool:
         return self.epoch_obs >= self.per_epoch

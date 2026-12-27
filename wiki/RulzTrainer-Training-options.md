@@ -1486,8 +1486,7 @@ training pictures has been learned: **face, hair, body skin, clothes and backgro
 sweeps did, face first and background last.
 
 Its numbers jump from epoch to epoch, though, so use it as a free first look and read the
-[sweeps](#region-sweeps-and-held-out-photos) before acting on anything. An epoch counts every resolution and repeat of a
-picture.
+[sweeps](#region-sweeps-and-held-out-photos) before acting on anything.
 
 Every training step already knows how wrong the model was in each small square of the picture. The watch splits that
 by what is in the square (it finds the parts of each picture once, before training), so it adds no training time and

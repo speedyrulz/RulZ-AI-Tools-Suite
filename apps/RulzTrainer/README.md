@@ -3707,9 +3707,9 @@ costs no extra model calls and changes nothing about training.
 
 The loss is read before any region weighting.
 
-Once an epoch the log, the Monitor and `region_watch.jsonl` get the list below. An epoch counts resolutions, repeats and
-caps as the [loss watch](#per-image-loss-watch-and-per-image-learning-rate)'s does. Before, repeats were not counted:
-with 3 repeats an epoch ended, and region steering moved its weights, three times per pass through the dataset.
+Once an epoch the log, the Monitor and `region_watch.jsonl` get the list below. This watch's epoch is one sample per
+picture and resolution: a dataset's repeats are not counted, so with 3 repeats it ends three times per pass through the
+dataset.
 
 - **Learned per region.** The region's loss over a frozen baseline of the run's own start (the mean loss per noise level
   over the first epoch, or the first 64 samples of a smaller set), averaged over the epoch's pictures.
