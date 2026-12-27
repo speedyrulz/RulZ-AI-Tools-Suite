@@ -54,7 +54,8 @@ class DataParallelLoRA:
     @torch.no_grad()
     def sync_weights(self) -> None:
         """Broadcast the primary LoRA weights (and alpha / rank / on-off, which a configuration race switches) to
-        every replica."""
+        every replica, into the tensors it has. Not in a race side by side: there those are the parameters of the
+        configuration that trains on that GPU (race_parallel._rp_load_render)."""
         from .lora import mirror_lora
 
         for _, inj, _ in self.replicas:
