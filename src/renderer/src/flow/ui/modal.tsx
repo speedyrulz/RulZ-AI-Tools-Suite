@@ -31,13 +31,18 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
     const me = { el }
     modalStack.push(me)
     const back = document.activeElement as HTMLElement | null
-    el?.querySelector<HTMLElement>('[data-autofocus], input, button')?.focus()
+    ;(el?.querySelector<HTMLElement>('[data-autofocus]') ?? el?.querySelector<HTMLElement>('input, button'))?.focus()
     refreshInert()
     const key = (e: KeyboardEvent): void => {
       if (modalStack[modalStack.length - 1] !== me) return
       if (e.key === 'Escape') {
         e.preventDefault()
         close.current()
+        return
+      }
+      // An Enter still held from the button that opened the box must not press the button that has the focus now.
+      if (e.key === 'Enter' && e.repeat && (e.target as HTMLElement).matches('button')) {
+        e.preventDefault()
         return
       }
       if (e.key !== 'Tab' || !el) return

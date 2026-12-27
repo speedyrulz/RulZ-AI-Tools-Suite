@@ -24,7 +24,7 @@ import { Button, Checkbox, Dialog } from './ui'
 
 const TONE_ICON = { ok: CheckCircle2, warn: AlertTriangle, danger: XCircle, neutral: CircleDashed } as const
 const TONE_COLOR: Record<Tone | 'danger', string> = {
-  ok: 'text-ok',
+  ok: 'text-ok-text',
   warn: 'text-warn-text',
   danger: 'text-danger-text',
   neutral: 'text-muted'

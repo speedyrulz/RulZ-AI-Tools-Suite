@@ -1,7 +1,7 @@
 import type { LoraInfo, ParamKey, RecipeParam } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
 import { AlertTriangle, ChevronDown, Dices, Plus, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   MAX_BATCH,
   SEED_MODE_LABELS,
@@ -274,16 +274,22 @@ export function EditLoraStack() {
   const catalog = useCatalog((s) => s.loras)
   const add = useEdit((s) => s.addLora)
   const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
   const infoByFile = useMemo(() => new Map(catalog.map((l) => [l.file, l])), [catalog])
   // The upscale-model recipe has no diffusion model, so a LoRA has nothing to act on.
   if (cur && cur.recipe.family === 'upscale-model') return null
+  const closePicker = (): void => {
+    setAdding(false)
+    // The focus was in the picker, which goes away.
+    addButton.current?.focus()
+  }
   return (
     <Card
       title="LoRAs"
       actions={
         <div className="flex items-center gap-1">
           <RescanButton onRescanned={() => useEdit.getState().scheduleCheck()} />
-          <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+          <Button ref={addButton} size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
             <Plus size={14} />
             Add LoRA
           </Button>
@@ -291,7 +297,7 @@ export function EditLoraStack() {
       }
     >
       <div className="space-y-3">
-        {adding && <LoraPicker loras={catalog} taken={stack.map((l) => l.file)} onPick={add} onClose={() => setAdding(false)} />}
+        {adding && <LoraPicker loras={catalog} taken={stack.map((l) => l.file)} onPick={add} onClose={closePicker} />}
         {stack.length === 0 ? (
           <p className="text-[13px] text-muted">No LoRAs. Add one to apply it to every picture of this batch.</p>
         ) : (

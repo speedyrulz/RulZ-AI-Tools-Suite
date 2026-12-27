@@ -13,10 +13,10 @@ export function rentalText(m: Pick<ModelInfo, 'rental'>): string {
   return `on a rental${m.rental.label ? `: ${m.rental.label}` : ''}${m.rental.reconnecting ? ', reconnecting' : ''}`
 }
 
-export function ModelSelect({ models, value, onChange }: { models: ModelInfo[]; value: string; onChange: (id: string) => void }) {
+export function ModelSelect({ label, models, value, onChange }: { label: string; models: ModelInfo[]; value: string; onChange: (id: string) => void }) {
   const sorted = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
   return (
-    <Select value={value} onChange={(e) => onChange(e.target.value)} className="h-10 text-sm">
+    <Select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="h-10 text-sm">
       {!models.some((m) => m.id === value) && <option value={value}>{value ? modelLabel(value) : 'Choose a model'}</option>}
       {sorted.map((m) => (
         <option key={m.id} value={m.id}>
@@ -91,6 +91,7 @@ export function ApprovalChooser({ value, onChange }: { value: ApprovalLevel; onC
       {APPROVAL_LEVELS.map((l) => (
         <button
           key={l.value}
+          aria-pressed={value === l.value}
           onClick={() => onChange(l.value)}
           className={cn(
             'flex items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors',

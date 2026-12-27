@@ -1219,7 +1219,7 @@ function Composer() {
           rows={3}
           placeholder={answering ? 'Type your answer…' : pointed.length ? (mode === 'ask' ? `What do you want to know about ${partsNamed}?` : `What should I do with ${partsNamed}? For example: make this bigger`) : running ? 'I’m working on it… add a note and I’ll take it into account before my next step.' : chosen.placeholder}
           className="max-h-60 min-h-[76px] w-full resize-none bg-transparent px-2 py-1.5 text-[15px] leading-relaxed placeholder:text-faint focus:outline-none"
-          aria-label="What should I build or change?"
+          aria-label={answering ? 'Your answer' : 'What should I build or change?'}
         />
         {/* In a narrow window the buttons move to a second line rather than past the edge. */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1">
@@ -1299,9 +1299,12 @@ function Composer() {
               </Button>
             )}
             {(!running || answering) && (
-              <Button variant="primary" className="h-10 px-5 text-sm" disabled={!canSend} title={reviewing ? REVIEW_WAIT : undefined} onClick={() => submit()}>
-                <ArrowUp size={16} /> {answering ? 'Answer' : 'Send'}
-              </Button>
+              // The reason is on the span: a disabled button gets no hover.
+              <span title={reviewing ? REVIEW_WAIT : undefined}>
+                <Button variant="primary" className="h-10 px-5 text-sm" disabled={!canSend} onClick={() => submit()}>
+                  <ArrowUp size={16} /> {answering ? 'Answer' : 'Send'}
+                </Button>
+              </span>
             )}
           </div>
         </div>

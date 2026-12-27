@@ -18,6 +18,7 @@ import { VarietyFields } from '../chat/InferencePanel'
 import { AdapterPicker } from '../models/AdapterPicker'
 import { EstimateView, useEstimate } from '../models/EstimateView'
 import { LoadSettingsForm } from '../models/LoadSettingsForm'
+import { ConfirmDialog } from '../remote/ConfirmDialog'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, Select, Slider, Textarea } from '../ui'
 
 const MAX_CANDIDATES = 6
@@ -432,6 +433,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
   const [seedCount, setSeedCount] = useState(2)
   const [maxTokens, setMaxTokens] = useState(DEFAULT_TOKENS)
   const [editing, setEditing] = useState<BenchPrompt | 'new' | null>(null)
+  const [deleting, setDeleting] = useState<BenchPrompt | null>(null)
   const [starting, setStarting] = useState(false)
   const [all, setAll] = useState<SettingsEdit>(EMPTY_EDIT)
 
@@ -524,7 +526,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
                   <IconButton label={`Edit ${p.title}`} onClick={() => setEditing(p)}>
                     <Pencil size={14} aria-hidden />
                   </IconButton>
-                  <IconButton label={`Delete ${p.title}`} onClick={() => void deletePrompt(p)}>
+                  <IconButton label={`Delete ${p.title}`} onClick={() => setDeleting(p)}>
                     <Trash2 size={14} aria-hidden />
                   </IconButton>
                 </div>
@@ -580,6 +582,18 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
         </Button>
       </div>
       <PromptDialog key={editing === 'new' ? 'new' : (editing?.id ?? 'none')} prompt={editing} onClose={() => setEditing(null)} />
+      <ConfirmDialog
+        open={!!deleting}
+        title="Delete this prompt?"
+        lines={[`“${deleting?.title}” is deleted for good.`, 'Runs you already made with it keep their copy.']}
+        confirmLabel="Delete"
+        variant="danger"
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => {
+          if (deleting) void deletePrompt(deleting)
+          setDeleting(null)
+        }}
+      />
     </div>
   )
 }

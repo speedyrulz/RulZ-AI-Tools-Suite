@@ -51,7 +51,7 @@ export function Runs(): React.JSX.Element {
     <>
       <PageHead
         title="Runs"
-        hint="Every workflow you started. One runs at a time, and a new one waits until it is done."
+        hint="Every workflow you started. One runs at a time: start the next one when it is done."
         actions={<a className="rz-btn rz-btn--secondary" href="#/"><I.Plus className="rz-icon" aria-hidden />New workflow</a>}
       />
       {overview.state === 'error' && <StatusLine tone="error">{overview.message}</StatusLine>}

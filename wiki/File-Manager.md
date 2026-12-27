@@ -8,6 +8,10 @@ yourself.
 
 ## Recent versions
 
+- **0.7.3**: fixes from an audit of the screens. A question starts on its answer button, so Enter answers it (before, it
+  closed the question). While the message about a folder that could not be opened shows, keys no longer act on the files
+  behind it, and Esc closes it. A search that matches only hidden items says so
+  (`RulZ-File-Manager-Setup-0.7.3.exe`).
 - **0.7.2**: fixes from an audit. A search with many hits no longer leaves out some files, and a search from the top of a
   drive no longer lists what is in the Recycle Bin. A folder on a slow drive that keeps changing stays up to date, and
   pasting into it is no longer held up. When several files you paste have the same name, the app asks, and **Keep both**

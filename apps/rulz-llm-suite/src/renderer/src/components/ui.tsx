@@ -108,9 +108,11 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
   function Textarea({ className, ...props }, ref) {
+    const aria = useFieldAria(props)
     return (
       <textarea
         ref={ref}
+        {...aria}
         className={cn(
           'w-full resize-y rounded-lg border border-border bg-panel px-2.5 py-2 text-[13px] leading-relaxed placeholder:text-faint focus:border-accent focus:outline-none',
           className
@@ -205,7 +207,10 @@ export function Slider({
 export function Tooltip({ content, children, side = 'top' }: { content: ReactNode; children: ReactNode; side?: 'top' | 'right' | 'bottom' | 'left' }) {
   return (
     <TooltipPrimitive.Root delayDuration={350}>
-      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      {/* Not for a focus that shows no ring, such as the one a dialog gives back after a mouse click. */}
+      <TooltipPrimitive.Trigger asChild onFocus={(e) => !e.currentTarget.matches(':focus-visible') && e.preventDefault()}>
+        {children}
+      </TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content
           side={side}
@@ -229,7 +234,8 @@ export function Dialog({
   children,
   className,
   footer,
-  keepOnFocusOutside
+  keepOnFocusOutside,
+  focusSelf
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -240,17 +246,48 @@ export function Dialog({
   footer?: ReactNode
   /** Don't close when something else on the page takes focus (e.g. a field that autofocuses after startup). */
   keepOnFocusOutside?: boolean
+  /**
+   * Start with the focus on the dialog and not on a button. For one that opens by itself: a key meant for the page must not
+   * answer it. Give the question itself: when the next one takes its place, the focus leaves the button that answered the last.
+   */
+  focusSelf?: object
 }) {
+  const content = useRef<HTMLDivElement>(null)
+  // What had the focus before the dialog. Read while drawing: a field with autoFocus takes it before any effect runs.
+  const opener = useRef<Element | null>(null)
+  const wasOpen = useRef(false)
+  if (open !== wasOpen.current) {
+    wasOpen.current = open
+    if (open && typeof document !== 'undefined') opener.current = document.activeElement
+  }
+  useEffect(() => {
+    if (open && focusSelf) content.current?.focus()
+  }, [focusSelf])
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          ref={content}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             className
           )}
           aria-describedby={undefined}
+          onOpenAutoFocus={
+            focusSelf
+              ? (e) => {
+                  e.preventDefault()
+                  ;(e.currentTarget as HTMLElement).focus()
+                }
+              : undefined
+          }
+          onCloseAutoFocus={(e) => {
+            // Radix gives the focus back only to a trigger, and these dialogs have none. Whatever took it meanwhile keeps it.
+            e.preventDefault()
+            const el = opener.current
+            if (el?.isConnected && (!document.activeElement || document.activeElement === document.body)) (el as HTMLElement).focus({ preventScroll: true })
+          }}
           onFocusOutside={keepOnFocusOutside ? (e) => e.preventDefault() : undefined}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">

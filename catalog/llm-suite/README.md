@@ -319,7 +319,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     the box, where you can still change it before sending.
   - `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves.
   - The library (the book button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes
-    prompts, and imports or exports them as JSON.
+    prompts, and imports or exports them as JSON. It asks before it deletes a prompt for good or drops text you changed
+    and did not save.
   - Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
 
   </details>
@@ -1021,7 +1022,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     - It stops after 60 seconds, refuses single steps that would take minutes, and uses at most 1 GB of memory.
   - **Recording**: every finished round is saved as llama-server received it (system prompt with the tool catalog,
     tool definitions, every turn) in `%APPDATA%\RulZ LLM Suite\re-data\<chat id>\`. A chat's data goes to the Recycle
-    Bin with the chat.
+    Bin with the chat. The trash button under **Sessions and training data** asks first, then moves only the recorded
+    data there (or deletes it for good when Windows can't); a chat of this app stays.
   - **Grading**: Solved / Partial / Failed in the chat's RE strip or on the Reverse Engineering page.
 
   </details>

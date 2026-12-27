@@ -40,7 +40,7 @@ prerequisite in Settings, on an app's page or in the install dialog, without ins
 Some things winget can't install, such as a GPU driver, or anything on a PC without winget. For those the launcher
 opens a step-by-step guide with a **Check again** button, and the app's install waits until the prerequisite is
 found. The book button next to a missing item opens the same guide at any time. If a prerequisite is still missing
-after the automatic install, the install stops and the guide opens. **Install anyway** in the install dialog lets you
+after the automatic install, the install stops and the guide opens. The checkbox **Install without ...** (it names what is missing) in the install dialog lets you
 go on without a required prerequisite.
 
 Checking again re-reads PATH, so programs installed while the launcher is open are found without restarting it.

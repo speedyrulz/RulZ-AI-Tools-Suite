@@ -25,7 +25,7 @@ export function SidePanel() {
       <div className="border-b border-border px-4 py-3">
         <div className="text-[11px] font-medium tracking-wide text-faint uppercase">Task</div>
         {tasks.length > 1 ? (
-          <Select className="mt-1" value={task?.id ?? ''} onChange={(e) => select(e.target.value === tasks[tasks.length - 1].id ? null : e.target.value)}>
+          <Select aria-label="Task to show" className="mt-1" value={task?.id ?? ''} onChange={(e) => select(e.target.value === tasks[tasks.length - 1].id ? null : e.target.value)}>
             {[...tasks].reverse().map((t) => (
               <option key={t.id} value={t.id}>
                 {t.title}

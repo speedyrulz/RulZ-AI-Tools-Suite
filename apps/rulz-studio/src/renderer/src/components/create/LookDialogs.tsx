@@ -1,9 +1,10 @@
 import { Copy, Trash2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useRef, useState, type MutableRefObject } from 'react'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, lookNameProblem, type Look } from '@shared/looks'
 import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
 import { usePresets } from '../../stores/presets'
+import { useDiscard, useDiscardOnClose, useReportDirty } from '../DiscardChanges'
 import { Button, ConfirmDialog, Dialog, Field, Input, Textarea } from '../ui'
 
 const BEFORE_HINT = 'Put in front of whatever prompt is on the page, with a comma between. Leave empty for nothing.'
@@ -73,7 +74,7 @@ export function SaveLookBody({ onDone }: { onDone: () => void }) {
 }
 
 /** The list of looks and the form of the one chosen: rename, the text around the prompt, duplicate, remove. */
-export function ManageLooksBody() {
+export function ManageLooksBody({ dirtyRef }: { dirtyRef?: MutableRefObject<boolean> } = {}) {
   const looks = usePresets((s) => s.looks)
   const recipes = useCatalog((s) => s.recipes)
   const saveLook = usePresets((s) => s.saveLook)
@@ -89,8 +90,13 @@ export function ManageLooksBody() {
   const inFlight = useRef(false)
   const chosen = looks.find((l) => l.id === id)
 
+  const dirty = !!chosen && (name !== chosen.name || before !== chosen.before || after !== chosen.after)
+  const { ask, question } = useDiscard()
+  useReportDirty(dirty, dirtyRef)
+
   const choose = (lookId: string): void => {
-    const found = looks.find((l) => l.id === lookId)
+    // Read now: a copy just made is not in the list of this render.
+    const found = usePresets.getState().looks.find((l) => l.id === lookId)
     setId(found?.id ?? '')
     setName(found?.name ?? '')
     setBefore(found?.before ?? '')
@@ -118,7 +124,11 @@ export function ManageLooksBody() {
       setProblem(why)
       if (why) return
       const saved = await saveLook({ id: chosen.id, name: name.trim(), settings: chosen.settings, before, after })
-      if (saved) setName(saved.name)
+      if (saved) {
+        setName(saved.name)
+        setBefore(saved.before)
+        setAfter(saved.after)
+      }
     })
 
   const onDuplicate = (): Promise<void> =>
@@ -142,7 +152,7 @@ export function ManageLooksBody() {
               <button
                 type="button"
                 aria-current={l.id === id ? 'true' : undefined}
-                onClick={() => choose(l.id)}
+                onClick={() => ask(dirty, () => choose(l.id))}
                 className={`flex w-full flex-col rounded-md px-2 py-1.5 text-left text-[13px] ${l.id === id ? 'bg-panel-2 shadow-[inset_0_0_0_1px_var(--border-strong)]' : 'hover:bg-hover'}`}
               >
                 <span className="min-w-0 truncate">{l.name}</span>
@@ -174,7 +184,7 @@ export function ManageLooksBody() {
               <Button size="sm" disabled={busy} onClick={() => void onSave()}>
                 Save changes
               </Button>
-              <Button size="sm" disabled={busy} onClick={() => void onDuplicate()}>
+              <Button size="sm" disabled={busy} onClick={() => ask(dirty, () => void onDuplicate())}>
                 <Copy size={14} />
                 Duplicate
               </Button>
@@ -200,6 +210,7 @@ export function ManageLooksBody() {
       >
         {name} is taken off the list. The page and the pictures made with it stay as they are.
       </ConfirmDialog>
+      {question}
     </div>
   )
 }
@@ -210,13 +221,15 @@ export function LookDialogs() {
   const setSaveOpen = usePresets((s) => s.setSaveOpen)
   const manageOpen = usePresets((s) => s.manageOpen)
   const setManageOpen = usePresets((s) => s.setManageOpen)
+  const { dirty, close, question } = useDiscardOnClose(() => setManageOpen(false))
   return (
     <>
       <Dialog open={saveOpen} onOpenChange={setSaveOpen} title="Save look">
         <SaveLookBody onDone={() => setSaveOpen(false)} />
       </Dialog>
-      <Dialog open={manageOpen} onOpenChange={setManageOpen} title="Looks" size="xl" footer={<Button onClick={() => setManageOpen(false)}>Close</Button>}>
-        <ManageLooksBody />
+      <Dialog open={manageOpen} onOpenChange={(o) => !o && close()} title="Looks" size="xl" footer={<Button onClick={close}>Close</Button>}>
+        <ManageLooksBody dirtyRef={dirty} />
+        {question}
       </Dialog>
     </>
   )

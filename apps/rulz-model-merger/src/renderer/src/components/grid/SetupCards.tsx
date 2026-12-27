@@ -369,7 +369,7 @@ export function PromptsCard() {
                 <div key={i} className="flex items-end gap-2">
                   <div className="w-56">
                     <Field label={`Seed ${i + 1}`}>
-                      <NumberInput value={s} min={0} max={Number.MAX_SAFE_INTEGER} step={1} onCommit={(v) => setSeedAt(i, Math.floor(v))} />
+                      <NumberInput ariaLabel={`Seed ${i + 1}`} value={s} min={0} max={Number.MAX_SAFE_INTEGER} step={1} onCommit={(v) => setSeedAt(i, Math.floor(v))} />
                     </Field>
                   </div>
                   {seeds.length > 1 && (
@@ -414,7 +414,7 @@ export function PromptsCard() {
             <div className="flex flex-wrap items-end gap-3">
               <div className="w-56">
                 <Field label="Seed" hint={validSeed(seed) ? undefined : 'Use a whole number from 0 up.'}>
-                  <NumberInput value={seed} min={0} max={Number.MAX_SAFE_INTEGER} step={1} onCommit={(v) => setSeed(Math.floor(v))} />
+                  <NumberInput ariaLabel="Seed" value={seed} min={0} max={Number.MAX_SAFE_INTEGER} step={1} onCommit={(v) => setSeed(Math.floor(v))} />
                 </Field>
               </div>
               <Button onClick={rollSeed}>

@@ -216,7 +216,7 @@ Save prompts you use often and call them up by typing **/** in an empty chat box
 - **↑ ↓** choose, **Enter** or **Tab** uses one, **Esc** closes the list.
 - The text goes into the box, where you can still change it before you send.
 
-The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text.
+The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text. It asks before it deletes a prompt, and before it drops text you changed and did not save (0.107.5+).
 
 <details>
 <summary>Prompts with fields, and where the library is kept</summary>

@@ -82,7 +82,7 @@ export function IgnoreMachineButton({ machineId, gpu, dph, size = 'sm' }: { mach
         </p>
         <div className="mt-3">
           <Field label="Note (optional)">
-            <Input value={note} maxLength={NOTE_MAX} placeholder={mode === 'favorite' ? 'For example: fast download' : 'For example: slow download'} onChange={(e) => setNote(e.target.value)} />
+            <Input aria-label="Note (optional)" value={note} maxLength={NOTE_MAX} placeholder={mode === 'favorite' ? 'For example: fast download' : 'For example: slow download'} onChange={(e) => setNote(e.target.value)} />
           </Field>
         </div>
       </Dialog>

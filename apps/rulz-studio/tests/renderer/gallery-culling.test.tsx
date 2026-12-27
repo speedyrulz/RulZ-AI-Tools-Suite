@@ -180,7 +180,7 @@ describe('the selection', () => {
     g().toggleSelected(g().items[0].id)
     const { selected, items, tags, rateMany, tagMany } = g()
     const out = html(() => createElement(BulkEdit, { selected, items, tags, busy: false, rateMany, tagMany }))
-    for (const text of ['aria-label="Rate the selected pictures"', 'Clear rating', 'Add tag', 'aria-label="Remove tag"']) expect(out).toContain(text)
+    for (const text of ['aria-label="Rate the selected pictures"', 'Clear rating', 'Add tag', 'aria-label="Tag to remove from the selected pictures"', 'Remove tag</button>']) expect(out).toContain(text)
   })
 
   it('shows in the detail that a picture is marked', async () => {

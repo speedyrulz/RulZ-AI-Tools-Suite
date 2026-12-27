@@ -21,7 +21,7 @@ import { cn, formatBytes } from '../lib/format'
 import { act, isActive, useApps } from '../stores/apps'
 
 const LEVEL_ICON: Record<Level, typeof CheckCircle2> = { ok: CheckCircle2, warn: AlertTriangle, danger: XCircle }
-const LEVEL_COLOR: Record<Level, string> = { ok: 'text-ok', warn: 'text-warn-text', danger: 'text-danger-text' }
+const LEVEL_COLOR: Record<Level, string> = { ok: 'text-ok-text', warn: 'text-warn-text', danger: 'text-danger-text' }
 
 /** The status as an icon and a word: colour alone never says it. */
 export function Status({ level, className }: { level: Level; className?: string }) {

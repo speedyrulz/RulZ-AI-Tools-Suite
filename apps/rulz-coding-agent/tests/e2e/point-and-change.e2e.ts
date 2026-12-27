@@ -297,7 +297,7 @@ it('a part can be the answer to a question', async () => {
   await send().click()
   await page.getByText('Which button do you mean?').waitFor()
   await pickButton()
-  await box().fill('this one')
+  await page.getByLabel('Your answer').fill('this one')
   await shot('answer')
   await page.getByRole('button', { name: 'Answer', exact: true }).click()
   await idle()

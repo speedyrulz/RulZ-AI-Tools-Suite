@@ -64,7 +64,7 @@ button { font: inherit; color: inherit; }
   .rz-disk__label, .rz-disk .rz-meter__row b { display: none; }
   .rz-rail .rz-search { align-self: center; width: var(--control-md); }
   .rz-rail .rz-search input { padding: 0; color: transparent; }
-  .rz-rail .rz-search input::placeholder { color: transparent; }
+  [data-density="comfortable"] .rz-rail .rz-search input::placeholder { color: transparent; }
   .rz-rail .rz-search .rz-kbd { display: none; }
   .rz-rail .rz-search .rz-icon { left: 50%; transform: translate(-50%, -50%); color: var(--muted); }
   .rz-rail__foot { flex-direction: column; }

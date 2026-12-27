@@ -1,7 +1,8 @@
 import { FolderPlus, ImagePlus, Plus, Trash2, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useRef, useState, type MutableRefObject } from 'react'
 import { addPaths, pathName, personProblem, REFERENCE_HELP } from '../../lib/likeness'
 import { useLikeness } from '../../stores/likeness'
+import { useDiscard, useDiscardOnClose, useReportDirty } from '../DiscardChanges'
 import { Button, ConfirmDialog, Dialog, Field, Input } from '../ui'
 
 /** The photos of one kind: file names (the full path is the title), a remove button each, and the two add buttons. */
@@ -60,7 +61,7 @@ function PathList({
 }
 
 /** The list of people and the form of the one chosen; everything the People window shows. */
-export function PeopleBody() {
+export function PeopleBody({ dirtyRef }: { dirtyRef?: MutableRefObject<boolean> } = {}) {
   const people = useLikeness((s) => s.people)
   const save = useLikeness((s) => s.savePerson)
   const remove = useLikeness((s) => s.removePerson)
@@ -73,6 +74,12 @@ export function PeopleBody() {
   const [saving, setSaving] = useState(false)
   // set at once, so a second click in the same tick (before the re-render) is ignored
   const saveInFlight = useRef(false)
+
+  const kept = people.find((p) => p.id === id)
+  const same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+  const dirty = name.trim() !== (kept?.name ?? '') || !same(photos, kept?.photos ?? []) || !same(bodyPhotos, kept?.bodyPhotos ?? [])
+  const { ask, question } = useDiscard()
+  useReportDirty(dirty, dirtyRef)
 
   const choose = (personId: string): void => {
     const found = people.find((p) => p.id === personId)
@@ -110,7 +117,7 @@ export function PeopleBody() {
       <p className="text-xs text-muted">{REFERENCE_HELP}</p>
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">
         <div className="space-y-2">
-          <Button size="sm" className="w-full" onClick={() => choose('')}>
+          <Button size="sm" className="w-full" onClick={() => ask(dirty, () => choose(''))}>
             <Plus size={14} />
             New person
           </Button>
@@ -120,7 +127,7 @@ export function PeopleBody() {
                 <button
                   type="button"
                   aria-current={p.id === id ? 'true' : undefined}
-                  onClick={() => choose(p.id)}
+                  onClick={() => ask(dirty, () => choose(p.id))}
                   className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] ${p.id === id ? 'bg-panel-2 shadow-[inset_0_0_0_1px_var(--border-strong)]' : 'hover:bg-hover'}`}
                 >
                   <span className="min-w-0 truncate">{p.name}</span>
@@ -186,6 +193,7 @@ export function PeopleBody() {
       >
         {name} is taken off the list. The photos stay where they are, and tests that were already scored keep their scores.
       </ConfirmDialog>
+      {question}
     </div>
   )
 }
@@ -194,9 +202,11 @@ export function PeopleBody() {
 export function PeopleDialog() {
   const open = useLikeness((s) => s.dialogOpen)
   const setOpen = useLikeness((s) => s.setDialogOpen)
+  const { dirty, close, question } = useDiscardOnClose(() => setOpen(false))
   return (
-    <Dialog open={open} onOpenChange={setOpen} title="People" size="xl" footer={<Button onClick={() => setOpen(false)}>Close</Button>}>
-      <PeopleBody />
+    <Dialog open={open} onOpenChange={(o) => !o && close()} title="People" size="xl" footer={<Button onClick={close}>Close</Button>}>
+      <PeopleBody dirtyRef={dirty} />
+      {question}
     </Dialog>
   )
 }

@@ -1,4 +1,4 @@
-import { ChevronDown, Eye, EyeOff, FolderOpen, RefreshCw, Smartphone } from 'lucide-react'
+import { Check, ChevronDown, Eye, EyeOff, FolderOpen, RefreshCw, Smartphone } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { MAX_INSTRUCTION_CHARS } from '@shared/defaults'
 import type { RemotePairing, RemoteStatus, Theme, ToolServersInfo } from '@shared/types'
@@ -203,6 +203,7 @@ const THEMES: { value: Theme; label: string }[] = [
 
 export function SettingsDialog() {
   const open = useApp((s) => s.settingsOpen)
+  const at = useApp((s) => s.settingsAt)
   const setOpen = useApp((s) => s.setSettingsOpen)
   const settings = useApp((s) => s.settings)
   const connection = useApp((s) => s.connection)
@@ -211,6 +212,9 @@ export function SettingsDialog() {
   const [details, setDetails] = useState(false)
   const [builtIn, setBuiltIn] = useState(false)
   const [modelSettings, setModelSettings] = useState(false)
+  useEffect(() => {
+    if (at === 'address') setDetails(true)
+  }, [at])
   if (!settings) return null
   const modelId = activeModelId(settings, connection)
 
@@ -220,7 +224,7 @@ export function SettingsDialog() {
         <Field label="AI model" hint="Models marked “ready” start right away">
           {connection.models.length ? (
             <>
-              <ModelSelect models={connection.models} value={modelId} onChange={(model) => void update({ model })} />
+              <ModelSelect label="AI model" models={connection.models} value={modelId} onChange={(model) => void update({ model })} />
               {modelId && (
                 <>
                   <button className="mt-1 flex items-center gap-1 text-[12px] text-muted hover:text-text" onClick={() => setModelSettings(!modelSettings)}>
@@ -289,7 +293,13 @@ export function SettingsDialog() {
         <Field label="Look">
           <div className="flex gap-1.5">
             {THEMES.map((t) => (
-              <Button key={t.value} variant={settings.theme === t.value ? 'primary' : 'secondary'} onClick={() => void setTheme(t.value)}>
+              <Button
+                key={t.value}
+                aria-pressed={settings.theme === t.value}
+                className={settings.theme === t.value ? 'border-accent hover:border-accent' : undefined}
+                onClick={() => void setTheme(t.value)}
+              >
+                {settings.theme === t.value && <Check size={14} />}
                 {t.label}
               </Button>
             ))}
@@ -305,17 +315,17 @@ export function SettingsDialog() {
             <div className="mt-3 space-y-4 rounded-lg border border-border bg-panel-2/50 p-4">
               <Field label="RulZ LLM Suite address" hint={connection.status === 'connected' ? `Connected to ${connection.url}` : 'Not connected'}>
                 <SavedText saved={settings.serverUrl} onSave={(serverUrl) => update({ serverUrl })}>
-                  {(box) => <Input placeholder="Find it automatically (ports 1234 and 1235)" {...box} />}
+                  {(box) => <Input aria-label="RulZ LLM Suite address" autoFocus={at === 'address'} placeholder="Find it automatically (ports 1234 and 1235)" {...box} />}
                 </SavedText>
               </Field>
               <Field label="API key" hint="Only if you set one in RulZ LLM Suite">
                 <SavedText saved={settings.apiKey} onSave={(apiKey) => update({ apiKey })}>
-                  {(box) => <Input type="password" placeholder="None" {...box} />}
+                  {(box) => <Input type="password" aria-label="API key" placeholder="None" {...box} />}
                 </SavedText>
               </Field>
               <Field label="New projects go in">
                 <div className="flex gap-2">
-                  <Input value={settings.projectsDir} readOnly />
+                  <Input aria-label="New projects go in" value={settings.projectsDir} readOnly />
                   <Button
                     onClick={async () => {
                       const dir = await invoke('dialog:pickFolder', { title: 'Where should new projects go?', defaultPath: settings.projectsDir })
@@ -327,10 +337,10 @@ export function SettingsDialog() {
                 </div>
               </Field>
               <Field label="Most steps per task" hint="I pause and ask after this many" inline>
-                <NumberInput value={settings.maxSteps} min={5} max={500} onChange={(v) => v !== null && v >= 5 && v <= 500 && void update({ maxSteps: Math.round(v) })} />
+                <NumberInput label="Most steps per task" value={settings.maxSteps} min={5} max={500} onChange={(v) => v !== null && v >= 5 && v <= 500 && void update({ maxSteps: Math.round(v) })} />
               </Field>
               <Field label="Time limit for one command (minutes)" inline>
-                <NumberInput value={settings.commandTimeoutMin} min={1} max={120} onChange={(v) => v !== null && v >= 1 && v <= 120 && void update({ commandTimeoutMin: Math.round(v) })} />
+                <NumberInput label="Time limit for one command (minutes)" value={settings.commandTimeoutMin} min={1} max={120} onChange={(v) => v !== null && v >= 1 && v <= 120 && void update({ commandTimeoutMin: Math.round(v) })} />
               </Field>
             </div>
           )}

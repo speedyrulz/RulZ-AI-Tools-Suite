@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, CircleDashed, ExternalLink, FolderOpen } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { jobAppOn, jobNotificationsOn, JOB_APPS, appNameOf } from '@shared/jobNews'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
@@ -22,6 +22,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [root, setRoot] = useState(settings?.installRoot ?? '')
   const pendingRoot = useRef<string | null>(null)
+  const rootId = useId()
 
   useEffect(() => void invoke('app:info').then(setInfo), [])
   if (!settings) return null
@@ -51,9 +52,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </section>
 
         <section>
-          <label className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Default install folder</label>
+          <label htmlFor={rootId} className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Default install folder</label>
           <div className="flex gap-2">
             <input
+              id={rootId}
               value={root}
               onChange={(e) => setRoot(e.target.value)}
               onBlur={saveRoot}
@@ -245,6 +247,7 @@ function GitHubTokenField() {
   const [limit, setLimit] = useState<GitHubLimitStatus | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   /** Set at once (busy only shows after a render): an Enter and a click in quick succession start one action, not two. */
   const running = useRef(false)
@@ -285,6 +288,7 @@ function GitHubTokenField() {
 
   const save = (): void => {
     if (!value.trim()) return
+    setConfirming(false)
     run(async () => {
       // The figures shown are the old token's (or none's): gone at once, also when the new one can't be checked.
       setLimit(null)
@@ -306,11 +310,13 @@ function GitHubTokenField() {
     })
   }
 
-  const remove = (): void =>
+  const remove = (): void => {
+    setConfirming(false)
     run(async () => {
       setStatus(await invoke('github:setToken', null))
       setLimit(null)
     })
+  }
 
   const saved = status?.saved === true
   // An unreadable saved token can be removed too (pasting a new one replaces it as well).
@@ -341,10 +347,25 @@ function GitHubTokenField() {
         <Button disabled={busy} onClick={() => run(check)}>
           Check
         </Button>
-        <Button disabled={!removable || busy} onClick={remove}>
+        {/* (one that can't be read is of no use any more: no question for that) */}
+        <Button disabled={!removable || busy || confirming} onClick={saved ? () => setConfirming(true) : remove}>
           Remove
         </Button>
       </div>
+      {confirming && saved && (
+        <div className="mt-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-xs">
+          <p className="text-text">Remove the saved GitHub token from this PC?</p>
+          <p className="mt-0.5 text-muted">The launcher cannot show it to you again. To use one later, paste it again or create a new one.</p>
+          <div className="mt-2 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={remove}>
+              Remove
+            </Button>
+          </div>
+        </div>
+      )}
       <p className="mt-1.5 text-xs text-faint">
         Optional. Without a token the launcher can ask GitHub 60 times an hour; with one, 5,000. A token with read-only access
         to public repositories is enough. It is kept encrypted on this PC.{' '}
@@ -501,7 +522,7 @@ function KeyField({
               <CircleDashed className="mt-px size-3.5 shrink-0 text-faint" />
             )}
             <span>
-              <span className={status.set ? 'text-ok' : 'text-faint'}>{status.set ? 'Set' : 'Not set'}</span>
+              <span className={status.set ? 'text-ok-text' : 'text-faint'}>{status.set ? 'Set' : 'Not set'}</span>
               {detail && <span className="text-faint"> · {detail}</span>}
             </span>
           </>
@@ -573,8 +594,9 @@ function Toggle({
 }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <div className={disabled ? 'opacity-60' : undefined}>
-        <div className="text-sm">{label}</div>
+      <div>
+        {/* Only the label is dimmed: the hint can say why the switch is off, and that must stay readable. */}
+        <div className={disabled ? 'text-sm opacity-60' : 'text-sm'}>{label}</div>
         {hint && <div className="text-xs text-faint">{hint}</div>}
       </div>
       <Switch checked={checked} onChange={onChange} disabled={disabled} aria-label={label} />

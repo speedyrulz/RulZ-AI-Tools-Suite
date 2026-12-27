@@ -375,7 +375,7 @@ const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusa
         )}
         {editing !== null ? (
           <div className="space-y-1.5">
-            <Textarea rows={6} value={editing} onChange={(e) => setEditing(e.target.value)} autoFocus />
+            <Textarea rows={6} aria-label="Edit reply" value={editing} onChange={(e) => setEditing(e.target.value)} autoFocus />
             <div className="flex justify-end gap-1.5">
               {item.edited !== null && (
                 <Button size="sm" variant="ghost" onClick={() => (void mark(item.id, { edited: null }), setEditing(null))}>

@@ -109,13 +109,14 @@ export function PracticePanel({
             {tiles.map((t) => (
               <button
                 key={t.family}
+                aria-pressed={family === t.family}
                 onClick={() => onFamily(family === t.family ? '' : t.family)}
                 className={cn(
                   'rounded-lg border px-3 py-2 text-left transition-colors',
                   family === t.family ? 'border-accent/50 bg-accent-soft' : 'border-border bg-panel hover:bg-hover'
                 )}
               >
-                <div className={cn('truncate text-[13px] font-medium', family === t.family && 'text-accent')}>{t.family}</div>
+                <div className={cn('truncate text-[13px] font-medium', family === t.family && 'text-accent-text')}>{t.family}</div>
                 <div className="text-[11.5px] tabular-nums text-muted">
                   {t.solved}/{t.total} solved · {t.tried} tried{t.failed !== undefined && <> · {t.failed} failed</>}
                 </div>
@@ -200,6 +201,7 @@ function KitFolder({ practice, locked, onReload }: { practice: ReOverview['pract
     <Field label="Kit folder" hint="Shared with RulZ LLM Suite: changing it changes it there too.">
       <div className="flex items-center gap-2">
         <Input
+          aria-label="Kit folder"
           className="font-mono text-xs"
           value={value}
           disabled={locked || saving}
@@ -306,7 +308,7 @@ function BatchBox({
           <NumberInput className="w-full" label="Minutes per task" value={options.minutesPerTask} min={0} max={1440} onChange={(v) => patch({ minutesPerTask: v ?? 0 })} />
         </Field>
         <Field label="Family">
-          <Select value={options.family} onChange={(e) => onFamilyChange(e.target.value)}>
+          <Select aria-label="Family" value={options.family} onChange={(e) => onFamilyChange(e.target.value)}>
             <option value="">Every family</option>
             {families.map((f) => (
               <option key={f} value={f}>
@@ -316,7 +318,7 @@ function BatchBox({
           </Select>
         </Field>
         <Field label="Label" hint="optional">
-          <Input value={label} maxLength={60} placeholder="base, lora-v2" onChange={(e) => setLabel(e.target.value)} />
+          <Input aria-label="Label" value={label} maxLength={60} placeholder="base, lora-v2" onChange={(e) => setLabel(e.target.value)} />
         </Field>
         <Field label="Only unsolved">
           <Switch label="Only unsolved" checked={options.onlyUnsolved} onCheckedChange={(v) => patch({ onlyUnsolved: v })} />

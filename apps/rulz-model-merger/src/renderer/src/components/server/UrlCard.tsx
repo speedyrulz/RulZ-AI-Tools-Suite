@@ -59,7 +59,7 @@ export function UrlCard({ url, onUrl }: { url: string; onUrl: (v: string) => Pro
       <div className="flex items-end gap-3">
         <div className="min-w-0 flex-1">
           <Field label="URL">
-            <DebouncedInput mono value={url} placeholder="http://127.0.0.1:8188" onCommit={onUrl} onDraft={setDraft} flushRef={flush} />
+            <DebouncedInput aria-label="URL" mono value={url} placeholder="http://127.0.0.1:8188" onCommit={onUrl} onDraft={setDraft} flushRef={flush} />
           </Field>
         </div>
         <Button onClick={() => void check()} disabled={checking || draft.trim() === ''}>

@@ -70,6 +70,7 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       className="w-[min(640px,calc(100vw-48px))]"
     >
       <div className="max-h-[60vh] overflow-y-auto p-2">
+        {open && running && tasks.length > 0 && <p className="px-3 pt-1 pb-2 text-[13px] text-muted">I'm still working. You can go back once I'm done.</p>}
         {tasks.length === 0 && <p className="px-3 py-4 text-sm text-faint">No tasks yet. Each task you give me will show up here.</p>}
         {/* Only while open: the dialog is always mounted, and the tasks change with every piece of command output. */}
         {open && [...tasks].reverse().map((t) => {
@@ -99,13 +100,10 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                 (isReadOnlyTask(t) ? (
                   // No button: it never had a restore point because it had nothing to save.
                   <span className="shrink-0 text-[12px] text-faint">Changed nothing</span>
+                ) : !t.snapshot && t.outcome !== 'running' ? (
+                  <span className="shrink-0 text-[12px] text-faint">No restore point was saved</span>
                 ) : (
-                  <Button
-                    size="sm"
-                    disabled={!canGoBack}
-                    title={t.snapshot ? undefined : 'No restore point was saved for this task'}
-                    onClick={() => setConfirm(t)}
-                  >
+                  <Button size="sm" disabled={!canGoBack} onClick={() => setConfirm(t)}>
                     <Undo2 size={13} /> Go back to before this
                   </Button>
                 ))}

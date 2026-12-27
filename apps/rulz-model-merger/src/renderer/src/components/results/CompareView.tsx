@@ -61,6 +61,7 @@ export function ZoomPane({
   return (
     <div
       ref={frame}
+      data-zoom-pane=""
       tabIndex={0}
       role="group"
       aria-label={label ?? `${alt}. Plus and minus zoom, 0 resets.`}
@@ -175,7 +176,8 @@ export function CompareFrame({
   const shown = flipShows === 'A' ? 'A' : 'B'
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === ' ' && e.target === e.currentTarget) {
+    // From the picture too: a click on it leaves the focus there. Not from the buttons, which have Space for themselves.
+    if (e.key === ' ' && (e.target === e.currentTarget || (e.target as Element).hasAttribute('data-zoom-pane'))) {
       e.preventDefault()
       flip()
     }

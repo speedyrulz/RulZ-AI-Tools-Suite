@@ -34,6 +34,8 @@ export function Compare({ before, after, width, height }: { before: string; afte
     <div className="w-full space-y-2">
       <Segmented
         label="Size of the comparison"
+        // Left and Right go to the next picture in the detail view.
+        upDownOnly
         value={size}
         onChange={setSize}
         options={[

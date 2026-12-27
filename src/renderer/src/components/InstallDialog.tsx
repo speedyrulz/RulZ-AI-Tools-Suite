@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { refFor, statusFor } from '@shared/requirements'
 import type { SpaceWarning } from '@shared/space'
@@ -27,6 +27,7 @@ export function InstallDialog({
   const [opts, setOpts] = useState<InstallOptions | null>(null)
   const [busy, setBusy] = useState(false)
   const [force, setForce] = useState(false)
+  const dirId = useId()
   const requirements = useApps((s) => s.requirements)
   const allApps = useApps((s) => s.apps)
   const app = view?.app
@@ -175,9 +176,10 @@ export function InstallDialog({
           )}
 
           <section>
-            <label className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Install location</label>
+            <label htmlFor={dirId} className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Install location</label>
             <div className="flex gap-2">
               <input
+                id={dirId}
                 value={opts.dir}
                 onChange={(e) => patch({ dir: e.target.value })}
                 spellCheck={false}
@@ -281,11 +283,9 @@ export function InstallDialog({
                         <BookOpen className="size-3.5" /> How to install {s.label}
                       </Button>
                     ))}
-                    {!force && (
-                      <button className="cursor-pointer text-xs text-faint underline hover:text-muted" onClick={() => setForce(true)}>
-                        Install anyway
-                      </button>
-                    )}
+                  </div>
+                  <div className="pl-6">
+                    <Checkbox checked={force} onChange={setForce} label={`Install without ${manual.map((s) => s.label).join(' and ')}`} />
                   </div>
                 </div>
               )}

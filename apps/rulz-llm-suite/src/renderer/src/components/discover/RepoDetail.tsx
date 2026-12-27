@@ -276,7 +276,8 @@ function ChoiceRow({
     >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
+          {/* The click goes on to the row, which selects this file. */}
+          <button type="button" aria-expanded={isSelected} className="flex max-w-full flex-wrap items-center gap-2 rounded text-left">
             <span className="font-medium text-text">{choice.label}</span>
             <span className="text-xs text-muted tabular-nums">{formatBytes(choice.sizeBytes)}</span>
             {choice.files.length > 1 && (
@@ -294,7 +295,7 @@ function ChoiceRow({
                 <AlertTriangle size={12} /> Incomplete
               </Badge>
             )}
-          </div>
+          </button>
 
           {choice.folder && <div className="truncate font-mono text-[11px] text-faint">{choice.folder}</div>}
 

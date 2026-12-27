@@ -1,6 +1,6 @@
 import type { LoraInfo } from '@shared/types'
 import { AlertTriangle, Pencil, Plus, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   STRENGTH_MAX,
   STRENGTH_MIN,
@@ -33,6 +33,13 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
   const setWords = useCreate((s) => s.setLoraTriggers)
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
+  const pencil = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+  // The pencil is not there while editing: once it is back, it takes over the focus of the box that went away.
+  useEffect(() => {
+    if (wasEditing.current && !editing) pencil.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
   const { dir, name } = splitFile(entry.file)
   const note = loraNote(info, family)
   const on = new Set(enabledTriggers(entry).map((w) => w.toLowerCase()))
@@ -90,6 +97,7 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
         {entry.candidates.length === 0 && !editing && <span className="text-xs text-faint">No trigger words</span>}
         {!editing && (
           <IconButton
+            ref={pencil}
             label="Edit trigger words"
             className="size-7"
             onClick={() => {
@@ -111,6 +119,8 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
+                // The pencil has the focus next, and this Enter must not press it.
+                e.preventDefault()
                 setEditing(false)
                 void setWords(entry.file, parseWords(text))
               } else onEscape(() => setEditing(false))(e)
@@ -140,14 +150,20 @@ export function LoraStack() {
   const catalog = useCatalog((s) => s.loras)
   const add = useCreate((s) => s.addLora)
   const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
   const infoByFile = useMemo(() => new Map(catalog.map((l) => [l.file, l])), [catalog])
+  const closePicker = (): void => {
+    setAdding(false)
+    // The focus was in the picker, which goes away.
+    addButton.current?.focus()
+  }
   return (
     <Card
       title="LoRAs"
       actions={
         <div className="flex items-center gap-1">
           <RescanButton onRescanned={() => useCreate.getState().scheduleCheck()} />
-          <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+          <Button ref={addButton} size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
             <Plus size={14} />
             Add LoRA
           </Button>
@@ -155,7 +171,7 @@ export function LoraStack() {
       }
     >
       <div className="space-y-3">
-        {adding && <LoraPicker loras={catalog} taken={stack.map((l) => l.file)} onPick={add} onClose={() => setAdding(false)} />}
+        {adding && <LoraPicker loras={catalog} taken={stack.map((l) => l.file)} onPick={add} onClose={closePicker} />}
         {stack.length === 0 ? (
           <p className="text-[13px] text-muted">No LoRAs. Add one to apply it to every picture of this batch.</p>
         ) : (

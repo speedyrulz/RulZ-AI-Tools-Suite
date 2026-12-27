@@ -252,6 +252,9 @@ function LibraryCard() {
           Rebuild index
         </Button>
       </div>
+      <p className="mt-3 text-xs text-faint">
+        Changing the folder does not move your pictures. They stay in the old folder, and choosing it again shows them.
+      </p>
       {result && <p className="mt-3 text-[13px] text-muted">{result}</p>}
       <TournamentCopies libraryDir={dir} />
     </Card>

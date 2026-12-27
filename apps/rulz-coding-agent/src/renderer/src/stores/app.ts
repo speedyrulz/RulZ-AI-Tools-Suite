@@ -11,6 +11,8 @@ interface AppState {
   connection: ConnectionInfo
   activity: ModelActivity
   settingsOpen: boolean
+  /** What Settings was opened for: it then starts there. */
+  settingsAt: 'address' | null
   /** The Coding practice dialog (mounted at the top, so it stays open while a run switches projects). */
   codingOpen: boolean
   init: () => Promise<void>
@@ -18,7 +20,7 @@ interface AppState {
   updateSettings: (patch: Partial<AppSettings>) => Promise<boolean>
   setTheme: (theme: AppSettings['theme']) => Promise<void>
   reconnect: () => Promise<ConnectionInfo>
-  setSettingsOpen: (open: boolean) => void
+  setSettingsOpen: (open: boolean, at?: 'address') => void
   setCodingOpen: (open: boolean) => void
 }
 
@@ -28,6 +30,7 @@ export const useApp = create<AppState>((set, get) => ({
   connection: { status: 'checking', url: '', models: [] },
   activity: 'idle',
   settingsOpen: false,
+  settingsAt: null,
   codingOpen: false,
 
   init: async () => {
@@ -73,7 +76,7 @@ export const useApp = create<AppState>((set, get) => ({
     return connection
   },
 
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsOpen: (settingsOpen, at) => set({ settingsOpen, settingsAt: at ?? null }),
   setCodingOpen: (codingOpen) => set({ codingOpen })
 }))
 

@@ -1236,7 +1236,7 @@ async function main(): Promise<void> {
   handle('server:clearLog', () => apiServer.clearLog())
 
   handle('re:traces', () => traces.list())
-  handle('re:deleteTrace', (id) => traces.delete(id))
+  handle('re:deleteTrace', (id) => traces.delete(id, (dir) => shell.trashItem(dir)))
   handle('re:setApiOutcome', async (id, outcome) => {
     if (!id.startsWith(API_RE_PREFIX) || !(await traces.apiSession(id))) throw new Error('Not an API session.')
     await traces.updateApiSession(id, { outcome })

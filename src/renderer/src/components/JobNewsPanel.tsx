@@ -33,7 +33,7 @@ export const useJobNews = create<NewsStore>((set) => ({
 
 const RESULT_ICON = { done: CheckCircle2, failed: AlertTriangle, ended: CircleDashed, billed: AlertTriangle } as const
 const TONE: Record<ReturnType<typeof entryInfo>['tone'], string> = {
-  ok: 'text-ok',
+  ok: 'text-ok-text',
   danger: 'text-danger-text',
   muted: 'text-muted',
   warn: 'text-warn-text'

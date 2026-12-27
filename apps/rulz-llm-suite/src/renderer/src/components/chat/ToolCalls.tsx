@@ -25,7 +25,7 @@ function toolLabel(qualifiedName: string): { tool: string; server: string | null
 
 const STATUS = {
   pending: { icon: <LoaderCircle size={13} className="animate-spin" />, text: 'Waiting', cls: 'text-muted' },
-  running: { icon: <LoaderCircle size={13} className="animate-spin" />, text: 'Running', cls: 'text-accent' },
+  running: { icon: <LoaderCircle size={13} className="animate-spin" />, text: 'Running', cls: 'text-accent-text' },
   done: { icon: <Check size={13} />, text: 'Done', cls: 'text-ok' },
   error: { icon: <CircleX size={13} />, text: 'Error', cls: 'text-danger' },
   denied: { icon: <Ban size={13} />, text: 'Skipped', cls: 'text-faint' }
@@ -81,6 +81,7 @@ export function ToolApprovalDialog() {
   return (
     <Dialog
       open
+      focusSelf={approval}
       onOpenChange={(o) => !o && decide('deny')}
       title="Allow tool call?"
       description={server ? `The model wants to run "${tool}" from the ${server} MCP server.` : `The model wants to run "${tool}".`}
@@ -90,7 +91,7 @@ export function ToolApprovalDialog() {
             Deny
           </Button>
           <Button onClick={() => decide('always')}>{approval.remote ? 'Allow this tool in this chat' : 'Always allow this tool'}</Button>
-          <Button variant="primary" onClick={() => decide('once')} autoFocus>
+          <Button variant="primary" onClick={() => decide('once')}>
             Allow once
           </Button>
         </>

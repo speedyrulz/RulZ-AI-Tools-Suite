@@ -8,7 +8,7 @@ import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { usePointing } from '../stores/pointed'
 import { useBusy, useWorkspace } from '../stores/workspace'
-import { Button, IconButton, Input } from './ui'
+import { Button, IconButton, Input, Tooltip } from './ui'
 
 /** Problems listed one by one; the rest is only mentioned. */
 const MAX_LISTED = 5
@@ -77,16 +77,27 @@ export function RunPanel() {
   useEffect(() => {
     if (run?.running || run?.opened || run?.unknown || run?.preview?.open) setHidden(false)
   }, [run?.running, run?.opened, run?.unknown, run?.preview?.open, runStarts])
+  const crashed = !!run && !run.running && !!run.exitCode && !run.stoppedByOwner
+  useEffect(() => {
+    if (crashed) setHidden(false)
+  }, [crashed])
   useLayoutEffect(() => {
     if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
-  }, [run?.output])
+  }, [run?.output, hidden])
 
-  if (!run || hidden) return null
+  // While the app runs, a line with Show stays: nothing else brings the panel back.
+  if (!run || (hidden && !run.running)) return null
   const nothingYet = !!run.unknown
   const preview = run.preview
   /** A plain page of the project: nothing runs, so there is no output. */
   const plainPage = !run.running && (!!run.opened || preview?.kind === 'file')
   if (!nothingYet && !run.running && !run.output && !plainPage) return null
+
+  const saveAndRun = async (): Promise<void> => {
+    if (!command.trim() || !(await setRunCommand(command))) return
+    setTyping(false)
+    await startRun()
+  }
 
   if (nothingYet) {
     return (
@@ -100,16 +111,15 @@ export function RunPanel() {
           </div>
           {typing ? (
             <div className="mt-3 flex gap-2">
-              <Input autoFocus placeholder="PowerShell command, e.g. npm start" value={command} onChange={(e) => setCommand(e.target.value)} />
-              <Button
-                variant="primary"
-                disabled={!command.trim()}
-                onClick={async () => {
-                  if (!(await setRunCommand(command))) return
-                  setTyping(false)
-                  await startRun()
-                }}
-              >
+              <Input
+                autoFocus
+                aria-label="Command that starts the app"
+                placeholder="PowerShell command, e.g. npm start"
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void saveAndRun()}
+              />
+              <Button variant="primary" disabled={!command.trim()} onClick={() => void saveAndRun()}>
                 Save and run
               </Button>
             </div>
@@ -144,93 +154,103 @@ export function RunPanel() {
           ? 'Your app has closed.'
         : `Your app stopped with an error (code ${run.exitCode}).`
 
-  const crashed = !run.running && !!run.exitCode && !run.stoppedByOwner
   const canFix = !plainPage && (crashed || (run.running && outputLooksLikeError(run.output)))
 
   const fixButton = (fix: () => Promise<void>, title: string) => (
-    <Button size="sm" variant="primary" disabled={running} title={running ? 'Wait for the current work to finish' : title} onClick={() => void fix()}>
-      <Wrench size={13} /> Fix this
-    </Button>
+    <Tooltip content={running ? 'Wait for the current work to finish' : title}>
+      <span>
+        <Button size="sm" variant="primary" disabled={running} onClick={() => void fix()}>
+          <Wrench size={13} /> Fix this
+        </Button>
+      </span>
+    </Tooltip>
   )
 
   return (
     <div className="mx-auto mb-4 w-full max-w-3xl px-6">
       <div role="region" aria-label="Your app" className="overflow-hidden rounded-xl border border-border bg-panel">
-        <div className="flex items-start gap-2 border-b border-border px-3 py-2">
+        <div className={cn('flex gap-2 px-3 py-2', hidden ? 'items-center' : 'items-start border-b border-border')}>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {/* The buttons go below it, together, where they don't fit beside it. */}
             <span className="min-w-52 flex-1 text-[13px] break-words">
               <span className={cn('mr-2 inline-block size-2 rounded-full', run.running || preview?.open ? 'bg-ok' : run.exitCode && !run.stoppedByOwner ? 'bg-danger' : 'bg-faint')} />
               {state}
             </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {canFix && fixButton(fixRun, 'Ask the AI to find and fix what went wrong')}
-              {run.running && run.url && (
-                <Button size="sm" title="Show your app's page in a window of its own" onClick={() => void openPreview()}>
-                  <Eye size={13} /> Preview
-                </Button>
-              )}
-              {(preview?.open || pointing) && (
-                <Button
-                  size="sm"
-                  title={pointing ? 'Stop waiting for your click' : 'Click a part of your page in the preview, then type what I should do with it'}
-                  onClick={() => void togglePoint(projectPath!, POINTED_LIMITS.items)}
-                >
-                  {pointing ? <X size={13} /> : <MousePointerClick size={13} />} {pointing ? 'Cancel' : 'Point'}
-                </Button>
-              )}
-              {plainPage && preview && (
-                <Button size="sm" onClick={() => void openInBrowser()}>
-                  <ExternalLink size={13} /> Open in browser
-                </Button>
-              )}
-              {run.url && (
-                <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!).catch((e) => toast.error(errorMessage(e)))}>
-                  <ExternalLink size={13} /> Open in browser
-                </Button>
-              )}
-              {run.running && (
-                <Button size="sm" variant="danger" onClick={() => void stopRun()}>
-                  <Square size={11} fill="currentColor" /> Stop app
-                </Button>
-              )}
-            </div>
+            {!hidden && (
+              <div className="flex flex-wrap items-center gap-2">
+                {canFix && fixButton(fixRun, 'Ask the AI to find and fix what went wrong')}
+                {run.running && run.url && (
+                  <Button size="sm" title="Show your app's page in a window of its own" onClick={() => void openPreview()}>
+                    <Eye size={13} /> Preview
+                  </Button>
+                )}
+                {(preview?.open || pointing) && (
+                  <Button
+                    size="sm"
+                    title={pointing ? 'Stop waiting for your click' : 'Click a part of your page in the preview, then type what I should do with it'}
+                    onClick={() => void togglePoint(projectPath!, POINTED_LIMITS.items)}
+                  >
+                    {pointing ? <X size={13} /> : <MousePointerClick size={13} />} {pointing ? 'Cancel' : 'Point'}
+                  </Button>
+                )}
+                {plainPage && preview && (
+                  <Button size="sm" onClick={() => void openInBrowser()}>
+                    <ExternalLink size={13} /> Open in browser
+                  </Button>
+                )}
+                {run.url && (
+                  <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!).catch((e) => toast.error(errorMessage(e)))}>
+                    <ExternalLink size={13} /> Open in browser
+                  </Button>
+                )}
+                {run.running && (
+                  <Button size="sm" variant="danger" onClick={() => void stopRun()}>
+                    <Square size={11} fill="currentColor" /> Stop app
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
-          <IconButton label="Hide" onClick={() => setHidden(true)}>
-            <X size={14} />
+          {/* One button for both, so it keeps the focus. */}
+          <IconButton label={hidden ? 'Show' : 'Hide'} className={hidden ? 'w-auto px-2.5 text-[13px]' : undefined} onClick={() => setHidden(!hidden)}>
+            {hidden ? 'Show' : <X size={14} />}
           </IconButton>
         </div>
-        {pointing && (
-          <p role="status" className="border-b border-border px-3 py-2.5 text-[13px]">
-            Click a part of your page in the preview window. I'll add it to your message. Press Esc to cancel.
-          </p>
-        )}
-        {preview?.instead && <p className="border-b border-border px-3 py-2.5 text-[13px]">{preview.instead}</p>}
-        {/* One "Fix this": the one above sends the page's problems, too. */}
-        {pageHasProblems(preview) && <PageProblems preview={preview} fix={!canFix && fixButton(fixPage, 'Ask the AI to find and fix these problems')} />}
-        {!plainPage && (
-          <pre ref={outRef} className="max-h-40 min-h-12 overflow-auto bg-code px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-muted">
-            {run.output || 'Starting…'}
-          </pre>
-        )}
-        <div className="flex items-center justify-between border-t border-border px-3 py-1.5">
-          <button className="flex items-center gap-1 text-[12px] text-faint hover:text-text" onClick={() => setDetails(!details)}>
-            <ChevronDown size={13} className={cn('transition-transform', !details && '-rotate-90')} /> Show details
-          </button>
-          {details && (
-            <button
-              className="text-[12px] text-faint hover:text-text"
-              onClick={() => void setRunCommand(null)}
-              title="Forget the saved command and work it out again next time"
-            >
-              Reset how to run
-            </button>
-          )}
-        </div>
-        {details && (
-          <p className="px-3 pb-2 font-mono text-[11.5px] text-muted">
-            {run.source === 'saved' ? 'Saved command' : 'Detected command'}: {run.command}
-          </p>
+        {!hidden && (
+          <>
+            {pointing && (
+              <p role="status" className="border-b border-border px-3 py-2.5 text-[13px]">
+                Click a part of your page in the preview window. I'll add it to your message. Press Esc to cancel.
+              </p>
+            )}
+            {preview?.instead && <p className="border-b border-border px-3 py-2.5 text-[13px]">{preview.instead}</p>}
+            {/* One "Fix this": the one above sends the page's problems, too. */}
+            {pageHasProblems(preview) && <PageProblems preview={preview} fix={!canFix && fixButton(fixPage, 'Ask the AI to find and fix these problems')} />}
+            {!plainPage && (
+              <pre ref={outRef} className="max-h-40 min-h-12 overflow-auto bg-code px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-muted">
+                {run.output || 'Starting…'}
+              </pre>
+            )}
+            <div className="flex items-center justify-between border-t border-border px-3 py-1.5">
+              <button className="flex items-center gap-1 text-[12px] text-faint hover:text-text" onClick={() => setDetails(!details)}>
+                <ChevronDown size={13} className={cn('transition-transform', !details && '-rotate-90')} /> Show details
+              </button>
+              {details && (
+                <button
+                  className="text-[12px] text-faint hover:text-text"
+                  onClick={() => void setRunCommand(null)}
+                  title="Forget the saved command and work it out again next time"
+                >
+                  Reset how to run
+                </button>
+              )}
+            </div>
+            {details && (
+              <p className="px-3 pb-2 font-mono text-[11.5px] text-muted">
+                {run.source === 'saved' ? 'Saved command' : 'Detected command'}: {run.command}
+              </p>
+            )}
+          </>
         )}
       </div>
     </div>

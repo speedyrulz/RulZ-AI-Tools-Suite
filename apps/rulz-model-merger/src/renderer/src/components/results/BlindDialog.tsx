@@ -8,7 +8,7 @@ import { RESET_VIEW, isFavourite } from '../../lib/results'
 import { useBlind } from '../../stores/blind'
 import { protectImages, useGrid } from '../../stores/grid'
 import { toggleStar, useFavourites } from '../../stores/results'
-import { Button, Dialog, DialogMark } from '../ui'
+import { Button, Dialog, DialogMark, useReturnFocus } from '../ui'
 import { saveMix } from './actions'
 import { ZoomPane } from './CompareView'
 
@@ -195,6 +195,7 @@ export function BlindDialog({ job }: { job: GridJob }) {
   const zoomed = useBlind((s) => s.zoom.scale !== 1)
   const { close, vote, skip, undo, setRanking, setZoom, startOver } = useBlind.getState()
   const [asking, setAsking] = useState(false)
+  const giveBack = useReturnFocus(true)
 
   // On the window: a button that turns off after a click loses the focus, and the keys must go on working.
   useEffect(() => {
@@ -223,7 +224,7 @@ export function BlindDialog({ job }: { job: GridJob }) {
       <DialogPrimitive.Root open onOpenChange={(o) => !o && close()}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
-          <DialogPrimitive.Content className="fixed inset-4 z-50 flex flex-col rounded-xl border border-border bg-panel focus:outline-none">
+          <DialogPrimitive.Content onCloseAutoFocus={giveBack} className="fixed inset-4 z-50 flex flex-col rounded-xl border border-border bg-panel focus:outline-none">
             <DialogMark />
             <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">
               <div className="min-w-0">

@@ -112,6 +112,8 @@ export const OPEN_ASK_ABOVE = 10
 /** The main process refuses a longer one. */
 export const MAX_QUERY = 1000
 const REPEATABLE = new Set(['back', 'forward', 'up'])
+/** The actions that keys may still run while a message covers the list: none that works on what can't be seen. */
+const BEHIND_ERROR = new Set(['back', 'forward', 'up', 'refresh', 'find', 'address', 'new-window'])
 const INVALID_NAME = /[\\/:*?"<>|]/
 
 function plural(n: number, one: string, many: string): string {
@@ -572,15 +574,20 @@ export class FileManagerStore {
   /** A key press anywhere in the window. True when an action ran (the caller then prevents the default). */
   handleKey(e: KeyLike): boolean {
     const a = actionForKey(e, this.actionContext())
-    if (!a) return false
+    if (!a || (this.state.error && !BEHIND_ERROR.has(a.id))) return false
     // a key held down moves through folders, but never pastes, opens or creates again and again
     if (e.repeat && !REPEATABLE.has(a.id)) return true
     a.run(this.actionContext())
     return true
   }
 
-  /** Escape outside a field: ends a search. */
+  /** Escape outside a field: closes the message about a folder that could not be opened, else ends a search. */
   handleEscape(): boolean {
+    if (this.state.error && this.state.folder !== null) {
+      this.dismissError()
+      this.requestFocus('list')
+      return true
+    }
     if (this.state.search || this.state.queryText !== '') {
       this.endSearch(true)
       return true
@@ -1022,7 +1029,7 @@ export class FileManagerStore {
     this.set({ search: { ...search, ...meta, entries } })
     if (meta.finished) {
       const n = this.state.rows.length
-      this.set({ announce: n === 0 ? 'No results' : `${n.toLocaleString()} ${n === 1 ? 'result' : 'results'}` })
+      this.set({ announce: n === 0 ? (entries.length > 0 ? 'Only hidden items match' : 'No results') : `${n.toLocaleString()} ${n === 1 ? 'result' : 'results'}` })
     }
   }
 

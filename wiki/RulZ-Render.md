@@ -8,6 +8,10 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.23.2**: fixes from an audit of the screens. In the Gallery you choose a tag and then press **Remove tag**; before,
+  the arrow keys in that list removed tags at once. Wildcard lists, Looks, People and prompt sets ask before they drop
+  changes you did not save. Settings says that changing the library folder leaves your pictures in the old one. Choices
+  such as Fit / 100% work with the arrow keys, and closing a window puts the keyboard back where you were.
 - **0.23.1**: fixes from an audit. After a restart, waiting jobs with a combined LoRA are sent with the right loader again
   (before, only part of the LoRA worked). A finished picture or clip that takes over a minute to download is no longer
   given up while data still arrives. **Cancel all** and **Cancel batch** stop everything at once, also with hundreds of
@@ -385,6 +389,7 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 - Pictures: the library folder (default `RulZ Render` for a new install; an existing `RulZ Studio` folder stays), one folder per day, each picture
   with a `.json` file holding everything needed to make it again. ComfyUI also keeps its own copy in its output
   folder, under `RulZ Studio`.
+- Changing the library folder does not move your pictures. They stay in the old folder, and choosing it again shows them.
 - Pictures and masks an edit reads: the library folder's `Inputs` folder. Before an edit runs they are uploaded into
   each server's ComfyUI input folder, under `rulz-studio`; RulZ Render never removes them from there, so clear that folder
   yourself now and then. When you change the library folder, `Inputs` is copied (not moved) to the new one.
