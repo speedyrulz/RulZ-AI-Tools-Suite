@@ -150,6 +150,7 @@ namespace RulZImageGrid
                 Columns = a.Columns,
                 Rows = a.Rows,
                 Slots = a.Slots.Select(i => i < 0 ? null : "").ToArray(),
+                EmptySlots = a.Empty,
                 ColLabels = a.ColLabels,
                 RowLabels = a.RowLabels,
             });
