@@ -639,7 +639,7 @@ class RaceParallelMixin:
             free_cuda()
             self._race_report()
         if stopped:
-            self._offer_requests(False)
+            self._offer_requests(False, final_samples=False)
             self._rp_stop_save(lanes)
             self.crash_save = None
             self._race_report()

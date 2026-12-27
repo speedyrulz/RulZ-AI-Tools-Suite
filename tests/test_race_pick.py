@@ -63,7 +63,7 @@ def fake_trainer(tmp_path, sched, minutes=0.0):
     fake._race_activate = lambda v: (calls.append(("activate", v.name)), setattr(fake.race, "active", v))
     fake._race_drop = lambda v: (calls.append(("drop", v.name)), setattr(v, "alive", False))
     fake._race_finish = lambda: calls.append(("finish", fake.race.active.name))
-    fake._race_report = lambda: None
+    fake._race_report = fake._offer_requests = lambda: None
 
     def probe(score, step):
         fake.controller = SimpleNamespace(combined_ema=score, last_step=step, best=score, best_step=step,

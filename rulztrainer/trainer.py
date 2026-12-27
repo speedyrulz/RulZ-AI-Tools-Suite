@@ -4365,15 +4365,20 @@ class Trainer(RaceParallelMixin):
         return fallback
 
     # ------------------------------------------------------------ Save now and Sample now (livereq.py)
-    def _offer_requests(self, on: bool = True) -> None:
+    def _offer_requests(self, on: bool = True, final_samples: bool = True) -> None:
         """Tell the web pages which of Save now and Sample now this run takes, for as long as it trains its steps. Off
-        again after the last one: the final save and the final samples follow, so what was asked too late goes."""
+        again after the last one: the final save and the final samples follow, so what was asked too late goes.
+        final_samples False: only the save does (a race side by side that is stopped before it is decided)."""
         if on:
             offered = {"save": "", "sample": "" if self._samples_on() else livereq.NO_PROMPTS}
             self.status.update(requests=offered)
             return
         self.status.update(requests=None)
         for what in livereq.clear(self.job_dir):
+            if what == "sample" and not final_samples:
+                log.info("Sample now came too late: a race side by side stopped before it is decided renders no final "
+                         "samples")
+                continue
             log.info("%s now came after the last step: the final %s", what.capitalize(),
                      "samples come next" if what == "sample" and self._samples_on() else "save is next")
 
@@ -5949,7 +5954,8 @@ class Trainer(RaceParallelMixin):
                  "highest; %s)", sched.history[-1]["round"], suggested,
                  f"it leads if you do not pick within {minutes:g} minutes" if deadline else "waiting until you pick")
         self._race_report()
-        self.status.update(stage="waiting for your relay pick")
+        self.status.update(stage="waiting for your relay pick",  # (no steps now: what is asked would come after one)
+                           requests=dict.fromkeys(livereq.FILES, livereq.PICK_FIRST))
         idx, how = None, "waited"
         while True:
             if request.exists():
@@ -5970,6 +5976,7 @@ class Trainer(RaceParallelMixin):
             time.sleep(poll)
         sched.choose(idx, how)
         self.status.update(stage="training")
+        self._offer_requests()
 
     def _race_follow(self, win) -> None:
         """A relay race's round is over (everyone parked): every other configuration continues from the winner."""
