@@ -30,7 +30,7 @@ from typing import Any, Callable, NamedTuple
 from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
-from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_SAMPLE_MODEL, ARCH_TURBO_DEFAULT_OFF,
+from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_GUIDANCE_LORA, ARCH_SAMPLE_DEFAULTS, ARCH_SAMPLE_MODEL, ARCH_TURBO_DEFAULT_OFF,
                                 AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
@@ -1521,6 +1521,7 @@ class RulesEngine:
             self.clear_foreign_sampling_files(family)
             self.follow_family_source(self.target_family, family)
             self.follow_family_turbo(self.target_family, family)
+            self.follow_family_guidance(self.target_family, family)
             self.follow_family_sample_model(family)
             self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on(), old_model,
                                         self.sample_model_on(family))
@@ -1621,6 +1622,19 @@ class RulesEngine:
             if mode.value == "none" and getattr(self, "turbo_none_by_family", False):
                 mode.value = "auto"
             self.turbo_none_by_family = False
+
+    def follow_family_guidance(self, old_family: str, new_family: str) -> None:
+        """Ideogram 4 (ARCH_GUIDANCE_LORA) starts with its guidance LoRA: picking it moves Guidance LoRA from none to
+        auto, and leaving it moves auto back to none (no other family reads it). A file stays, and a saved config never
+        comes through here (the form is loading), so one without the setting renders its samples as before."""
+        mode = self.w.get("guidance_lora_mode")
+        if mode is None:
+            return
+        old, new = old_family in ARCH_GUIDANCE_LORA, new_family in ARCH_GUIDANCE_LORA
+        if new and not old and mode.value == "none":
+            mode.value = "auto"
+        elif old and not new and mode.value == "auto":
+            mode.value = "none"
 
     def sample_model_on(self, family: str, trained: bool | None = None) -> bool:
         """Do samples render on a distilled model, in a family that starts with one as its sampling model
