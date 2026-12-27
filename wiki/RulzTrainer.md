@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.30.1 | **Test LoRAs uses the turbo LoRA again** when the run left it on auto. Repeat older tests of such runs: their pictures were made without it. |
 | 5.30.0 | **Guidance LoRA** for Ideogram 4 previews (off by default): it brings the pass without the prompt closer to Ideogram's second model. |
 | 5.29.2 | Fixes from an audit: rented machines that kept billing after a Stop, one failed save that ended a whole run or race, and faster uploads. |
 | 5.29.1 | Two fixes: test images with a LoRA from Google Drive work, and a run whose Training GPU was left empty starts instead of ending at once. |
@@ -129,6 +130,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.30.1: Test LoRAs renders with the same model files as training.**
+  - When a run left its model files empty and its turbo LoRA on *auto* (the defaults), a test took the whole model repo
+    from Hugging Face and left the turbo LoRA out, but still used the few steps and CFG 1 meant for it. Such pictures can look unfinished
+    and score lower than the LoRA deserves.
+  - **Repeat older tests of such runs.** Models without a turbo LoRA of their own, and runs where you picked the
+    files yourself, were not affected by the missing turbo LoRA.
+  - A test that is continued after the update renders its older pictures again, so that the two kinds do not mix.
 - **5.30.0: Guidance LoRA for Ideogram 4 previews.**
   - Ideogram guides its samples with a second model that sees no prompt. The Trainer has one model, so the model you train did that pass, and previews could look distorted while the LoRA was fine.
   - The new **Guidance LoRA** setting (`guidance_lora`, advanced) can switch ostris' unconditional LoRA (109 MB, downloaded) or a file of your own on in that pass alone. It is never on in training.
