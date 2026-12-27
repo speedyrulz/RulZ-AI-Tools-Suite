@@ -120,7 +120,7 @@ AUTO_KEYS = frozenset(G.WIZARD_BASICS) | frozenset(G.WIZARD_AUTO) | frozenset(FO
 LATE_SCAN_KEYS = ("steps", "resolutions", "look_warmup")
 # the place of the Guide's set-up in app_values' replay (A5): never a form key
 GUIDE_MARK = "\x00guide"
-# the owner's keys (other than INPUT_KEYS and the drivers) the set-up reads, replayed before it in app_values
+# the owner's keys (other than INPUT_KEYS) the set-up and the Identity preset read, replayed before them in app_values
 GUIDE_INPUTS = ("datasets",)
 # an extra's own settings (shown on the page once the extra is on): the schema keys that start with these prefixes
 EXTRA_PREFIXES = {"resolution_step_up": ("step_up_",), "race": ("race_",), "isolation": ("isolation_",),
@@ -1212,11 +1212,12 @@ class Draft:
         """The app's value of each key (what `reset` puts back; stage 2's summary shows it as "the app would use"):
         the value it holds on a second form that never reaches the draft, a fresh one with this machine's devices and
         the draft's loaded model type (explicit_arch: in force there exactly when it is in the draft), onto which the
-        owner's values are replayed: first those of the rules' inputs (INPUT_KEYS) in the page's order, then the
-        Identity preset (its recipe would replace what the owner set after it), then the driver keys (driver_keys: the
-        engine's wiring) in the PATCH order. One such form serves every key that is neither; a driver or an input gets
-        its own without that key. Cached by what is replayed and the model type (so per rev and over revs that leave
-        them alone). Notices and handler errors of these forms never reach the request."""
+        owner's values are replayed: first those of the rules' inputs (INPUT_KEYS in the page's order, then
+        GUIDE_INPUTS), then the Identity preset (its recipe would replace what the owner set after it), then the other
+        driver keys (driver_keys: the engine's wiring) in the PATCH order. One such form serves every key that is
+        neither; a driver or an input gets its own without that key. Cached by what is replayed and the model type (so
+        per rev and over revs that leave them alone). Notices and handler errors of these forms never reach the
+        request."""
         keys = list(keys)
         with self._request():
             drivers = driver_keys(self.form)
@@ -1239,6 +1240,9 @@ class Draft:
                 replay += [(k, json_safe(values.get(k))) for k in selecting]
                 replay.append((GUIDE_MARK, [g.goal, g.focus, list(gpu_totals(self._smi)),
                                             json.dumps(scan_key(self._data))]))
+            else:  # (the Identity preset reads the datasets too: a trigger word of their own, in its probe prompts)
+                replay += [(k, json_safe(values.get(k))) for k in rest if k in GUIDE_INPUTS]
+                rest = [k for k in rest if k not in GUIDE_INPUTS]
             replay += [(k, json_safe(values.get(k))) for k in preset + rest]
             arch = self.form.rules.explicit_arch
             out = {}
