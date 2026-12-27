@@ -53,6 +53,19 @@ def test_grouping_and_resolution(comfy):
     assert not warns
 
 
+def test_git_is_asked_once_per_pack(comfy):
+    # every question starts git three times: a workflow with 120 nodes of 10 packs started it 360 times
+    asked = []
+
+    def git(path):
+        asked.append(Path(path).name)
+        return {"remote": "https://github.com/me/ComfyUI-GitPack", "head": "a" * 40}
+    wf = {"nodes": [{"id": i, "type": "GitNode", "widgets_values": [], "properties": {}} for i in range(20)]}
+    packs, _ = resolve(comfy, git=git, wf=wf)
+    assert packs["ComfyUI-GitPack"]["commit"] == "a" * 40
+    assert asked == ["ComfyUI-GitPack"]
+
+
 def test_manager_map_fallback(comfy):
     mgr = {"https://github.com/x/MapPack": [["CustomLoaderX"], {"title_aux": "t"}]}
     packs, _ = resolve(comfy, fetch=fake_fetch({N.MANAGER_MAP_URL: mgr}))

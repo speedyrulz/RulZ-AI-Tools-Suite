@@ -206,9 +206,10 @@ class Resolver:
     def __init__(self, comfy: str, fetch=fetch_json, git=git_info, offline: bool = False):
         self.comfy = comfy
         self.fetch = (lambda *a, **k: None) if offline else fetch
-        self.git = git
+        self._git = git
         self._core = self._local = self._mgr = None
         self._reg: dict = {}
+        self._git_info: dict[str, dict] = {}
 
     def core_names(self) -> set[str]:
         if self._core is None:
@@ -222,6 +223,12 @@ class Resolver:
 
     def local_pack_dir(self, name: str) -> str:
         return str(Path(self.comfy) / "custom_nodes" / name)
+
+    def git(self, pack_dir: str) -> dict:
+        """git_info of a pack folder, read once: it starts git three times, and a pack has many nodes in one workflow."""
+        if pack_dir not in self._git_info:
+            self._git_info[pack_dir] = self._git(pack_dir)
+        return self._git_info[pack_dir]
 
     def manager_repo(self, node_type: str) -> str | None:
         if self._mgr is None:

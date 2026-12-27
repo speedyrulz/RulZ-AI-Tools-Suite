@@ -97,14 +97,16 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
 <script>
 const $ = id => document.getElementById(id);
 const state = { aid: null, an: null, sel: null, text: null, filename: null, plan: null };
+// Raised by every change. Analyze and Show plan take a while: an answer to an older question is dropped.
+let analysisTurn = 0, planTurn = 0;
 
 // Build is only possible from a freshly generated plan: any change clears the plan.
 function invalidatePlan() {
-  state.plan = null; $('btnBuild').disabled = true; $('plan').innerHTML = '';
+  planTurn++; state.plan = null; $('btnBuild').disabled = true; $('plan').innerHTML = '';
   $('planStatus').className = 'dim'; $('planStatus').textContent = '';
 }
 function resetAll() {
-  invalidatePlan(); state.aid = state.an = state.sel = null;
+  invalidatePlan(); analysisTurn++; state.aid = state.an = state.sel = null; $('btnAnalyze').disabled = false;
   $('result').classList.add('hidden'); $('models').tBodies[0].innerHTML = ''; $('packs').tBodies[0].innerHTML = '';
   $('jobBox').classList.add('hidden'); $('status').textContent = '';
 }
@@ -190,13 +192,14 @@ $('file').onchange = async () => {
 
 $('btnAnalyze').onclick = async () => {
   if (!state.text) { $('status').className = 'err'; $('status').textContent = 'choose a workflow file first'; return; }
-  resetAll(); $('btnAnalyze').disabled = true; $('status').className = 'dim'; $('status').textContent = 'analyzing (searching Hugging Face, can take a minute)...';
+  resetAll(); const turn = analysisTurn; $('btnAnalyze').disabled = true; $('status').className = 'dim'; $('status').textContent = 'analyzing (searching Hugging Face, can take a minute)...';
   try {
     const r = await api('/api/analyze', { workflow_text: state.text, filename: state.filename, comfy_dir: $('comfy').value.trim() || null });
+    if (turn !== analysisTurn) return;
     state.aid = r.analysis_id; state.an = r.analysis; state.sel = r.selection;
     $('status').textContent = `${r.analysis.models.length} models, ${r.analysis.packs.length} custom node packs`;
     render(); $('result').classList.remove('hidden');
-  } catch (e) { $('status').className = 'err'; $('status').textContent = e.message; }
+  } catch (e) { if (turn !== analysisTurn) return; $('status').className = 'err'; $('status').textContent = e.message; }
   $('btnAnalyze').disabled = false;
 };
 
@@ -242,9 +245,11 @@ function render() {
       vres.textContent = '';
     };
     choice.onchange = sync;
+    // A local file from another place than the workflow names is a guess: say which file it is.
+    const elsewhere = m.local_path && !m.local_path.replace(/\\/g, '/').endsWith(`/${m.folder}/${m.name}`) ? ': ' + m.local_path : '';
     const tr = el('tr', {},
       el('td', { class: 'mono' }, m.name, el('div', { class: 'dim' }, 'used by ' + m.nodes.join(', '),
-        m.url ? ' | url in workflow' : '', m.local_path ? ` | local ${fmt(m.local_size)}` : ' | not found locally')),
+        m.url ? ' | url in workflow' : '', m.local_path ? ` | local ${fmt(m.local_size)}${elsewhere}` : ' | not found locally')),
       el('td', {}, folder, el('div', { class: 'dim' }, m.folder_source)),
       el('td', {}, choice, m.error ? el('div', { class: 'err' }, m.error) : null, el('div', {}, ackBox)),
       el('td', {}, verify, ' ', vres));
@@ -270,9 +275,11 @@ function body(extra = {}) {
 }
 
 $('btnPlan').onclick = async () => {
+  const turn = planTurn;
   $('planStatus').className = 'dim'; $('planStatus').textContent = 'planning...';
   try {
     const p = await api('/api/plan', body());
+    if (turn !== planTurn) return;
     state.plan = p; $('btnBuild').disabled = !!p.errors.length;
     $('planStatus').textContent = '';
     const box = $('plan'); box.innerHTML = '';
@@ -288,15 +295,17 @@ $('btnPlan').onclick = async () => {
     t.append(tb); box.append(t);
     box.append(el('details', {}, el('summary', {}, 'install_custom_nodes.sh'), el('pre', {}, p.script)));
     box.append(el('details', {}, el('summary', {}, 'README.md'), el('pre', {}, p.readme)));
-  } catch (e) { $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
+  } catch (e) { if (turn !== planTurn) return; $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
 };
 
 $('btnBuild').onclick = async () => {
   if (!state.plan || state.plan.errors.length) return;
+  const turn = planTurn;
   const planId = state.plan.plan_id, bname = state.plan.bucket_id.split('/')[1];
   $('planStatus').className = 'dim'; $('planStatus').textContent = 'checking bucket...';
   try {
     const st = await api('/api/bucket-status?name=' + encodeURIComponent(bname));
+    if (turn !== planTurn) return;
     let add = false;
     if (st.exists) {
       if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? (nothing in it is deleted; files with the same size are skipped)`)) { $('planStatus').textContent = ''; return; }
@@ -309,14 +318,23 @@ $('btnBuild').onclick = async () => {
 
 async function pollJob(id) {
   $('jobBox').classList.remove('hidden');
-  const j = await api('/api/job/' + id);
+  const s = $('jobSummary');
+  let j;
+  try { j = await api('/api/job/' + id); } catch (e) {
+    const gone = e.status === 404;   // the app was started again and does not know the build
+    s.innerHTML = '';
+    s.append(el('div', { class: 'err' }, gone ? 'The app was started again, so this build has ended. Build again: files already in the bucket are skipped.'
+      : 'The app does not answer. If its window was closed, the build has stopped: start the app again.'));
+    if (!gone) setTimeout(() => pollJob(id), 5000);
+    return;
+  }
   const tb = $('jobItems').tBodies[0]; tb.innerHTML = '';
   for (const i of j.items) {
     const cls = { done: 'ok', skipped: 'dim', error: 'err', running: 'warn' }[i.status] || 'dim';
     tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, fmt(i.size)), el('td', { class: cls }, i.status + (i.message ? ': ' + i.message : ''))));
   }
   $('jobLog').textContent = j.log.join('\n');
-  const s = $('jobSummary'); s.innerHTML = '';
+  s.innerHTML = '';
   if (j.error) s.append(el('div', { class: 'err' }, j.error));
   if (j.state === 'running') { setTimeout(() => pollJob(id), 1500); return; }
   if (j.summary) {

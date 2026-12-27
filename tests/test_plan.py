@@ -51,6 +51,33 @@ def test_install_script_pinned_and_unpinned():
         assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
 
 
+def test_a_second_run_of_the_install_script_finishes_what_pip_did_not(tmp_path):
+    # the first run lost its connection during pip: the second one said "already installed" and left the pack broken
+    bash = real_bash()
+    if not bash:
+        pytest.skip("needs bash")
+    # git and python stand-ins: cloning makes a pack with requirements, and pip works once the file "online" is there
+    stand_ins = """
+git() { if [ "$1" = clone ]; then mkdir -p "$3"; echo onnx > "$3/requirements.txt"; fi; }
+python() { echo "pip install"; [ -e online ]; }
+"""
+    script = stand_ins + install_script([{"name": "A", "repo": "https://github.com/o/A", "commit": "abc1234", "local_only": False}], pin=True)
+
+    def run():
+        r = subprocess.run([bash], input=script.encode("utf-8"), capture_output=True, cwd=tmp_path, timeout=60,
+                           env={**os.environ, "COMFYUI_DIR": "ComfyUI", "PYTHON": "python"})
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    pack = tmp_path / "ComfyUI" / "custom_nodes" / "A"
+    code, out = run()
+    assert code == 1 and "[clone] A" in out and "pip install" in out
+    (tmp_path / "online").touch()
+    code, out = run()
+    assert code == 0 and "pip install" in out and "[clone]" not in out
+    code, out = run()
+    assert code == 0 and "[skip] A already installed" in out and "pip install" not in out
+    assert [p.name for p in pack.iterdir()] == ["requirements.txt"]
+
+
 def test_analyze_and_default_selection(comfy):
     an = make(comfy)
     assert an["filename"] == "My Flow.json"
