@@ -373,25 +373,59 @@ def load_named_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPi
     which file it was."""
     try:
         return load_image_fit(path, w, h, src_box, pictures)
-    except OSError as e:
-        raise OSError(f"The picture {path} cannot be read ({e}): remove or replace it, then start again") from e
+    except MemoryError:  # (says nothing about the file)
+        raise
+    except Exception as e:  # noqa: BLE001  (Pillow raises OSError, SyntaxError, ValueError, ... by format and damage)
+        raise OSError(f"The picture {path} cannot be read ({str(e) or type(e).__name__}): remove or replace it, then "
+                      "start again") from e
 
 
 UNREADABLE_NAMED = 10  # files an error about unreadable pictures lists before "and N more" (the log has them all)
 CHECK_THREADS = 8  # pictures decoded at once by the check before a run (never more than the CPU has cores)
+# skip_unreadable_images: what this process has found out about a file (path, date, size): why it cannot be read, or None
+# when it can. The likeness references are mostly pictures of the dataset, and more than one score asks for them
+_judged: dict[str, str | None] = {}
 
 
 def _why_unreadable(path: Path) -> str | None:
-    """Why Pillow cannot decode the picture to its end; None when it can. Decoded at full size as training does (no
-    JPEG draft mode), and nothing is kept. Running out of memory says nothing about the file: the caching judges it."""
+    """Why Pillow cannot read the picture as training does (upright_picture); None when it can: decoded to its end at
+    full size (no JPEG draft mode) and turned by its EXIF, which can be damaged on its own. Nothing is kept. Running out
+    of memory says nothing about the file: the caching judges it."""
     try:
         with Image.open(path) as im:
-            im.load()
+            ImageOps.exif_transpose(im, in_place=True)  # (loads the pixels first; in place: no copy of them)
     except MemoryError:
         return None
     except Exception as e:  # noqa: BLE001  (Pillow raises OSError, SyntaxError, ValueError, ... by format and damage)
         return str(e) or type(e).__name__
     return None
+
+
+def _undecodable(paths: list[Path], progress=None) -> dict[Path, str]:
+    """{file: why} for those of `paths` that cannot be read (_why_unreadable), several decoded at once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    bad: dict[Path, str] = {}
+    if not paths:
+        return bad
+    every = max(1, len(paths) // 100)
+    with ThreadPoolExecutor(min(CHECK_THREADS, os.cpu_count() or 1), thread_name_prefix="picture-check") as pool:
+        for i, (path, why) in enumerate(zip(paths, pool.map(_why_unreadable, paths)), 1):
+            if why is not None:
+                bad[path] = why
+            if progress and (i % every == 0 or i == len(paths)):
+                progress(i, len(paths))
+    return bad
+
+
+def _judged_as(path: Path) -> str:
+    """The name _judged keeps a file under; a file that is gone by now has only its path (its decode says so)."""
+    from .regions import _file_key
+
+    try:
+        return _file_key(path)
+    except OSError:
+        return str(path)
 
 
 def unreadable_pictures(items: list["Item"], cfg: TrainConfig, progress=None) -> dict[Path, str]:
@@ -402,8 +436,6 @@ def unreadable_pictures(items: list["Item"], cfg: TrainConfig, progress=None) ->
     since has another cache name. That costs a first start one more decode per picture, spread over the CPU's cores
     (measured: a 12 MP JPEG 94 ms, against the 270 ms its decode and resize take in the caching, which also encodes
     it); a later start only looks which files are there."""
-    from concurrent.futures import ThreadPoolExecutor
-
     wanted, cached = {}, set()  # (a dict: in the scan's order)
     for it in items:
         if it.frames > 1 or it.audio_only:  # a clip or a sound recording: no picture
@@ -414,17 +446,9 @@ def unreadable_pictures(items: list["Item"], cfg: TrainConfig, progress=None) ->
             wanted[path] = True
             if latent is not None and not cfg.recache and latent.exists():
                 cached.add(path)
-    todo = [p for p in wanted if p not in cached]
-    if not todo:
-        return {}
-    bad: dict[Path, str] = {}
-    every = max(1, len(todo) // 100)
-    with ThreadPoolExecutor(min(CHECK_THREADS, os.cpu_count() or 1), thread_name_prefix="picture-check") as pool:
-        for i, (path, why) in enumerate(zip(todo, pool.map(_why_unreadable, todo)), 1):
-            if why is not None:
-                bad[path] = why
-            if progress and (i % every == 0 or i == len(todo)):
-                progress(i, len(todo))
+    bad = _undecodable([p for p in wanted if p not in cached], progress)
+    if cfg.skip_unreadable_images:  # (readable_refs asks about the same files, the cached ones too)
+        _judged.update((_judged_as(p), bad.get(p)) for p in wanted)
     return bad
 
 
@@ -465,13 +489,17 @@ def drop_unreadable(items: list["Item"], cfg: TrainConfig, broken: dict[Path, st
 def readable_refs(paths: list, cfg: TrainConfig) -> list:
     """The likeness references (files or folders) a run scores with: `paths` as they are, but with
     skip_unreadable_images without the photos that cannot be read. They are often the dataset's own, and one such photo
-    turns the whole score off."""
+    turns the whole score off. A picture the dataset check has judged is not read again, nor is any other a second
+    time in this process (the face score, the body score and a run's people each ask)."""
     if not paths or not getattr(cfg, "skip_unreadable_images", False):
         return paths
     from .facesim import expand_refs
 
-    files = expand_refs(paths)
-    broken = {p: why for p in files if (why := _why_unreadable(p)) is not None}
+    files = {p: _judged_as(p) for p in expand_refs(paths)}
+    new = [p for p, key in files.items() if key not in _judged]
+    bad = _undecodable(new)
+    _judged.update((files[p], bad.get(p)) for p in new)
+    broken = {p: _judged[key] for p, key in files.items() if _judged[key] is not None}
     for p, why in broken.items():
         log.warning("Likeness reference %s left out: it cannot be read (%s)", p, why)
     return [str(p) for p in files if p not in broken] if broken else paths
