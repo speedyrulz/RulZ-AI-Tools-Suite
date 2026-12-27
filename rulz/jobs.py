@@ -135,7 +135,7 @@ class Prepare(rj.Step):
             try:
                 # in a list, to hand the only reference to the last step that reads the file's bytes
                 data = [np.frombuffer(job.source.read(item), np.uint8)]
-                # Always a type the Captioner and the Trainer take. By content: a HEIC can be named .jpg.
+                # Always a type the Captioner and the Trainer take. By content: a HEIC or PNG can be named .jpg.
                 name = item.id + (".png" if batch.becomes_png(data[0], item.file) else batch.output_ext(ext))
                 tmp = job.work / name
                 found = True

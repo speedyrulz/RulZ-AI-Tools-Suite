@@ -613,6 +613,8 @@ def patch_key(data: np.ndarray, img: np.ndarray, edit: RemoveEdit) -> str:
     the same bytes gets pixels of its own."""
     strokes = [[[[float(x), float(y)] for x, y in s.points], float(s.radius), bool(s.erase)] for s in edit.strokes]
     about = [hashlib.sha256(data).hexdigest(), img.shape, img.dtype.str, strokes, MODEL_SHA256, RECIPE]
+    if imageio.cmyk_profile(data) is not None:
+        about.append("profile")  # not what was filled when such pictures were still decoded without their profile
     return hashlib.sha256(json.dumps(about).encode()).hexdigest()
 
 

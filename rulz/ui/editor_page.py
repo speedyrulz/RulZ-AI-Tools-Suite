@@ -27,7 +27,7 @@ from .ai_setup import cpu_warning, ensure_remove_ready
 from .compare_view import ERASE, PAINT, REMOVE, SHADOW, SIDE, SLIDER, CompareView
 from .controls import AdjustRow, ModeSwitch
 from .workers import (
-    STOPPED, FillLoad, FullLoad, ImageItem, Process, make_emitter, make_fill_emitter, without_traceback,
+    CLOSE_WAIT_MS, STOPPED, FillLoad, FullLoad, ImageItem, Process, make_emitter, make_fill_emitter, without_traceback,
 )
 
 VIEW_KEY = "compare_mode"
@@ -722,7 +722,7 @@ class EditorPage(QWidget):
         self._debounce.stop()
         for pool in (self._loader, self._pool, self._draft_pool, self._fill_pool):
             pool.clear()
-            pool.waitForDone()
+            pool.waitForDone(CLOSE_WAIT_MS if pool is self._loader else -1)
 
     def _sync_controls(self):
         it = self.item

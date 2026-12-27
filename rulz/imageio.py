@@ -1,6 +1,7 @@
 """Reading, writing and converting images (Unicode-safe paths, 8/16-bit, alpha)."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
@@ -119,15 +120,14 @@ def _full_size(data: np.ndarray, img: np.ndarray) -> tuple[int, int] | None:
 
 
 def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
+    if (icc := cmyk_profile(data)) is not None and (img := _decode_cmyk(data, icc, max_side)) is not None:
+        return img
     if data[:2].tobytes() == b"\xff\xd8":
         # JPEG has no alpha, so these flags lose nothing and apply the EXIF orientation.
         flags = cv2.IMREAD_ANYCOLOR | cv2.IMREAD_ANYDEPTH
         info = _jpeg_info(data) if max_side else None
         if info is not None:
-            f = 8
-            while f > 1 and max(info[0], info[1]) // f < max_side:
-                f //= 2
-            flags = _REDUCED[info[2] == 1].get(f, flags)
+            flags = _REDUCED[info[2] == 1].get(_reduction(info, max_side), flags)
         return cv2.imdecode(data, flags)
     # IMREAD_UNCHANGED keeps alpha and 16-bit but ignores the EXIF orientation, which is applied below.
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
@@ -158,8 +158,66 @@ def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
     return img
 
 
+def _reduction(info: tuple[int, int, int], max_side: int) -> int:
+    """1, 2, 4 or 8: how far a JPEG (its _jpeg_info()) can be decoded smaller and still be at least max_side."""
+    f = 8
+    while f > 1 and max(info[0], info[1]) // f < max_side:
+        f //= 2
+    return f
+
+
+def cmyk_profile(data: np.ndarray) -> bytes | None:
+    """The color profile of a CMYK JPEG or 8-bit TIFF, which decode() goes by; None for any other picture. One without
+    a profile is left to OpenCV, and so is a TIFF with a channel more or turned by its orientation (both rare)."""
+    head = data[:4].tobytes()
+    if head[:2] == b"\xff\xd8":
+        info = _jpeg_info(data)
+        if info is None or info[2] != 4:
+            return None
+    elif head not in (b"II*\0", b"MM\0*") or _ifd_value(data, 0, len(data), _PHOTOMETRIC) != _SEPARATED \
+            or _ifd_value(data, 0, len(data), _BITS) != 8 or _ifd_value(data, 0, len(data), _SAMPLES) != 4 \
+            or _orientation(data) != 1:
+        return None
+    icc = icc_profile(data)
+    return icc if icc and icc[16:20] == b"CMYK" else None
+
+
+def _decode_cmyk(data: np.ndarray, icc: bytes, max_side: int | None) -> np.ndarray | None:
+    """A CMYK picture in the colors its profile gives the inks, as sRGB. OpenCV turns the inks into RGB by plain
+    arithmetic: a printed photo's sky and grass came out far too bright, and its profile can't go along to say
+    otherwise. None when it can't be done (Pillow is missing, the profile is damaged); OpenCV has to do then."""
+    try:
+        from PIL import ImageCms, JpegImagePlugin, TiffImagePlugin
+
+        jpeg = data[:2].tobytes() == b"\xff\xd8"
+        # as in heif.py: not with Image.open(), which has a size limit of its own
+        im = (JpegImagePlugin.JpegImageFile if jpeg else TiffImagePlugin.TiffImageFile)(io.BytesIO(data))
+        if im.mode != "CMYK":
+            return None
+        if jpeg and max_side:
+            f = _reduction(_jpeg_info(data), max_side)
+            im.draft(None, (max(1, im.width // f), max(1, im.height // f)))
+        # As Photoshop does it: colors as they are printed on the paper, whose black becomes the screen's black
+        to_rgb = ImageCms.buildTransform(ImageCms.ImageCmsProfile(io.BytesIO(icc)), ImageCms.createProfile("sRGB"),
+                                         "CMYK", "RGB", ImageCms.Intent.RELATIVE_COLORIMETRIC,
+                                         ImageCms.Flags.BLACKPOINTCOMPENSATION)
+        im.load()
+        w, h = im.size
+        img = np.empty((h, w, 3), np.uint8)
+        for y in range(0, h, 64):  # a few rows at a time: no second whole copy
+            band = to_rgb.apply(im.crop((0, y, w, min(h, y + 64))))
+            cv2.cvtColor(np.asarray(band), cv2.COLOR_RGB2BGR, dst=img[y:y + 64])
+    except MemoryError:
+        raise MemoryError(TOO_BIG) from None
+    except Exception:  # noqa: BLE001 - whatever is wrong with the file or its profile
+        return None
+    return orient(img, _jpeg_orientation(data)) if jpeg else img
+
+
 _EXTRA_SAMPLES, _UNASSOCIATED_ALPHA = 0x0152, 2
 _PHOTOMETRIC, _PLANAR = 0x0106, 0x011C
+_BITS, _SAMPLES = 0x0102, 0x0115
+_SEPARATED = 5  # Photometric: CMYK
 _BMP_ALPHA_HEADER = 56  # bytes: a shorter BMP header has no place to say which bits are alpha
 
 
@@ -224,6 +282,35 @@ def has_plain_extra(data: np.ndarray) -> bool:
     """True for an RGB TIFF whose extra channel isn't said to be transparency (ExtraSamples 0)."""
     return (data[:2].tobytes() in (b"II", b"MM") and _ifd_value(data, 0, len(data), _EXTRA_SAMPLES) == 0
             and _ifd_value(data, 0, len(data), _PHOTOMETRIC) == 2)
+
+
+def may_have_alpha(src) -> bool:
+    """Whether a PNG, WebP or TIFF file says that it has transparency, which can still be none in any pixel. False for
+    every other type. Nothing is decoded. src is the file's path or its bytes (read())."""
+    data = _bytes(src)
+    head = data[:12].tobytes()
+    try:
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            if data[25] in (4, 6):  # the color type: gray or RGB, with alpha
+                return True
+            for kind, _start, _size in _png_chunks(data):
+                if kind in (b"tRNS", b"IDAT"):  # a see-through shade or palette comes before the picture data
+                    return kind == b"tRNS"
+        elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            for kind, start, _size in _webp_chunks(data):
+                if kind == b"ALPH" or kind == b"VP8X" and data[start] & 0x10:
+                    return True
+                if kind == b"VP8L":  # after its first byte: width - 1, height - 1 (14 bits each), alpha used
+                    return bool(struct.unpack_from("<I", data, start + 1)[0] >> 28 & 1)
+                if kind == b"VP8 ":
+                    return False
+        elif head[:2] in (b"II", b"MM"):
+            extra = _ifd_value(data, 0, len(data), _EXTRA_SAMPLES)
+            # 1 or 2: transparency; 0: some other channel (has_plain_extra()). OpenCV writes a fourth without a word
+            return extra in (1, 2) or extra is None and _ifd_value(data, 0, len(data), _SAMPLES) == 4
+    except (struct.error, IndexError):
+        pass
+    return False
 
 
 def can_copy_unchanged(src) -> bool:
@@ -449,6 +536,43 @@ def _tiff_icc(data: np.ndarray) -> bytes | None:
     return None
 
 
+def _gray_icc_as_rgb(icc: bytes) -> bytes | None:
+    """A gray profile as one for RGB pixels with the same brightness curve, which shows equal red, green and blue as the
+    gray one shows gray. For a gray picture with transparency, which is saved as RGB: its gray profile was dropped, and
+    the picture came out lighter or darker in other programs. None when the profile has no such curve for XYZ."""
+    try:
+        if icc[16:24] != b"GRAYXYZ ":
+            return None
+        tags = {}
+        for i in range(struct.unpack_from(">I", icc, 128)[0]):
+            tag, at, size = struct.unpack_from(">4sII", icc, 132 + 12 * i)
+            tags[tag] = icc[at:at + size]
+        curve = tags[b"kTRC"]
+        if curve[:4] not in (b"curv", b"para"):
+            return None
+
+        def xyz(*v: float) -> bytes:
+            return b"XYZ \0\0\0\0" + struct.pack(">3i", *(round(x * 65536) for x in v))
+
+        # sRGB's red, green and blue. Which ones does not matter to a gray pixel, only that they add up to white
+        red, green = (0.43607, 0.22249, 0.01392), (0.38515, 0.71687, 0.09708)
+        blue = tuple(white - r - g for white, r, g in zip((0.9642, 1.0, 0.8249), red, green))
+        # not the source's other tags: those that go with gray or with one device mean nothing here
+        new = [(t, tags[t]) for t in (b"desc", b"cprt", b"wtpt") if t in tags]
+        new += [(b"rXYZ", xyz(*red)), (b"gXYZ", xyz(*green)), (b"bXYZ", xyz(*blue)),
+                (b"rTRC", curve), (b"gTRC", curve), (b"bTRC", curve)]
+        at, table, body = 132 + 12 * len(new), b"", b""
+        for tag, value in new:
+            table += struct.pack(">4sII", tag, at + len(body), len(value))
+            body += value + b"\0" * (-len(value) % 4)
+        head = bytearray(icc[:128])
+        head[:4], head[16:20] = struct.pack(">I", at + len(body)), b"RGB "
+        head[84:100] = bytes(16)  # the source's checksum
+        return bytes(head) + struct.pack(">I", len(new)) + table + body
+    except (struct.error, KeyError):
+        return None
+
+
 def _icc_fits(icc: bytes, img: np.ndarray) -> bool:
     """True when the profile is whole (the size in its header) and its color space is the picture's (not a
     CMYK file's profile on its RGB pixels)."""
@@ -542,11 +666,13 @@ _ASCII, _SHORT, _LONG, _RATIONAL, _UNDEFINED, _SRATIONAL = 2, 3, 4, 5, 7, 10
 _TYPE_FORMAT = {_SHORT: "H", _LONG: "I", _RATIONAL: "II", _SRATIONAL: "ii"}
 _TYPE_SIZE = {_ASCII: 1, _SHORT: 2, _LONG: 4, _RATIONAL: 8, _SRATIONAL: 8}
 _EXIF_POINTER = 0x8769
+_INTEROP_POINTER = 0xA005
 _EXIF_VALUE_MAX = 256  # bytes; anything longer is left out
 # The only tags kept, each with the type and number of values Exif 2.3 gives it (None: any): who made the
 # picture with what, when, and how it was exposed. A new EXIF block is built from these alone, so nothing else
 # of the source's can come along: not its GPS location, thumbnails (IFD1), maker note, XMP, comments, serial
-# numbers or unique ID. Tags of the wrong type are left out.
+# numbers or unique ID. Tags of the wrong type are left out. Of the Interoperability IFD only "R03" is kept: that is how
+# a camera says Adobe RGB without a color profile.
 _KEEP_IFD0 = {
     0x010F: (_ASCII, None),  # Make
     0x0110: (_ASCII, None),  # Model
@@ -602,8 +728,9 @@ def _exif_tiff(data: np.ndarray) -> bytes | memoryview | None:
 
 
 def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int | None]:
-    """({tag: (type, count, value little-endian)} of the kept tags, Exif IFD offset or None) of the IFD at
-    `offset`. Values are read and written again, never copied as bytes. Raises ValueError when it's damaged."""
+    """({tag: (type, count, value little-endian)} of the kept tags, offset or None of the IFD under it: the Exif IFD
+    under IFD0, else the Interoperability IFD) of the IFD at `offset`. Values are read and written again, never copied
+    as bytes. Raises ValueError when it's damaged."""
     n = len(block)
     if not 8 <= offset <= n - 2:
         raise ValueError("IFD outside the block")
@@ -614,7 +741,8 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
     for i in range(count_entries):
         e = offset + 2 + 12 * i
         tag, kind, count = struct.unpack_from(bo + "HHI", block, e)
-        if keep is _KEEP_IFD0 and tag == _EXIF_POINTER and kind in (_LONG, 13) and count == 1:  # 13: IFD
+        link = _EXIF_POINTER if keep is _KEEP_IFD0 else _INTEROP_POINTER
+        if tag == link and kind in (_LONG, 13) and count == 1:  # 13: IFD
             pointer = struct.unpack_from(bo + "I", block, e + 8)[0]
             continue
         want = keep.get(tag)
@@ -637,6 +765,14 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
     return kept, pointer
 
 
+def _says_adobe_rgb(block: bytes, bo: str, interop: int) -> bool:
+    try:
+        index = _exif_ifd(block, bo, interop, {0x0001: (_ASCII, None)})[0].get(0x0001)
+    except (ValueError, struct.error):  # damaged: the other details are fine
+        return False
+    return index is not None and index[2] == b"R03\0"
+
+
 def camera_exif(src) -> tuple[dict, dict] | None:
     """The camera details of a JPEG, PNG, WebP, HEIC, AVIF or classic TIFF file that a re-saved picture keeps (see
     _KEEP_IFD0 and _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is
@@ -649,7 +785,9 @@ def camera_exif(src) -> tuple[dict, dict] | None:
         if struct.unpack_from(bo + "H", block, 2)[0] != 42:
             raise ValueError("not a TIFF structure")
         ifd0, pointer = _exif_ifd(block, bo, struct.unpack_from(bo + "I", block, 4)[0], _KEEP_IFD0)
-        sub = _exif_ifd(block, bo, pointer, _KEEP_EXIF)[0] if pointer is not None else {}
+        sub, interop = _exif_ifd(block, bo, pointer, _KEEP_EXIF) if pointer is not None else ({}, None)
+        if interop is not None and _says_adobe_rgb(block, bo, interop):
+            sub[_INTEROP_POINTER] = (_LONG, 1, bytes(4))  # _exif_block() writes the IFD and puts its offset here
         return (ifd0, sub) if ifd0 or sub else None
     except Exception:  # noqa: BLE001 - a damaged EXIF block only means none is kept
         return None
@@ -687,7 +825,12 @@ def _exif_block(kept: tuple[dict, dict], img: np.ndarray) -> bytes | None:
             ifd0[_EXIF_POINTER] = (_LONG, 1, struct.pack("<I", 8 + len(first)))
         block = b"II*\0" + struct.pack("<I", 8) + _ifd_bytes(ifd0, 8)
         if sub:
+            if _INTEROP_POINTER in sub:
+                at = len(block) + len(_ifd_bytes(sub, len(block)))
+                sub[_INTEROP_POINTER] = (_LONG, 1, struct.pack("<I", at))
             block += _ifd_bytes(sub, len(block))
+            if _INTEROP_POINTER in sub:
+                block += _ifd_bytes({0x0001: (_ASCII, 4, b"R03\0"), 0x0002: (_UNDEFINED, 4, b"0100")}, len(block))
         return block if len(block) <= 60000 else None  # fits in one JPEG segment
     except Exception:  # noqa: BLE001 - then no EXIF is written, never a failed save
         return None
@@ -758,6 +901,24 @@ def _tiff_params(img: np.ndarray) -> list[int]:
     return []
 
 
+def _quick_webp(img: np.ndarray):
+    """An 8-bit color picture as a lossless WebP in about half the time OpenCV takes, or None when OpenCV is to do it.
+    OpenCV always looks hard for repeated patterns: 15 to 20 s of work for a 24 MP photo, which has none, so its file gets
+    only 1 to 3 % bigger without. A screenshot's can get many times bigger, and is made quickly either way. So where a PNG
+    needs that search (_png_params()), a WebP gets it too. Pillow makes the quick one: OpenCV has no setting for it."""
+    if img.ndim != 3 or img.shape[2] not in (3, 4) or not _sample(img) or _png_params(img) is _PNG_DENSE:
+        return None
+    try:
+        from PIL import Image, WebPImagePlugin  # noqa: F401 - the second lets save() know the type
+
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB if img.shape[2] == 3 else cv2.COLOR_BGRA2RGBA)
+        out = io.BytesIO()
+        Image.fromarray(rgb).save(out, "WEBP", lossless=True, quality=0, method=2)
+        return out.getbuffer()
+    except Exception:  # noqa: BLE001 - no Pillow, or too big a picture, which OpenCV refuses with the usual words
+        return None
+
+
 SIDE_MAX = {".webp": 16383, ".jpg": 65500}  # longest side these formats (and OpenCV's writer) can hold
 
 
@@ -799,8 +960,9 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         params = _tiff_params(img)
     elif ext == ".bmp":
         img = to_8bit(img)
+    buf = _quick_webp(img) if ext == ".webp" else None
     try:
-        ok, buf = cv2.imencode(ext, img, params)
+        ok, buf = (True, buf) if buf is not None else cv2.imencode(ext, img, params)
     except cv2.error as e:
         if e.code == cv2.Error.StsNoMem:
             raise MemoryError(TOO_BIG) from None
@@ -809,6 +971,9 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         most = SIDE_MAX.get(ext)
         why = f": this file type holds at most {most} pixels a side" if most and max(img.shape[:2]) > most else ""
         raise ValueError(f"Can't encode {Path(path).name}{why}")
+    if icc and icc[16:20] == b"GRAY" and img.ndim == 3 and img.shape[2] == 4 \
+            and all(np.array_equal(img[:, :, 0], img[:, :, c]) for c in (1, 2)):
+        icc = _gray_icc_as_rgb(icc)
     icc = icc if icc and _icc_fits(icc, img) else None
     block = _exif_block(exif, img) if exif and ext in (".jpg", ".png", ".webp") else None
     if not (icc or block):
