@@ -181,6 +181,14 @@ def drive_entry(entry) -> bool:
             and type(entry.get("size")) is int and bool(rulz_drive.ID.fullmatch(entry["id"])))
 
 
+def drive_marks(row: dict, kinds) -> dict | None:
+    """What a run's file is marked with in Google Drive: a LoRA is one that the library offers, so that a library that
+    is rebuilt finds it again (drivelib.Library.rebuild). None for every other file."""
+    if not set(kinds) & set(drivelib.LORA_KINDS) or not str(row["path"]).endswith(drivelib.SUFFIX):
+        return None
+    return {"rulz": "lora", "uid": drivelib.uid_of(row["sha256"])}
+
+
 def drive_verdict(entry: dict | None, row: dict | None, seen: dict | None) -> str:
     """Why a file of an instance is not proven to be in Google Drive; "" when it is. entry: the run's record of it. row:
     the file on the instance as it was hashed just now. seen: what Google says about the entry's id just now."""
@@ -710,17 +718,26 @@ def with_reg_folder(config, push) -> list:
     return push + [path]
 
 
+def drive_lora_refusal(value) -> str:
+    """The line for a LoRA in Google Drive (drivelib.parse_lora) where only a file of this computer or of the instance
+    can be read; "" for every other value."""
+    return rulz_plan.DRIVE_LORA_LINE if drivelib.parse_lora(value) else ""
+
+
 HF_DATASETS = None  # the datasets folder of the Hugging Face zip sources (rulztrainer.hfzip); None: hfzip's own
 
 
 def hf_zip_check(config, push, lexical: bool = False) -> tuple[list[str], list[str]]:
-    """(refusals, names) for the Hugging Face zip datasets (rulztrainer.hfzip) a run's settings or folders to send
-    name. The fleet sends a dataset only as a folder on this computer (push), so one whose folder is not here as it
-    was unpacked (not downloaded, an older zip, or files changed here since) cannot go that way: a refusal saying to
-    use Send to vast.ai (the instance downloads the zip itself) or to download it here first; the same for one named
-    by its full path on this computer and not sent. A relative path (datasets/<name>, read like hfzip.source_for_path
-    reads it) that is not sent names the instance's own folder, which may be there from an earlier Send: those names
-    are returned, and check_entries refuses the run when the instance says it lacks one.
+    """(refusals, names) for the zip datasets of Hugging Face (rulztrainer.hfzip) and of Google Drive
+    (rulztrainer.drivezip) a run's settings or folders to send name. The fleet sends a dataset only as a folder on this
+    computer (push), so one whose folder is not here as it was unpacked (not downloaded, an older zip, or files changed
+    here since) cannot go that way: a refusal saying to use Send to vast.ai (the instance downloads the zip itself) or
+    to download it here first; the same for one named by its full path on this computer and not sent. A relative path
+    (datasets/<name>, read like hfzip.source_for_path reads it) that is not sent names the instance's own folder, which
+    may be there from an earlier Send: those names are returned, and check_entries refuses the run when the instance
+    says it lacks one.
+    A Google Drive zip whose folder is on this computer is that plain folder, changed or not; only one without it is
+    a zip dataset here.
     lexical: the settings came from an instance (Fleet.plan "refuse" / "keep"), so their paths are compared with the
     zip datasets' folders and the folders to send by their text (lexical_path, a relative one against the datasets
     folder's parent) and never looked up; those folders, this computer's own, may be."""
@@ -733,6 +750,9 @@ def hf_zip_check(config, push, lexical: bool = False) -> tuple[list[str], list[s
         quick = hfzip.list_sources(root, digests=False)
     except Exception:  # noqa: BLE001  (no hfzip here, or its file unreadable: nothing to check)
         return [], []
+    in_drive = {src["name"]: src for src in rulz_plan.drive_zips(root, digests=False)
+                if not (root / src["name"]).is_dir()}
+    quick = quick + list(in_drive.values())
     if not quick:
         return [], []
     if lexical:
@@ -789,6 +809,13 @@ def hf_zip_check(config, push, lexical: bool = False) -> tuple[list[str], list[s
         note(str(p), True)
     refusals, names = [], []
     for name, how in sorted(found.items()):
+        if name in in_drive:
+            if how == "relative":
+                names.append(name)
+            else:
+                refusals.append(f"{name} is a Google Drive zip dataset whose folder is not on this PC: send this run "
+                                "with Send to vast.ai.")
+            continue
         src = hfzip.source_for_path(str(root / name), root) or {}
         if src.get("here"):
             continue  # on this computer as it was unpacked: an ordinary folder for the fleet
@@ -2089,6 +2116,8 @@ class Fleet:
         def stage_one(value, key: str, readers: list, label: str, mode: str):
             if not isinstance(value, str) or not value or value in ("auto", "none"):
                 return value
+            if drive_lora_refusal(value):  # (by its text, in every mode: no instance has a file of that name)
+                raise Refused(f"{label}: {drive_lora_refusal(value)}")
             if mode == "keep":
                 return value  # (nothing looked up or hashed: a continue takes no file of this computer along)
             if rulz_plan.REMOTE_RE.fullmatch(value):
@@ -3559,7 +3588,7 @@ class Fleet:
             try:
                 entry = rulz_drive.send_file(self.drive, target, job, row, f"{self.ids.path(rec['instance'])}/{path}", pending=pending,
                                              began=began if drive_entry(began) else None, progress=progress,
-                                             sleep=self.drive_sleep)
+                                             sleep=self.drive_sleep, marks=drive_marks(row, kinds))
                 break
             except rulz_drive.DriveError as e:
                 if e.kind != "changed" or again:
@@ -3650,13 +3679,20 @@ class Fleet:
 
     def _drive_drop_old(self, key: str) -> None:
         """Remove the files that a newer one of this run replaced from Google Drive, for good (its trash would still
-        fill it). Only files of this run's own record, and none it still names as saved."""
+        fill it). Only files of this run's own record, and none it still names as saved; one that is being lent to a
+        rental waits until that is over."""
         rec = self.load_run(key) or {}
         kept = {e.get("id") for e in (rec.get("drive_files") or {}).values()}
         kept |= {e.get("id") for s in rec.get("drive_states") or [] for e in s["files"].values()}
         kept |= {(e or {}).get("id") for e in (rec.get("drive_pending") or {}).values()}
-        over = []
+        over, todo = [], [e for e in rec.get("drive_old") or [] if e["id"] not in kept]
+        try:
+            lent = self.drive.lent_of(todo) if todo else set()
+        except rulz_drive.DriveError:
+            return  # (not known: nothing is removed until it is)
         for old in rec.get("drive_old") or []:
+            if old["id"] in lent:
+                continue
             if old["id"] not in kept:
                 try:
                     self.drive.remove(old["id"], old["name"], old["parent"])
@@ -4574,14 +4610,15 @@ def config_from(fleet: Fleet, source: str) -> dict:
 
 
 def _unconfirmed_zips(entry: dict, why: str) -> None:
-    """Refused for an entry whose settings read a Hugging Face zip dataset from the instance's own datasets folder
-    (entry["hf_zip"], see hf_zip_check) when no dry run confirmed an instance has it; nothing for other entries."""
+    """Refused for an entry whose settings read a zip dataset (Hugging Face's or Google Drive's) from the instance's own
+    datasets folder (entry["hf_zip"], see hf_zip_check) when no dry run confirmed an instance has it; nothing for other
+    entries."""
     names = entry.get("hf_zip") or []
     if names:
-        raise Refused(f"{entry['job']}: {', '.join(names)} {'is a' if len(names) == 1 else 'are'} Hugging Face zip "
+        raise Refused(f"{entry['job']}: {', '.join(names)} {'is a' if len(names) == 1 else 'are'} zip "
                       f"dataset{'' if len(names) == 1 else 's'} the run reads from the instance's own datasets folder, "
                       f"and no instance confirmed it has {'it' if len(names) == 1 else 'them'} ({why}): send this run "
-                      "with Send to vast.ai, or Download it here first and send its folder.")
+                      "with Send to vast.ai, or send the dataset's folder from this PC.")
 
 
 NAME_TRIES = 30  # how many job names check_entries asks an instance about before it gives the refusal back
@@ -4661,7 +4698,7 @@ def painted_push(entry: dict) -> list[str]:
 
 def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
-    reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
+    reads a zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
     passed (the instance has it).
 
     Since 4.140.0 a job name that is taken is not refused: the entry is given the next free name (the trainer's own
@@ -4735,10 +4772,10 @@ def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: s
         message = (done.stderr or b"").decode("utf-8", "replace").strip()
         lacking = [n for n in entry.get("hf_zip") or [] if "Dataset folder not found" in message
                    and re.search(rf"datasets[/\\]{re.escape(n)}(?:[/\\,]|$|\s)", message)]
-        if lacking:  # a Hugging Face zip dataset the instance does not have: no push of this computer brings it
+        if lacking:  # a zip dataset the instance does not have: no push of this computer brings it
             raise Refused(f"{entry['job']} on instance {inst['id']}: " + " ".join(
-                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to "
-                "vast.ai, or Download it here first and send its folder." for n in lacking))
+                f"{n} is a zip dataset that instance does not have: send this run with Send to vast.ai, or send the "
+                "dataset's folder from this PC." for n in lacking))
         # the job name is taken on the one instance this run can go to: the next free name, and the instance is
         # asked again (its own free name when it follows the numbering, which skips every taken folder at once)
         if (may and len(pool) == 1 and tries < NAME_TRIES and done.returncode != remote.SSH_FAILED

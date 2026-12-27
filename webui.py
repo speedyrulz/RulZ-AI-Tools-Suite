@@ -13,6 +13,7 @@ import concurrent.futures
 import copy
 import dataclasses
 import gc
+import hashlib
 import json
 import logging
 import math
@@ -54,6 +55,7 @@ from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher whe
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import ignoremask, modellink
+from rulztrainer import atomic
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
@@ -9281,6 +9283,8 @@ def dataset_name_error(name: str, root: Path | None = None) -> str | None:
         return f"There is already a dataset called {name}."
     if any(str(s["name"]).casefold() == name.casefold() for s in hf_sources(root, digests=False)):
         return f"There is already a Hugging Face zip dataset called {name} (its folder is not on this PC yet)."
+    if any(str(s["name"]).casefold() == name.casefold() for s in drive_sources(root, digests=False)):
+        return f"There is already a dataset called {name}, whose zip is in Google Drive."
     return None
 
 
@@ -9684,7 +9688,9 @@ def known_datasets(extra=(), root: Path | None = None) -> list[str]:
         found += [str(p) for p in sorted(root.iterdir(), key=lambda p: p.name.lower())
                   if p.is_dir() and not p.name.startswith(".")]
     found += [str(p) for p in [*registered_datasets(root), *(extra or [])] if str(p).strip() and Path(p).is_dir()]
-    found += [hf_source_path(src, root) for src in hf_sources(root, digests=False)]  # Hugging Face zips, here or not
+    # (zips on Hugging Face and in Google Drive, here or not)
+    zips = [*hf_sources(root, digests=False), *drive_sources(root, digests=False)]
+    found += [hf_source_path(src, root) for src in zips]
     out: list[str] = []
     for p in found:
         rel = _relative(p)
@@ -9708,6 +9714,17 @@ def hf_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
         return [s for s in (_hfzip().list_sources(None if root is None or _same_path(root, DATASETS_ROOT) else root,
                                                   digests=digests) or [])
                 if isinstance(s, dict) and s.get("name")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def drive_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
+    """hf_sources for the datasets whose zip this app keeps in the user's Google Drive (rulztrainer/drivezip.py): no
+    password and no file id. The new UI makes them; the classic page only shows them. digests: as there."""
+    try:
+        from rulztrainer import drivezip
+
+        return drivezip.list_sources(DATASETS_ROOT if root is None else Path(root), digests=digests)
     except Exception:  # noqa: BLE001
         return []
 
@@ -9893,25 +9910,50 @@ def hf_source_marks(root: Path | None = None) -> dict[str, str]:
             notes.append("changed here since it was unzipped")
         if notes:
             out[DatasetPicker.key(hf_source_path(src, root))] = ", ".join(notes)
+    for src in drive_sources(root):
+        path = hf_source_path(src, root)
+        note = ("in Google Drive, not on this PC" if not Path(path).is_dir() else
+                "changed here since it was saved to Google Drive" if src["changed_here"] and src["packed"] else "")
+        if note:
+            out.setdefault(DatasetPicker.key(path), note)
     return out
 
 
 def hf_missing_sources(paths, root: Path | None = None) -> dict[str, str]:
-    """{path: dataset name} of the paths that are saved Hugging Face zip datasets whose folder is not on this PC."""
+    """{path: dataset name} of the paths that are datasets with a zip on Hugging Face or in Google Drive whose folder is
+    not on this PC."""
     paths = [str(p) for p in paths or [] if str(p).strip()]
     if not paths:
         return {}
     out = {}
     for p in paths:  # a path in a zip's folder counts (a subfolder, a reference file): quick, safe on the page's thread
-        src = hf_source_containing(p, root)
+        src = hf_source_containing(p, root) or drive_source_containing(p, root)
         if src and not Path(hf_source_path(src, root)).is_dir():
             out[p] = str(src["name"])
     return out
 
 
+def drive_source_containing(path, root: Path | None = None) -> dict | None:
+    """hf_source_containing for the datasets with a zip in Google Drive."""
+    try:
+        from rulztrainer import drivezip
+
+        return drivezip.source_containing(str(path), DATASETS_ROOT if root is None else Path(root))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def hf_missing_message(names, verb: str = "Not started") -> str:
-    """The refusal of a local run (start or queue) that trains on Hugging Face zip datasets not on this PC."""
+    """The refusal of a local run (start or queue) that trains on datasets of hf_missing_sources."""
     names = sorted(set(names))
+    in_drive = {str(s["name"]) for s in drive_sources(digests=False)} & set(names)
+    if in_drive:
+        drive, names = sorted(in_drive), [n for n in names if n not in in_drive]
+        said = (f"{', '.join(drive)} {'is' if len(drive) == 1 else 'are'} in Google Drive and not on this PC. Send the "
+                "run to vast.ai, where the instance downloads it, or untick it here.")
+        if not names:
+            return f"{verb}: {said}"
+        return f"{hf_missing_message(names, verb)} {said}"
     return (f"{verb}: {', '.join(names)} {'is a Hugging Face zip dataset' if len(names) == 1 else 'are Hugging Face zip datasets'} "
             "that is not on this PC. Use Download here (Datasets tab) to unzip it here, or send the run to vast.ai, "
             "where the instance downloads it itself.")
@@ -10311,6 +10353,7 @@ def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] 
     cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
     kdirs = {DatasetPicker.key(k): v for k, v in (count_dirs or {}).items()}
     sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
+    drives = {DatasetPicker.key(hf_source_path(src)): src for src in drive_sources(digests=False)}
     cards, counts = [], {}
     for p in paths:
         key = DatasetPicker.key(p)
@@ -10320,7 +10363,7 @@ def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] 
         cards.append({"path": p, "name": Path(p).name or p, "images": len(imgs), "recordings": len(sounds),
                       "captioned": captioned,
                       "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
-                      "source": sources.get(key), "here": Path(p).is_dir()})
+                      "source": sources.get(key), "drive": drives.get(key), "here": Path(p).is_dir()})
         if Path(p).is_dir():
             if kdirs.get(key, "") == cdirs.get(key, ""):
                 counts[p] = (len(imgs), captioned)
@@ -11856,13 +11899,18 @@ def build_dataset_tab(f: Form):
                             if DatasetPicker.key(d["path"]) in chosen:
                                 ui.badge("training", color="red").props("dense")
                         src = d.get("source")
+                        far = bool(d.get("drive")) and not d["here"]  # (made and changed in the new UI only)
                         if src and not d["here"]:
                             ui.label("on Hugging Face, not on this PC").classes("text-xs rz-hint rz-warn")
+                        elif far:
+                            ui.label("in Google Drive, not on this PC").classes("text-xs rz-hint rz-warn")
                         else:
                             ui.label(f"{images_text(d['images'])}, {d['captioned']} captioned"
                                      + (f", {recordings_text(d['recordings'])}" if d.get("recordings") else "")) \
                                 .classes("text-xs rz-hint")
                         ui.label(d["path"]).classes("text-xs rz-hint truncate w-full")
+                        if d.get("drive") and d["here"]:
+                            ui.label("its zip is in Google Drive").classes("text-xs rz-hint")
                         if src:
                             ui.label(f"{src.get('repo_id', '')}/{src.get('path', '')}") \
                                 .classes("text-xs rz-hint truncate w-full")
@@ -11889,6 +11937,10 @@ def build_dataset_tab(f: Form):
                                 ui.label(hf_cache_text(src.get("cache"))).classes("text-xs rz-hint")
                 if src and not d["here"]:
                     c.on("click", lambda _: ui.notify("Not on this PC yet: use Download here first.", type="warning"))
+                elif far:
+                    c.on("click", lambda _: ui.notify(
+                        "This dataset is in Google Drive, not on this PC: a vast.ai instance downloads it itself.",
+                        type="warning"))
                 else:
                     c.on("click", lambda _, p=d["path"]: open_dataset(p))
 
@@ -14732,13 +14784,18 @@ class Wizard(Guide):
                 ui.label("No dataset picked yet: pick one above, or create one on the Dataset tab.") \
                     .classes("rz-banner error")
             else:
-                zips = hf_missing_sources(self.data["missing"])  # Hugging Face zips not on this PC are not missing
+                zips = hf_missing_sources(self.data["missing"])  # zips that are not on this PC are not missing
                 lost = [p for p in self.data["missing"] if p not in zips]
                 if lost:
                     ui.label(f"Folder not found: {', '.join(lost)}").classes("rz-banner error")
-                if zips:
-                    ui.label(f"{', '.join(sorted(set(zips.values())))}: Hugging Face zip, not on this PC (a vast.ai "
-                             "instance downloads it itself; Download here unzips it on this PC).")                         .classes("rz-banner info")
+                in_drive = {str(s["name"]) for s in drive_sources(digests=False)} & set(zips.values())
+                if set(zips.values()) - in_drive:
+                    ui.label(f"{', '.join(sorted(set(zips.values()) - in_drive))}: Hugging Face zip, not on this PC (a "
+                             "vast.ai instance downloads it itself; Download here unzips it on this PC).") \
+                        .classes("rz-banner info")
+                if in_drive:
+                    ui.label(f"{', '.join(sorted(in_drive))}: Google Drive zip, not on this PC (a vast.ai instance "
+                             "downloads it itself).").classes("rz-banner info")
                 n, cap, mp = self.data["images"], self.data["captioned"], self.data["median_mp"]
                 with ui.row().classes("w-full gap-3"):
                     for label, value, sub in (("Photos", str(n), "png, jpg, webp, bmp"),
@@ -17086,11 +17143,12 @@ def lt_state(d, status: dict | None, age: float | None = None, remote: bool | No
 
 
 def lt_remote_mark(dest: Path, instance, test_id: str, pulled: bool = False, run_ids: dict | None = None,
-                   loras: dict | None = None, unconfirmed: bool | None = None) -> None:
+                   loras: dict | None = None, unconfirmed: bool | None = None, drive: dict | None = None) -> None:
     """remote.json beside a downloaded test: which instance, whether it was pulled, and the run ids this PC chose for
     the contestants (kept when rewritten): Pick trusts these, never the pulled spec.json. `loras` ({contestant id:
     the instance's file, output/<job>/<file>}, what this PC sent) and `unconfirmed` (the start's answer was lost and
-    the instance has not confirmed the test yet) are kept the same way, and written only when there are some."""
+    the instance has not confirmed the test yet) are kept the same way, and written only when there are some; so is
+    `drive` ({contestant id: {"uid", "name"}}: which of them are LoRAs from Google Drive)."""
     old = lt_read_json(Path(dest) / LT_REMOTE_MARK) or {}
     keep = run_ids if run_ids is not None else old.get("run_ids")
     out = {"instance": str(instance), "test_id": test_id, "pulled": pulled,
@@ -17098,6 +17156,9 @@ def lt_remote_mark(dest: Path, instance, test_id: str, pulled: bool = False, run
     files = loras if loras is not None else old.get("loras")
     if isinstance(files, dict) and files:
         out["loras"] = files
+    lent = drive if drive is not None else old.get("drive")
+    if isinstance(lent, dict) and lent:
+        out["drive"] = lent
     flag = unconfirmed if unconfirmed is not None else old.get("unconfirmed")
     if flag is True:
         out["unconfirmed"] = True
@@ -17199,7 +17260,7 @@ def lt_remote_start(remote, instance, spec: dict, pulls: Path | None = None) -> 
     return (got["test_id"] if got.get("folder") else None), got["message"]
 
 
-def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None) -> dict:
+def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None, drive: dict | None = None) -> dict:
     """Start a test on an instance (the classic Start test and POST /api/v1/tests). remote_of(instance) gives its ssh
     route (blocking). {"test_id", "message", "started", "folder"}: started True (it runs there), False (it was not
     started: the precheck, a download folder that cannot be used, no ssh route, the instance's refusal as it came), or
@@ -17212,7 +17273,8 @@ def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None) 
     instance checks the spec before it makes the test, and the start may still be on its way): "may have started",
     with remote.json "unconfirmed" so the follower settles it. A folder for the test is made under the Fleet downloads
     folder (after the same link and location checks as a download), so a page can follow it and a restarted WebUI
-    finds it; remote.json keeps the run ids and the instance files this PC chose."""
+    finds it; remote.json keeps the run ids and the instance files this PC chose, and which of them came from Google
+    Drive (drive: lt_remote_mark's)."""
     def no(message: str) -> dict:
         return {"test_id": None, "message": message, "started": False, "folder": False}
 
@@ -17276,7 +17338,7 @@ def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None) 
         contestants = spec.get("contestants") or []
         lt_remote_mark(dest, instance, tid, run_ids={c["id"]: c.get("run_id") for c in contestants},
                        loras={c["id"]: c.get("lora") for c in contestants if isinstance(c.get("lora"), str)},
-                       unconfirmed=unconfirmed)
+                       unconfirmed=unconfirmed, drive=drive)
     except (OSError, ValueError, TypeError) as e:
         return {"test_id": tid, "started": None if unconfirmed else True, "folder": False,
                 "message": f"The test {'may have started' if unconfirmed else 'started'} on instance {instance} as "
@@ -17554,16 +17616,9 @@ LT_PICK_NAME = re.compile(r"^[^/\\\x00\r\n]+\.safetensors$", re.IGNORECASE)
 LT_PART_PREFIX = ".rz-part-"  # Pick's copy from an instance in progress: <downloads>/<instance>/.rz-part-*/
 
 
-def lt_fetch_lora(remote, instance, job: str, name: str, pulls: Path | None = None, rr=None,
-                  progress=None, on_size=None) -> Path:
-    """Copy one LoRA file of a job on an instance into this PC's Fleet downloads folder, as
-    <downloads>/<instance>/<job>/<name> (where a Fleet download of that run puts it), with the job's config.yaml when
-    it is not here yet (Copy to ComfyUI reads the model from it). The new UI's Pick of a test column run on an instance.
-    Returns the file's path. OSError (the reason) for anything that cannot be done safely: a bad instance, job or
-    file name, a link on the way or a folder outside the downloads folder, a move of that folder going on, a file the
-    instance does not list (only the listed name of that job is fetched), a copy that came short (removed again).
-    rr: the rulz_remote module (tests pass a fake); progress(bytes, files) as rulz_remote.fetch's; on_size(bytes) is
-    told the file's size from the instance's listing before the copy starts."""
+def lt_pick_folder(instance, job: str, name: str, pulls: Path | None = None, rr=None) -> tuple[Path, Path]:
+    """(<downloads>/<instance>, its folder `job`), checked for Pick's copy of `name`: OSError (the reason) for a bad
+    instance, job or file name, a link on the way, a folder outside the downloads folder, or a move of it going on."""
     if not LT_INSTANCE.match(str(instance)):
         raise OSError("Bad instance id.")
     if (not isinstance(job, str) or not job or job.startswith(("_", ".")) or not safenames.safe_relative(job)
@@ -17588,6 +17643,22 @@ def lt_fetch_lora(remote, instance, job: str, name: str, pulls: Path | None = No
             raise OSError("The download folder is outside the Fleet's downloads folder.")
     except (OSError, ValueError) as e:
         raise OSError(str(e) or "The download folder cannot be used.") from e
+    return inst_dir, job_dir
+
+
+def lt_fetch_lora(remote, instance, job: str, name: str, pulls: Path | None = None, rr=None,
+                  progress=None, on_size=None) -> Path:
+    """Copy one LoRA file of a job on an instance into this PC's Fleet downloads folder, as
+    <downloads>/<instance>/<job>/<name> (where a Fleet download of that run puts it), with the job's config.yaml when
+    it is not here yet (Copy to ComfyUI reads the model from it). The new UI's Pick of a test column run on an instance.
+    Returns the file's path. OSError (the reason) for anything that cannot be done safely: a bad instance, job or
+    file name, a link on the way or a folder outside the downloads folder, a move of that folder going on, a file the
+    instance does not list (only the listed name of that job is fetched), a copy that came short (removed again).
+    rr: the rulz_remote module (tests pass a fake); progress(bytes, files) as rulz_remote.fetch's; on_size(bytes) is
+    told the file's size from the instance's listing before the copy starts."""
+    inst_dir, job_dir = lt_pick_folder(instance, job, name, pulls, rr)
+    if rr is None:
+        import rulz_remote as rr
     listing = remote.agent_json("files", job, "--what", "loras", "--what", "logs")
     files = listing.get("files") if isinstance(listing, dict) else None
     base = listing.get("base") if isinstance(listing, dict) else None
@@ -17632,14 +17703,129 @@ def lt_fetch_lora(remote, instance, job: str, name: str, pulls: Path | None = No
     return target
 
 
+# ---- LoRAs kept in Google Drive (docs/drive-to-rentals-contract.md, section 8): an instance fetches them for a test
+
+LT_DRIVE_FOLDER = "drive-"  # Pick's copy of one: <downloads>/<instance>/drive-<uid>/
+
+
+def lt_drive_loras(cloud, records: list[dict]) -> list[dict]:
+    """The LoRAs in the user's Google Drive, newest first (drivelib.Library.loras: "uid", "name", "size", "at", "from",
+    "pair"; no row holds a file id), each with "job", "run_id" (its run in Previous Runs, or None) and "about", what
+    loratest.moved_settings reads: the settings of its run's record, else what the library keeps of the file."""
+    runs = cloud.runs()
+    whose: dict[str, dict] = {}
+    for run in runs:
+        files = run.get("drive_files")
+        for entry in files.values() if isinstance(files, dict) else ():
+            sha = entry.get("sha256") if isinstance(entry, dict) else None
+            if isinstance(sha, str):
+                whose.setdefault(sha[:16], run)
+    ids: dict[str, str] = {}
+    for rec in records:
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") == "vast" and src.get("key"):
+            ids.setdefault(str(src["key"]), rec["id"])
+    items = cloud.library.items("lora")
+    out = []
+    for row in cloud.library.loras(runs):
+        run, item = whose.get(row["uid"]) or {}, items.get(row["uid"]) or {}
+        about = {k: item.get(k) for k in ("config", "job", "base_model", "merged")}
+        if isinstance(run.get("config"), dict) and run["config"]:  # (the instance's config.yaml of the run)
+            about = {"config": run["config"], "job": run.get("job")}
+        out.append({**row, "job": str(run.get("job") or item.get("job") or ""), "about": about,
+                    "run_id": ids.get(str(run.get("key")))})
+    return out
+
+
+def lt_drive_problem(drive) -> str:
+    """Why nothing can be fetched from Google Drive now, "" when it can. Asks nothing of Google."""
+    return {"ready": "", "waiting": "The sign-in to Google Drive is not finished.",
+            "again": "Google no longer accepts the sign-in: connect Google Drive again."}.get(
+                drive.status()["state"], "Google Drive is not connected: connect it on the GPUs page first.")
+
+
+def lt_there(remote, paths) -> set[str]:
+    """Which of these paths (a run's settings name them) an instance has, asked in one call. OSError when it does not
+    say."""
+    paths = [p for p in dict.fromkeys(paths) if p and not set(p) & set("\n\r\0")]
+    if not paths:
+        return set()
+    done = remote.run('while IFS= read -r p; do if [ -e "$p" ]; then echo 1; else echo 0; fi; done',
+                      data="".join(f"{p}\n" for p in paths).encode("utf-8"), timeout=60)
+    said = (done.stdout or b"").decode("ascii", "replace").split()
+    if done.returncode or len(said) != len(paths) or set(said) - {"0", "1"}:
+        raise OSError("it did not say which files it has")
+    return {p for p, yes in zip(paths, said) if yes == "1"}
+
+
+def lt_drive_dests(uid: str, name: str, settings: bytes) -> tuple[str, str]:
+    """Where an instance keeps a LoRA of Google Drive and the settings beside it: models/sent/<sha12>/. The settings'
+    name has their checksum: what is there under a name is taken as sent when its size is right."""
+    lt_pulls_root()  # puts scripts/vast on the path
+    import rulz_files
+
+    stem = rulz_files.clean_name(name.removesuffix(".safetensors"))[:80]
+    digest = hashlib.sha256(settings).hexdigest()
+    return (rulz_files.sent_dest(uid[:12], f"{stem}.safetensors"),
+            rulz_files.sent_dest(uid[:12], f"{stem}-{digest[:12]}.yaml"))
+
+
+def lt_send_drive_lora(remote, cloud, uid: str, name: str, settings: bytes, *, progress=None, cancel=None) -> None:
+    """Have an instance fetch a LoRA from Google Drive, and put its settings beside it (lt_drive_dests). What is there
+    already is not sent again, and a call after a failure goes on where the last one stopped. progress(bytes of the
+    LoRA there, its size); cancel() -> True ends it. OSError, rulz_files.FilesError or rulz_drive.DriveError (its
+    `waits`: Google could not take it now), each with a text that may be shown."""
+    lora, config = lt_drive_dests(uid, name, settings)
+    import rulz_files
+
+    entry = cloud.library.lora_entry(uid, cloud.runs())
+    if entry is None:
+        raise OSError(f"{name} is not in the list of files in Google Drive any more.")
+    rulz_files.fetch_from_drive(remote, cloud.drive, entry, lora, progress=progress, cancel=cancel)
+    with tempfile.TemporaryDirectory(prefix="rulz-test-") as tmp:
+        path = Path(tmp) / "settings.yaml"
+        path.write_bytes(settings)
+        rulz_files.upload_file(remote, path, config, sha256=hashlib.sha256(settings).hexdigest(), cancel=cancel)
+
+
+def lt_fetch_drive_lora(cloud, instance, uid: str, name: str, settings: bytes | None, pulls: Path | None = None,
+                        rr=None, progress=None, on_size=None) -> Path:
+    """Pick, for a LoRA of Google Drive that was tested on an instance: this PC's copy of it, downloaded from Google
+    Drive (the instance may be gone) to <downloads>/<instance>/drive-<uid>/<name>, never into a job's folder, with its
+    settings as config.yaml when there are any and none is there yet. progress, on_size and the refusals: as for
+    lt_fetch_lora."""
+    folder = f"{LT_DRIVE_FOLDER}{uid}"
+    _, job_dir = lt_pick_folder(instance, folder, name, pulls, rr)
+    entry = cloud.library.lora_entry(uid, cloud.runs())
+    if entry is None:
+        raise OSError(f"{name} is not in the list of files in Google Drive any more.")
+    if on_size is not None:
+        on_size(entry["size"])
+    target, had = job_dir / name, 0
+
+    def tell(done: int, _total: int) -> None:
+        nonlocal had
+        if progress is not None:
+            progress(done - had, 0)
+        had = done
+
+    if not (target.is_file() and loratest.sha256_of(target) == entry["sha256"]):
+        cloud.drive.get(entry, target, progress=tell)
+    if settings and not (job_dir / "config.yaml").exists():
+        with atomic.writing(job_dir / "config.yaml") as tmp:
+            Path(tmp).write_bytes(settings)
+    return target
+
+
 def lt_api(base: Path | None = None, pulls=None, targets=None, remote_of=None, launch=None,
-           intruders: Path | None = None, gpus=None, history_root=None, on_instance=None, rr=None):
+           intruders: Path | None = None, gpus=None, history_root=None, on_instance=None, rr=None, cloud=None):
     """The Test LoRAs functions the new UI's routes call (Hooks.tester; rulztrainer/app/testroutes.py), bound to their
     folders. Defaults are this install's: base the install folder (ROOT: output/_tests/, the spec's relative paths),
     pulls() the Fleet's downloads folder (lt_pulls_root), targets() the Fleet's instances (none on an instance),
     remote_of(instance) the Fleet's ssh route to one, launch the detached tester (lt_launch), intruders the intruder
     reduction folder, gpus() this PC's GPUs as [(cuda:N, label)], history_root() the Previous Runs folder, rr the
-    rulz_remote module the pulls and Pick's copies use (scripts/vast/rulz_remote.py). Each default
+    rulz_remote module the pulls and Pick's copies use (scripts/vast/rulz_remote.py), cloud() the user's Google Drive
+    ({drive, library, runs()}: the Fleet's; None on an instance, and with targets of the caller's own). Each default
     looks this module's names up when it is called (a test that replaces one is seen). scripts/demo_runs.py passes its
     own folders and fakes for every one of them."""
     from types import SimpleNamespace
@@ -17668,6 +17854,32 @@ def lt_api(base: Path | None = None, pulls=None, targets=None, remote_of=None, l
             return remote_of(iid)
         fl = fleet()
         return fl.remote_for(fl.instance(iid))
+
+    def _cloud():
+        if cloud is not None:
+            return cloud()
+        if targets is not None or VAST_INSTANCE is not None:
+            return None
+        try:
+            fl = fleet()
+            return SimpleNamespace(drive=fl.drive, library=fl.library, runs=fl.runs)
+        except Exception:  # noqa: BLE001  (as _targets: no Fleet here)
+            return None
+
+    def _need_cloud():
+        got = _cloud()
+        if got is None:
+            raise OSError("Google Drive cannot be used here.")
+        return got
+
+    def drive_loras() -> list[dict]:
+        got = _cloud()
+        return [] if got is None else lt_drive_loras(got, _records())
+
+    def drive_problems() -> tuple[str, str]:
+        """(why the list may lack some, why none can be fetched now), each "" when there is nothing to say."""
+        got = _cloud()
+        return ("", "") if got is None else (got.library.problem(), lt_drive_problem(got.drive))
 
     def _gpus() -> list[tuple[str, str]]:
         if gpus is not None:
@@ -17736,7 +17948,14 @@ def lt_api(base: Path | None = None, pulls=None, targets=None, remote_of=None, l
         validate=lambda spec: lt_validate(spec, _base()),
         precheck=lambda spec: lt_remote_precheck(spec),
         start_local=lambda spec, names: lt_start_local(spec, names, base=_base(), launch=launch, intruders=intruders),
-        start_remote=lambda iid, spec: lt_start_remote(_remote_of, iid, spec, _pulls()),
+        start_remote=lambda iid, spec, drive=None: lt_start_remote(_remote_of, iid, spec, _pulls(), drive),
+        drive_loras=drive_loras, drive_problems=drive_problems, drive_dests=lt_drive_dests,
+        drive_folder=LT_DRIVE_FOLDER,
+        there=lambda iid, paths: lt_there(_remote_of(iid), paths),
+        send_drive_lora=lambda iid, uid, name, settings, **k: lt_send_drive_lora(
+            _remote_of(iid), _need_cloud(), uid, name, settings, **k),
+        fetch_drive_lora=lambda iid, uid, name, settings, progress=None, on_size=None: lt_fetch_drive_lora(
+            _need_cloud(), iid, uid, name, settings, _pulls(), rr=rr, progress=progress, on_size=on_size),
         stop=lambda instance, tid: lt_stop_test(instance, tid, _remote_of, _base()),
         poll=lambda iid, dest, tid: lt_remote_poll(_remote_of(iid), dest, tid),
         pull=lambda iid, dest, tid: lt_pull_once(_remote_of(iid), dest, iid, tid, rr=rr, pulls=_pulls()),
@@ -20664,7 +20883,22 @@ def fleet_loop() -> None:
             fleet_job_notes()
         except Exception as e:  # noqa: BLE001
             print(f"[notify] {type(e).__name__}", flush=True)
+        drive_clean_up()
         time.sleep(2.0)
+
+
+_DRIVE_CLEANED: dict = {}  # drivelibroutes.sweep_when_due's own
+
+
+def drive_clean_up() -> None:
+    """The clean-up of the datasets and LoRAs in Google Drive, when it is due (a lane of the Fleet asks Google)."""
+    try:
+        from rulztrainer.app import drivelibroutes
+
+        drivelibroutes.sweep_when_due(fleet(), vastui.SERVICES.get_manager if vastui is not None else lambda: None,
+                                      _DRIVE_CLEANED)
+    except Exception as e:  # noqa: BLE001  (the loop must outlive it)
+        print(f"[google drive] {type(e).__name__}", flush=True)
 
 
 def fleet_notify() -> None:
@@ -30447,6 +30681,12 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
         except Exception:  # noqa: BLE001 - as hf_sources: an unreadable list is no sources
             return []
 
+    def drive_call(fn: str):
+        """A function of rulztrainer.drivezip, bound to this datasets folder."""
+        from rulztrainer import drivezip
+
+        return lambda *args, **more: getattr(drivezip, fn)(*args, root=root_(), **more)
+
     def hf_fetch(name: str, progress=None, cancel=None, overwrite_changes: bool = False):
         if fetch is not None:
             return fetch(name, root_(), progress, cancel, overwrite_changes)
@@ -30505,6 +30745,11 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
                                                                            delete_folder=delete_folder),
         hf_fetch=hf_fetch, hf_run_uses=lambda path: hf_run_uses(path), hf_changed_error=hf_changed_here_error,
         hf_scrub=hf_scrub, hf_kept=HF_KEPT, hf_remote_note=HF_REMOTE_PAGE_NOTE,
+        # ---- datasets with a zip in Google Drive (rulztrainer/drivezip.py; its errors are the routes' to answer)
+        drive_list=lambda digests=False: drive_sources(root_(), digests=digests),
+        drive_save=drive_call("save_dataset"), drive_add=drive_call("add_zip"),
+        drive_password=drive_call("set_password"), drive_remove=drive_call("remove_source"),
+        drive_save_cache=drive_call("set_save_cache"),
         # ---- slice 2: Check dataset, the look filter (the models are made here: tests and the demo replace these)
         check_load=lambda folder, cdir="": load_dataset_check(folder, cdir),
         check_run=lambda folder, cdir, resolutions=None, progress=None, cancel=None: run_dataset_check(

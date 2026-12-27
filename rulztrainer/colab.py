@@ -176,7 +176,7 @@ def plan(config: dict, root: Path, datasets_root: Path | None = None):
 
         problem = modellink.link_problem(config)
         config["transformer_link"] = ""
-    out = rp.plan_send(config, Path(root), 1, datasets_root=datasets_root)
+    out = rp.plan_send(config, Path(root), 1, datasets_root=datasets_root, drive=False)
     if link:
         from . import modellink
 
@@ -191,23 +191,27 @@ def plan(config: dict, root: Path, datasets_root: Path | None = None):
 
 
 def _opened_zips(p, datasets: Path) -> list[dict]:
-    """A blocker for each dataset out of a password-protected zip that would be packed as plain pictures, because its
-    files changed here since it was unpacked."""
+    """A blocker for each dataset out of a password-protected zip that would be packed as plain pictures: a Hugging Face
+    one because its files changed here since it was unpacked, one in Google Drive always (Colab does not get its
+    zip)."""
     from . import hfzip
 
     try:
-        locked = {str(s["name"]) for s in hfzip.list_sources(datasets) if s.get("has_password") and s.get("changed_here")}
+        locked = {str(s["name"]): "its files changed since the password-protected zip was unpacked, so they would lie "
+                                  "on Google Drive unencrypted. Upload the zip again, or unpack it again"
+                  for s in hfzip.list_sources(datasets) if s.get("has_password") and s.get("changed_here")}
     except (OSError, ValueError):
-        return []
+        locked = {}
+    locked.update({str(s["name"]): "its zip in Google Drive has a password, and its files would lie there unencrypted "
+                                   "beside it. Use Send to vast.ai, or a copy of the folder as a dataset of its own"
+                   for s in _plan_module().drive_zips(datasets, digests=False) if s.get("encrypted")})
     out = []
-    for name in sorted(locked):
+    for name, why in sorted(locked.items()):
         folder = (datasets / name).resolve()
         for d in p.datasets:
             paths = [d["path"]] if d["kind"] == "folder" else [f["path"] for f in d["files"]] if d["kind"] == "files" else []
             if any(Path(x).resolve() == folder or folder in Path(x).resolve().parents for x in paths):
-                out.append({"key": "datasets", "path": str(folder), "reason":
-                            "its files changed since the password-protected zip was unpacked, so they would lie on Google "
-                            "Drive unencrypted. Upload the zip again, or unpack it again"})
+                out.append({"key": "datasets", "path": str(folder), "reason": why})
                 break
     return out
 

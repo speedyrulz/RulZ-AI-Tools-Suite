@@ -7,6 +7,7 @@ import copy
 import itertools
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -305,7 +306,58 @@ def test_disconnect_is_refused_while_rules_name_drive_and_reset_clears_them(env)
     assert done.json()["message"] == "Google Drive is disconnected. Files already in Drive stay there."
     assert names(env, "drive_reset") == [("drive_reset",)]
     assert "refresh_token" not in json.loads(env.drive.path.read_text(encoding="utf-8"))
-    assert [p for m, p, *_ in env.google.requests] == ["/revoke"]  # (and no file of Drive is asked about or removed)
+    # (what is shared with a rental is looked for first; no file of Drive is removed)
+    assert [(m, p) for m, p, *_ in env.google.requests if p != "/token"] == [("GET", "/drive/v3/files"),
+                                                                              ("POST", "/revoke")]
+
+
+def lent_copy(env, name="anna.zip"):
+    """A copy that another PC lends to a rental now, and that Google does not let this app delete."""
+    env.google.add("lentfile000001", name, "my_drive", "application/octet-stream", b"x" * 9, {
+        "rulz": "lent", "until": str(int(time.time()) + 600), "pc": "f" * 16, "pid": "1", "began": "1"})
+    env.google.files["lentfile000001"]["shared"] = True
+    env.google.fault("DELETE", "/drive/v3/files/", 99, 403, "forbidden")
+
+
+def test_a_copy_that_stays_shared_stops_the_disconnect_until_the_user_leaves_it(env):
+    make_ready(env)
+    lent_copy(env)
+    r = no_secret(env, send(env, "DELETE", "/fleet/drive"))
+    assert r.status_code == 409 and r.json()["error"] == "lent" and r.json()["names"] == ["anna.zip"], r.text
+    assert "anna.zip" in r.json()["message"] and "lentfile" not in r.text
+    assert state_of(env)["state"] == "ready"
+    assert send(env, "DELETE", "/fleet/drive", {"leave": False}).json()["error"] == "lent"
+    done = no_secret(env, send(env, "DELETE", "/fleet/drive", {"leave": True}))
+    assert done.status_code == 200 and done.json()["state"] == "off" and "lentfile000001" in env.google.files
+
+
+def test_a_copy_that_stays_shared_stops_another_client_too(env):
+    make_ready(env)
+    data = json.loads(env.drive.path.read_text(encoding="utf-8"))
+    env.drive.path.write_text(json.dumps({**data, "again": True}), encoding="utf-8")
+    other = {"client_id": "999-other.apps.googleusercontent.com", "client_secret": SECRET}
+    env.google.token_error = (400, "invalid_grant")  # (Google cannot be asked any more, and this PC did lend)
+    env.drive.path.write_text(json.dumps({**data, "again": True, "pc": "a" * 16}), encoding="utf-8")
+    r = no_secret(env, send(env, "PUT", "/fleet/drive/client", other))
+    assert r.status_code == 409 and r.json()["error"] == "lent" and r.json()["names"] == [], r.text
+    assert send(env, "PUT", "/fleet/drive/client", {**other, "leave": 1}).status_code == 400
+    assert json.loads(env.drive.path.read_text(encoding="utf-8"))["client_id"] == CLIENT
+    done = no_secret(env, send(env, "PUT", "/fleet/drive/client", {**other, "leave": True}))
+    assert done.status_code == 200 and done.json()["state"] == "off", done.text
+    assert "refresh_token" not in json.loads(env.drive.path.read_text(encoding="utf-8"))
+
+
+def test_disconnect_names_the_datasets_and_caches_in_drive(env):
+    make_ready(env)
+    env.hooks.datasets = SimpleNamespace(drive_list=lambda: [{"name": "anna", "cache": {"size": 3}},
+                                                             {"name": "bert", "cache": None}])
+    r = no_secret(env, send(env, "DELETE", "/fleet/drive"))
+    assert r.status_code == 409 and r.json()["error"] == "in_use" and r.json()["uses"] == []
+    assert r.json()["datasets"] == ["anna", "bert"] and r.json()["caches"] == ["anna"]
+    assert "Datasets have their zip" in r.json()["message"] and "rules" not in r.json()["message"]
+    assert state_of(env)["state"] == "ready"
+    assert send(env, "DELETE", "/fleet/drive", {"reset": True}).json()["state"] == "off"
+    assert names(env, "drive_reset") == []  # (there was no rule to reset)
 
 
 def test_disconnect_with_no_rule_and_with_google_away(env):
@@ -318,8 +370,8 @@ def test_disconnect_with_no_rule_and_with_google_away(env):
     assert twice.status_code == 200 and "could not be told" not in twice.json()["message"]  # (nothing to tell)
 
 
-@pytest.mark.parametrize("body", [{"reset": "yes"}, {"other": True}, [True]])
-def test_disconnect_takes_only_reset(env, body):
+@pytest.mark.parametrize("body", [{"reset": "yes"}, {"leave": 1}, {"other": True}, [True]])
+def test_disconnect_takes_only_reset_and_leave(env, body):
     make_ready(env)
     assert send(env, "DELETE", "/fleet/drive", body).status_code == 400
     assert state_of(env)["state"] == "ready"

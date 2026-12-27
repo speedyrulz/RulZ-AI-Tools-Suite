@@ -1743,7 +1743,7 @@ def test_a_relative_zip_dataset_must_be_on_the_instance_already(world, zips, tmp
     entry = world.fleet.plan("q", {"dataset_dir": "datasets/bea", "steps": 5}, push=[other])[0]
     for m in ("1", "2"):
         world.machines[m].refuse = "Dataset folder not found: datasets/bea"
-    with pytest.raises(Refused, match="bea is a Hugging Face zip dataset that instance does not have"):
+    with pytest.raises(Refused, match="bea is a zip dataset that instance does not have"):
         fleet_module.check_entries(world.fleet, [entry])
 
 
@@ -1763,7 +1763,7 @@ def test_a_relative_zip_dataset_no_instance_confirmed_is_refused(world, zips):
     world.fleet.set_instance(1, enabled=True)
     world.fleet.set_instance(2, enabled=True)
     world.machines["1"].refuse = "Dataset folder not found: datasets\\bea"  # a path written on Windows
-    with pytest.raises(Refused, match="bea is a Hugging Face zip dataset that instance does not have"):
+    with pytest.raises(Refused, match="bea is a zip dataset that instance does not have"):
         fleet_module.check_entries(world.fleet, [entry])
     world.machines["1"].refuse = "output/q already exists: pick a new job name"  # the dry run stopped before datasets
     with pytest.raises(Refused, match="no instance confirmed it has it"):

@@ -6,7 +6,8 @@ GPUs > Automatic downloads. The Google side is rulz_drive's, reached only throug
   client ID and secret are kept on this PC), "folder_url", "local", "line", "error" (why the last sign-in failed)}.
   Never the client ID, the secret or a token.
 - PUT /fleet/drive/client, POST /fleet/drive/connect and DELETE /fleet/drive: only from a browser on this PC and never
-  on a vast.ai instance (the key routes' rule: 403 `local_only` elsewhere, 403 `instance` there).
+  on a vast.ai instance (the key routes' rule: 403 `local_only` elsewhere, 403 `instance` there). A copy that is lent to
+  a rental now and cannot be deleted stops PUT and DELETE with 409 `lent` and "names"; {"leave": true} goes on.
 
 The client ID and secret travel only in the PUT body. No answer, error text or log line of this module holds one: a
 body is never echoed (its errors are fixed texts), a text that quotes a typed value is replaced, and an exception is
@@ -29,7 +30,7 @@ from .testroutes import redact
 
 PATH = "/fleet/drive"
 BODY = 'The body is {"client_id": <text>, "client_secret": <text>} or {"file": <the text of the JSON file Google gives>}.'
-RESET_BODY = 'The body is empty or {"reset": true}.'
+RESET_BODY = 'The body is empty, or {"reset": true}, {"leave": true} or both.'
 NOT_THE_FILE = "That is not the client file Google gives for download (JSON)."
 WEB_CLIENT = 'That client is of the type "Web application": create one of the type "Desktop app".'
 REFUSED = "Google Drive is set up in the RulZ AI Trainer on your own PC."
@@ -43,6 +44,15 @@ LINES = {
     "ready": "Connected. What you save to Google Drive goes into the folder RulZ AI Trainer in My Drive.",
     "again": "Google no longer accepts the sign-in. Connect again: until then nothing is uploaded.",
 }
+
+
+class StillLent(ApiError):
+    """Copies that are shared with a rental now and could not be deleted, by the names of their files ([]: Google could
+    not be asked)."""
+
+    def __init__(self, message: str, names):
+        super().__init__(409, "lent", message)
+        self.names = [redact(str(n), 200) for n in names]
 
 
 def client_of(body) -> tuple[str, str]:
@@ -100,10 +110,13 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         mod = fleetroutes.rf()
         import rulz_drive  # (rf() put scripts/vast on the path)
 
+        lent, names = False, []
         try:
             return fn()
         except rulz_drive.DriveError as e:
             text = e.message
+            lent = e.kind == "lent"
+            names = e.names
         except mod.Refused as e:
             text = redact(str(e), 300)
         except Exception as e:  # noqa: BLE001
@@ -111,7 +124,19 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             text = ""
         if not text or any(len(v) >= 4 and v in text for v in secret_values):
             text = f"Google Drive: {what} did not work on this PC."
+        if lent:
+            raise StillLent(text, names)
         raise ApiError(409, "drive", text)
+
+    def kept() -> dict:
+        """{"datasets", "caches"}: the names of the datasets that have their zip, or a saved cache, in Google Drive."""
+        found = getattr(hooks.datasets, "drive_list", None)
+        rows = found() if callable(found) else []
+        return {"datasets": [redact(str(r["name"]), 200) for r in rows],
+                "caches": [redact(str(r["name"]), 200) for r in rows if r.get("cache")]}
+
+    def refusal(e: StillLent) -> Response:
+        return reply({"error": e.code, "message": e.message, "names": e.names}, e.status)
 
     def view(drive, request: Request) -> dict:
         found = do("reading the settings", drive.status)
@@ -154,14 +179,24 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     @api.put(PATH + "/client", dependencies=mine)
     def api_drive_client(request: Request, body=Depends(client_body)) -> Response:
-        """{"client_id", "client_secret"} or {"file"}: Drive.set_client. The answer is GET /fleet/drive again. 409
-        `connected` while connected: disconnect first (which looks at the rules that name Drive)."""
+        """{"client_id", "client_secret"} or {"file"}, with "leave"?: true: Drive.set_client. The answer is GET
+        /fleet/drive again. 409 `connected` while connected: disconnect first (which looks at the rules that name
+        Drive); 409 `lent` with "names" as for DELETE."""
+        leave = False
+        if isinstance(body, dict) and "leave" in body:
+            body = dict(body)
+            leave = body.pop("leave")
+            if not isinstance(leave, bool):
+                raise ApiError(400, "bad_request", BODY)
         client_id, secret = client_of(body)
         drive = fleet_().drive
         with guard:
             if do("reading the settings", drive.status).get("state") == "ready":
                 raise ApiError(409, "connected", "Disconnect Google Drive before you change the client.")
-            do("saving the client", lambda: drive.set_client(client_id, secret), client_id, secret)
+            try:
+                do("saving the client", lambda: drive.set_client(client_id, secret, leave=leave), client_id, secret)
+            except StillLent as e:
+                return refusal(e)
             old = signing.pop("sign", None)
             if old is not None:
                 do("ending the earlier sign-in", old.close)
@@ -179,23 +214,35 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     @api.delete(PATH, dependencies=mine)
     def api_drive_disconnect(request: Request, body=Depends(reset_body)) -> Response:
-        """{"reset"?: true}: Drive.disconnect. While a rule or a live run's own rule names Drive: 409 `in_use` with
-        "uses": [{"run" (null: the general rules), "job", "kinds"}], nothing changed; with reset those are set to This PC
-        first (Fleet.drive_reset). The answer is GET /fleet/drive and "message". No file in Drive is touched."""
-        if not isinstance(body, dict) or set(body) - {"reset"} or not isinstance(body.get("reset", False), bool):
+        """{"reset"?: true, "leave"?: true}: Drive.disconnect. While a rule or a live run's own rule names Drive, or a
+        dataset has its zip there: 409 `in_use` with "uses": [{"run" (null: the general rules), "job", "kinds"}] and
+        "datasets", "caches": names, nothing changed. With reset the rules are set to This PC first (Fleet.drive_reset);
+        the datasets stay listed and cannot be sent from Drive until it is connected again. 409 `lent` with "names": a
+        copy that a rental downloads now could not be deleted, and it is still connected (the rules are reset by then);
+        leave goes on without that. The answer is GET /fleet/drive and "message". No kept file in Drive is touched."""
+        if not isinstance(body, dict) or set(body) - {"reset", "leave"} or \
+                not all(isinstance(v, bool) for v in body.values()):
             raise ApiError(400, "bad_request", RESET_BODY)
         fleet = fleet_()
         drive = fleet.drive
         with guard:
             uses = do("reading the download rules", fleet.drive_uses)
-            if uses and not body.get("reset"):
-                return reply({"error": "in_use", "message": "Download rules still save to Google Drive.",
+            there = kept()
+            if (uses or there["datasets"]) and not body.get("reset"):
+                said = ["Download rules still save to Google Drive."] if uses else []
+                if there["datasets"]:
+                    said.append("Datasets have their zip in Google Drive: until you connect again, a rental cannot get "
+                                "them from there.")
+                return reply({"error": "in_use", "message": " ".join(said), **there,
                               "uses": [{"run": u.get("run"), "job": redact(u.get("job"), 200) if u.get("job") else "",
                                         "kinds": [str(k) for k in u.get("kinds") or []]} for u in uses]}, 409)
             signed = do("reading the settings", drive.status).get("state") != "off"
             if uses:
                 do("changing the download rules", fleet.drive_reset)
-            told = do("disconnecting", drive.disconnect)
+            try:
+                told = do("disconnecting", lambda: drive.disconnect(leave=body.get("leave", False)))
+            except StillLent as e:
+                return refusal(e)
             signing.pop("sign", None)
             message = "Google Drive is disconnected. Files already in Drive stay there."
             if signed and not told:

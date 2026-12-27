@@ -5,7 +5,7 @@ catch-all, with the helpers it owns; the work is datasets.Datasets over Hooks.da
 
 Every route is a plain def (the worker pool), except the upload's body reader. Every route that takes a dataset id
 resolves it again on each request (datasets.Datasets.resolve); every file name inside a dataset is checked
-(datasets.check_name). The literal routes (hf, jobs, add) are registered before the {dataset_id} ones."""
+(datasets.check_name). The literal routes (hf, drive-zip, jobs, add) are registered before the {dataset_id} ones."""
 from __future__ import annotations
 
 import threading
@@ -17,9 +17,10 @@ from starlette.responses import Response
 from .. import ignoremask
 from .answers import JSONResponse
 from . import configfiles
-from .datasets import PAGE_MAX, Datasets
+from .datasets import NO_DRIVE, PAGE_MAX, Datasets
 from .dsjobs import Jobs
-from .security import ApiError, is_local_viewer
+from . import state
+from .security import ApiError, is_local_viewer, local_only, register_local_only
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                ".bmp": "image/bmp", ".avif": "image/avif"}
@@ -73,7 +74,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
     @api.get("/datasets")
     def ds_list() -> Response:
         s = svc()
-        return reply({"datasets": s.listing(), "root": str(s.api.root()).replace("\\", "/")})
+        return reply({"datasets": s.listing(), "root": str(s.api.root()).replace("\\", "/"), "drive": s.drive_view()})
 
     @api.post("/datasets")
     def ds_create(body=Depends(json_body)) -> Response:
@@ -134,6 +135,37 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         if body.get("apply"):
             with_list(out)
         return hf_reply(out, request)
+
+    # ---- zips in Google Drive (docs/drive-to-rentals-contract.md, section 14); never on a vast.ai instance
+    def not_on_instance() -> None:
+        if state.instance_view(hooks) is not None:
+            raise ApiError(403, "instance", NO_DRIVE)
+
+    drive_routes = [Depends(not_on_instance)]
+    register_local_only("POST", "/api/v1/datasets/drive-zip")
+
+    @api.post("/datasets/drive-zip", dependencies=[Depends(local_only), *drive_routes])
+    def ds_drive_zip(request: Request, body=Depends(json_body)) -> Response:
+        """{"path", "name", "password"?}: a .zip of this PC as a new dataset in Google Drive: {"id", "job"}."""
+        return reply(svc().drive_add(body))
+
+    @api.post("/datasets/{dataset_id}/drive", dependencies=drive_routes)
+    def ds_drive_save(dataset_id: str, request: Request, body=Depends(json_body)) -> Response:
+        """{"password"?}: save the dataset's folder to Google Drive, or save it again: {"job"}."""
+        return hf_reply(svc().drive_save(dataset_id, body), request)
+
+    @api.put("/datasets/{dataset_id}/drive/save_cache", dependencies=drive_routes)
+    def ds_drive_save_cache(dataset_id: str, body=Depends(json_body)) -> Response:
+        return reply(with_list(svc().drive_save_cache(dataset_id, body)))
+
+    @api.put("/datasets/{dataset_id}/drive/password", dependencies=drive_routes)
+    def ds_drive_password(dataset_id: str, request: Request, body=Depends(json_body)) -> Response:
+        return hf_reply(with_list(svc().drive_password(dataset_id, body)), request)
+
+    @api.post("/datasets/{dataset_id}/drive/remove", dependencies=drive_routes)
+    def ds_drive_remove(dataset_id: str, body=Depends(json_body)) -> Response:
+        out = svc().drive_remove(dataset_id, body)
+        return reply(with_list(out) if body.get("apply") else out)
 
     # ---- jobs
     @api.get("/datasets/jobs/{job_id}")
