@@ -34,7 +34,7 @@ Ideogram 4 was trained on structured JSON captions (Ideogram's prompting guide h
 - A plain `.txt` caption is wrapped into the smallest valid JSON caption.
 - The trigger word ([trigger_word](setting:trigger_word)) goes in front of the first object element's description, or into a new object element when there is none. A caption that already holds the trigger is left alone.
 - Set *Max caption tokens* ([max_token_length](setting:max_token_length)) to 2048 for long JSON captions.
-- Sample prompts can be plain sentences (wrapped the same way) or JSON captions.
+- Write sample prompts as full JSON captions. A plain sentence can give a grey *Image blocked by safety filter* card on the base model, whatever it says: every plain prompt tried on 27 Dec 2026 did, a mountain lake too. Full JSON captions (style, background and elements filled in) gave pictures for most of the same prompts, not all.
 
 What trainers report (community reports, disputed, not tested in RulZ AI Trainer):
 
@@ -65,7 +65,7 @@ Previews start as Ideogram's V4_DEFAULT_20 preset: 20 steps at CFG 7 with the la
 
 Ideogram's pipeline guides with a second, separately trained *unconditional* model on the image alone. The trainer has one model, so its guidance pass runs the image without text on the model you train. Previews only approximate the official pipeline's and can look distorted while the LoRA is fine.
 
-**Guidance LoRA** ([guidance_lora](setting:guidance_lora), advanced, off by default) can bring that pass closer to Ideogram's second model: set it to *Ostris' unconditional LoRA*. It is on only in the pass without the prompt, never in training. It changes previews and likeness scores, so keep it the same between runs you compare. Not yet compared on a graphics card here.
+**Guidance LoRA** ([guidance_lora](setting:guidance_lora), advanced, off by default) can bring that pass closer to Ideogram's second model: set it to *Ostris' unconditional LoRA*. It is on only in the pass without the prompt, never in training. It changes previews and likeness scores, so keep it the same between runs you compare. On a GPU (27 Dec 2026, base model, 6 prompts, 2 seeds, 20 steps, CFG 7) the pictures came closer to those with Ideogram's real second model in 8 of 10 pairs. Not tried with a trained LoRA.
 
 Judge final checkpoints in ComfyUI with the LoRA on both the conditional and the unconditional model (main 1.0, unconditional about 0.2-0.5).
 

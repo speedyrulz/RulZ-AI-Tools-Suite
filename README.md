@@ -9342,7 +9342,14 @@ yet. Samples here only approximate Ideogram's pipeline: judge final checkpoints 
       0.64), but it holds only part of that difference.
     - It changes samples and likeness scores: do not compare the scores of a run with it and one without.
     - The likeness reward stage renders its own pictures without it.
-    - Not yet compared on a GPU.
+    - On a GPU (27 Dec 2026, the base model, 6 prompts, 2 seeds, 20 steps, CFG 7), next to Ideogram's own unconditional
+      model: the pictures came closer to that model's in 8 of 10 pairs (the sixth prompt gave the safety card in all
+      versions), and the guidance pass's error fell to about 57% over the first 12 steps. A picture took 18.9 s
+      instead of 17.5 s on an RTX 4090. Not tried with a trained LoRA.
+  - **Write sample prompts as full JSON captions.** On the base model every plain sentence tried, a mountain lake too,
+    gave a grey *Image blocked by safety filter* card, also with Ideogram's own unconditional model. The same prompts
+    with style, background and elements filled in gave pictures, except one illustration; a few had garbled words of
+    that message across them.
   - Judge final checkpoints in ComfyUI with the LoRA on both the conditional and the unconditional model (main 1.0,
     unconditional about 0.2-0.5).
 

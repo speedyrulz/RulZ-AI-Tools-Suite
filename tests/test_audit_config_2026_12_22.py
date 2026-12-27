@@ -91,3 +91,31 @@ def test_one_value_where_a_list_is_expected_is_a_list_of_one():
 def test_a_device_left_open_stays_open():
     """device: null is what the pages save when no GPU is named; a queued run must hold the same."""
     assert TrainConfig.numbers({"device": None})["device"] is None
+
+
+@pytest.mark.parametrize("device", [None, "", "  "])
+def test_a_run_whose_device_was_left_open_starts_on_the_first_gpu(tmp_path, monkeypatch, device):
+    """It ended at once with torch.device(None)'s own error, which names no setting."""
+    from rulztrainer import trainer
+
+    class Started(Exception):
+        pass
+
+    def stop(cfg):  # (the first thing after the run took its device)
+        raise Started
+
+    monkeypatch.setattr(trainer, "setup_logging", lambda folder: folder.mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(trainer, "get_arch", stop)
+    cfg = TrainConfig.from_dict({"job_name": "open", "output_dir": str(tmp_path), "device": device})
+    with pytest.raises(Started):
+        trainer.Trainer(cfg)
+    assert cfg.device == "cuda:0"
+    assert yaml.safe_load((tmp_path / "open" / "config.yaml").read_text(encoding="utf-8"))["device"] == "cuda:0"
+
+
+def test_only_an_open_device_is_named():
+    rows = [{"name": "a", "device": ""}, {"name": "b", "device": "cuda:1"}, {"name": "c"}]
+    cfg = TrainConfig(device="cpu", race_configs=rows)
+    cfg.name_device()
+    assert cfg.device == "cpu"
+    assert cfg.race_configs == [{"name": "a"}, {"name": "b", "device": "cuda:1"}, {"name": "c"}]
