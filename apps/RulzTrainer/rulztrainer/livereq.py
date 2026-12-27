@@ -15,6 +15,7 @@ FILES = {"save": "SAVE_NOW", "sample": "SAMPLE_NOW"}
 NO_PROMPTS = "This run has no sample prompts."
 NOT_NOW = "Only while the run is training its steps."
 STOPPING = "The run is stopping: it saves the LoRA by itself."
+PICK_FIRST = "The race waits for your pick."  # (a relay with race_pick: no steps until then)
 ASKED = {"save": "The LoRA will be saved after the current step.",
          "sample": "The samples will be rendered after the current step."}
 ASKED_FINETUNE = "The fine-tune will be saved at the end of its cycle, when every window has trained alike."
