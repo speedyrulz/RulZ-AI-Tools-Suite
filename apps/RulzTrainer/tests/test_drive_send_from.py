@@ -167,7 +167,7 @@ class World(ts.World):
             (self.ds / "anna" / "1.png").write_bytes(b"png")
             entry["packed"] = {"digest": hfzip.folder_digest(self.ds / "anna")}
         if cache:
-            entry["cache"] = {"uid": self.keep("cache", cache, "anna.rulzcache.zip", "Datasets/anna"),
+            entry["cache"] = {"uid": self.keep("cache", cache, "anna.rulzcache.zip", "Datasets/anna", at=1),  # (saved long before)
                               "sha256": sha(cache), "size": len(cache), "saved": 1.0}
         with drivezip._edit(self.ds) as sources:
             sources["anna"] = entry
@@ -351,7 +351,7 @@ def test_a_dataset_saved_again_with_another_password_during_a_send_keeps_that_of
 
     old = save(PW)
     drivezip.set_save_cache("anna", True, dw.ds)
-    drivezip.set_cache("anna", {"uid": dw.keep("cache", SAVED, "anna.rulzcache.zip", "Datasets/anna"),
+    drivezip.set_cache("anna", {"uid": dw.keep("cache", SAVED, "anna.rulzcache.zip", "Datasets/anna", at=1),  # (saved long before)
                                 "sha256": sha(SAVED), "size": len(SAVED)}, dw.ds)
     mark, new = "hfzip:" + dw.lib.get(old)["sha256"], []
 
@@ -718,6 +718,31 @@ def test_when_the_hour_is_over_the_stop_goes_on_and_a_whole_pack_is_recorded_lat
     assert "saved" in steps_of(view)["cache"]["text"] and "took longer" not in warned(view)
 
 
+def test_an_older_pack_that_arrives_late_does_not_replace_a_newer_cache(dw):
+    sid = late(dw)
+    dw.run_to_end(sid)
+    uid, newer = sha(PACK)[:16], sha(SAVED)[:16]
+    dw.lib.update(newer, at=dw.lib.get(uid)["at"] + 60)  # (what a later send of the dataset saved)
+    dw.arrive()
+    dw.tick(sm.PACKS_EVERY + 1)
+    assert dw.cache()["uid"] == newer and dw.there("cache") == [SAVED] and dw.lib.get(uid) is None
+
+
+def test_a_send_goes_on_after_the_program_ended_in_a_lend(dw, monkeypatch):
+    dw.anna()
+    send, asked = dw.create(config=cfg()), []
+
+    def ends(*a, **k):  # (what a loan says once the program is ending)
+        asked.append(1)
+        raise rd.DriveError("cancelled", "The download from Google Drive is over.")
+
+    with monkeypatch.context() as m:
+        m.setattr(dw.mgr.files, "fetch_zip", ends)
+        dw.until(lambda: asked)
+    assert dw.view(send["id"])["state"] not in ("failed", "cancelled")
+    assert dw.run_to_end(send["id"])["state"] == "done"
+
+
 def test_other_uploads_still_hold_the_stop(dw):
     sid = interrupted(dw, "drive-put")
     dw.defer = {"cache"}
@@ -1042,6 +1067,14 @@ def test_a_replaced_lora_stays_while_a_send_names_it(fleet_world, send, stays):
     assert (first["id"] in w.google.files) is stays
     w.finish()  # (the run's last upload)
     assert (first["id"] in w.google.files) is stays
+    if stays:  # (a run whose file only waits for a send does not look busy)
+        locked, real = [], rulz_fleet.try_lock
+        rulz_fleet.try_lock = lambda path: locked.append(path) or real(path)
+        try:
+            w.fleet._sweep_lent()
+        finally:
+            rulz_fleet.try_lock = real
+        assert not locked and first["id"] in w.google.files
     path.unlink(missing_ok=True)
     w.fleet._sweep_lent()  # nothing is uploaded any more: the sweep of the loop removes it
     assert first["id"] not in w.google.files and "drive_old" not in w.rec(key)

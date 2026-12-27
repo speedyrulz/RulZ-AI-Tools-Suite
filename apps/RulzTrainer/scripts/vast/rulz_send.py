@@ -2123,7 +2123,7 @@ class SendManager:
             else:
                 self._fail(sid, rulz_files.scrub(str(e)))
         except rulz_drive.DriveError as e:
-            if e.kind == "cancelled" and self._cancelled(sid):
+            if e.kind == "cancelled":  # by a cancel, or because this program ends: then the send goes on at its next start
                 return
             if e.waits or e.kind == "ssh":
                 self._retry(sid, e.message)
@@ -2792,7 +2792,7 @@ class SendManager:
         kept = library.get(uid)
         if kept is not None and kept["state"] == "ready":
             if self._pack_there(kept):  # (these very bytes are there already)
-                library.update(uid, **about)
+                library.update(uid, at=round(self.now()), **about)
                 return self._record_pack(uid)
             library.drop(uid)
         rows = rulz_drive.hash_files(remote_, pack, [state["path"]], cancel=over, sleep=self.sleep)["files"]
@@ -2841,6 +2841,12 @@ class SendManager:
                 self._remove_pack(uid)
             return "not saved: the dataset got another zip meanwhile" if row else "not saved: the dataset is gone"
         old = (row["cache"] or {}).get("uid")
+        if old and old != uid and ((library.get(old) or {}).get("at") or 0) > (item.get("at") or 0):
+            # an upload that took longer than its cache step: a later send has saved a newer cache meanwhile
+            library.update(uid, unrecorded=False, unused=True)
+            with suppress(rulz_drive.DriveError, ValueError):  # (at a later look)
+                self._remove_pack(uid)
+            return "not saved: a newer cache was saved meanwhile"
         if old != uid:
             olds = [*(item.get("replaces") or []), old, *((library.get(old or "") or {}).get("replaces") or [])]
             library.update(uid, replaces=[u for u in dict.fromkeys(olds) if u and u != uid])

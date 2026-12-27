@@ -17810,7 +17810,9 @@ def lt_fetch_drive_lora(cloud, instance, uid: str, name: str, settings: bytes | 
         had = done
 
     if not (target.is_file() and loratest.sha256_of(target) == entry["sha256"]):
-        cloud.drive.get(entry, target, progress=tell)
+        if target.exists():
+            raise OSError(f"Another file called {name} is already in {job_dir}. Move or rename it, then try again.")
+        cloud.drive.get(entry, target, progress=tell, over=False)
     if settings and not (job_dir / "config.yaml").exists():
         with atomic.writing(job_dir / "config.yaml") as tmp:
             Path(tmp).write_bytes(settings)
